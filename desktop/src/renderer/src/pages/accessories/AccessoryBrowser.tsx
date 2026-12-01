@@ -1,6 +1,6 @@
 import { useSettings } from '@/lib/settings'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
-import { LoaderCircle, Plus, X } from 'lucide-react'
+import { LoaderCircle, PanelLeftClose, PanelLeftOpen, Plus, X } from 'lucide-react'
 import type { AccessoryNavigationRequest } from '@shared/accessories'
 import type { BrowserSessionMode } from '@shared/browser-view'
 import FilePreviewModal from '@/components/ui/FilePreviewModal'
@@ -66,8 +66,11 @@ export function AccessoryBrowser({
     const suppressClickRef = useRef<string | null>(null)
     const [draggingTabId, setDraggingTabId] = useState<string | null>(null)
     const preview = useFilePreview()
-    const { settings } = useSettings()
+    const { settings, updateSettings } = useSettings()
     const vertical = settings.assistantBrowserVerticalTabs
+    const [railCollapsed, setRailCollapsed] = useState(false)
+    const [railHover, setRailHover] = useState(false)
+    const railCompact = vertical && railCollapsed && !railHover && !draggingTabId
     const { developerToast, showDeveloperToast, dismissDeveloperToast } = useAssistantInspectorDeveloperToast()
     const handledRequest = useRef<string | null>(null)
     const [navigationRequest, setNavigationRequest] = useState<{ id: string; tabId: string; url: string; sessionMode: BrowserSessionMode } | null>(null)
@@ -319,15 +322,20 @@ export function AccessoryBrowser({
         return <div className="flex min-h-0 flex-1 items-center justify-center bg-sparkle-bg"><LoaderCircle size={18} className="animate-spin text-[var(--accent-primary)]/75" /></div>
     }
 
+    const newTab = <button type="button" aria-label="New Browser tab" title="New tab" style={{ WebkitAppRegion: 'no-drag' } as CSSProperties} onClick={() => {
+        const tabId = controller?.createTab('', { sessionMode })
+        if (tabId) setSelectedTabId(tabId)
+    }} className={cn('sticky right-0 z-20 inline-flex size-7 shrink-0 items-center justify-center rounded-md bg-[var(--surface-topbar)] text-sparkle-text-muted hover:bg-[var(--surface-hover)] hover:text-sparkle-text', !vertical && tabRailOverflow && 'before:pointer-events-none before:absolute before:inset-y-0 before:-left-5 before:w-5 before:bg-gradient-to-r before:from-transparent before:to-[var(--surface-topbar)]')}><Plus size={13} /></button>
+
     const tabStrip = (
             <div ref={tabStripRef} aria-orientation={vertical ? "vertical" : "horizontal"} role="tablist" aria-label="Browser tabs" style={{ WebkitAppRegion: vertical ? 'no-drag' : 'drag' } as CSSProperties} onWheel={(event) => {
                 const strip = event.currentTarget
-                if (strip.scrollWidth <= strip.clientWidth) return
+                if (vertical || strip.scrollWidth <= strip.clientWidth) return
                 const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY
                 if (!delta) return
                 event.preventDefault()
                 strip.scrollLeft += delta
-            }} className={vertical ? "custom-scrollbar flex w-[clamp(112px,18vw,200px)] shrink-0 flex-col gap-1 overflow-y-auto border-r border-[var(--surface-divider)] bg-[var(--surface-topbar)] p-1.5" : "no-scrollbar flex h-full min-w-0 flex-1 items-center gap-1 overflow-x-auto overscroll-x-contain px-1"}>
+            }} className={vertical ? "no-scrollbar flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto p-1.5" : "no-scrollbar flex h-full min-w-0 flex-1 items-center gap-1 overflow-x-auto overscroll-x-contain px-1"}>
                 {workspaceState.tabs.map((tab) => {
                     const selected = tab.id === displayedActiveTabId
                     const moving = tab.id === draggingTabId
@@ -341,31 +349,45 @@ export function AccessoryBrowser({
                                 type="button"
                                 role="tab"
                                 aria-selected={selected}
-                                className="flex h-full min-w-0 flex-1 touch-none select-none items-center gap-1.5 text-left"
+                                aria-label={tab.title || 'New tab'}
+                                title={railCompact ? tab.title || 'New tab' : undefined}
+                                className={cn('flex h-full min-w-0 flex-1 touch-none select-none items-center gap-1.5 text-left', railCompact && 'justify-center')}
                             >
                                 {tab.sessionMode === 'incognito'
                                     ? <IncognitoIcon size={12} className="shrink-0 text-violet-300/85" />
                                     : <AssistantBrowserPageIcon faviconUrl={tab.faviconUrl} pageUrl={tab.url} size={12} />}
-                                <span className="truncate text-[10px]">{tab.title || 'New tab'}</span>
+                                {!railCompact && <span className="truncate text-[10px]">{tab.title || 'New tab'}</span>}
                             </button>
-                            <button type="button" aria-label={`Close ${tab.title || 'tab'}`} onPointerDown={(event) => event.stopPropagation()} onClick={(event) => {
+                            {!railCompact && <button type="button" aria-label={`Close ${tab.title || 'tab'}`} onPointerDown={(event) => event.stopPropagation()} onClick={(event) => {
                                 event.stopPropagation()
                                 const next = controller?.closeTab(tab.id)
                                 if (next) setSelectedTabId(next.activeTabId)
-                            }} className="inline-flex size-4 shrink-0 items-center justify-center rounded opacity-55 hover:bg-[var(--surface-hover)] hover:opacity-100"><X size={10} /></button>
+                            }} className="inline-flex size-4 shrink-0 items-center justify-center rounded opacity-55 hover:bg-[var(--surface-hover)] hover:opacity-100"><X size={10} /></button>}
                         </div>
                     )
                 })}
-                <button type="button" aria-label="New Browser tab" title="New tab" style={{ WebkitAppRegion: 'no-drag' } as CSSProperties} onClick={() => {
-                    const tabId = controller?.createTab('', { sessionMode })
-                    if (tabId) setSelectedTabId(tabId)
-                }} className={cn('sticky right-0 z-20 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[var(--surface-topbar)] text-sparkle-text-muted hover:bg-[var(--surface-hover)] hover:text-sparkle-text', tabRailOverflow && 'before:pointer-events-none before:absolute before:inset-y-0 before:-left-5 before:w-5 before:bg-gradient-to-r before:from-transparent before:to-[var(--surface-topbar)]')}><Plus size={13} /></button>
+                {!vertical && newTab}
             </div>
     )
 
     return (
         <div className={cn("accessory-browser-workspace flex min-h-0 flex-1 overflow-hidden bg-sparkle-bg", vertical ? "flex-row" : "flex-col")}>
-            {vertical ? tabStrip : <AccessoryHeaderPortal>{tabStrip}</AccessoryHeaderPortal>}
+            <AccessoryHeaderPortal>
+                <label className="no-drag flex h-full shrink-0 items-center px-1" style={{ WebkitAppRegion: 'no-drag' } as CSSProperties}>
+                    <select aria-label="Browser tab layout" title="Tab layout" value={vertical ? 'vertical' : 'horizontal'} onChange={(event) => updateSettings({ assistantBrowserVerticalTabs: event.currentTarget.value === 'vertical' })} className="w-[4.9rem] cursor-pointer rounded-md bg-[var(--surface-topbar)] px-1 py-1 text-[10px] text-sparkle-text-secondary hover:bg-[var(--surface-hover)]">
+                        <option value="horizontal">Horizontal</option>
+                        <option value="vertical">Vertical</option>
+                    </select>
+                </label>
+                {!vertical && tabStrip}
+            </AccessoryHeaderPortal>
+            {vertical && <aside aria-label="Vertical Browser tabs" onPointerEnter={(event) => { if (event.pointerType === 'mouse') setRailHover(true) }} onPointerLeave={() => setRailHover(false)} className={cn('flex shrink-0 flex-col border-r border-[var(--surface-divider)] bg-[var(--surface-topbar)]', railCompact ? 'w-[42px]' : 'w-[clamp(112px,18vw,200px)]')}>
+                <div className="flex shrink-0 flex-wrap items-center gap-0.5 p-1.5">
+                    <button type="button" aria-label={railCollapsed ? 'Pin vertical tabs open' : 'Collapse vertical tabs'} title={railCollapsed ? 'Pin vertical tabs open' : 'Collapse vertical tabs'} onClick={() => { setRailCollapsed(!railCollapsed); setRailHover(false) }} className="inline-flex size-7 items-center justify-center rounded-md text-sparkle-text-muted hover:bg-[var(--surface-hover)] hover:text-sparkle-text">{railCollapsed ? <PanelLeftOpen size={13} /> : <PanelLeftClose size={13} />}</button>
+                    {newTab}
+                </div>
+                {tabStrip}
+            </aside> }
             <AssistantBrowserWorkspace
                 workspaceKey={`accessory:${workspaceId}`}
                 threadId={`accessory:${workspaceId}`}

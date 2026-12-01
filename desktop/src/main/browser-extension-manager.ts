@@ -113,6 +113,7 @@ function extensionWarnings(manifest: ExtensionManifest): string[] {
     // Confirmed missing in the bundled Electron host. Unlisted APIs can be provisional.
     const unsupported = [...new Set([...permissions, ...optional].filter(permission => ['contextMenus', 'fontSettings'].includes(permission)))]
     if (unsupported.length > 0) warnings.push(`Some features may not work. Unsupported browser APIs: ${unsupported.join(', ')}.`)
+    if (permissions.includes('proxy') || optional.includes('proxy')) warnings.push('This extension requests the Chrome proxy API. Its popup may open, but VPN or proxy functionality is not supported in Zyra Browser.')
     return [...new Set(warnings)]
 }
 

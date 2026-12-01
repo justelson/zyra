@@ -581,7 +581,6 @@ configureBrowserActionAnalytics(
 assistantUtilityWindowManager = new AssistantUtilityWindowManager({
     userDataPath: app.getPath('userData'),
     createWindow: createAssistantUtilityShellWindow,
-    activateWindow: (window, windowId) => loadRendererRoute(window, `/assistant-utility/${encodeURIComponent(windowId)}`),
     resolveChat: resolveAssistantUtilityChat,
     getMainWindow: () => mainWindow,
     browserViews: browserViewManager,

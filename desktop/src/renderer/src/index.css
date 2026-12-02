@@ -6,6 +6,13 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Pointer reorder owns the cursor only for the lifetime of its active gesture. */
+html[data-assistant-sidebar-dragging="true"],
+html[data-assistant-sidebar-dragging="true"] * {
+  cursor: grabbing !important;
+  user-select: none !important;
+}
+
 .markdown-math:has(.katex-display) {
   display: block;
   max-width: 100%;
@@ -306,6 +313,20 @@ body.light .office-preview-root {
 
 .assistant-chat-scrollbar::-webkit-scrollbar-thumb:hover {
   background: var(--surface-scrollbar-hover);
+}
+
+/* The timeline's input policy reads this owned thumb geometry for track clicks. */
+.assistant-timeline-scrollbar {
+  --assistant-scrollbar-thumb-min-height: 24px;
+}
+
+.assistant-timeline-scrollbar::-webkit-scrollbar-thumb {
+  min-height: var(--assistant-scrollbar-thumb-min-height);
+}
+
+.assistant-timeline-scrollbar::-webkit-scrollbar-button:vertical {
+  display: none;
+  height: 0;
 }
 
 /* ============================================================================
@@ -2053,14 +2074,12 @@ html[data-file-preview-titlebar-navigator='true'] [data-file-preview-local-navig
   to { background-position-x: -220%; }
 }
 
-.markdown-video-frame {
+.markdown-video-frame,
+.markdown-audio-frame {
   display: block;
-  width: min(100%, 52rem);
+  width: 100%;
   margin-block: 1rem;
   overflow: hidden;
-  border: 1px solid var(--color-border-secondary);
-  border-radius: 0.7rem;
-  background: color-mix(in srgb, var(--color-card), black 10%);
 }
 
 .markdown-video-frame video {
@@ -2073,7 +2092,7 @@ html[data-file-preview-titlebar-navigator='true'] [data-file-preview-local-navig
 
 .markdown-audio-frame {
   display: block;
-  width: min(100%, 32rem);
+  width: 100%;
   margin-block: 1rem;
 }
 

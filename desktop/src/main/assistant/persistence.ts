@@ -1,4 +1,6 @@
 import { app } from 'electron'
+import { parseAssistantCanonicalHistoryWindow, type AssistantCanonicalHistoryWindow } from './canonical-history-window'
+import { parseJson, readAssistantMetaValue } from './persistence-utils'
 import { readVisualizationCandidatesFromDb } from './visualization-candidates'
 import { existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs'
 import { rename as renameFile, writeFile } from 'node:fs/promises'
@@ -35,7 +37,7 @@ import { is } from '../utils'
 import { backupAssistantDatabaseSet } from './assistant-database-files'
 import { recoverLegacyAssistantInterruptions } from './legacy-terminal-recovery'
 import { createDefaultSnapshot, recoverPersistedSnapshot } from './projector'
-import { mergeAssistantSearchTurnIds, readAssistantActivity, readAssistantHistoryAroundMessage, readAssistantHistoryPage, readAssistantReviewIndex, readAssistantThreadDetail, readAssistantTurnDetail, searchAssistantTurns } from './persistence-history'
+import { mergeAssistantSearchTurnIds, readAssistantActivity, readAssistantCompactionActivities, readAssistantHistoryAroundMessage, readAssistantHistoryPage, readAssistantReviewIndex, readAssistantThreadDetail, readAssistantThreadRequests, readAssistantTurnDetail, searchAssistantTurns } from './persistence-history'
 import { hydrateSnapshotThreads, summarizeThread } from './persistence-snapshot'
 import { initializeAssistantSearchIndex, searchAssistantChatsFallback } from './assistant-search-index'
 import { AssistantSearchWorkerClient } from './assistant-search-worker-client'
@@ -63,7 +65,8 @@ import {
     readAssistantPersistenceRecord,
     readAssistantSessionTurnUsage,
     readAssistantUsageOwners,
-    readAssistantTimelineProjectionRows
+    readAssistantTimelineProjectionRows,
+    readAssistantPendingUserInput
 } from './persistence-read'
 import {
     initializeAssistantPersistenceSchema,
@@ -357,11 +360,49 @@ export class AssistantPersistence {
         return this.enqueue(() => readAssistantThreadDetail(this.requireDb(), threadId))
     }
 
+    async readCanonicalHistoryWindow(threadId: string): Promise<AssistantCanonicalHistoryWindow | null> {
+        await this.ensureInitialized()
+        return this.enqueue(() => parseAssistantCanonicalHistoryWindow(parseJson(
+            readAssistantMetaValue(this.requireDb(), `canonicalHistoryWindow:${threadId}`), null
+        )))
+    }
+
+    async writeCanonicalHistoryWindow(threadId: string, window: AssistantCanonicalHistoryWindow): Promise<void> {
+        await this.ensureInitialized()
+        this.clearPendingEventTimer()
+        await this.processPendingEvents()
+        await this.enqueue(() => {
+            upsertAssistantMeta(this.requireDb(), `canonicalHistoryWindow:${threadId}`, JSON.stringify(window))
+            this.scheduleFlush()
+        })
+    }
+
+    async readThreadRequests(threadId: string) {
+        await this.ensureInitialized()
+        this.clearPendingEventTimer()
+        await this.processPendingEvents()
+        return this.enqueue(() => readAssistantThreadRequests(this.requireDb(), threadId))
+    }
+
+    async readPendingUserInput(requestId: string) {
+        await this.ensureInitialized()
+        this.clearPendingEventTimer()
+        await this.processPendingEvents()
+        return this.enqueue(() => readAssistantPendingUserInput(this.requireDb(), requestId))
+    }
+
     async readTimelineProjectionRows(threadId: string) {
         await this.ensureInitialized()
         this.clearPendingEventTimer()
         await this.processPendingEvents()
         return this.enqueue(() => readAssistantTimelineProjectionRows(this.requireDb(), threadId))
+    }
+
+    async readCompactionActivities(threadId: string): Promise<AssistantActivity[]> {
+        await this.ensureInitialized()
+        this.clearPendingEventTimer()
+        await this.processPendingEvents()
+        return this.enqueue(() => readAssistantCompactionActivities(this.requireDb(), threadId))
     }
 
     async readActivity(threadId: string, activityId: string): Promise<AssistantActivity | null> {

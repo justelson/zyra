@@ -1,12 +1,15 @@
 /** Keep resolved skill instructions in model context, not in a visible user message. */
-export async function publishSkillPromptContext(session, prompt, expandedPrompt, delivery) {
-  if (!/^\/skill:[^\s]+(?:\s|$)/i.test(prompt) || expandedPrompt === prompt) return false;
-  if (typeof session.sendCustomMessage !== 'function') throw new Error('This session cannot load hidden skill context.');
-  await session.sendCustomMessage({
+export function prepareSkillPromptContext(prompt, expandedPrompt) {
+  const invocation = String(prompt).match(/^\/skill:[^\s]+(?:\s+([\s\S]*))?$/i);
+  if (!invocation || expandedPrompt === prompt) return null;
+  const request = invocation[1]?.trim() || 'Start the skill workflow for the current request.';
+  const suffix = `\n\nUser: ${request}`;
+  if (!expandedPrompt.endsWith(suffix)) throw new Error('Resolved skill context has an unexpected request boundary.');
+  const instructions = expandedPrompt.slice(0, -suffix.length);
+  return {
     customType: 'zyra_skill_context',
     display: false,
-    content: expandedPrompt,
+    content: instructions,
     details: { originalPrompt: prompt },
-  }, delivery ? { deliverAs: delivery, ...(session.isStreaming ? {} : { triggerTurn: false }) } : { triggerTurn: false });
-  return true;
+  };
 }

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { join, resolve } from 'node:path'
 import type { AssistantService } from './service'
 import type { AssistantSessionShell, AssistantThreadShell, AssistantChatScope, AssistantCreateSessionInput } from '../../shared/assistant/contracts'
@@ -7,7 +8,7 @@ import { AppOperationReceipts } from './app-operation-receipts'
 import { desktopNamespaceId } from './agent-server-namespace'
 import { validateAgentAppActionInput } from './agent-app-action-inputs'
 import { resolveModelCompactionPolicy } from '../../shared/assistant/runtime-policy'
-import { APP_AREA_OPERATIONS, isAppAreaOperation } from '../../../../src/app-area-operations.mjs'
+import { APP_AREA_OPERATIONS, isAppAreaOperation, isAppChatRead, isRoutineChatConfiguration } from '../../../../src/app-area-operations.mjs'
 
 export type AppActor = { canonicalChatId: string; parentChatId: string; project: string; permissionMode: string; child: boolean; turnId: string | null; namespaceId: string; approved: boolean; appScope?: 'project' | 'installation' }
 export type AppRequest = { domain: string; operation: string; operationId: string; params: Record<string, unknown>; actor: AppActor }
@@ -69,11 +70,12 @@ export function projectUsageWindow(value: unknown, observedAt?: string, now = Da
 export class AgentAppService {
     readonly receipts: AppOperationReceipts
     private readonly settings: AgentSettings
+    private readonly forkPreparations = new Map<string, { operationId: string; actor: string; sourceSessionId: string; rollback: () => Promise<void> }>()
     constructor(private readonly deps: AgentAppDependencies) {
         this.settings = new AgentSettings(deps.setup.preferences, deps.setup.secrets)
         this.receipts = new AppOperationReceipts(join(deps.stateDirectory, 'agent-app-receipts.json'))
     }
-    private async context(actor: AppActor) {
+    private async context(actor: AppActor, chatRead = false) {
         if (!actor?.canonicalChatId || !actor.parentChatId || !actor.namespaceId) throw new Error('Authenticated app caller identity is required.')
         if (actor.namespaceId !== desktopNamespaceId(this.deps.stateDirectory)) throw new Error('This app principal belongs to a different installation namespace.')
         const service = this.deps.getAssistant()
@@ -81,12 +83,14 @@ export class AgentAppService {
         const snapshot = await service.getSnapshot()
         const origin = snapshot.sessions.find(chat => chat.threads.some(thread => thread.providerThreadId === actor.parentChatId))
         if (!origin) throw new Error('The originating Chat is not available in this installation.')
-        if (actor.appScope === 'installation' && (!actor.approved || actor.child)) throw new Error('Installation app scope requires actual user consent for this exact operation.')
-        const allowed = snapshot.sessions.filter(chat => (projectKey(chat) === projectKey(origin) || actor.appScope === 'installation') && (!actor.child || chat.id === origin.id) && chat.threads.some(thread => thread.source !== 'subagent'))
+        if (!chatRead && actor.appScope === 'installation' && (!actor.approved || actor.child)) throw new Error('Installation app scope requires actual user consent for this exact operation.')
+        const allowed = snapshot.sessions.filter(chat => (chatRead || projectKey(chat) === projectKey(origin) || actor.appScope === 'installation') && (chatRead || !actor.child || chat.id === origin.id) && chat.threads.some(thread => thread.source !== 'subagent'))
         return { service, snapshot, origin, allowed }
     }
     private target(chats: AssistantSessionShell[], actor: AppActor, selector: unknown) {
-        const id = !selector || selector === 'current' ? actor.canonicalChatId : text(selector)
+        // Supporting transcripts are not independent Desktop Chats. Their
+        // default read context is the authenticated parent, not the selected UI.
+        const id = !selector || selector === 'current' ? (actor.child ? actor.parentChatId : actor.canonicalChatId) : text(selector)
         const chat = chats.find(chat => chat.id === id || chat.threads.some(thread => thread.providerThreadId === id || thread.id === id))
         if (!chat) throw new Error('Chat is unavailable in the caller\'s Project. Discover an authorized exact target first.')
         return { chat, thread: chat.threads.find(thread => thread.providerThreadId === id || thread.id === id) || chat.threads.find(thread => thread.id === chat.activeThreadId) || chat.threads[0]! }
@@ -108,17 +112,21 @@ export class AgentAppService {
         const request = raw as unknown as AppRequest
         if (!/^[a-f0-9]{64}$/.test(request.operationId || '') || !['settings', 'settings_action', 'app', 'usage'].includes(request.domain)) throw new Error('Invalid authenticated app operation envelope.')
         request.params = asRecord(request.params)
-        if (request.domain === 'app' && !['fork_prepare', 'fork_attach'].includes(request.operation) && !isAppAreaOperation(text(request.params.area, 80), request.operation)) throw new Error('Unsupported operation for this app area. Reads never change ordering or queues.')
-        const admission = await this.context(request.actor)
-        // Recheck scope even when returning a completed receipt. Project movement
-        // must not turn old receipt data into a cross-Project read capability.
+        if (request.domain === 'app' && !['fork_source', 'fork_prepare', 'fork_attach', 'fork_rollback'].includes(request.operation) && !isAppAreaOperation(text(request.params.area, 80), request.operation)) throw new Error('Unsupported operation for this app area. Reads never change ordering or queues.')
+        const chatRead = isAppChatRead(request)
+        if (request.domain === 'settings' && request.params.area === 'chat' && typeof request.params.target === 'string' && request.params.target !== 'current') {
+            await this.deps.getAssistant().ensureCanonicalChatAvailable(request.params.target)
+        }
+        const admission = await this.context(request.actor, chatRead)
+        // Global conversation reads do not widen administrative scope. Recheck
+        // mutation targets even when returning a completed receipt.
         this.checkScopeTargets(request, admission)
         const mutation = !readActions.has(request.operation)
         if (mutation && (request.actor.child || request.actor.permissionMode === 'read-only')) throw new Error('This caller cannot mutate app state.')
-        const needsLiveOwner = mutation || request.actor.appScope === 'installation'
-        if (needsLiveOwner && !assertCurrent) throw new Error('Live authenticated app-owner validation is required before mutation or expanded reads.')
+        const needsLiveOwner = mutation || chatRead || request.actor.appScope === 'installation'
+        if (needsLiveOwner && !assertCurrent) throw new Error('Live authenticated app-owner validation is required before mutation or installation-wide reads.')
         const authorize = async () => {
-            const current = await this.context(request.actor)
+            const current = await this.context(request.actor, chatRead)
             this.checkScopeTargets(request, current)
             if (needsLiveOwner) await assertCurrent!()
             return current
@@ -133,7 +141,10 @@ export class AgentAppService {
         }
         try {
             if (!mutation) return await work()
-            return await this.receipts.run({ operationId: request.operationId, actor: request.actor.canonicalChatId, domain: request.domain, operation: request.operation, params: request.params }, work, async () => { await authorize() })
+            const result: Record<string, unknown> = await this.receipts.run({ operationId: request.operationId, actor: request.actor.canonicalChatId, domain: request.domain, operation: request.operation, params: request.params }, work, async () => { await authorize() })
+            // A completed preparation receipt must never resurrect a removed tree.
+            if (request.operation === 'fork_prepare' && result.replayed && result.rollbackToken && result.scope) await admission.service.confirmAgentForkWorkspace(result.scope as AssistantChatScope)
+            return result
         } catch (error) {
             throw new Error(String(redactAppData(error instanceof Error ? error.message : 'The app operation failed.')).slice(0, 2000))
         }
@@ -143,6 +154,11 @@ export class AgentAppService {
         const { service, allowed, origin } = context
         const area = text(params.area, 80), input = asRecord(params.input)
         if (domain === 'settings') {
+            if (operation === 'preview' && input.undoOperationId) {
+                const receipt = await this.settings.undoReceipt({ input: { operationId: input.undoOperationId } }, actor.canonicalChatId, this.receipts)
+                return { undoOperationId: receipt.operationId, keys: receipt.keys, requiresApproval: receipt.requiresApproval, surface: receipt.result.surface }
+            }
+            if (operation === 'undo') return this.settings.undo(params, actor.canonicalChatId, actor.approved, this.receipts)
             if (operation === 'get' && (!area || area === 'all') && !Array.isArray(params.keys)) throw new Error('Discover with settings list, then get one area or exact setting IDs. Private effective values are not dumped by default.')
             if (operation === 'get' || operation === 'list') {
                 const readOwner = ({ delegation: 'delegation.get', runtime: 'runtime.inspect', startup: 'startup.get', extensions: 'browser.extensions' } as Record<string, string>)[area]
@@ -159,9 +175,10 @@ export class AgentAppService {
             if (area === 'chat') {
                 const { chat, thread } = this.target(allowed, actor, params.target)
                 if (!['get', 'list', 'preview', 'apply'].includes(operation)) throw new Error('This Chat owner supports get, preview and apply.')
-                if (operation === 'apply' && !actor.approved) throw new Error('Chat execution configuration changes require actual user approval.')
+                const coveredByProjectGrant = actor.appScope !== 'installation' && isRoutineChatConfiguration(params, actor.permissionMode, actor.child)
+                if (operation === 'apply' && !actor.approved && !coveredByProjectGrant) throw new Error('Chat execution configuration changes require actual user approval.')
                 return this.deps.renderer({ ...request, params: { ...params, target: chat.id, input: { ...input,
-                    base: { model: thread.model, effort: thread.thinking || 'medium', runtimeMode: thread.runtimeMode }, currentTurn: thread.latestTurn } } })
+                    coveredByProjectGrant, configurationThreadId: thread.providerThreadId ? thread.id : null, base: { model: thread.model, effort: thread.thinking || 'medium', runtimeMode: thread.runtimeMode }, currentTurn: thread.latestTurn } } })
             }
             if (operation === 'list' || operation === 'get') {
                 const result = await this.settings.inspect(params)
@@ -171,7 +188,7 @@ export class AgentAppService {
             if (operation === 'preview') return this.settings.preview(params, input.reset === true)
             if (operation === 'apply' || operation === 'reset') return this.settings.apply(params, actor.approved, operation === 'reset')
             if (operation === 'history') return { receipts: await this.receipts.history(actor.canonicalChatId), source: 'agent operations in this Chat', detailedReceiptRetention: 500, durableIdentityClaims: 'retained independently; expired results never re-execute' }
-            if (operation === 'undo') return this.settings.undo(params, actor.canonicalChatId, actor.approved, this.receipts)
+
             if (operation === 'open') {
                 const result = await this.settings.inspect(params)
                 const route = result.settings[0]?.settingsRoute || '/settings'
@@ -218,7 +235,7 @@ export class AgentAppService {
                 contextObservation: hasContextEstimate ? 'Runtime-reported context estimate, not cumulative token consumption.' : 'No current context-size observation supplied; cumulative consumption is not context size.',
                 usage: { ...usage, usage: { ...usage.usage, turns }, returnedTurns: turns.length, totalTurns: usage.usage.turns.length }, compactionThreshold: compactionPolicy.thresholdTokens, compactionPolicy }
         }
-        if (operation === 'list' && !area) return { currentChatId: actor.canonicalChatId, projectId: origin.projectId || null, namespaceId: actor.namespaceId, appScope: actor.appScope || 'project', availableScopeRequests: ['project', 'installation, with per-operation real user consent; no filesystem grant'], areas: [...AREAS.map(area => ({ ...area, actions: APP_AREA_OPERATIONS[area.id] || [] })), { id: 'order', actions: APP_AREA_OPERATIONS.order, owner: 'visible Desktop-profile sidebar' }, { id: 'navigation', actions: APP_AREA_OPERATIONS.navigation, owner: 'explicit in-app navigation' }] }
+        if (operation === 'list' && !area) return { currentChatId: actor.canonicalChatId, projectId: origin.projectId || null, namespaceId: actor.namespaceId, appScope: actor.appScope || 'project', chatReadScope: 'installation', chatReadRequiresApproval: false, availableScopeRequests: ['project', 'installation, with per-operation consent for administration; conversation reads need no scope request or filesystem grant'], areas: [...AREAS.map(area => ({ ...area, actions: APP_AREA_OPERATIONS[area.id] || [] })), { id: 'order', actions: APP_AREA_OPERATIONS.order, owner: 'visible Desktop-profile sidebar' }, { id: 'navigation', actions: APP_AREA_OPERATIONS.navigation, owner: 'explicit in-app navigation' }] }
         if (area === 'chats') {
             if (['move', 'reorder', 'pin', 'unpin', 'undo'].includes(operation)) {
                 const target = this.target(allowed, actor, params.target)
@@ -226,16 +243,41 @@ export class AgentAppService {
                 const after = input.after ? this.target(allowed, actor, input.after).chat.id : undefined
                 return this.deps.renderer({ ...request, params: { ...params, target: target.chat.id, input: { ...input, before, after, allowedIds: allowed.map(chat => chat.id) } } })
             }
+            if (operation === 'fork_source') {
+                if (!actor.approved || actor.child) throw new Error('Forks require actual user approval.')
+                const { chat, thread } = this.target(allowed, actor, params.target)
+                if (chat.mode === 'playground' || !thread.providerThreadId) throw new Error('Forks need a persisted non-Playground Chat.')
+                return { sourceCanonicalChatId: thread.providerThreadId }
+            }
+            if (operation === 'fork_rollback') {
+                if (!actor.approved || actor.child) throw new Error('Fork cleanup requires the original user-approved operation.')
+                const { chat } = this.target(allowed, actor, params.target)
+                const token = text(input.rollbackToken)
+                const preparation = this.forkPreparations.get(token)
+                if (!preparation || preparation.actor !== actor.canonicalChatId || preparation.sourceSessionId !== chat.id || preparation.operationId !== input.prepareOperationId) throw new Error('The exact fork preparation is unavailable; inspect retained state.')
+                await this.receipts.invalidateForkPreparation(preparation.operationId, actor.canonicalChatId)
+                this.forkPreparations.delete(token) // Single attempt; uncertain cleanup never replays.
+                await preparation.rollback()
+                return { rolledBack: true }
+            }
             if (operation === 'fork_prepare') {
                 if (!actor.approved || actor.child) throw new Error('Forks require actual user approval.')
                 const { chat, thread } = this.target(allowed, actor, params.target)
                 if (chat.mode === 'playground' || !thread.providerThreadId) throw new Error('Forks need a persisted non-Playground Chat.')
-                const scope = await service.prepareAgentForkWorkspace(chat.id, input.worktree === 'isolated')
-                return { sourceCanonicalChatId: thread.providerThreadId, scope, workingRoot: scope?.workingRoot || thread.cwd || chat.projectPath, filesystemRestored: false }
+                if (input.expectedSourceCanonicalChatId !== thread.providerThreadId) throw new Error('The authorized fork source changed before preparation.')
+                const rollbackToken = randomUUID()
+                let rollback: (() => Promise<void>) | undefined
+                const scope = await service.prepareAgentForkWorkspace(chat.id, input.worktree === 'isolated', cleanup => { rollback = cleanup })
+                if (rollback) this.forkPreparations.set(rollbackToken, { operationId: request.operationId, actor: actor.canonicalChatId, sourceSessionId: chat.id, rollback })
+                return { sourceCanonicalChatId: thread.providerThreadId, scope, workingRoot: scope?.workingRoot || thread.cwd || chat.projectPath, filesystemRestored: false, ...(rollback ? { rollbackToken } : {}) }
             }
             if (operation === 'fork_attach') {
                 if (!actor.approved || actor.child) throw new Error('Forks require actual user approval.')
                 const { chat } = this.target(allowed, actor, params.target)
+                // History has been saved before this private phase. Release the
+                // unpublished-only cleanup closure even if scope import fails.
+                const preparation = this.forkPreparations.get(text(input.rollbackToken))
+                if (preparation?.actor === actor.canonicalChatId && preparation.sourceSessionId === chat.id && preparation.operationId === input.prepareOperationId) this.forkPreparations.delete(text(input.rollbackToken))
                 return service.completeAgentForkScope(text(input.canonicalChatId), chat.id, input.scope as AssistantChatScope | null, input)
             }
             if (operation === 'list') return { chats: allowed.slice(0, 100).map(chat => ({ id: chat.id, canonicalChatId: chat.threads.find(thread => thread.id === chat.activeThreadId)?.providerThreadId || null, title: chat.title, titleManuallySet: chat.titleManuallySet === true, archived: chat.archived, settled: chat.settled, projectId: chat.projectId || null, updatedAt: chat.updatedAt })), navigation: await this.deps.renderer({ ...request, operation: 'inspect', params: { area: 'order', input: { allowedIds: allowed.map(chat => chat.id) } } }).catch(() => ({ available: false, reason: 'Visible sidebar owner is not connected.' })) }

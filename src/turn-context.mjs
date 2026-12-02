@@ -1,3 +1,5 @@
+import { prepareSkillPromptContext } from './skill-prompt-context.mjs';
+
 /** Turn-specific app context is appended to history, never spliced into the reusable system prefix. */
 export function hiddenTurnContext(customType, text, details = {}) {
   if (typeof text !== 'string' || !text.trim()) return null;
@@ -5,8 +7,8 @@ export function hiddenTurnContext(customType, text, details = {}) {
 }
 
 export function skillTurnContext(prompt, expandedPrompt) {
-  if (!/^\/skill:[^\s]+(?:\s|$)/i.test(String(prompt)) || expandedPrompt === prompt) return null;
-  return hiddenTurnContext('zyra_skill_context', expandedPrompt, { originalPrompt: prompt });
+  const context = prepareSkillPromptContext(prompt, expandedPrompt);
+  return context ? hiddenTurnContext(context.customType, context.content, context.details) : null;
 }
 
 export function estimateContextContributions(session) {

@@ -130,7 +130,7 @@ export const AssistantConversationHeader = memo(function AssistantConversationHe
     return (
         <div
             className={cn('drag-region flex h-full min-w-0 items-center', minimal ? 'group/chat-header px-4' : 'px-3')}
-            data-assistant-conversation-header={displayMode}
+            data-zyra-part="chat.header" data-assistant-conversation-header={displayMode}
         >
             <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
                 {selectedProjectPath ? (
@@ -155,10 +155,9 @@ export const AssistantConversationHeader = memo(function AssistantConversationHe
                         items={availableChatActionMenuItems(headerMenuItems, actionsDisabled || stopPending)}
                         rootClassName={minimal ? 'assistant-header-actions' : undefined}
                         title="Chat actions"
-                        density="compact"
+                        density="chat-compact"
                         showTooltip={false}
                         menuWidth={164}
-                        menuClassName="[&_[role=menuitem]]:min-h-7 [&_[role=menuitem]]:py-1 [&_[role=menuitem]]:text-xs"
                         triggerIcon={<MoreHorizontal size={14} className="rotate-90" />}
                         presentation="portal"
                         buttonClassName={cn(

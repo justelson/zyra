@@ -33,7 +33,8 @@ import {
     runSqlTransaction,
     shouldDeleteInvalidSession,
     toNullableString,
-    toNumber
+    toNumber,
+    toAssistantMessagePhase
 } from './persistence-utils'
 import { assistantActivityPayloadColumns, assistantActivityTerminalOutcomeColumn, parseAssistantActivityPayload, parseAssistantActivityTerminalOutcome } from './persistence-activity-payload'
 import { persistAssistantSnapshotMeta } from './persistence-write'
@@ -144,7 +145,7 @@ export function readAssistantTimelineProjectionRows(
 
 function readAssistantMessages(db: SqlDatabase, threadId: string): AssistantMessage[] {
     return reconcileAssistantMessageReplays(readThreadRows<AssistantMessage>(db, 'assistant_messages', threadId, [
-        'id', 'role', 'text', 'turn_id', 'streaming', 'timeline_sequence', 'created_at', 'updated_at', 'provider_item_id', 'modality'
+        'id', 'role', 'text', 'turn_id', 'streaming', 'timeline_sequence', 'created_at', 'updated_at', 'provider_item_id', 'modality', 'phase'
     ], (row) => ({
         id: String(row[0] || ''),
         role: String(row[1] || 'assistant') as AssistantMessage['role'],
@@ -155,7 +156,8 @@ function readAssistantMessages(db: SqlDatabase, threadId: string): AssistantMess
         createdAt: String(row[6] || new Date(0).toISOString()),
         updatedAt: String(row[7] || new Date(0).toISOString()),
         providerItemId: toNullableString(row[8]) || undefined,
-        modality: (toNullableString(row[9]) || undefined) as AssistantMessage['modality']
+        modality: (toNullableString(row[9]) || undefined) as AssistantMessage['modality'],
+        phase: toAssistantMessagePhase(row[10])
     })))
 }
 
@@ -221,10 +223,10 @@ function readThreadDetails(db: SqlDatabase, threadId: string): AssistantHydrated
     }
 }
 
-function readAssistantPendingUserInputs(db: SqlDatabase, threadId: string): AssistantPendingUserInput[] {
-    return readThreadRows<AssistantPendingUserInput>(db, 'assistant_pending_user_inputs', threadId, [
-        'id', 'request_id', 'questions_json', 'status', 'answers_json', 'response_message_id', 'turn_id', 'created_at', 'resolved_at', 'input_mode'
-    ], (row) => ({
+const userInputColumns = ['id', 'request_id', 'questions_json', 'status', 'answers_json', 'response_message_id', 'turn_id', 'created_at', 'resolved_at', 'input_mode']
+
+function pendingUserInputFromRow(row: SqlValue[]): AssistantPendingUserInput {
+    return {
         mode: row[9] === 'async' ? 'async' : 'blocking',
         id: String(row[0] || ''),
         requestId: String(row[1] || ''),
@@ -235,7 +237,16 @@ function readAssistantPendingUserInputs(db: SqlDatabase, threadId: string): Assi
         turnId: toNullableString(row[6]),
         createdAt: String(row[7] || new Date(0).toISOString()),
         resolvedAt: toNullableString(row[8])
-    }))
+    }
+}
+
+function readAssistantPendingUserInputs(db: SqlDatabase, threadId: string): AssistantPendingUserInput[] {
+    return readThreadRows(db, 'assistant_pending_user_inputs', threadId, userInputColumns, pendingUserInputFromRow)
+}
+
+export function readAssistantPendingUserInput(db: SqlDatabase, requestId: string): { threadId: string; userInput: AssistantPendingUserInput } | null {
+    const row = db.exec(`SELECT ${userInputColumns.join(', ')}, thread_id FROM assistant_pending_user_inputs WHERE request_id = ? AND status = 'pending' LIMIT 1`, [requestId])[0]?.values?.[0]
+    return row ? { threadId: String(row[userInputColumns.length]), userInput: pendingUserInputFromRow(row) } : null
 }
 
 export function readAssistantSessionTurnUsage(db: SqlDatabase, sessionId?: string, since?: string): AssistantSessionTurnUsageEntry[] {
@@ -387,7 +398,13 @@ function readAssistantSessionSummaries(db: SqlDatabase, playground: AssistantSna
         }
         return counts
     }
-    const messageCountByThreadId = readCountMap('assistant_messages')
+    const messageCountByThreadId = new Map<string, number>()
+    const lastMessageAtByThreadId = new Map<string, string>()
+    for (const row of db.exec("SELECT thread_id, COUNT(*), MAX(CASE WHEN role != 'system' THEN created_at END) FROM assistant_messages GROUP BY thread_id")[0]?.values || []) {
+        if (typeof row[0] !== 'string') continue
+        messageCountByThreadId.set(row[0], toNumber(row[1]))
+        if (typeof row[2] === 'string') lastMessageAtByThreadId.set(row[0], row[2])
+    }
     const activityCountByThreadId = readCountMap('assistant_activities')
     const proposedPlanCountByThreadId = readCountMap('assistant_proposed_plans')
     const pendingApprovalCountByThreadId = readCountMap('assistant_pending_approvals', ` WHERE status = 'pending'`)
@@ -448,6 +465,7 @@ function readAssistantSessionSummaries(db: SqlDatabase, playground: AssistantSna
             profile: toNullableString(row[11]),
             cwd: toNullableString(row[12]),
             messageCount,
+            lastMessageAt: lastMessageAtByThreadId.get(threadId) || null,
             activityCount: activityCountByThreadId.get(threadId) ?? 0,
             proposedPlanCount: proposedPlanCountByThreadId.get(threadId) ?? 0,
             lastSeenCompletedTurnId: toNullableString(row[14]),

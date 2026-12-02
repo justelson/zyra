@@ -5,7 +5,7 @@ import { getOverlayOwnerRect } from './native-overlay-events'
 import { supportsNativeOverlay } from './native-overlay-host'
 
 /** Keeps an inline overlay's original containing block when it moves to the native layer. */
-export function AnchoredNativeOverlay({ children, anchorRef, inputRegionRef, enabled = true, passive = false, scoped = false, browserZIndex, autoFocus = true, onReady }: {
+export function AnchoredNativeOverlay({ children, anchorRef, inputRegionRef, enabled = true, passive = false, scoped = false, browserZIndex, autoFocus = true, onReady, onBoundsChange }: {
     children: ReactNode
     enabled?: boolean
     passive?: boolean
@@ -15,6 +15,8 @@ export function AnchoredNativeOverlay({ children, anchorRef, inputRegionRef, ena
     browserZIndex?: number
     autoFocus?: boolean
     onReady?: (container: HTMLElement) => void
+    /** Notify dependent popup geometry after anchor bounds commit to the DOM. */
+    onBoundsChange?: () => void
     anchorRef?: RefObject<HTMLElement | null>
     /** Crop native input to this popup's rendered box while leaving the app clickable. */
     inputRegionRef?: RefObject<HTMLElement | null>
@@ -73,6 +75,9 @@ export function AnchoredNativeOverlay({ children, anchorRef, inputRegionRef, ena
             ownerWindow.removeEventListener('resize', invalidate)
         }
     }, [anchorRef, enabled])
+    useLayoutEffect(() => {
+        if (enabled && bounds) onBoundsChange?.()
+    }, [bounds, enabled, onBoundsChange])
     if (!enabled) return <>{children}</>
     return <>
         <span ref={marker} hidden aria-hidden="true" />

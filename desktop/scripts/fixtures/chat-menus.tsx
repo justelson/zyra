@@ -1,6 +1,7 @@
 import { createRoot } from 'react-dom/client'
 import { flushSync } from 'react-dom'
 import { MemoryRouter } from 'react-router-dom'
+import { SettingsProvider } from '../../src/renderer/src/lib/settings'
 import { AssistantChatSessionsRail } from '../../src/renderer/src/pages/assistant/AssistantChatSessionsRail'
 import { AssistantConversationHeader } from '../../src/renderer/src/pages/assistant/AssistantConversationHeader'
 import { createChatActionMenuItems } from '../../src/renderer/src/pages/assistant/assistant-chat-actions-menu'
@@ -21,11 +22,13 @@ function session(id: string): AssistantSession {
     return { id, title: `${id} chat`, createdAt: now, updatedAt: now, projectPath: null,
         threads: [thread], activeThreadId: thread.id, threadIds: [thread.id], archived: false } as AssistantSession
 }
-const sessions = [session('selected'), session('other')]
+let sessions = [session('selected'), session('other')]
 const calls: string[] = []
 const stopToasts: string[] = []
 let recoveryCommandsPending = false
 let stopFails = false
+// Synthetic profile APIs for the real SettingsProvider and registry keycaps.
+// No installed preferences or credentials participate in this menu fixture.
 ;(window as any).devscope = {
     copyToClipboard: async (value: string) => { calls.push(`copy:${value}`); return { success: true } },
     assistant: { settleSession: async (id: string, settled: boolean) => {
@@ -35,10 +38,8 @@ let stopFails = false
         renderMenus()
         return { success: true }
     } },
-    preferences: {
-        get: async () => ({ success: true, snapshot: { schemaVersion: 1, revision: 1, surface: 'desktop', settings: {}, updatedAt: now } }),
-        onChanged: () => () => undefined
-    }
+    preferences: { onChanged: () => () => {}, get: async () => ({ success: true, snapshot: { revision: 0, settings: { assistantMemoryEnabled: false }, desktopLegacyMigrationComplete: true } }) },
+    secrets: { migrateLegacyHostedAiKeys: async () => ({ success: true, status: { groqConfigured: false, geminiConfigured: false, legacyMigrationComplete: true } }) }
 }
 function Header() {
     const target = sessions[0]
@@ -58,7 +59,7 @@ function Header() {
         onArchiveChat={() => { calls.push(`archive:${target.id}`) }} onDeleteChat={() => { calls.push(`delete:${target.id}`) }} onToggleRightSidebar={() => {}} />
     </div>
 }
-function renderMenus() { flushSync(() => root.render(<MemoryRouter><Header /><div className="flex h-[620px]">
+function renderMenus() { flushSync(() => root.render(<SettingsProvider><MemoryRouter><Header /><div className="flex h-[620px]">
     <AssistantChatSessionsRail collapsed={false} width={322} previewPinned={false} agentInboxEnabled
         projectIconOverrides={{}} projects={[]} sessions={sessions} activeSessionId="selected" activeThreadId="selected-thread"
         commandPending={false} pendingControlThreadIds={new Set()} onCreateChat={() => {}} onCreateProjectChat={() => {}}
@@ -66,7 +67,7 @@ function renderMenus() { flushSync(() => root.render(<MemoryRouter><Header /><di
         onCreateThread={id => { calls.push(`thread:${id}`) }} onChooseSessionProject={target => { calls.push(`project:${target.id}`) }}
         onArchiveSession={id => { calls.push(`archive:${id}`) }} onDeleteSession={async () => ({ success: true })}
         onPreviewPinnedChange={() => {}} onShowToast={() => {}} />
-</div></MemoryRouter>)) }
+</div></MemoryRouter></SettingsProvider>)) }
 renderMenus()
 function PreferenceProbe() {
     const pins = usePinnedSessionIds()
@@ -105,11 +106,20 @@ async function move(x: number, y: number) {
     for (let count = 0; !request.done && count < 100; count++) await sleep(10)
     check(request.done, 'Electron delivered pointer movement'); await sleep()
 }
+async function clickMenu(label: string) {
+    const rect = button(label).getBoundingClientRect()
+    for (const type of ['mouseDown', 'mouseUp']) {
+        const request = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, type, done: false }
+        ;(window as any).sidebarPointerRequest = request
+        for (let count = 0; !request.done && count < 100; count++) await sleep(10)
+        check(request.done, 'Electron delivered the first native menu click')
+    }
+    await sleep()
+}
 async function hover(label: string) {
     check(button(label), `Hover target ${label} exists; menu: ${Array.from(document.querySelectorAll('[role="menu"]')).map(menu => menu.textContent).join(' | ')}`)
     const rect = button(label).getBoundingClientRect()
-    // Reopened menus can land beneath a stationary pointer. Deliberately leave
-    // and re-enter so this tests a real submenu enter, not only CSS :hover.
+    // Re-enter reopened menus so the real submenu pointer-enter runs.
     await move(Math.max(4, innerWidth - 20), Math.max(4, innerHeight - 20))
     await move(rect.left + 40, rect.top + rect.height / 2)
     if (label === 'Thread' && !button('New thread')) {
@@ -138,6 +148,7 @@ async function run() {
     if ((window as any).stopRecoveryOnly) {
         await sleep(150)
         await header()
+        check(Array.from(document.querySelectorAll('[role="menu"] button')).filter(item => item.textContent?.trim() === 'Stop active turn').length === 1, 'Recovery menu contains exactly one Stop action')
         check(button('Stop active turn') && !button('Stop active turn').disabled, 'Recovery Stop is present without running UI state or presence')
         button('Stop active turn').click(); await sleep(100)
         check(calls.filter(call => call === 'stop:selected').length === 1, 'Recovery Stop invokes the owning chat once')
@@ -165,7 +176,9 @@ async function run() {
     check(button('Thread').getBoundingClientRect().height <= 29, 'header menu rows are compact')
     check(!/Move up|Move down/.test(document.querySelector('[role="menu"]')!.textContent || ''), 'manual direction options stay out of chat menus')
     await hover('Thread'); check(button('New thread') && button('Copy thread ID'), 'header retains thread actions in a compact submenu')
+    check(button('New thread').getBoundingClientRect().height <= 29, 'header portaled submenu uses the same compact density')
     await hover('Project'); check(button('Attach project'), 'header retains the project action when available')
+    check(Array.from(document.querySelectorAll('[role="menu"] button')).filter(item => item.textContent?.trim() === 'Stop active turn').length === 1, 'Header contains exactly one Stop action')
     check(button('Stop active turn') && !button('Stop active turn').disabled, 'Stop remains reachable even when saved chat state is ready and presence is absent')
     button('Stop active turn').click(); await sleep(100)
     check(calls.includes('stop:selected'), 'Recovery Stop targets its owning chat')
@@ -181,19 +194,51 @@ async function run() {
     const rowHeight = button('Thread').getBoundingClientRect().height
     check(rowHeight >= 27 && rowHeight <= 29, `Sidebar rows stay compact (${rowHeight}px during menu animation)`)
     await hover('Thread'); check(button('New thread') && button('Copy thread ID'), 'Thread submenu opens on hover')
+    check(button('New thread').getBoundingClientRect().height <= 29, 'sidebar portaled submenu uses the same compact density')
     const rect = button('Copy thread ID').getBoundingClientRect(); await move(rect.left + 40, rect.top + rect.height / 2); await sleep(200)
-    check(button('Copy thread ID'), 'Pointer can cross the submenu gap'); button('Copy thread ID').click(); await sleep()
+    check(button('Copy thread ID'), 'Pointer can cross the submenu gap'); await clickMenu('Copy thread ID')
     check(calls.includes('copy:other-canonical'), 'Copy targets the clicked, unselected chat canonical thread')
+    const more = document.querySelector<HTMLButtonElement>('[data-agent-inbox-layout-id="other"] button[aria-haspopup="menu"]')!
+    more.click(); await sleep(100); await hover('Thread')
+    check(button('Copy thread ID'), 'toolbar opens its Thread submenu on the first attempt')
+    let frameDelivered = false
+    requestAnimationFrame(() => { frameDelivered = true })
+    await sleep(100)
+    check(frameDelivered, 'the hidden menu fixture delivers native animation frames')
+    sessions = sessions.map(session => ({ ...session, threads: session.threads.map(thread => ({ ...thread, updatedAt: new Date().toISOString() })) }))
+    renderMenus(); await sleep(100)
+    check(button('Copy thread ID'), 'live sidebar rerender preserves the open Thread submenu until its action is selected')
+    const copiedBeforeRefresh = calls.filter(call => call === 'copy:other-canonical').length
+    await clickMenu('Copy thread ID')
+    check(calls.filter(call => call === 'copy:other-canonical').length === copiedBeforeRefresh + 1, 'the first Copy click after a sidebar update reaches the clipboard')
     await sidebar(); await hover('Thread'); button('New thread').click(); await sleep(); check(calls.includes('thread:other'), 'New thread targets clicked chat')
     await sidebar(); await hover('Project'); button('Attach project').click(); await sleep(); check(calls.includes('project:other'), 'Project picker targets clicked chat')
-    await sidebar(); button('Thread').focus(); button('Thread').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })); await sleep()
-    check(document.activeElement === button('New thread'), 'Keyboard enters submenu')
+    await sidebar()
+    const navigationEvents: string[] = []
+    const traceNavigation = (event: Event) => navigationEvents.push(`${event.type}:${(event.target as HTMLElement)?.textContent?.slice(0, 80)}`)
+    for (const type of ['focusin', 'mouseover', 'scroll']) document.addEventListener(type, traceNavigation, true)
+    button('Thread').focus(); button('Thread').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    // React may commit the keyboard-opened portal after a busy runner's next
+    // frame. Wait for the actual focus receipt, then verify it stays put.
+    const focusDeadline = performance.now() + 1000
+    while (document.activeElement !== button('New thread') && performance.now() < focusDeadline) await sleep(10)
+    const focusArrived = document.activeElement === button('New thread')
+    // Chromium can deliver this after menu animation/layout even though the
+    // pointer has not moved. Reproduce the hosted focus-loss event ordering.
+    button('Thread').dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: button('Project') }))
+    button('Project').dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+    await sleep(250)
+    for (const type of ['focusin', 'mouseover', 'scroll']) document.removeEventListener(type, traceNavigation, true)
+    check(focusArrived && document.activeElement === button('New thread'), `Keyboard enters an existing or newly mounted submenu and retains focus; arrived=${focusArrived}; active=${document.activeElement?.textContent?.slice(0, 80)}; menus=${Array.from(document.querySelectorAll('[role="menu"]')).map(menu => menu.textContent).join(' | ')}; events=${navigationEvents.join(',')}`)
+    await hover('Project')
+    check(button('Attach project') && !button('New thread'), 'actual native pointer movement resumes submenu hover after keyboard navigation')
+    await hover('Thread')
     button('New thread').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true })); await sleep()
     check(document.activeElement === button('Thread') && !button('New thread'), 'Keyboard returns to submenu parent')
     button('Thread').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await sleep(); check(!document.querySelector('[role="menu"]'), 'Escape dismisses context menu')
     await sidebar(); button('Delete chat').click(); await sleep(); check(document.body.textContent?.includes('Delete chat?'), 'Sidebar preserves delete confirmation')
     Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(button => button.textContent?.trim() === 'Cancel')!.click(); await sleep()
     await checkPreferenceRemount()
-    return ['shared complete chat actions; compact hover submenus and gap crossing; keyboard enter/return/Escape; unselected chat targeting; header/sidebar pin and settlement synchronization; delete confirmation retained']
+    return ['shared complete chat actions; first native Copy click and live-update submenu continuity with real animation frames; compact hover/gap crossing; keyboard enter/switch/return/Escape; unselected chat targeting; pin/settlement synchronization; delete confirmation retained']
 }
 ;(window as any).sidebarEdgeCheck = run()

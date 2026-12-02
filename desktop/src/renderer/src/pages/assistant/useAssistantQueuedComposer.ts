@@ -48,6 +48,7 @@ export function resolveAssistantForceInterruptAttempt(_input: {
 
 export function useAssistantQueuedComposer(args: {
     selectedSessionId: string | null
+    activeThreadId?: string | null
     sessionStates: AssistantQueuedComposerSessionState[]
     isAssistantBusy: boolean
     commandPending: boolean
@@ -61,18 +62,25 @@ export function useAssistantQueuedComposer(args: {
     interruptTurn: (turnId?: string, sessionId?: string) => Promise<void>
     queueStorage?: AssistantComposerQueueStorage
 }) {
-    const { selectedSessionId, sessionStates, isAssistantBusy, commandPending, isThreadWorking, activeTurnId,
+    const { selectedSessionId, activeThreadId, sessionStates, isAssistantBusy, commandPending, isThreadWorking, activeTurnId,
         busyMessageMode, dispatchProfile, onSendingChange, canDispatchPrompt, dispatchPrompt } = args
     const storage = useMemo(() => args.queueStorage || createAssistantComposerQueueStorage(), [args.queueStorage])
-    const [initial] = useState(() => {
-        try { return { snapshot: storage.read(), error: null as string | null } }
-        catch (error) { return { snapshot: emptyAssistantComposerQueue(), error: String(error) } }
+    const startupErrorRef = useRef<string | null>(null)
+    const needsRecoveryRef = useRef(false)
+    const [snapshot, setSnapshot] = useState(() => {
+        try {
+            const recovered = storage.read()
+            needsRecoveryRef.current = Object.values(recovered.entries).some(entries => entries.length > 0)
+            return recovered
+        } catch (error) {
+            startupErrorRef.current = String(error)
+            return emptyAssistantComposerQueue()
+        }
     })
-    const [snapshot, setSnapshot] = useState(initial.snapshot)
+    const startupError = startupErrorRef.current
     const snapshotRef = useRef(snapshot)
-    const [queuePersistenceError, setQueuePersistenceError] = useState(initial.error)
+    const [queuePersistenceError, setQueuePersistenceError] = useState(startupError)
     const [sendingCount, setSendingCount] = useState(0)
-    const inFlightRef = useRef(new Set<string>())
     const activeDispatchRef = useRef(new Map<string, string>())
     const dispatchEpochRef = useRef(new Map<string, number>())
     const liveStatesRef = useRef(sessionStates)
@@ -83,10 +91,22 @@ export function useAssistantQueuedComposer(args: {
         const previous = busyTransitionsRef.current.get(state.sessionId)
         busyTransitionsRef.current.set(state.sessionId, { busy, revision: (previous?.revision || 0) + (previous && previous.busy !== busy ? 1 : 0) })
     }
-    const awaitingBusyRef = useRef(new Set<string>())
     const awaitingTurnRef = useRef(new Map<string, { key: string; busyRevision: number }>())
     const mountedRef = useRef(true)
     useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false } }, [])
+    useEffect(() => {
+        if (startupError || !needsRecoveryRef.current) return
+        try {
+            // Persist recovery holds before subscribing to live updates. Otherwise a
+            // detached dictation's live read could resume pre-crash entries implicitly.
+            // Re-read so recovery never overwrites entries accepted since render.
+            const recovered = storage.read()
+            storage.write(recovered)
+            needsRecoveryRef.current = false
+            snapshotRef.current = recovered
+            setSnapshot(recovered)
+        } catch (error) { setQueuePersistenceError(`Could not save recovered queue holds: ${String(error)}`) }
+    }, [startupError, storage])
     useEffect(() => {
         const changed = (event: Event) => {
             if ('key' in event && event.key !== null && event.key !== ASSISTANT_COMPOSER_QUEUE_STORAGE_KEY) return
@@ -107,7 +127,7 @@ export function useAssistantQueuedComposer(args: {
 
     const commit = useCallback((next: AssistantComposerQueueSnapshot): boolean => {
         try {
-            if (initial.error) throw new Error(initial.error)
+            if (startupError) throw new Error(startupError)
             storage.write(next)
             snapshotRef.current = next
             if (mountedRef.current) { setSnapshot(next); setQueuePersistenceError(null) }
@@ -116,31 +136,31 @@ export function useAssistantQueuedComposer(args: {
             if (mountedRef.current) setQueuePersistenceError(`Could not save queued messages: ${String(error)}`)
             return false
         }
-    }, [initial.error, storage])
+    }, [startupError, storage])
 
-    const handleHoldQueue = useCallback((sessionId = selectedSessionId): boolean => {
+    const handleHoldQueue = useCallback((sessionId = selectedSessionId, persist = true): boolean => {
         if (!sessionId) return false
         const current = snapshotRef.current
         dispatchEpochRef.current.set(sessionId, (dispatchEpochRef.current.get(sessionId) || 0) + 1)
         const next = { ...current, held: { ...current.held, [sessionId]: true } }
-        const saved = commit(next)
+        const saved = persist && commit(next)
         // Stop must gate dispatch synchronously, even when storage is unavailable.
         if (!saved) { snapshotRef.current = next; setSnapshot(next) }
         return saved
     }, [commit, selectedSessionId])
 
     const handleResumeQueue = useCallback((sessionId = selectedSessionId): boolean => {
-        if (!sessionId || inFlightRef.current.has(sessionId)) return false
+        if (!sessionId || activeDispatchRef.current.has(sessionId)) return false
         const current = snapshotRef.current
         const saved = commit({ ...current, held: { ...current.held, [sessionId]: false } })
-        if (saved) { awaitingBusyRef.current.delete(sessionId); awaitingTurnRef.current.delete(sessionId) }
+        if (saved) awaitingTurnRef.current.delete(sessionId)
         return saved
     }, [commit, selectedSessionId])
 
-    const handleDispatchPrompt = useCallback(async (sessionId: string, prompt: string, files: ComposerContextFile[], options: AssistantComposerSendOptions) => {
+    const handleDispatchPrompt = useCallback(async (sessionId: string, prompt: string, files: ComposerContextFile[], options: AssistantComposerSendOptions, allowHeld = false) => {
         if (canDispatchPrompt && !canDispatchPrompt(sessionId)) return false
         const epoch = dispatchEpochRef.current.get(sessionId) || 0
-        const canSubmit = () => (dispatchEpochRef.current.get(sessionId) || 0) === epoch && !snapshotRef.current.held[sessionId]
+        const canSubmit = () => (dispatchEpochRef.current.get(sessionId) || 0) === epoch && (allowHeld || !snapshotRef.current.held[sessionId])
         if (!canSubmit()) return false
         setSendingCount(count => count + 1)
         onSendingChange?.(true)
@@ -181,6 +201,7 @@ export function useAssistantQueuedComposer(args: {
         if (!selectedSessionId) return false
         const profile = options.profile || dispatchProfile
         if (profile) options = { ...options, profile }
+        if (activeThreadId && !options.expectedThreadId) options = { ...options, expectedThreadId: activeThreadId }
         if (parseDevContextCompactionTestCommand(prompt, { enabled: import.meta.env.DEV })) {
             return handleDispatchPrompt(selectedSessionId, prompt, files, options)
         }
@@ -191,19 +212,31 @@ export function useAssistantQueuedComposer(args: {
         const answerId = options.answerRequestId ? `answer-${options.answerRequestId}` : null
         const existingAnswer = answerId ? current.entries[selectedSessionId]?.find(entry => entry.id === answerId) : null
         if (existingAnswer) return existingAnswer.prompt === prompt && JSON.stringify(existingAnswer.contextFiles) === JSON.stringify(files)
+        const requested = options.dispatchMode === 'immediate' || !options.dispatchMode ? busyMessageMode : options.dispatchMode
+        const mode = requested === 'force' ? 'steer' : requested
+        // A new deliberate instruction can continue stopped work independently
+        // of previously queued instructions. Stop still invalidates preparation
+        // through the dispatch epoch; it never implicitly resumes the queue.
+        if (current.held[selectedSessionId] && !options.answerRequestId && !compacting && !activeDispatchRef.current.has(selectedSessionId)
+            && (!isAssistantBusy && options.dispatchMode !== 'queue' || isAssistantBusy && mode === 'steer')) {
+            return handleDispatchPrompt(selectedSessionId, prompt, files, { ...options,
+                dispatchMode: isAssistantBusy ? 'steer' : 'immediate',
+                targetTurnId: isAssistantBusy ? options.targetTurnId || activeTurnId || undefined : undefined
+            }, true)
+        }
         if (isAssistantBusy || compacting || current.held[selectedSessionId] || current.entries[selectedSessionId]?.length) {
-            const requested = options.dispatchMode === 'immediate' || !options.dispatchMode ? busyMessageMode : options.dispatchMode
-            const mode = compacting ? 'queue' : requested === 'force' ? 'steer' : requested
+            const dispatchMode = mode
+            const prefix = compacting && dispatchMode === 'steer' ? 'compaction-steer' : 'queued'
             return enqueue([{
-                id: answerId || `queued-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-                sessionId: selectedSessionId, prompt, contextFiles: files, options: { ...options, targetTurnId: mode === 'steer' ? options.targetTurnId || activeTurnId || undefined : undefined, dispatchMode: mode }
-            }], mode === 'steer')
+                id: answerId || `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+                sessionId: selectedSessionId, prompt, contextFiles: files, options: { ...options, targetTurnId: dispatchMode === 'steer' ? options.targetTurnId || activeTurnId || undefined : undefined, dispatchMode }
+            }], dispatchMode === 'steer')
         }
         return handleDispatchPrompt(selectedSessionId, prompt, files, options)
-    }, [selectedSessionId, sessionStates, isAssistantBusy, busyMessageMode, dispatchProfile, activeTurnId, enqueue, enqueuePreviewPrompt, handleDispatchPrompt])
+    }, [selectedSessionId, activeThreadId, sessionStates, isAssistantBusy, busyMessageMode, dispatchProfile, activeTurnId, enqueue, enqueuePreviewPrompt, handleDispatchPrompt])
 
     const updateEntries = useCallback((update: (entries: PendingComposerDispatch[]) => PendingComposerDispatch[]): boolean => {
-        if (!selectedSessionId || inFlightRef.current.has(selectedSessionId)) return false
+        if (!selectedSessionId || activeDispatchRef.current.has(selectedSessionId)) return false
         const current = snapshotRef.current
         const existing = current.entries[selectedSessionId] || []
         const next = update(existing)
@@ -223,61 +256,69 @@ export function useAssistantQueuedComposer(args: {
     const handleSteerQueuedMessage = useCallback(async (messageId: string) => {
         // Only the chosen message is promoted; preceding queued messages retain their order/mode.
         updateEntries(entries => entries.some(entry => entry.id === messageId)
-            ? entries.map(entry => entry.id === messageId ? { ...entry, options: { ...entry.options, dispatchMode: 'steer' as const } } : entry)
+            ? entries.map(entry => entry.id === messageId ? { ...entry, options: { ...entry.options, dispatchMode: 'steer' as const, targetTurnId: entry.options.targetTurnId || activeTurnId || undefined } } : entry)
             : entries)
-    }, [updateEntries])
+    }, [updateEntries, activeTurnId])
 
     useEffect(() => {
         const states = new Map(sessionStates.map(state => [state.sessionId, state]))
         for (const [sessionId, messages] of Object.entries(snapshot.entries)) {
             const state = states.get(sessionId)
             // Unknown/missing chats are never dispatched from recovered local data.
-            if (!state || state.compacting || inFlightRef.current.has(sessionId) || snapshotRef.current.held[sessionId]) continue
+            if (!state || activeDispatchRef.current.has(sessionId) || snapshotRef.current.held[sessionId]) continue
             const busy = isAssistantQueuedComposerSessionBusy(state)
                 || (sessionId === selectedSessionId && (commandPending || isThreadWorking || isAssistantBusy))
             const awaited = awaitingTurnRef.current.get(sessionId)
             if (busy || awaited && (`${state.latestTurnId || ''}:${state.latestTurnState || ''}` !== awaited.key
                 || (busyTransitionsRef.current.get(sessionId)?.revision || 0) > awaited.busyRevision)) {
-                awaitingBusyRef.current.delete(sessionId)
+
                 awaitingTurnRef.current.delete(sessionId)
             }
             const liveTurnId = state.latestTurnId || (sessionId === selectedSessionId ? activeTurnId : null)
             const steer = state.latestTurnState === 'running' ? messages.find(entry => !entry.previewOnly && entry.options.dispatchMode === 'steer'
                 && (!entry.options.targetTurnId || entry.options.targetTurnId === liveTurnId)) : undefined
-            if (!steer && (busy || awaitingBusyRef.current.has(sessionId))) continue
+            if (!steer && (state.compacting || busy || awaitingTurnRef.current.has(sessionId))) continue
             const next = steer || messages.find(entry => !entry.previewOnly)
             if (!next || (canDispatchPrompt && !canDispatchPrompt(sessionId))) continue
             // Set the lock before any Promise boundary. Persisted entry remains until acceptance.
-            inFlightRef.current.add(sessionId)
             activeDispatchRef.current.set(sessionId, next.id)
+            const beforeDispatchEpoch = dispatchEpochRef.current.get(sessionId) || 0
             const beforeTurn = `${state.latestTurnId || ''}:${state.latestTurnState || ''}`
             const beforeBusyRevision = busyTransitionsRef.current.get(sessionId)?.revision || 0
             void (async () => {
-                const success = await handleDispatchPrompt(sessionId, next.prompt, cloneComposerQueueValue(next.contextFiles), {
-                    ...next.options, dispatchMode: steer ? 'steer' : 'immediate'
-                })
-                const current = snapshotRef.current
-                if (success) {
-                    const afterState = liveStatesRef.current.find(entry => entry.sessionId === sessionId)
-                    const finishedBeforeAck = afterState && !isAssistantQueuedComposerSessionBusy(afterState)
-                        && (`${afterState.latestTurnId || ''}:${afterState.latestTurnState || ''}` !== beforeTurn
-                            || (busyTransitionsRef.current.get(sessionId)?.revision || 0) > beforeBusyRevision)
-                    if (!finishedBeforeAck) {
-                        awaitingBusyRef.current.add(sessionId)
-                        awaitingTurnRef.current.set(sessionId, { key: beforeTurn, busyRevision: beforeBusyRevision })
-                    } else {
-                        awaitingBusyRef.current.delete(sessionId)
-                        awaitingTurnRef.current.delete(sessionId)
-                    }
-                    const saved = commit({ ...current, entries: { ...current.entries,
-                        [sessionId]: (current.entries[sessionId] || []).filter(entry => entry.id !== next.id) } })
-                    if (!saved) handleHoldQueue(sessionId)
-                } else handleHoldQueue(sessionId)
-                inFlightRef.current.delete(sessionId)
-                activeDispatchRef.current.delete(sessionId)
+                try {
+                    const success = await handleDispatchPrompt(sessionId, next.prompt, cloneComposerQueueValue(next.contextFiles), {
+                        ...next.options, queueEntryId: next.id, dispatchMode: steer ? 'steer' : 'immediate'
+                    })
+                    const latest = storage.read({ recover: false })
+                    const stoppedLocally = (dispatchEpochRef.current.get(sessionId) || 0) !== beforeDispatchEpoch && snapshotRef.current.held[sessionId]
+                    const current = stoppedLocally ? { ...latest, held: { ...latest.held, [sessionId]: true } } : latest
+                    snapshotRef.current = current
+                    if (success) {
+                        const afterState = liveStatesRef.current.find(entry => entry.sessionId === sessionId)
+                        const finishedBeforeAck = afterState && !isAssistantQueuedComposerSessionBusy(afterState)
+                            && (`${afterState.latestTurnId || ''}:${afterState.latestTurnState || ''}` !== beforeTurn
+                                || (busyTransitionsRef.current.get(sessionId)?.revision || 0) > beforeBusyRevision)
+                        if (!finishedBeforeAck) {
+                            awaitingTurnRef.current.set(sessionId, { key: beforeTurn, busyRevision: beforeBusyRevision })
+                        } else {
+                            awaitingTurnRef.current.delete(sessionId)
+                        }
+                        const saved = commit({ ...current, entries: { ...current.entries,
+                            [sessionId]: (current.entries[sessionId] || []).filter(entry => entry.id !== next.id) } })
+                        if (!saved) handleHoldQueue(sessionId)
+                    } else handleHoldQueue(sessionId)
+                } catch (error) {
+                    // An unreadable current queue must not be overwritten by an old
+                    // renderer snapshot, even when delivery itself was accepted.
+                    handleHoldQueue(sessionId, false)
+                    setQueuePersistenceError(`Could not refresh queued messages after delivery: ${String(error)}`)
+                } finally {
+                    activeDispatchRef.current.delete(sessionId)
+                }
             })()
         }
-    }, [snapshot, sessionStates, selectedSessionId, activeTurnId, commandPending, isThreadWorking, isAssistantBusy, canDispatchPrompt, handleDispatchPrompt, commit, handleHoldQueue])
+    }, [snapshot, sessionStates, selectedSessionId, activeTurnId, commandPending, isThreadWorking, isAssistantBusy, canDispatchPrompt, handleDispatchPrompt, commit, handleHoldQueue, storage])
 
     useEffect(() => registerAppQueueOwner({
         inspect: sessionId => {
@@ -301,7 +342,7 @@ export function useAssistantQueuedComposer(args: {
             if (expectedRevision !== revision) throw new Error('Queue revision changed. Inspect before editing or resuming.')
             if (operation === 'hold') { if (!handleHoldQueue(sessionId)) throw new Error('Queue held in memory, but persistence failed.'); return { held: true, sessionId } }
             if (operation === 'resume') { if (!handleResumeQueue(sessionId)) throw new Error('Queue Resume was not accepted.'); return { held: false, sessionId, resumed: true } }
-            if (inFlightRef.current.has(sessionId)) throw new Error('Wait for the in-flight queue acknowledgement before editing.')
+            if (activeDispatchRef.current.has(sessionId)) throw new Error('Wait for the in-flight queue acknowledgement before editing.')
             const entries = current.entries[sessionId] || [], target = entries.find(entry => entry.id === input.messageId)
             if (!target) throw new Error('Choose an exact saved queue message.')
             if (!handleHoldQueue(sessionId)) throw new Error('Could not persist a safe queue hold before editing.')

@@ -76,7 +76,7 @@ export function finishCodexWebSocketProbe(key: string, outcome: 'success' | 'fai
 }
 export function codexWebSocketRetryAt(key: string): number | undefined { return circuits.get(key)?.retryAt; }
 
-export function beginCodexRequestDiagnostic(sessionId: string | undefined, body: Record<string, unknown>, accountId: string, endpoint: string): OpenAICodexRequestDiagnostic | undefined {
+export function beginCodexRequestDiagnostic(sessionId: string | undefined, body: Record<string, unknown>, accountId: string, endpoint: string, serializedBytes?: number): OpenAICodexRequestDiagnostic | undefined {
  if (!sessionId) return undefined;
  prune();
  let state = sessions.get(sessionId);
@@ -97,7 +97,7 @@ export function beginCodexRequestDiagnostic(sessionId: string | undefined, body:
  }
  state.snapshot = { fields, items, itemCount: input.length };
  const row: OpenAICodexRequestDiagnostic = { sequence: ++state.sequence, startedAt: Date.now(), model: String(body.model ?? '').slice(0, 160), effort: reasoning?.effort?.slice(0, 32), tier: typeof body.service_tier === 'string' ? body.service_tier.slice(0, 32) : undefined,
-  account: `account-${fingerprint(accountId)}`, fullRequestBytes: new TextEncoder().encode(JSON.stringify(body)).byteLength, requestBytes: 0, fullBytes: 0, deltaBytes: 0, websocketAttempts: 0, sseAttempts: 0, attempts: 0, retries: 0, latencyMs: 0, firstEventMs: null, firstTextMs: null, uncachedInput: 0, cacheRead: 0, cacheWrite: 0, output: 0, cacheOutcome: 'unknown', localFingerprintChanges: changes, outcome: 'pending' };
+  account: `account-${fingerprint(accountId)}`, fullRequestBytes: serializedBytes ?? new TextEncoder().encode(JSON.stringify(body)).byteLength, requestBytes: 0, fullBytes: 0, deltaBytes: 0, websocketAttempts: 0, sseAttempts: 0, attempts: 0, retries: 0, latencyMs: 0, firstEventMs: null, firstTextMs: null, uncachedInput: 0, cacheRead: 0, cacheWrite: 0, output: 0, cacheOutcome: 'unknown', localFingerprintChanges: changes, outcome: 'pending' };
  state.rows.push(row); if (state.rows.length > MAX_REQUESTS) state.rows.shift();
  prune(); return row;
 }

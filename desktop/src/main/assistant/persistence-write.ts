@@ -1,6 +1,8 @@
 import { encodeApprovalScope } from './approval-persistence'
 import { readChatWorkContext } from '../../shared/assistant/work-context'
 import { reconcileAssistantPersistedRequestIdentity } from './persistence-request-identity'
+import { readFleetSnapshot, writeFleetSnapshot } from './fleet-persistence'
+import { remapAssistantFleetRoot, shouldApplyAssistantFleetSnapshot } from '../../shared/assistant/fleet-projection'
 import type { Database as SqlDatabase, SqlValue } from 'sql.js/dist/sql-asm.js'
 import type {
     AssistantActivity,
@@ -13,7 +15,8 @@ import type {
     AssistantProposedPlan,
     AssistantSession,
     AssistantSnapshot,
-    AssistantThread
+    AssistantThread,
+    FleetSnapshot
 } from '../../shared/assistant/contracts'
 import { findAssistantMessageReplayDuplicateIds } from '../../shared/assistant/message-reconciliation'
 import {
@@ -77,10 +80,43 @@ export function persistAssistantEvent(db: SqlDatabase, event: AssistantDomainEve
                 replaceAssistantPlaygroundLabs(db, snapshot.playground.labs)
                 upsertAssistantMeta(db, 'playgroundRootPath', snapshot.playground.rootPath || '')
                 break
+            case 'session.merged': {
+                if (!session || !thread) break
+                const duplicateSessionId = String(event.payload['duplicateSessionId'] || '')
+                const duplicateThreadId = String(event.payload['duplicateThreadId'] || '')
+                if (duplicateSessionId === session.id || duplicateThreadId === thread.thread.id) break
+                let fleet: FleetSnapshot | null = null
+                for (const candidate of [readFleetSnapshot(db, thread.thread.id), snapshot.fleetByThreadId[thread.thread.id], readFleetSnapshot(db, duplicateThreadId)]) {
+                    if (!candidate) continue
+                    const incoming = remapAssistantFleetRoot(candidate,
+                        { rootSessionId: duplicateSessionId, rootThreadId: duplicateThreadId }, { rootSessionId: session.id, rootThreadId: thread.thread.id })
+                    if (shouldApplyAssistantFleetSnapshot(fleet, incoming)) fleet = incoming
+                }
+                // Move even unloaded history before cascading away the redundant cache.
+                // Never call the canonical delete/archive API for an identity repair.
+                for (const table of ['assistant_turns', 'assistant_messages', 'assistant_activities', 'assistant_proposed_plans', 'assistant_pending_approvals', 'assistant_pending_user_inputs']) {
+                    db.run(`UPDATE ${table} SET thread_id = ? WHERE thread_id = ?`, [thread.thread.id, duplicateThreadId])
+                }
+                db.run('UPDATE assistant_threads SET parent_thread_id = ? WHERE parent_thread_id = ?', [thread.thread.id, duplicateThreadId])
+                for (const table of ['assistant_fleet_snapshots', 'assistant_agent_runs', 'assistant_workflow_runs', 'assistant_workflow_phases', 'assistant_workflow_calls', 'assistant_agent_relationships', 'assistant_agent_artifacts']) {
+                    db.run(`DELETE FROM ${table} WHERE root_thread_id = ?`, [duplicateThreadId])
+                }
+                if (fleet) writeFleetSnapshot(db, thread.thread.id, fleet)
+                db.run('DELETE FROM assistant_sessions WHERE id = ?', [duplicateSessionId])
+                db.run('DELETE FROM assistant_meta WHERE key = ?', [`canonicalSettlement:${duplicateSessionId}`])
+                syncAssistantSessionPersistence(db, session)
+                upsertAssistantThreadSummary(db, session.id, thread.thread)
+                if (thread.thread.latestTurn) upsertAssistantTurn(db, thread.thread.id, thread.thread.model, thread.thread.latestTurn)
+                for (const approval of thread.thread.pendingApprovals) upsertAssistantPendingApproval(db, thread.thread.id, approval)
+                for (const input of thread.thread.pendingUserInputs) upsertAssistantPendingUserInput(db, thread.thread.id, input)
+                break
+            }
             case 'session.deleted':
                 db.run('DELETE FROM assistant_sessions WHERE id = ?', [event.payload['sessionId'] as SqlValue])
                 db.run('DELETE FROM assistant_meta WHERE key = ?', [`canonicalSettlement:${event.payload['sessionId']}`])
                 db.run('DELETE FROM assistant_meta WHERE key = ?', [`manualTitle:${event.payload['sessionId']}`])
+                db.run('DELETE FROM assistant_meta WHERE key = ?', [`forkOrigin:${event.payload['sessionId']}`])
+                db.run('DELETE FROM assistant_meta WHERE key = ?', [`workContext:${event.payload['sessionId']}`])
                 break
             case 'thread.created':
                 if (session && thread) {
@@ -227,6 +263,8 @@ export function replaceAssistantSnapshot(db: SqlDatabase, snapshot: AssistantSna
         db.run('DELETE FROM assistant_sessions')
         db.run("DELETE FROM assistant_meta WHERE key LIKE 'canonicalSettlement:%'")
         db.run("DELETE FROM assistant_meta WHERE key LIKE 'manualTitle:%'")
+        db.run("DELETE FROM assistant_meta WHERE key LIKE 'forkOrigin:%'")
+        db.run("DELETE FROM assistant_meta WHERE key LIKE 'workContext:%'")
         db.run('DELETE FROM assistant_playground_labs')
 
         persistAssistantSnapshotMeta(db, snapshot)
@@ -303,6 +341,7 @@ function upsertAssistantSession(db: SqlDatabase, session: AssistantSession): voi
     if (typeof session.titleManuallySet === 'boolean') upsertAssistantMeta(db, `manualTitle:${session.id}`, jsonStringify(session.titleManuallySet))
     // This is a cached server projection, never a local settlement decision.
     if (typeof session.settled === 'boolean') upsertAssistantMeta(db, `canonicalSettlement:${session.id}`, jsonStringify({ settled: session.settled, settlementManual: session.settlementManual === true }))
+    else db.run('DELETE FROM assistant_meta WHERE key = ?', [`canonicalSettlement:${session.id}`])
 }
 
 function replaceAssistantPlaygroundLabs(db: SqlDatabase, labs: AssistantPlaygroundLab[]): void {
@@ -423,7 +462,7 @@ function deleteAssistantThreadRowsById(db: SqlDatabase, tableName: string, threa
 
 function readAssistantMessageReplayDuplicateIds(db: SqlDatabase, threadId: string): string[] {
     const rows = db.exec(`
-        SELECT id, role, text, turn_id, streaming, timeline_sequence, created_at, updated_at, provider_item_id, modality
+        SELECT id, role, text, turn_id, streaming, timeline_sequence, created_at, updated_at, provider_item_id, modality, phase
         FROM assistant_messages
         WHERE thread_id = ?
         ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC
@@ -438,7 +477,8 @@ function readAssistantMessageReplayDuplicateIds(db: SqlDatabase, threadId: strin
         createdAt: String(row[6] || ''),
         updatedAt: String(row[7] || ''),
         providerItemId: row[8] == null ? undefined : String(row[8]),
-        modality: (row[9] == null ? undefined : String(row[9])) as AssistantMessage['modality']
+        modality: (row[9] == null ? undefined : String(row[9])) as AssistantMessage['modality'],
+        phase: row[10] === 'final_answer' || row[10] === 'commentary' ? row[10] : undefined
     }))
     return findAssistantMessageReplayDuplicateIds(messages)
 }
@@ -539,8 +579,8 @@ function deleteAssistantTurns(db: SqlDatabase, turnIds: string[]): void {
 
 function upsertAssistantMessage(db: SqlDatabase, threadId: string, message: AssistantMessage): void {
     db.run(`
-        INSERT INTO assistant_messages (id, thread_id, role, text, turn_id, streaming, timeline_sequence, provider_item_id, modality, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO assistant_messages (id, thread_id, role, text, turn_id, streaming, timeline_sequence, provider_item_id, modality, phase, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             thread_id = excluded.thread_id,
             role = excluded.role,
@@ -550,6 +590,7 @@ function upsertAssistantMessage(db: SqlDatabase, threadId: string, message: Assi
             timeline_sequence = excluded.timeline_sequence,
             provider_item_id = COALESCE(excluded.provider_item_id, assistant_messages.provider_item_id),
             modality = COALESCE(excluded.modality, assistant_messages.modality),
+            phase = COALESCE(excluded.phase, assistant_messages.phase),
             created_at = excluded.created_at,
             updated_at = excluded.updated_at
     `, [
@@ -562,6 +603,7 @@ function upsertAssistantMessage(db: SqlDatabase, threadId: string, message: Assi
         message.timelineSequence ?? null,
         message.providerItemId || null,
         message.modality || null,
+        message.phase === 'final_answer' || message.phase === 'commentary' ? message.phase : null,
         message.createdAt,
         message.updatedAt
     ])

@@ -47,7 +47,6 @@ import {
 	resetApiProviders,
 	streamSimple,
 } from "../../../providers/source/compat.js";
-import { getThemeByName, theme } from "../modes/interactive/theme/theme.ts";
 import { stripFrontmatter } from "../utils/frontmatter.ts";
 import { sleep } from "../utils/sleep.ts";
 import { normalizeToolResultImages } from "../utils/tool-result-images.ts";
@@ -67,8 +66,7 @@ import {
 	shouldCompact,
 } from "./compaction/index.ts";
 import { DEFAULT_THINKING_LEVEL, THINKING_LEVEL_OPTIONS } from "./defaults.ts";
-import { exportSessionToHtml, type ToolHtmlRenderer } from "./export-html/index.ts";
-import { createToolHtmlRenderer } from "./export-html/tool-renderer.ts";
+import type { ToolHtmlRenderer } from "./export-html/index.ts";
 import {
 	type ContextUsage,
 	type ExtensionCommandContextActions,
@@ -248,10 +246,10 @@ export interface PromptOptions {
 	images?: ImageContent[];
 	/** When streaming, how to queue the message: "steer" (interrupt) or "followUp" (wait). Required if streaming. */
 	streamingBehavior?: "steer" | "followUp";
+	/** Hidden context accepted and persisted with this prompt, never before its preflight. */
+	contextMessages?: Array<Pick<CustomMessage, "customType" | "content" | "display" | "details">>;
 	/** Source of input for extension input event handlers. Defaults to "interactive". */
 	source?: InputSource;
-	/** Hidden/context messages submitted atomically with this user prompt, after preflight. */
-	contextMessages?: AgentMessage[];
 	/** Internal hook used by RPC mode to observe prompt preflight acceptance or rejection. */
 	preflightResult?: (success: boolean) => void;
 }
@@ -1239,9 +1237,13 @@ export class AgentSession {
 				expandedText = expandPromptTemplate(expandedText, [...this.promptTemplates]);
 			}
 
+			const contextMessages: CustomMessage[] = (options?.contextMessages ?? []).map((message) => ({
+				role: "custom", customType: message.customType, content: message.content ?? [],
+				display: message.display, details: message.details, timestamp: Date.now(),
+			}));
 			// Reject a single oversized dispatch before queuing or persisting either its user
 			// message or hidden context. Image sizes use the same conservative estimator as compaction.
-			this._validatePromptContextSize(expandedText, currentImages, options?.contextMessages,
+			this._validatePromptContextSize(expandedText, currentImages, contextMessages,
 				this.isStreaming ? [] : this._pendingNextTurnMessages);
 
 			// If streaming, queue via steer() or followUp() based on option
@@ -1252,9 +1254,9 @@ export class AgentSession {
 					);
 				}
 				if (options.streamingBehavior === "followUp") {
-					await this._queueFollowUp(expandedText, currentImages, options.contextMessages);
+					await this._queueFollowUp(expandedText, currentImages, contextMessages);
 				} else {
-					await this._queueSteer(expandedText, currentImages, options.contextMessages);
+					await this._queueSteer(expandedText, currentImages, contextMessages);
 				}
 				preflightResult?.(true);
 				return;
@@ -1304,7 +1306,7 @@ export class AgentSession {
 				timestamp: Date.now(),
 			});
 
-			messages.push(...(options?.contextMessages ?? []));
+			messages.push(...contextMessages);
 
 			// Inject any pending "nextTurn" messages as context alongside the user message
 			for (const msg of this._pendingNextTurnMessages) {
@@ -1459,7 +1461,7 @@ export class AgentSession {
 	/**
 	 * Internal: Queue a steering message (already expanded, no extension command check).
 	 */
-	private async _queueSteer(text: string, images?: ImageContent[], contextMessages: AgentMessage[] = []): Promise<void> {
+	private async _queueSteer(text: string, images?: ImageContent[], contextMessages: CustomMessage[] = []): Promise<void> {
 		this._validatePromptContextSize(text, images, contextMessages);
 		this._steeringMessages.push(text);
 		this._emitQueueUpdate();
@@ -1467,17 +1469,14 @@ export class AgentSession {
 		if (images) {
 			content.push(...images);
 		}
-		this.agent.steer([{
-			role: "user",
-			content,
-			timestamp: Date.now(),
-		}, ...contextMessages]);
+		const message: AgentMessage = { role: "user", content, timestamp: Date.now() };
+		this.agent.steer(contextMessages.length ? [message, ...contextMessages] : message);
 	}
 
 	/**
 	 * Internal: Queue a follow-up message (already expanded, no extension command check).
 	 */
-	private async _queueFollowUp(text: string, images?: ImageContent[], contextMessages: AgentMessage[] = []): Promise<void> {
+	private async _queueFollowUp(text: string, images?: ImageContent[], contextMessages: CustomMessage[] = []): Promise<void> {
 		this._validatePromptContextSize(text, images, contextMessages);
 		this._followUpMessages.push(text);
 		this._emitQueueUpdate();
@@ -1485,11 +1484,8 @@ export class AgentSession {
 		if (images) {
 			content.push(...images);
 		}
-		this.agent.followUp([{
-			role: "user",
-			content,
-			timestamp: Date.now(),
-		}, ...contextMessages]);
+		const message: AgentMessage = { role: "user", content, timestamp: Date.now() };
+		this.agent.followUp(contextMessages.length ? [message, ...contextMessages] : message);
 	}
 
 	/**
@@ -3009,7 +3005,7 @@ export class AgentSession {
 	private _isRetryableError(message: AssistantMessage): boolean {
 		// Context overflow is handled by compaction, not retry.
 		if (isContextOverflow(message, this.model?.contextWindow ?? 0)) return false;
-		return isRetryableAssistantError(message);
+		return isRetryableAssistantError(message, this._retryAttempt);
 	}
 
 	/**
@@ -3588,6 +3584,11 @@ export class AgentSession {
 	 * @returns Path to exported file
 	 */
 	async exportToHtml(outputPath?: string, options: { themeName?: string } = {}): Promise<string> {
+		const [{ getThemeByName, theme }, { exportSessionToHtml }, { createToolHtmlRenderer }] = await Promise.all([
+			import("../modes/interactive/theme/theme.ts"),
+			import("./export-html/index.ts"),
+			import("./export-html/tool-renderer.ts"),
+		]);
 		const themeName = [options.themeName, this.settingsManager.getTheme()].find(
 			(candidate) => candidate !== undefined && getThemeByName(candidate) !== undefined,
 		);

@@ -13,7 +13,6 @@ import {
   resetApiProviders,
   streamSimple
 } from "../../../providers/src/compat.js";
-import { getThemeByName, theme } from "../modes/interactive/theme/theme.js";
 import { stripFrontmatter } from "../utils/frontmatter.js";
 import { sleep } from "../utils/sleep.js";
 import { normalizeToolResultImages } from "../utils/tool-result-images.js";
@@ -31,8 +30,6 @@ import {
   shouldCompact
 } from "./compaction/index.js";
 import { DEFAULT_THINKING_LEVEL, THINKING_LEVEL_OPTIONS } from "./defaults.js";
-import { exportSessionToHtml } from "./export-html/index.js";
-import { createToolHtmlRenderer } from "./export-html/tool-renderer.js";
 import {
   ExtensionRunner,
   wrapRegisteredTools
@@ -802,10 +799,18 @@ class AgentSession {
         expandedText = this._expandSkillCommand(expandedText);
         expandedText = expandPromptTemplate(expandedText, [...this.promptTemplates]);
       }
+      const contextMessages = (options?.contextMessages ?? []).map((message) => ({
+        role: "custom",
+        customType: message.customType,
+        content: message.content ?? [],
+        display: message.display,
+        details: message.details,
+        timestamp: Date.now()
+      }));
       this._validatePromptContextSize(
         expandedText,
         currentImages,
-        options?.contextMessages,
+        contextMessages,
         this.isStreaming ? [] : this._pendingNextTurnMessages
       );
       if (this.isStreaming) {
@@ -815,9 +820,9 @@ class AgentSession {
           );
         }
         if (options.streamingBehavior === "followUp") {
-          await this._queueFollowUp(expandedText, currentImages, options.contextMessages);
+          await this._queueFollowUp(expandedText, currentImages, contextMessages);
         } else {
-          await this._queueSteer(expandedText, currentImages, options.contextMessages);
+          await this._queueSteer(expandedText, currentImages, contextMessages);
         }
         preflightResult?.(true);
         return;
@@ -850,7 +855,7 @@ class AgentSession {
         content: userContent,
         timestamp: Date.now()
       });
-      messages.push(...options?.contextMessages ?? []);
+      messages.push(...contextMessages);
       for (const msg of this._pendingNextTurnMessages) {
         messages.push(msg);
       }
@@ -987,11 +992,8 @@ ${args}` : skillBlock;
     if (images) {
       content.push(...images);
     }
-    this.agent.steer([{
-      role: "user",
-      content,
-      timestamp: Date.now()
-    }, ...contextMessages]);
+    const message = { role: "user", content, timestamp: Date.now() };
+    this.agent.steer(contextMessages.length ? [message, ...contextMessages] : message);
   }
   /**
    * Internal: Queue a follow-up message (already expanded, no extension command check).
@@ -1004,11 +1006,8 @@ ${args}` : skillBlock;
     if (images) {
       content.push(...images);
     }
-    this.agent.followUp([{
-      role: "user",
-      content,
-      timestamp: Date.now()
-    }, ...contextMessages]);
+    const message = { role: "user", content, timestamp: Date.now() };
+    this.agent.followUp(contextMessages.length ? [message, ...contextMessages] : message);
   }
   /**
    * Throw an error if the text is an extension command.
@@ -2248,7 +2247,7 @@ ${args}` : skillBlock;
    */
   _isRetryableError(message) {
     if (isContextOverflow(message, this.model?.contextWindow ?? 0)) return false;
-    return isRetryableAssistantError(message);
+    return isRetryableAssistantError(message, this._retryAttempt);
   }
   /**
    * Retry policy + callbacks shared by compaction and branch-summary summarization calls.
@@ -2712,6 +2711,11 @@ ${command}` : command;
    * @returns Path to exported file
    */
   async exportToHtml(outputPath, options = {}) {
+    const [{ getThemeByName, theme }, { exportSessionToHtml }, { createToolHtmlRenderer }] = await Promise.all([
+      import("../modes/interactive/theme/theme.js"),
+      import("./export-html/index.js"),
+      import("./export-html/tool-renderer.js")
+    ]);
     const themeName = [options.themeName, this.settingsManager.getTheme()].find(
       (candidate) => candidate !== void 0 && getThemeByName(candidate) !== void 0
     );

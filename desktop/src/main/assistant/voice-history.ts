@@ -2,10 +2,11 @@ import { app } from 'electron'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import type { Database } from 'sql.js/dist/sql-asm.js'
+import type { Database, SqlValue } from 'sql.js/dist/sql-asm.js'
 import type { AssistantTranscribeVoiceInput, AssistantVoiceHistoryEntry } from '../../shared/assistant/contracts'
 import { openNativeSqliteDatabase } from './native-sqlite-adapter'
 import { decodeCodexVoiceInput, transcribeVoiceWithCodex } from './codex-voice-transcription'
+import { insertVoiceHistoryEntry, MAX_FAILED_VOICE_HISTORY_RECORDINGS } from './voice-history-storage'
 
 let databasePromise: Promise<Database> | null = null
 
@@ -41,13 +42,16 @@ export type SaveVoiceHistoryInput = {
 export async function saveVoiceHistory(input: SaveVoiceHistoryInput): Promise<void> {
     const audio = decodeCodexVoiceInput(input.recording)
     const transcript = input.transcript?.trim() || null
-    const failed = !transcript
     const db = await database()
-    db.run('INSERT INTO voice_history (id, created_at, engine, status, duration_ms, transcript, error, failed_audio) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', [
-        randomUUID(), new Date().toISOString(), input.engine, failed ? 'failed' : 'success',
-        input.recording.durationMs, transcript, failed ? input.error?.slice(0, 1000) || 'Transcription failed.' : null,
-        failed ? audio : null
-    ])
+    insertVoiceHistoryEntry(db, {
+        id: randomUUID(),
+        createdAt: new Date().toISOString(),
+        engine: input.engine,
+        durationMs: input.recording.durationMs,
+        transcript,
+        error: input.error || null,
+        audio: transcript ? null : audio
+    })
 }
 
 export interface VoiceHistoryPage {
@@ -70,14 +74,18 @@ export function queryVoiceHistoryPage(db: Database, input: { page?: number } = {
     return { entries, page, pageSize, totalCount, totalPages }
 }
 
-function readVoiceHistoryRows(db: Database, limit: number, offset: number): AssistantVoiceHistoryEntry[] {
-    const rows = db.exec('SELECT id, created_at, engine, status, duration_ms, transcript, error, failed_audio IS NOT NULL FROM voice_history ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?', [limit, offset])[0]?.values || []
-    return rows.map(row => ({
+function voiceHistoryEntryFromRow(row: SqlValue[]): AssistantVoiceHistoryEntry {
+    return {
         id: String(row[0]), createdAt: String(row[1]), engine: row[2] === 'browser' ? 'browser' : 'codex',
         status: row[3] === 'success' ? 'success' : 'failed', durationMs: Number(row[4]),
         transcript: typeof row[5] === 'string' ? row[5] : null,
         error: typeof row[6] === 'string' ? row[6] : null, hasRecording: Boolean(row[7])
-    }))
+    }
+}
+
+function readVoiceHistoryRows(db: Database, limit: number, offset: number): AssistantVoiceHistoryEntry[] {
+    const rows = db.exec('SELECT id, created_at, engine, status, duration_ms, transcript, error, failed_audio IS NOT NULL FROM voice_history ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?', [limit, offset])[0]?.values || []
+    return rows.map(voiceHistoryEntryFromRow)
 }
 
 // Legacy bridge consumers still receive their existing array shape.
@@ -85,7 +93,13 @@ export function listVoiceHistory(): Promise<AssistantVoiceHistoryEntry[]>
 export function listVoiceHistory(input: { page?: number }): Promise<VoiceHistoryPage>
 export async function listVoiceHistory(input?: { page?: number }): Promise<AssistantVoiceHistoryEntry[] | VoiceHistoryPage> {
     const db = await database()
-    return input ? queryVoiceHistoryPage(db, input) : readVoiceHistoryRows(db, 200, 0)
+    if (input) return queryVoiceHistoryPage(db, input)
+    // Older bridge callers cannot page; keep retained failed audio reachable there too.
+    const rows = db.exec(`SELECT id, created_at, engine, status, duration_ms, transcript, error, failed_audio IS NOT NULL
+        FROM voice_history WHERE id IN (SELECT id FROM voice_history ORDER BY created_at DESC, id DESC LIMIT 200)
+        OR id IN (SELECT id FROM voice_history WHERE failed_audio IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT ?)
+        ORDER BY created_at DESC, id DESC`, [MAX_FAILED_VOICE_HISTORY_RECORDINGS])[0]?.values || []
+    return rows.map(voiceHistoryEntryFromRow)
 }
 
 export async function getFailedVoiceRecording(id: string): Promise<string | null> {

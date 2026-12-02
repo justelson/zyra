@@ -1,4 +1,5 @@
 import log from 'electron-log'
+import { responseTimingNow } from '../../shared/response-timing'
 import type { AssistantUserInputResponseInput } from '../../shared/assistant/contracts'
 import type {
     AssistantClearLogsInput,
@@ -21,6 +22,7 @@ import {
     isAssistantThreadProjectWarmupOnly
 } from '../../shared/assistant/session-project'
 import { normalizeAssistantRuntimePolicy } from '../../shared/assistant/runtime-policy'
+import { resolveAssistantQuestionExecution } from '../../shared/assistant/user-input-continuation'
 import { isAssistantReasoningEffort } from '../../shared/assistant/reasoning-efforts'
 import { is } from '../utils'
 import { prepareAssistantPromptImages, type PreparedAssistantPromptImage } from './prompt-images'
@@ -58,8 +60,11 @@ import {
 
 const activeUserInputResponses = new WeakMap<AssistantServiceActionDeps, Set<string>>()
 const pendingPromptSubmissions = new WeakMap<AssistantServiceActionDeps, Map<string, { turnId: string; cancelled: boolean }>>()
-export function countPendingAssistantSubmissions(deps: AssistantServiceActionDeps): number { return pendingPromptSubmissions.get(deps)?.size || 0 }
+export function countPendingAssistantSubmissions(deps: AssistantServiceActionDeps): number {
+    return (pendingPromptSubmissions.get(deps)?.size || 0) + (deps.queuedPromptDeliveries?.pendingCount || 0)
+}
 export function cancelPendingAssistantSubmissions(deps: AssistantServiceActionDeps): void {
+    deps.queuedPromptDeliveries?.cancelPending()
     for (const submission of pendingPromptSubmissions.get(deps)?.values() || []) submission.cancelled = true
 }
 
@@ -527,7 +532,55 @@ export async function sendAssistantPromptAction(
     deps: AssistantServiceActionDeps,
     prompt: string,
     options?: AssistantSendPromptOptions,
-    preparedImages?: PreparedAssistantPromptImage[]
+    preparedImages?: PreparedAssistantPromptImage[],
+    timing?: { receivedAt: number }
+) {
+    if (options?.queueEntryId === undefined) return sendAssistantPromptOnce(deps, prompt, options, preparedImages, undefined, timing)
+    if (!deps.queuedPromptDeliveries) throw new Error('Queued prompt delivery is unavailable. The message is preserved.')
+    // Routing may change after a rejected Steer, but it cannot create a second
+    // delivery of an already accepted entry. Content/configuration stays bound.
+    const { queueEntryId, dispatchMode: _mode, targetTurnId: _turn, responseTimingStartedAt: _timing,
+        userMessageId: _message, expectedThreadId: _thread, ...configuration } = options
+    return deps.queuedPromptDeliveries.run({
+        sessionId: options.sessionId || '', entryId: queueEntryId,
+        payload: { prompt, configuration, preparedImages }
+    }, markSubmitted => sendAssistantPromptOnce(deps, prompt, options, preparedImages, markSubmitted, timing))
+}
+
+async function sendAssistantPromptOnce(
+    deps: AssistantServiceActionDeps,
+    prompt: string,
+    options?: AssistantSendPromptOptions,
+    preparedImages?: PreparedAssistantPromptImage[],
+    markSubmitted?: () => void,
+    timing?: { receivedAt: number }
+) {
+    if (!deps.responseTiming || options?.dispatchMode === 'steer') return executeAssistantPrompt(deps, prompt, options, preparedImages, markSubmitted)
+    // Own the trace before availability, image preparation or cold attachment
+    // can wait. Queue deduplication already chose this delivery's one owner.
+    const turnId = createAssistantId('assistant-turn')
+    const snapshot = deps.getSnapshot()
+    const session = options?.sessionId ? snapshot.sessions.find(entry => entry.id === options.sessionId) : getSelectedSession(snapshot)
+    const thread = getActiveThread(session || null)
+    deps.responseTiming.start({ turnId, threadId: thread?.id, model: options?.model || thread?.model || '', effort: options?.effort || thread?.thinking || undefined,
+        submittedAt: options?.responseTimingStartedAt, receivedAt: timing?.receivedAt || responseTimingNow() })
+    try {
+        const result = await executeAssistantPrompt(deps, prompt, options, preparedImages, markSubmitted, turnId)
+        if (!result.turnId) deps.responseTiming.finish(turnId, 'completed')
+        return result
+    } catch (error) {
+        deps.responseTiming.finish(turnId, 'failed')
+        throw error
+    }
+}
+
+async function executeAssistantPrompt(
+    deps: AssistantServiceActionDeps,
+    prompt: string,
+    options?: AssistantSendPromptOptions,
+    preparedImages?: PreparedAssistantPromptImage[],
+    markSubmitted?: () => void,
+    reservedTurnId?: string
 ) {
     await deps.ensureReady()
     const input = String(prompt || '').trim()
@@ -539,12 +592,17 @@ export async function sendAssistantPromptAction(
         : getSelectedSession(snapshot)
     if (!session) throw new Error('Assistant session not found.')
     const thread = requireActiveThread(session)
+    if (options?.expectedThreadId && options.expectedThreadId !== thread.id) {
+        throw new Error('The active thread changed. Your message is preserved; return to its thread to send it.')
+    }
     if (options?.dispatchMode === 'steer') {
         const targetTurnId = options.targetTurnId || thread.latestTurn?.id
         if (!targetTurnId || thread.latestTurn?.state !== 'running') throw new Error('The turn has ended. Send this message as a new turn instead.')
         if (!deps.runtime.steerPrompt) throw new Error('This runtime does not support steering. Use Send next instead.')
         const images = preparedImages ?? await prepareAssistantPromptImages(options.images)
-        const result = await deps.runtime.steerPrompt(getAssistantCanonicalThreadId(thread), input, { targetTurnId, images: images.length ? images : undefined })
+        const result = await deps.runtime.steerPrompt(getAssistantCanonicalThreadId(thread), input, {
+            targetTurnId, images: images.length ? images : undefined, beforeSubmit: markSubmitted
+        })
         const occurredAt = nowIso()
         const message = createAssistantUserMessage(input, occurredAt, options.userMessageId || createAssistantId('assistant-message'))
         message.turnId = result.turnId
@@ -572,9 +630,10 @@ export async function sendAssistantPromptAction(
     )
     const hadNamedDraft = thread.messageCount === 0 && !isDefaultSessionTitle(session.title)
     const title = isDefaultSessionTitle(session.title) ? deriveSessionTitleFromPrompt(input) : session.title
-    if (getActiveThread(getSelectedSession(deps.getSnapshot()))?.id !== thread.id) {
-        deps.runtime.setNavigationBackgrounded?.(thread.id, true)
-    }
+    // Reconcile both directions. A selected user turn must not inherit a stale
+    // background flag from a prior navigation or repaired catalog alias.
+    deps.runtime.setNavigationBackgrounded?.(thread.id,
+        getActiveThread(getSelectedSession(deps.getSnapshot()))?.id !== thread.id)
     if (title !== session.title) {
         deps.appendEvent('session.updated', occurredAt, {
             sessionId: session.id,
@@ -614,7 +673,8 @@ export async function sendAssistantPromptAction(
 
     // Submission owns the turn identity and model before attachment can wait.
     // The same ID follows the request through the runtime and canonical server.
-    const submittedTurnId = createAssistantId('assistant-turn')
+    const submittedTurnId = reservedTurnId || createAssistantId('assistant-turn')
+    deps.responseTiming?.configure(submittedTurnId, thread.id, model, options?.effort || thread.thinking)
     const submittedTurn = createRunningLatestTurn(submittedTurnId, occurredAt, options)
     const pendingSubmissions = pendingPromptSubmissions.get(deps) || new Map()
     const submission = { turnId: submittedTurnId, cancelled: false }
@@ -631,6 +691,7 @@ export async function sendAssistantPromptAction(
             await connectAssistantSessionRuntime(deps, session, { ...thread, ...updatedThreadPatch })
         }
         if (submission.cancelled) {
+            deps.responseTiming?.finish(submittedTurnId, 'cancelled')
             return { success: true as const, sessionId: session.id, threadId: thread.id, turnId: submittedTurnId }
         }
         // Navigation or a concurrent canonical attach may replace the context
@@ -640,14 +701,17 @@ export async function sendAssistantPromptAction(
             await connectAssistantSessionRuntime(deps, session, { ...thread, ...updatedThreadPatch })
         }
         if (submission.cancelled) {
+            deps.responseTiming?.finish(submittedTurnId, 'cancelled')
             return { success: true as const, sessionId: session.id, threadId: thread.id, turnId: submittedTurnId }
         }
         // A rename may arrive while cold attachment is waiting. Read its
         // durable local flag and latest name at the dispatch boundary.
         const currentSession = requireSession(deps.getSnapshot(), session.id)
         const initialManualTitle = currentSession.titleManuallySet || hadNamedDraft ? currentSession.title : undefined
+        deps.responseTiming?.dispatch(submittedTurnId)
         const result = await deps.runtime.sendPrompt(runtimeThreadId, input, {
             turnId: submittedTurnId,
+            beforeSubmit: markSubmitted,
             initialManualTitle,
             startInNewWorktree: options?.startInNewWorktree,
             model: model || undefined,
@@ -670,6 +734,7 @@ export async function sendAssistantPromptAction(
         return { success: true as const, sessionId: session.id, threadId: thread.id, turnId: result.turnId }
     } catch (error) {
         if (submission.cancelled) {
+            deps.responseTiming?.finish(submittedTurnId, 'cancelled')
             return { success: true as const, sessionId: session.id, threadId: thread.id, turnId: submittedTurnId }
         }
         const message = error instanceof Error ? error.message : 'Failed to send prompt.'
@@ -733,6 +798,7 @@ export async function interruptAssistantTurnAction(
     const session = requireSession(deps.getSnapshot(), sessionId)
     const thread = requireActiveThread(session)
     let effectiveTurnId = turnId || thread.latestTurn?.id
+    if (!turnId || turnId === thread.latestTurn?.id) deps.queuedPromptDeliveries?.cancelPending(session.id)
     const pendingSubmission = pendingPromptSubmissions.get(deps)?.get(thread.id)
     if (pendingSubmission && pendingSubmission.turnId === effectiveTurnId) {
         pendingSubmission.cancelled = true
@@ -779,22 +845,29 @@ export async function respondAssistantUserInputAction(
     deps: AssistantServiceActionDeps,
     input: AssistantUserInputResponseInput
 ) {
+    const receivedAt = responseTimingNow()
     const activeRequests = activeUserInputResponses.get(deps) || new Set<string>()
     activeUserInputResponses.set(deps, activeRequests)
     if (activeRequests.has(input.requestId)) throw new Error(`User-input request ${input.requestId} is already being submitted.`)
     activeRequests.add(input.requestId)
     try {
         await deps.ensureReady()
-        const target = findThreadForUserInput(deps.getSnapshot(), input.requestId)
+        let target = findThreadForUserInput(deps.getSnapshot(), input.requestId)
+        if (!target) {
+            await deps.recoverPendingUserInput?.(input.requestId)
+            target = findThreadForUserInput(deps.getSnapshot(), input.requestId)
+        }
         if (!target) throw new Error(`Unknown user-input request ${input.requestId}.`)
         const pendingInput = target.thread.pendingUserInputs.find((entry) => entry.requestId === input.requestId)
         if (!pendingInput) throw new Error(`Unknown user-input request ${input.requestId}.`)
         if ((input.cancelled || input.deferContinuation) && pendingInput.mode !== 'async') throw new Error('Only answer-later questions can be dismissed or delivered separately.')
-        if (input.cancelled) {
+        // Permission answers release an already waiting tool call. They never start another model turn.
+        if (input.cancelled || input.requestId.startsWith('permission:')) {
             const runtimeId = getAssistantCanonicalThreadId(target.thread)
             if (!deps.runtime.hasSession(runtimeId)) await connectAssistantSessionRuntime(deps, target.session, target.thread)
-            await deps.runtime.respondUserInput(runtimeId, input.requestId, {}, pendingInput.questions, { mode: 'async', cancelled: true })
-            deps.appendEvent('thread.user-input.updated', nowIso(), { threadId: target.thread.id, userInput: { ...pendingInput, status: 'resolved', answers: {}, resolvedAt: nowIso() } }, target.session.id, target.thread.id)
+            const answers = input.cancelled ? {} : input.answers
+            await deps.runtime.respondUserInput(runtimeId, input.requestId, answers, pendingInput.questions, { mode: 'async', cancelled: input.cancelled === true })
+            deps.appendEvent('thread.user-input.updated', nowIso(), { threadId: target.thread.id, userInput: { ...pendingInput, status: 'resolved', answers, resolvedAt: nowIso() } }, target.session.id, target.thread.id)
             return { success: true as const }
         }
         const contextText = input.contextText ?? ''
@@ -824,12 +897,14 @@ export async function respondAssistantUserInputAction(
         }, target.session.id, target.thread.id)
         if (input.deferContinuation) return { success: true as const }
         return sendAssistantPromptAction(deps, contextText.trim() ? `${continuationPrompt}\n\n${contextText.trim()}` : continuationPrompt, {
+            ...resolveAssistantQuestionExecution(target.thread, pendingInput),
+            responseTimingStartedAt: input.responseTimingStartedAt,
             sessionId: target.session.id,
             dispatchMode: pendingInput.mode === 'async' && target.thread.latestTurn?.state === 'running' ? 'steer' : 'immediate',
             targetTurnId: pendingInput.mode === 'async' ? target.thread.latestTurn?.id : undefined,
             images: input.images,
             userMessageId: responseMessageId
-        }, questionImages)
+        }, questionImages, { receivedAt })
     } finally {
         activeRequests.delete(input.requestId)
         if (activeRequests.size === 0) activeUserInputResponses.delete(deps)

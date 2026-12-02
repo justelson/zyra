@@ -158,10 +158,10 @@ export interface PromptOptions {
     images?: ImageContent[];
     /** When streaming, how to queue the message: "steer" (interrupt) or "followUp" (wait). Required if streaming. */
     streamingBehavior?: "steer" | "followUp";
+    /** Hidden context accepted and persisted with this prompt, never before its preflight. */
+    contextMessages?: Array<Pick<CustomMessage, "customType" | "content" | "display" | "details">>;
     /** Source of input for extension input event handlers. Defaults to "interactive". */
     source?: InputSource;
-    /** Hidden/context messages submitted atomically with this user prompt, after preflight. */
-    contextMessages?: AgentMessage[];
     /** Internal hook used by RPC mode to observe prompt preflight acceptance or rejection. */
     preflightResult?: (success: boolean) => void;
 }

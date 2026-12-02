@@ -512,6 +512,7 @@ let installVersion: string | null = null
 let installOperationId = ''
 let readyOnQuit: (() => void) | null = null
 let abortUpdateQuit = false
+let installQuitScheduled = false
 const installerFlag = (kind: 'pending' | 'ready', version = installVersion) => join(app.getPath('userData'), 'updates', `installer-${kind}-${version && /^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/.test(version) ? version : 'invalid'}.flag`)
 async function releaseInstallationResources() {
     if (readyOnQuit) app.removeListener('will-quit', readyOnQuit)
@@ -522,8 +523,10 @@ async function releaseInstallationResources() {
 export function shouldAbortUpdateQuit() { const blocked = abortUpdateQuit; abortUpdateQuit = false; return blocked }
 export async function cancelPendingAppInstallation(message: string, abortScheduledQuit = true) {
     if (!isInstallingUpdate) return
-    isInstallingUpdate = false; abortUpdateQuit = abortScheduledQuit
+    abortUpdateQuit = abortScheduledQuit && installQuitScheduled
+    installQuitScheduled = false
     try { await releaseInstallationResources() } catch (error) { log.error('[updater] handoff release failed', error) }
+    finally { isInstallingUpdate = false }
     if (updateState.externalInstaller) installerRequests?.later()
     setUpdateState({ ...reduceUpdateStateOnInstallFailure(updateState, message), externalInstaller: undefined })
 }
@@ -542,6 +545,14 @@ export async function resumePreviousAgent() {
         setUpdateState({ ...updateState, installRecoveryAvailable: false, message: null, errorContext: null })
         return buildActionResult(true, true)
     } catch { return rejectAction('The previous installation could not be verified. Repair it first.') }
+}
+export function hasCurrentManualInstallerRequest(): boolean {
+    const pending = updateState.externalInstaller
+    if (!pending || pending.agentServerUpdate !== true) return false
+    try {
+        const request = installerRequests?.assertCurrent()
+        return request?.id === pending.id && request.version === pending.version
+    } catch { return false }
 }
 export function receiveInstallerUpdateRequest(argv: string[]): boolean {
     if (isInstallingUpdate) return false
@@ -572,24 +583,31 @@ const installPreflight = createInstallPreflight({
             // before-quit cleanup have finished. No PID is killed here.
             readyOnQuit = () => installerRequests!.ready()
             app.once('will-quit', readyOnQuit)
+            installQuitScheduled = true
             app.quit()
         } else {
             mkdirSync(join(app.getPath('userData'), 'updates'), { recursive: true })
             writeFileSync(installerFlag('pending'), installOperationId, { mode: 0o600 })
             readyOnQuit = () => writeFileSync(installerFlag('ready'), installOperationId, { mode: 0o600 })
             app.once('will-quit', readyOnQuit)
+            installQuitScheduled = true
             autoUpdaterRef!.quitAndInstall()
         }
     }
 })
-export async function preflightAppUpdate() { await initializeUpdater(); return installPreflight.inspect() }
+export async function preflightAppUpdate() {
+    if (!hasCurrentManualInstallerRequest()) await initializeUpdater()
+    return installPreflight.inspect()
+}
 export async function deferAppUpdate() {
     await installPreflight.defer()
     if (updateState.externalInstaller) { installerRequests?.later(); setUpdateState({ ...updateState, externalInstaller: undefined }) }
 }
 
 export async function installAppUpdate(confirmation?: AgentUpdateConfirmation): Promise<DevScopeUpdateActionResult> {
-    await initializeUpdater()
+    // A validated native installer already owns the local payload. Its consent
+    // and shutdown handoff must not wait for online release-feed discovery.
+    if (!hasCurrentManualInstallerRequest()) await initializeUpdater()
 
     if (!updateState.externalInstaller && (!updaterConfigured || !autoUpdaterRef || isInstallingUpdate || updateState.status !== 'downloaded')) {
         if (!updaterConfigured || !autoUpdaterRef) {
@@ -609,6 +627,9 @@ export async function installAppUpdate(confirmation?: AgentUpdateConfirmation): 
 
     if (isInstallingUpdate) return rejectAction('Install is already in progress.')
     if (!confirmation?.planId || typeof confirmation.stopBlockers !== 'boolean') return rejectAction('Review the agent update before installing.')
+    // A previous cancelled attempt cannot veto this operation's quit.
+    abortUpdateQuit = false
+    installQuitScheduled = false
     isInstallingUpdate = true
 
     try {

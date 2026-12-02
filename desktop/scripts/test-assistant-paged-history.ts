@@ -258,6 +258,7 @@ const recoveredBootstrap = readAssistantThreadDetail(recoveredDb, recoveredThrea
 const recoveredTurnDetail = readAssistantTurnDetail(recoveredDb, recoveredThread.id, recoveredTurnId)
 const recoveredDirect = readAssistantActivity(recoveredDb, recoveredThread.id, recoveredErrorActivityId)
 const recoveredShell = readAssistantPersistenceRecord(recoveredDb).snapshot
+assert.equal(recoveredShell.sessions[0]!.threads[0]!.lastMessageAt, recoveredMessages.at(-1)!.createdAt, 'cold lightweight snapshots derive latest message time from persisted history')
 const recoveredHydrated = readHydratedThreadDetails(recoveredDb, recoveredShell, recoveredSession.id).get(recoveredThread.id)
 for (const [reader, recoveredError] of [
     ['page', recoveredPage.activities.find((activity) => activity.id === recoveredErrorActivityId)],
@@ -751,7 +752,9 @@ assert.match(serviceSource, /!projection\.messages\.some\(\(message\) => message
 assert.match(serviceSource.split('async selectSession')[1]?.split('async selectThread')[0] || '', /const snapshot = toAssistantShellSnapshot[\s\S]{0,180}scheduleSelectedCanonicalSessionSynchronization/, 'session selection returns its authoritative shell before canonical attachment')
 assert.match(serviceSource.split('async selectThread')[1]?.split('async getThreadDetailBootstrap')[0] || '', /const snapshot = toAssistantShellSnapshot[\s\S]{0,180}scheduleSelectedCanonicalSessionSynchronization/, 'thread selection returns its authoritative shell before canonical attachment')
 assert.match(assistantPageSource, /buildAssistantDiffTurns\(\{[\s\S]{0,180}turns: reviewIndex\?\.turns/, 'Review detail rows must receive persisted index boundaries before merging')
-assert.match(assistantStoreSource, /const requestedRevision = currentHistory\.shellRevision[\s\S]{0,2200}getAssistantThreadHydrationRevision\(latestThread\) !== requestedRevision/, 'older-page responses are rejected when the thread revision changes in flight')
+const pageLoaderSource = assistantStoreSource.split('private async loadHistoryPage(')[1].split('\n    private ')[0]
+assert.ok(pageLoaderSource.includes('const requestedRevision = currentHistory.shellRevision'))
+assert.match(pageLoaderSource, /!canReplayAssistantHistoryRead\(historyRead, result.page\) && \(\s*latest.shellRevision !== requestedRevision\s*\|\| \(latestThread && getAssistantThreadHydrationRevision\(latestThread\) !== requestedRevision\)/, 'unreplayable older-page responses are rejected when the thread revision changes in flight')
 assert.match(assistantStoreSource, /queuedEvents\.some\(\(event\) => shouldRehydrateAssistantHistoryAfterCanonicalEvent\(event, selectedThreadId\)\)[\s\S]{0,180}scheduleCanonicalHistoryRehydration/, 'background canonical reconciliation refreshes stale pagination after the local-first paint')
 assert.match(assistantStoreSource, /selectionTransitionKey === targetHydrationKey[\s\S]{0,120}selectionHydrationKey === targetHydrationKey/, 'history pagination is blocked while the selected chat is changing or resetting its loaded range')
 assert.match(assistantStoreSource, /requestedTurnLimit = Math\.max\(1, Math\.min\(3, Math\.floor\(turnLimit \|\| 1\)\)\)/, 'scroll demand is defensively capped at one to three turns')

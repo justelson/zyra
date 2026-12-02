@@ -48,6 +48,9 @@ const host = document.createElement('div')
 host.style.cssText = 'position:relative;width:840px;height:640px'
 document.body.append(host)
 const ownerInput = document.createElement('input')
+// Match an address bar that stays in view. Placing this after the full-height
+// host scrolls the owner document on focus and legitimately closes child menus.
+ownerInput.style.cssText = 'position:fixed;left:8px;top:8px'
 ownerInput.setAttribute('aria-label', 'Owner address input')
 document.body.append(ownerInput)
 const root = createRoot(host)
@@ -100,6 +103,11 @@ function ToastFixture() {
     useEffect(() => { showDeveloperToast({ message: 'Page appearance is light.' }) }, [showDeveloperToast])
     return <AssistantInspectorDeveloperToast toast={developerToast} onDismiss={dismissDeveloperToast} />
 }
+function ScreenshotToastFixture() {
+    const { developerToast, showDeveloperToast, dismissDeveloperToast } = useAssistantInspectorDeveloperToast()
+    useEffect(() => { showDeveloperToast({ message: '', captureSessionId: 'session:original', artifact: { artifactId: 'browser-screenshot:fixture', tabId: 'browser:1', kind: 'screenshot', mimeType: 'image/png', sizeBytes: 50, width: 1600, height: 900, createdAt: new Date().toISOString(), thumbnailDataUrl: 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900"><rect width="1600" height="900" fill="purple"/></svg>' } }) }, [showDeveloperToast])
+    return <div style={{ transform: 'translateX(80px)', width: 190, height: 160, overflow: 'hidden' }}><AssistantInspectorDeveloperToast toast={developerToast} onDismiss={dismissDeveloperToast} /></div>
+}
 Object.assign(window, { nativeOverlayCallerCheck: (async () => {
     if ((globalThis as any).nativeOverlayVisibilityOnly) {
         prepared()
@@ -113,6 +121,7 @@ Object.assign(window, { nativeOverlayCallerCheck: (async () => {
     const panel = () => childDocument.querySelector('[aria-label="Browser downloads"]')
     await renderDownloads()
     ownerInput.focus()
+    check(window.scrollY === 0, 'address-like owner input stays in view without scrolling the document')
     await click(trigger())
     check(!panel(), 'cold native document remains unmounted until ready')
     await click(trigger())
@@ -227,6 +236,24 @@ Object.assign(window, { nativeOverlayCallerCheck: (async () => {
     await settle(() => !childDocument.querySelector('[role="status"]'), 'swiping the text toast dismisses it')
     await act(async () => root.render(null))
     results.push('Browser toast: scoped input, icon, outside dismissal, and swipe')
+    let attached: any = null
+    ;(window.devscope as any).attachBrowserCaptureToChat = async (input: any) => { attached = input; return { success: true } }
+    await act(async () => root.render(<ScreenshotToastFixture />))
+    await settle(() => Boolean(childDocument.querySelector('img')) && Boolean(nativeBounds), 'screenshot preview mounts above the native page')
+    check(nativeBounds!.height > 120, 'screenshot height at owner size: '+JSON.stringify({ bounds: nativeBounds, mirror: document.querySelector('img')?.getBoundingClientRect(), natural: document.querySelector('img')?.naturalWidth, owner: [innerWidth,innerHeight] }))
+    iframe.style.width = nativeBounds!.width + 'px'
+    iframe.style.height = nativeBounds!.height + 'px'
+    const imageRect = childDocument.querySelector('img')!.getBoundingClientRect()
+    check(Math.abs(imageRect.width - 320) < 2 && Math.abs(imageRect.height - 180) < 2, 'native child preserves full 16:9 screenshot at the owner preview width')
+    iframe.style.width = '840px'
+    iframe.style.height = '640px'
+    check(Math.abs(nativeBounds!.x + nativeBounds!.width - (innerWidth - 12)) < 2, 'transformed inspector cannot move screenshot away from viewport right edge')
+    check(Math.abs(nativeBounds!.y + nativeBounds!.height - (innerHeight - 12)) < 2, 'screenshot preview stays anchored to viewport bottom')
+    await click([...childDocument.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === 'Attach to chat')!)
+    check(attached?.sessionId === 'session:original' && attached?.artifactId === 'browser-screenshot:fixture', 'native preview Attach routes to original chat')
+    await act(async () => root.render(null))
+    results.push('Screenshot native overlay: transformed inspector bounds, preview and original-chat attachment')
+
 
     let selected = 0
     await act(async () => root.render(<FileActionsMenu title="Add fixture tab" items={[{ id: 'first', label: 'First action', onSelect: () => { selected++ } }]} />))
@@ -240,14 +267,26 @@ Object.assign(window, { nativeOverlayCallerCheck: (async () => {
     await act(async () => root.render(<FileActionsMenu key="chat-context" title="Chat context" density="compact" containEscape
         contextAnchor={{ x: 150, y: 100 }} onDismiss={() => { contextDismissals++ }}
         items={[{ id: 'thread', label: 'Thread', submenuOnly: true, onSelect: () => {}, choicesLabel: 'Thread actions',
-            choices: [{ id: 'new-thread', label: 'New thread', onSelect: () => { selected++ } }] }]} />))
+            choices: [{ id: 'new-thread', label: 'New thread', onSelect: () => { selected++ } }] },
+            { id: 'project', label: 'Project', submenuOnly: true, onSelect: () => {}, choicesLabel: 'Project actions',
+                choices: [{ id: 'attach', label: 'Attach project', onSelect: () => {} }] }]} />))
     await settle(() => Boolean(childDocument.querySelector('[aria-label="Chat context"]')), 'chat context opens in native child document')
     const threadParent = childDocument.querySelector<HTMLButtonElement>('[data-submenu-id="thread"]')!
     await key(threadParent, 'ArrowRight')
     await settle(() => Boolean(childDocument.querySelector('[aria-label="Thread actions"]')), 'chat submenu mounts in native child document')
     const threadAction = [...childDocument.querySelectorAll<HTMLButtonElement>('[aria-label="Thread actions"] button')][0]
     await settle(() => childDocument.activeElement === threadAction, 'keyboard focuses native submenu after mount')
-    await key(threadAction, 'ArrowLeft')
+    const projectParent = childDocument.querySelector<HTMLButtonElement>('[data-submenu-id="project"]')!
+    await act(async () => {
+        projectParent.dispatchEvent(new child.MouseEvent('mouseover', { bubbles: true, screenX: 40, screenY: 50 }))
+        await delay(250)
+    })
+    check(childDocument.activeElement === threadAction && !childDocument.querySelector('[aria-label="Project actions"]'), 'native child stale hover preserves keyboard submenu focus')
+    await act(async () => projectParent.dispatchEvent(new child.MouseEvent('mousemove', { bubbles: true, screenX: 41, screenY: 50 })))
+    await settle(() => Boolean(childDocument.querySelector('[aria-label="Project actions"]')), 'actual screen-coordinate movement in child document restores hover navigation')
+    await key(threadParent, 'ArrowRight')
+    await settle(() => childDocument.activeElement?.textContent === 'New thread', 'keyboard can retake the reused native submenu after pointer movement')
+    await key(childDocument.querySelector('[aria-label="Thread actions"] button')!, 'ArrowLeft')
     await settle(() => childDocument.activeElement === threadParent && !childDocument.querySelector('[aria-label="Thread actions"]'), 'keyboard returns to native submenu parent')
     await key(threadParent, 'ArrowRight')
     await settle(() => Boolean(childDocument.querySelector('[aria-label="Thread actions"]')), 'native submenu reopens')

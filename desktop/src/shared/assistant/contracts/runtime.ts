@@ -9,7 +9,7 @@ export function isAssistantRuntimeMode(value: unknown): value is AssistantRuntim
         || value === 'full-access'
 }
 export type AssistantInteractionMode = 'default' | 'plan'
-export type AssistantReasoningEffort = 'off' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+export type AssistantReasoningEffort = import('../../../../../src/reasoning-choices.mjs').ReasoningChoice
 export type AssistantThreadState =
     | 'idle'
     | 'starting'
@@ -112,6 +112,7 @@ export interface AssistantRuntimeEventBase {
 }
 
 export type AssistantRuntimeEvent =
+    | (AssistantRuntimeEventBase & { type: 'turn.accepted'; payload: Record<string, never> })
     | (AssistantRuntimeEventBase & {
         type: 'model.progress'
         payload: { progress: import('../model-progress').AssistantModelRequestProgress | null }
@@ -154,6 +155,7 @@ export type AssistantRuntimeEvent =
     | (AssistantRuntimeEventBase & {
         type: 'thread.started'
         payload: {
+            activeCompactions?: Array<{ sequence?: number; occurredAt?: string }>
             providerThreadId: string
             source?: 'root' | 'subagent' | 'other'
             parentProviderThreadId?: string
@@ -172,7 +174,7 @@ export type AssistantRuntimeEvent =
             interactionMode: AssistantInteractionMode
             profile?: string
             effort?: AssistantReasoningEffort
-            serviceTier?: 'fast' | 'flex'
+            serviceTier?: 'fast' | 'ultrafast' | 'flex'
         }
     })
     | (AssistantRuntimeEventBase & {
@@ -182,7 +184,7 @@ export type AssistantRuntimeEvent =
             interruption?: AssistantInterruption
             errorMessage?: string
             effort?: AssistantReasoningEffort
-            serviceTier?: 'fast' | 'flex'
+            serviceTier?: 'fast' | 'ultrafast' | 'flex'
             usage?: AssistantTurnUsage | null
         }
     })

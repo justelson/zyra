@@ -5,9 +5,11 @@ import type { LegendListRef } from '@legendapp/list/react'
 import DOMPurify from 'dompurify'
 import { createMarkdownComponents } from '../../src/renderer/src/components/ui/markdown/components'
 import { AssistantVirtualTimeline } from '../../src/renderer/src/pages/assistant/AssistantVirtualTimeline'
+import { captureAssistantTimelineMediaAnchor } from '../../src/renderer/src/pages/assistant/assistant-timeline-media-anchor'
 import { VisualizationMessage } from '../../src/renderer/src/components/ui/visualization/VisualizationMessage'
 import { getVisualizationDocumentCacheStats } from '../../src/renderer/src/components/ui/visualization/visualization-document'
 import { visualizationFramePool } from '../../src/renderer/src/components/ui/visualization/visualization-frame-pool'
+import { VisualizationFrame } from '../../src/renderer/src/components/ui/visualization/VisualizationFrame'
 import { VisualizationThreadContext } from '../../src/renderer/src/components/ui/visualization/visualization-thread-context'
 import { captureAssistantTimelineMediaAnchor, measureAssistantTimelineMediaAnchorDelta } from '../../src/renderer/src/pages/assistant/assistant-timeline-media-anchor'
 import type { TimelineDisplayRow } from '../../src/renderer/src/pages/assistant/assistant-timeline-helpers'
@@ -120,6 +122,7 @@ const renderRow = (row: TimelineDisplayRow) => {
         <div data-media-burst={row.id} />
         {Array.from({ length: 36 }, (_, i) => <p key={i} data-reading-probe={`${row.id}-${i}`}>Visible prose {i}. This text must remain in place while media above it finishes loading.</p>)}
         <VisualizationMessage content={chart(Number(row.id.slice(6)))} streaming={false} renderMarkdown={markdown} />
+        {row.id === mixedRows.at(-1)?.id ? <><button data-space-control onClick={() => { (window as any).spaceControlClicks = ((window as any).spaceControlClicks || 0) + 1 }}>Inspect details</button><textarea data-space-editor rows={1} defaultValue="" /></> : null}
     </>
 }
 const render = (data: TimelineDisplayRow[], thread = 'visual-scroll') => flushSync(() => root.render(<VisualizationThreadContext.Provider value={thread}><AssistantVirtualTimeline
@@ -212,7 +215,7 @@ async function checkMixedMediaScroll() {
     })
     await stable('same-row video error fallback', async () => {
         mediaFailures.get('video-mixed-1')!()
-        await until(() => document.querySelector('[data-assistant-timeline-row-id="mixed-1"] .markdown-video-unavailable'), 'Broken media must reach the real unavailable state')
+        await until(() => document.querySelector('[data-assistant-timeline-row-id="mixed-1"] [data-video-player][data-media-state="error"] [role="alert"]'), 'Broken media must reach the real unavailable state')
     })
     await stable('media contracts before compensation scroll delivery', async () => {
         const burst = document.querySelector<HTMLElement>('[data-media-burst="mixed-1"]')!
@@ -254,11 +257,130 @@ async function checkMixedMediaScroll() {
     if (distance() < 20) throw new Error('A layout correction falsely reacquired end follow after upward intent')
     scroller.dispatchEvent(new CustomEvent('assistant:timeline-follow-end', { bubbles: true }))
     await until(() => distance() <= 2, 'Explicit Latest must restore end follow')
+    const trackPointers: unknown[] = []
+    scroller.addEventListener('pointerdown', event => { if (event.isTrusted) trackPointers.push({ x: event.clientX, y: event.clientY, target: (event.target as Element).tagName }) })
+    for (const holdMs of [30, 600]) {
+        render(mixedRows); await pause(250)
+        scroller.dispatchEvent(new CustomEvent('assistant:timeline-follow-end', { bubbles: true }))
+        await until(() => distance() <= 2, 'Scrollbar setup follows the latest content')
+        await realWheel(-Math.round(scroller.clientHeight * 0.55))
+        const bounds = scroller.getBoundingClientRect()
+        await hostInput({ type: 'scrollbar', x: bounds.right - 1, y: bounds.top + scroller.clientHeight - 2, holdMs })
+        await until(() => distance() <= 2, `Stationary scrollbar track press reaches bottom: ${JSON.stringify(trackPointers)}`)
+        render([...mixedRows, marker]); await pause(300)
+        if (distance() > 2) throw new Error(`Stationary scrollbar track ${holdMs}ms did not resume follow: distance=${distance()}, pointers=${JSON.stringify(trackPointers)}`)
+    }
+    render(mixedRows); await pause(200)
+    scroller.dispatchEvent(new CustomEvent('assistant:timeline-follow-end', { bubbles: true }))
+    await until(() => distance() <= 2, 'Space setup reaches latest')
+    await realWheel(-Math.round(scroller.clientHeight * 0.45))
+    scroller.tabIndex = 0
+    scroller.focus({ preventScroll: true })
+    if (document.activeElement !== scroller) throw new Error('Timeline owns native Space keyboard focus')
+    await hostInput({ type: 'key', shift: false }); await pause(250)
+    await until(() => distance() <= 2, 'Native Space pages to the bottom')
+    render([...mixedRows, marker]); await pause(300)
+    if (distance() > 2) throw new Error(`Native Space paging did not resume follow: distance=${distance()}`)
+    await hostInput({ type: 'key', shift: true }); await pause(250)
+    if (distance() < 20) throw new Error('Native Shift+Space must page upward')
+    render(mixedRows); await pause(250)
+    if (distance() < 20) throw new Error('Shift+Space must retain reading mode across a data update')
+    render(mixedRows); await pause(150)
+    scroller.dispatchEvent(new CustomEvent('assistant:timeline-follow-end', { bubbles: true }))
+    await until(() => distance() <= 2, 'Thumb reversal setup reaches latest')
+    const thumbBounds = scroller.getBoundingClientRect()
+    const thumbSize = Math.max(parseFloat(getComputedStyle(scroller).getPropertyValue('--assistant-scrollbar-thumb-min-height')), scroller.clientHeight ** 2 / scroller.scrollHeight)
+    await hostInput({ type: 'thumb-reverse', x: thumbBounds.right - 1, y: thumbBounds.top + scroller.clientHeight - thumbSize / 2,
+        upY: thumbBounds.top + scroller.clientHeight - thumbSize / 2 - 100, downY: thumbBounds.top + scroller.clientHeight - 2 })
+    await until(() => distance() <= 2, 'Reversed native thumb drag reaches bottom')
+    const nativeThumb = (window as any).visualizationThumbTrace
+    if (!(nativeThumb.before > nativeThumb.afterUp + 2 && nativeThumb.afterDown > nativeThumb.afterUp + 2)) throw new Error('Native thumb must really scroll in both directions')
+    render([...mixedRows, marker]); await pause(300)
+    if (distance() > 2) throw new Error(`Reversing a native thumb drag did not resume follow: distance=${distance()}, native=${JSON.stringify(nativeThumb)}`)
+    for (const selector of ['[data-space-control]', '[data-space-editor]']) {
+        render(mixedRows); await pause(150)
+        scroller.dispatchEvent(new CustomEvent('assistant:timeline-follow-end', { bubbles: true }))
+        await until(() => distance() <= 2, 'Control setup reaches latest')
+        await realWheel(-40)
+        const control = document.querySelector<HTMLElement>(selector)!
+        if (control instanceof HTMLTextAreaElement) control.value = ''
+        control.focus({ preventScroll: true })
+        const clicks = (window as any).spaceControlClicks || 0
+        await hostInput({ type: 'key', shift: false }); await pause(150)
+        if (control instanceof HTMLTextAreaElement) {
+            if (control.value !== ' ') throw new Error('Native Space inserts text in the focused editor')
+        } else if ((window as any).spaceControlClicks !== clicks + 1) throw new Error('Native Space activates the focused button')
+        // Positive layout compensation after a consuming key cannot count as
+        // page-down intent or reacquire end-following.
+        scroller.scrollTop = scroller.scrollHeight; await pause(150)
+        render([...mixedRows, marker]); await pause(300)
+        if (distance() < 20) throw new Error(`Space consumed by ${selector} falsely resumed following`)
+    }
+    if (trackPointers.length < 2) throw new Error('Both native scrollbar gestures must deliver trusted pointer input')
     if (!trustedWheels) throw new Error('No trusted Electron wheel reached chat')
-    return { stability, trustedWheels, iframeWheel: true, explicitLatest: true, remount: true, decodedVideoHeights: [180, 480], syntheticMedia: 'real SVG and fixed valid VP8/WebM metadata plus error fallback through production Markdown components' }
+    return { stability, trustedWheels, trustedScrollbarPresses: trackPointers.length, scrollbarTrack: true, thumbReversal: true, keyboardPaging: true, keyboardControls: true, iframeWheel: true, explicitLatest: true, remount: true, decodedVideoHeights: [180, 480], syntheticMedia: 'real SVG and fixed valid VP8/WebM metadata plus error fallback through production Markdown components' }
+}
+
+function checkBoundedAnchorFallback() {
+    const caretDescriptor = Object.getOwnPropertyDescriptor(document, 'caretRangeFromPoint')
+    const scroller = document.createElement('div')
+    scroller.style.cssText = 'position:fixed;top:20px;left:20px;width:300px;height:80px;overflow:hidden'
+    const row = document.createElement('div')
+    row.dataset.assistantTimelineRowId = 'bounded-fallback'
+    for (let i = 0; i < 256; i++) {
+        const paragraph = document.createElement('p')
+        paragraph.style.cssText = 'position:absolute;top:-2000px'
+        paragraph.textContent = 'Offscreen prose'
+        row.append(paragraph)
+    }
+    const visible = document.createElement('p')
+    visible.textContent = 'Visible fallback reading anchor'
+    row.append(visible)
+    scroller.append(row)
+    document.body.append(scroller)
+    // The fallback must stop at 256 semantic matches, without allocating a full
+    // querySelectorAll result for a long mounted reply.
+    scroller.querySelectorAll = () => { throw new Error('Unbounded semantic query') }
+    Object.defineProperty(document, 'caretRangeFromPoint', { configurable: true, value: undefined })
+    try {
+        if (captureAssistantTimelineMediaAnchor(scroller, 'fallback')) throw new Error('Fallback exceeded its 256-block bound')
+        row.firstElementChild!.remove()
+        const anchor = captureAssistantTimelineMediaAnchor(scroller, 'fallback')
+        if (anchor?.text !== visible.firstChild || anchor.rowId !== 'bounded-fallback') throw new Error('Bounded fallback lost its visible character anchor')
+    } finally {
+        scroller.remove()
+        if (caretDescriptor) Object.defineProperty(document, 'caretRangeFromPoint', caretDescriptor)
+        else delete (document as Document & { caretRangeFromPoint?: unknown }).caretRangeFromPoint
+    }
+}
+
+async function checkLoadWhileParked() {
+    const container = document.createElement('div')
+    container.dataset.assistantTimelineRowId = 'pending-frame'
+    Object.assign(container.style, { position: 'fixed', top: '0', left: '0', width: '320px' })
+    document.body.append(container)
+    const host = createRoot(container)
+    let measured = false, loaded = false
+    const draw = () => flushSync(() => host.render(<VisualizationThreadContext.Provider value="pending-chart">
+        <VisualizationFrame source='<main class="zyra-viz-content"><p>Parked chart</p></main>' title="Parked chart" identity={1} fill={false}
+            height={96} ready={false} reducedMotion onHeight={() => { measured = true }} onReset={() => {}} onWheel={() => {}} />
+    </VisualizationThreadContext.Provider>))
+    try {
+        draw()
+        const iframe = container.querySelector('iframe')!
+        iframe.loading = 'eager'
+        iframe.addEventListener('load', () => { loaded = true }, { once: true })
+        flushSync(() => host.render(null))
+        if (!iframe.isConnected || iframe.dataset.visualizationActive !== 'false') throw new Error('The pending frame must park before its first load')
+        await until(() => loaded, 'The original frame document must load while parked')
+        draw()
+        if (container.querySelector('iframe') !== iframe) throw new Error('Reattachment must use the parked document')
+        await until(() => measured, 'A frame that loaded offscreen must complete initialization on reattachment')
+    } finally { host.unmount(); container.remove() }
 }
 
 async function checkFrameReuse() {
+    await checkLoadWhileParked()
     const stateRow: TimelineDisplayRow = { id: 'state-row', kind: 'message', createdAt: date, message: { id: 'state-row', role: 'assistant', text: chart(999), streaming: false, createdAt: date, updatedAt: date } }
     const input = document.createElement('input')
     input.setAttribute('aria-label', 'Synthetic composer')
@@ -301,6 +423,7 @@ async function checkFrameReuse() {
 }
 
 ;(window as any).visualizationScrollCheck = (async () => {
+    checkBoundedAnchorFallback()
     if (__FRAME_LIFECYCLE_ONLY__) return { frameReuse: await checkFrameReuse(), frameCache: visualizationFramePool(document).stats() }
     if (__MEDIA_SCROLL_ONLY__) return { mixedMedia: await checkMixedMediaScroll(), frameCache: visualizationFramePool(document).stats() }
     const emptyIdle = await idleFrames()
@@ -354,10 +477,20 @@ async function checkFrameReuse() {
         console.log(`[visual-scroll] sample ${sample + 1} complete`)
         samples.push({ ...delta(before), medianFrameMs: percentile(intervals, .5), p95FrameMs: percentile(intervals, .95), maxFrameMs: Math.max(...intervals), framesOver32ms: intervals.filter(value => value > 32).length })
     }
+    // The measured scroll can finish with the last row outside the lazy-load
+    // viewport. Exercise that case explicitly, then mount the target before
+    // testing same-row invalidation rather than timing its offscreen loading.
+    const lastChart = () => activeFrames().find(frame => frame.title === 'Chart 39')
+    scrollRef.current!.dispatchEvent(new WheelEvent('wheel', { deltaY: -10000, bubbles: true }))
+    await listRef.current!.scrollToIndex({ index: 0, animated: false })
+    await until(() => !lastChart(), 'Source-change setup must virtualize the target away')
+    scrollRef.current!.dispatchEvent(new CustomEvent('assistant:timeline-follow-end', { bubbles: true }))
+    await until(() => lastChart()?.dataset.visualizationReady === 'true', 'Source-change target must mount and load')
+    const beforeChange = lastChart()
     // Same-row content updates must still change the rendered document.
     const changed = rows.map((row, i) => i === 19 && row.kind === 'message' ? { ...row, message: { ...row.message, text: row.message.text.replace('Synthetic chart 39', 'Changed chart 39') } } : row)
     render(changed)
-    await until(() => { const current = activeFrames().find(node => node.title === 'Chart 39'); return current && !bottomFrames.includes(current) && current.dataset.visualizationReady === 'true' }, 'Changed source must not reuse stale content')
+    await until(() => { const current = lastChart(); return current && current !== beforeChange && current.dataset.visualizationReady === 'true' }, 'Changed source must not reuse stale content')
     if ([...document.querySelectorAll('iframe')].some(node => node.getAttribute('sandbox') !== 'allow-scripts')) throw new Error('Sandbox permissions changed')
     const mixedMedia = await checkMixedMediaScroll()
     const frameReuse = __VERIFY_FRAME_REUSE__ && moveBefore ? await checkFrameReuse() : null

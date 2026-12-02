@@ -208,6 +208,33 @@ async function run() {
     await mount(loopApi, loopId)
     await settle()
     assert.ok(loopApi.syncInputs.length <= 2, `fresh onChanged arrays caused ${loopApi.syncInputs.length} syncBrowserTabs calls`)
+    for (const vertical of [true, false]) {
+        const layout = headerSlot!.querySelector<HTMLSelectElement>('select[aria-label="Browser tab layout"]')!
+        assert.ok(layout, 'the header offers both layouts without double-clicking')
+        await act(async () => { layout.value = vertical ? 'vertical' : 'horizontal'; layout.dispatchEvent(new Event('change', { bubbles: true })); await tick() })
+        await emit(loopApi, loopApi.current)
+        const strip = document.querySelector('[role="tablist"]')!
+        assert.equal(strip.getAttribute('aria-orientation'), vertical ? 'vertical' : 'horizontal')
+        assert.equal(headerSlot!.contains(strip), !vertical)
+        assert.deepEqual(renderedTabs(), [`${loopId}:a`, `${loopId}:b`])
+        assert.equal(strip.querySelector('[aria-selected="true"]')?.closest('[data-accessory-browser-tab-id]')?.getAttribute('data-accessory-browser-tab-id'), `${loopId}:a`)
+    }
+    await act(async () => { (window as any).fixtureSetTabOrientation(true); await tick() })
+    const rail = document.querySelector<HTMLElement>('aside[aria-label="Vertical Browser tabs"]')!
+    const collapse = rail.querySelector<HTMLButtonElement>('[aria-label="Collapse vertical tabs"]')!
+    await act(async () => { collapse.click(); await tick() })
+    const firstTab = rail.querySelector<HTMLElement>('[role="tab"]')!
+    assert.equal(firstTab.textContent, '', 'collapsed tabs are icon-only')
+    assert.ok(firstTab.getAttribute('aria-label'), 'compact tabs retain accessible names')
+    await act(async () => {
+        rail.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }))
+        await tick()
+    })
+    assert.ok(firstTab.textContent, 'entering the collapsed rail reveals tab names')
+    const count = loopApi.current.browserTabs.length
+    await act(async () => { rail.querySelector<HTMLButtonElement>('[aria-label="New Browser tab"]')!.click(); await tick(); await tick() })
+    assert.equal(loopApi.current.browserTabs.length, count + 1, 'the vertical plus creates a live tab')
+    await act(async () => { (window as any).fixtureSetTabOrientation(false); await tick() })
     const callsAfterSettle = loopApi.syncInputs.length
     await emit(loopApi, loopApi.current)
     await emit(loopApi, loopApi.current)

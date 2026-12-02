@@ -145,8 +145,7 @@ export const MermaidDiagram = memo(function MermaidDiagram({ chart, fill = false
         const diagram = containerRef.current?.querySelector('svg')
         const bounds = diagram?.viewBox.baseVal
         if (!diagram || !bounds?.width || !bounds.height) return
-        // A chat diagram keeps readable intrinsic geometry. Wide diagrams
-        // scroll horizontally instead of shrinking every label to fit.
+        // Keep intrinsic geometry readable; wide diagrams scroll horizontally.
         diagram.style.width = `${bounds.width}px`
         diagram.style.height = `${bounds.height}px`
         diagram.style.maxWidth = 'none'

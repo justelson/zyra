@@ -35,7 +35,7 @@ function Harness({ busy, missing = false }: { busy: boolean; missing?: boolean }
     const [state, setState] = useState<AssistantQueuedComposerSessionState>({ sessionId: 'chat', threadState: busy ? 'running' : 'ready', latestTurnState: busy ? 'running' : 'completed', pendingApprovalCount: 0, pendingUserInputCount: 0 })
     updateState = patch => setState(current => ({ ...current, ...patch }))
     const working = state.threadState === 'running'
-    actions = useAssistantQueuedComposer({ selectedSessionId: 'chat', sessionStates: missing ? [] : [state], isAssistantBusy: working,
+    actions = useAssistantQueuedComposer({ selectedSessionId: 'chat', activeThreadId:'queue-thread', sessionStates: missing ? [] : [state], isAssistantBusy: working,
         isThreadWorking: working, commandPending: false, activeTurnId: working ? 'active' : null, busyMessageMode: 'queue', dispatchProfile, queueStorage: storage,
         dispatchPrompt: async (_sessionId, prompt, files, opts, canSubmit) => {
             await prepare()
@@ -64,6 +64,7 @@ Object.assign(window, { runComposerQueueChecks: async () => {
     check(saved().entries.chat[0].contextFiles[0].previewDataUrl === file.previewDataUrl, 'attachment must be durable before send returns acceptance')
     check(await accepted, 'queue accepted')
     check(saved().entries.chat[0].options.profile === 'fixture-original-profile', 'queue captures the accepting Chat profile')
+    check(saved().entries.chat[0].options.expectedThreadId === 'queue-thread', 'queue binds delivery to the accepting thread')
     inputFile.content = 'mutated draft'
     check(saved().entries.chat[0].contextFiles[0].content === 'inline body', 'saved attachments are detached from draft')
     const rapid = [actions.handleSendPrompt('second', [], options), actions.handleSendPrompt('third', [], options)]
@@ -147,11 +148,15 @@ Object.assign(window, { runComposerQueueChecks: async () => {
 
     reset(); mount(true)
     updateState({ compacting: true }); await sleep()
-    await actions.handleSendPrompt('wait for compaction', [], { ...options, dispatchMode: 'steer' })
+    await actions.handleSendPrompt('wait for compaction', [], options)
     await until(() => actions.queuedComposerMessageCount === 1, 'compaction queued')
     check(sent.length === 0 && saved().entries.chat[0].options.dispatchMode === 'queue', 'compaction forces durable ordinary queue')
+    await actions.handleSendPrompt('steer during compaction', [], { ...options, dispatchMode: 'steer' })
+    await until(() => sent.length === 1 && actions.queuedComposerMessageCount === 1, 'steer admitted while compacting')
+    check(sent[0].options.dispatchMode === 'steer' && sent[0].options.queueEntryId?.startsWith('compaction-steer-'), 'compaction steer retains its delivery identity')
     updateState({ compacting: false }); ready()
-    await until(() => sent.length === 1, 'compaction completion dispatch')
+    await until(() => sent.length === 2, 'compaction completion dispatch')
+    check(sent[1].prompt === 'wait for compaction', 'ordinary queue drains exactly once')
     results.push('compaction retains queued prompt without abort or premature steer')
 
     reset(); mount(true)
@@ -169,9 +174,25 @@ Object.assign(window, { runComposerQueueChecks: async () => {
     results.push('Stop invalidates asynchronous browser preparation before actual submission')
 
     reset(); mount(true)
+    await actions.handleSendPrompt('held previous instruction', [], options)
     actions.handleHoldQueue()
-    await actions.handleSendPrompt('saved steer', [], { ...options, dispatchMode: 'steer' })
+    updateState({threadState:'ready',latestTurnState:'interrupted'}); await sleep()
+    await actions.handleSendPrompt('Continue', [], {...options,dispatchMode:'immediate'})
+    await until(() => sent.length === 1, 'explicit Continue after Stop dispatches independently of the held queue')
+    check(sent[0]!.prompt === 'Continue' && actions.queueHeld && saved().entries.chat[0].prompt === 'held previous instruction', 'Continue keeps earlier queued instructions held and ordered')
+    results.push('Explicit continuation starts new work while the previous queue stays held')
+
+    reset(); mount(true); actions.handleHoldQueue()
+    await actions.handleSendPrompt('structured answer stays durable', [], {...options,dispatchMode:'steer',answerRequestId:'held-answer'})
+    await until(() => actions.queuedComposerMessageCount === 1, 'held structured answer is saved')
+    check(sent.length === 0 && saved().entries.chat[0].id === 'answer-held-answer', 'structured answers retain durable request identity and cannot bypass a Stop hold')
+
+    reset(); mount(true)
+    await actions.handleSendPrompt('saved steer', [], options)
     await until(() => actions.queuedComposerMessageCount === 1, 'held steer saved')
+    actions.handleHoldQueue()
+    await actions.handleForceQueuedMessage(actions.queuedComposerMessageItems[0]!.id)
+    await sleep()
     check(saved().entries.chat[0].options.targetTurnId === 'active', 'saved steer records original turn identity')
     ready(); await sleep()
     check(actions.queuedComposerMessageItems[0]?.dispatchMode === 'queue', 'ended-turn Steer displays Send next')
@@ -181,8 +202,10 @@ Object.assign(window, { runComposerQueueChecks: async () => {
     results.push('held Steer becomes Send next after its original turn ends')
 
     reset(); mount(true)
+    await actions.handleSendPrompt('do not steer unrelated replacement', [], options)
+    await until(() => actions.queuedComposerMessageCount === 1, 'saved correction queued')
     actions.handleHoldQueue()
-    await actions.handleSendPrompt('do not steer unrelated replacement', [], { ...options, dispatchMode: 'steer' })
+    await actions.handleForceQueuedMessage(actions.queuedComposerMessageItems[0]!.id)
     updateState({ latestTurnId: 'replacement-turn' }); await sleep()
     actions.handleResumeQueue(); await sleep()
     check(sent.length === 0, 'old turn target cannot steer a different active turn')
@@ -218,6 +241,57 @@ Object.assign(window, { runComposerQueueChecks: async () => {
     check(saved().entries.chat.map((entry: any) => entry.prompt).join('|') === 'new queue work|late dictation', 'detached completion merges rather than overwriting newer queued work')
     check(saved().entries.chat[0].options.profile === 'fixture-new-profile' && saved().entries.chat[1].options.profile === 'fixture-original-profile', 'each accepted request retains its own profile')
     results.push('detached dictation merges into the current queue without losing newer work or transferring profiles')
+
+    reset()
+    const twins: ReturnType<typeof useAssistantQueuedComposer>[] = []
+    const sharedAttempts: AssistantComposerSendOptions[] = []
+    let acknowledge!: (accepted: boolean) => void
+    const sharedAck = new Promise<boolean>(resolve => { acknowledge = resolve })
+    function Twin({ index }: { index: number }) {
+        twins[index] = useAssistantQueuedComposer({ selectedSessionId: 'chat',
+            sessionStates: [{ sessionId: 'chat', threadState: 'running', latestTurnState: 'running', latestTurnId: 'active', pendingApprovalCount: 0, pendingUserInputCount: 0 }],
+            isAssistantBusy: true, isThreadWorking: true, commandPending: false, activeTurnId: 'active', busyMessageMode: 'queue', queueStorage: storage,
+            dispatchPrompt: async (_session, _prompt, _files, sendOptions) => { sharedAttempts.push(sendOptions); return sharedAck },
+            interruptTurn: async () => {}
+        })
+        return null
+    }
+    container = document.createElement('div'); document.body.append(container); root = createRoot(container)
+    flushSync(() => root!.render(<><Twin index={0} /><Twin index={1} /></>))
+    check(await twins[0]!.handleSendPrompt('one shared Steer', [], { ...options, dispatchMode: 'steer' }), 'one renderer accepts shared entry')
+    const sharedId = saved().entries.chat[0].id
+    await until(() => sharedAttempts.length === 2, 'both live hooks observe the shared storage entry')
+    check(sharedAttempts.every(attempt => attempt.queueEntryId === sharedId), 'both live hooks must forward one stable queue delivery identity')
+    check(await twins[0]!.handleSendPrompt('newer waiting message', [], options), 'new work can be accepted while delivery acknowledgement waits')
+    acknowledge(true)
+    await until(() => saved().entries.chat.length === 1, 'both accepted acknowledgements remove only their shared entry')
+    check(saved().entries.chat[0].prompt === 'newer waiting message', 'late acknowledgements preserve newly accepted queue work')
+    results.push('two live hooks share one stable delivery identity and preserve newer work across acknowledgement')
+
+    reset(); mount(true)
+    let lateAck!: (accepted: boolean) => void
+    dispatch = () => new Promise<boolean>(resolve => { lateAck = resolve })
+    check(await actions.handleSendPrompt('accepted before Stop', [], options), 'first late-ack entry accepted')
+    check(await actions.handleSendPrompt('held after Stop', [], options), 'second late-ack entry accepted')
+    ready()
+    await until(() => sent.length === 1, 'first queue request awaits acknowledgement')
+    failWrite = true
+    check(!actions.handleHoldQueue(), 'Stop holds in memory when its storage write fails')
+    failWrite = false
+    lateAck(true)
+    await until(() => actions.queuedComposerMessageCount === 1, 'late accepted entry removed')
+    check(actions.queueHeld && saved().held.chat === true, 'acknowledgement cannot discard the in-memory Stop when storage recovers')
+    results.push('late acknowledgement retains Stop even after a failed hold write and storage recovery')
+
+    reset(); mount(true)
+    dispatch = () => new Promise<boolean>(resolve => { lateAck = resolve })
+    check(await actions.handleSendPrompt('accepted before corruption', [], { ...options, dispatchMode: 'steer' }), 'corruption fixture entry accepted')
+    await until(() => sent.length === 1, 'accepted request awaits its acknowledgement')
+    localStorage.setItem(ASSISTANT_COMPOSER_QUEUE_STORAGE_KEY, '{broken')
+    lateAck(true)
+    await until(() => Boolean(actions.queuePersistenceError) && actions.queueHeld, 'unreadable acknowledgement queue is held')
+    check(localStorage.getItem(ASSISTANT_COMPOSER_QUEUE_STORAGE_KEY) === '{broken', 'a late acknowledgement cannot overwrite unreadable queue evidence')
+    results.push('unreadable acknowledgement storage remains intact and the dispatch is held')
 
     reset()
     localStorage.setItem(ASSISTANT_COMPOSER_QUEUE_STORAGE_KEY, '{broken')
@@ -258,16 +332,61 @@ async function runQueuePresentationChecks() {
     const row = (id = 'one') => container!.querySelector<HTMLElement>(`[data-queued-message-id="${id}"]`)!
     const button = (label: string, host: ParentNode = container!) => Array.from(host.querySelectorAll<HTMLButtonElement>('button')).find(node => node.getAttribute('aria-label') === label || node.textContent === label)!
     const click = (label: string, host: ParentNode = container!) => flushSync(() => button(label, host).click())
+    const settleAnimations = async () => {
+        await sleep()
+        await Promise.all(container!.getAnimations({ subtree: true }).map(animation => animation.finished.catch(() => {})))
+    }
+    const checkHeightTransition = (host: ParentNode, label: string) => {
+        const transition = host.querySelector<HTMLElement>('[data-question-transition]')!
+        const animating = transition.getAnimations().some(animation => animation instanceof CSSTransition && animation.transitionProperty === 'height')
+        check(animating !== matchMedia('(prefers-reduced-motion: reduce)').matches, label)
+    }
     const type = (text: string) => {
         const textarea = container!.querySelector('textarea')!
         Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(textarea, text)
         flushSync(() => textarea.dispatchEvent(new Event('input', { bubbles: true })))
     }
     render()
-    check(container.querySelector('section[aria-label="Queued messages"]')?.classList.contains('rounded-xl'), 'queue has one named rounded-xl panel')
-    check(container.textContent?.includes('1 file') && container.textContent.includes('On hold.'), 'attachment count and held status rendered')
-    click('Resume queue'); click('Steer', row()); click('Delete queued message', row())
+    check(container.querySelector('section[aria-label="Queued messages"]')?.closest('[data-composer-drawer="true"]'), 'queue uses the shared attached composer drawer')
+    check(!container.querySelector('[aria-label="Close composer menu"]'), 'queue does not inherit the unrelated command-menu close action')
+    for (const send of [button('Send all queued messages'), button('Steer queued message', row())]) {
+        const bounds = send.getBoundingClientRect(), style = getComputedStyle(send)
+        check(Math.abs(bounds.width - bounds.height) < 1 && parseFloat(style.borderRadius) >= bounds.width / 2, 'steering buttons render circular despite shared action styles')
+    }
+    const headerStyle = getComputedStyle(button('Send all queued messages'))
+    const accentProbe = document.createElement('span')
+    accentProbe.style.cssText = 'background:var(--accent-primary);color:var(--accent-on-primary)'; container.append(accentProbe)
+    check(headerStyle.backgroundColor === getComputedStyle(accentProbe).backgroundColor && headerStyle.color === getComputedStyle(accentProbe).color, 'header send-all uses the theme accent fill and contrast color')
+    accentProbe.remove()
+    check(container.textContent?.includes('1 file') && container.textContent.includes('Held'), 'attachment count and held status rendered')
+    check(!container.textContent?.includes('Waiting for delivery'), 'the queue has no redundant waiting subtitle')
+    const preview = row().querySelector<HTMLButtonElement>('[data-queued-message-preview]')!
+    const beforePreview = calls.length
+    flushSync(() => preview.click())
+    check(preview.getAttribute('aria-expanded') === 'true' && !container.querySelector('textarea') && calls.length === beforePreview, 'clicking text reveals it without editing or holding delivery')
+    flushSync(() => preview.click())
+    check(getComputedStyle(preview).whiteSpace === 'nowrap' && getComputedStyle(preview).textOverflow === 'ellipsis', 'closed preview truncates to one line')
+    click('Resume queue'); click('Steer queued message', row()); click('Delete queued message', row())
     check(calls.join('|') === 'resume|steer:one|delete:one', 'compact actions target exact message')
+    const allMessages = props.queuedMessages
+    render({ queuedMessages: [allMessages[0]!] })
+    check(!container.querySelector('[aria-label="Send all queued messages"]') && button('Steer queued message', row()), 'one queued message has its row action without a duplicate header action')
+    render({ queuedMessages: allMessages })
+    const beforeAll = calls.length
+    click('Send all queued messages'); await sleep()
+    check(calls.slice(beforeAll).join('|') === 'steer:one|steer:two|resume', 'header sends each eligible row once in queue order and resumes a held queue')
+    const forceMessage = props.onForceQueuedMessage
+    let releaseSend!: () => void
+    render({ onForceQueuedMessage: async id => { calls.push(`steer:${id}`); await new Promise<void>(resolve => { releaseSend = resolve }) } })
+    click('Send all queued messages')
+    check(button('Send all queued messages').disabled && button('Edit queued message', row()).disabled && button('Steer queued message', row()).disabled, 'in-flight send-all disables duplicate delivery and editing')
+    releaseSend(); await sleep(); releaseSend(); await sleep()
+    render({ onForceQueuedMessage: async () => { throw new Error('Synthetic delivery failure') } })
+    click('Send all queued messages'); await sleep()
+    check(container.querySelector('[role="alert"]')?.textContent === 'Could not send every queued message.' && !button('Send all queued messages').disabled, 'send-all failure is visible and retry remains available')
+    render({ onForceQueuedMessage: forceMessage })
+    click('Send all queued messages'); await sleep()
+    check(!container.querySelector('[role="alert"]'), 'successful retry clears the send-all error')
     click('Edit queued message', row()); type('edited buffer')
     check(calls.includes('hold'), 'editing holds queue before changing local buffer')
     click('Save'); await sleep()
@@ -275,8 +394,11 @@ async function runQueuePresentationChecks() {
     click('Cancel')
     check(!container.querySelector('textarea') && !container.querySelector('[role="alert"]') && row().textContent?.includes('Keep the permission'), 'Cancel clears error without changing queued prompt')
     click('Edit queued message', row()); type('successful edit'); saveWorks = true
+    await settleAnimations()
     click('Save'); await sleep()
     check(calls.includes('save:one:successful edit') && !container.querySelector('textarea'), 'Save forwards exact text and closes editor after success')
+    checkHeightTransition(row(), 'successful Save animates back to preview unless reduced motion is requested')
+    await settleAnimations()
     const reorderKey = (index: number, key: string, altKey = true) => flushSync(() => button(`Reorder queued message ${index}`).dispatchEvent(new KeyboardEvent('keydown', { key, altKey, bubbles: true, cancelable: true })))
     check(!container.querySelector('[title="Move up"], [title="Move down"]'), 'visible up/down actions removed')
     const handle = button('Reorder queued message 1')
@@ -316,23 +438,52 @@ async function runQueuePresentationChecks() {
     render({ loadedSessionId: 'other-chat' }); await sleep()
     check(!container.querySelector('textarea'), 'Chat change resets local editor')
     const originalMessages = props.queuedMessages
+    render({ queueHeld: false, queuedMessages: originalMessages.map(message => ({ ...message, status: 'queued', dispatchMode: 'steer' })) })
+    check(button('Send all queued messages').disabled, 'already pending steer deliveries are not sent again')
+    render({ queueHeld: true })
     render({ queuedMessages: originalMessages.map((message, index) => ({ ...message, status: index === 0 ? 'sending' : 'compacting' })) })
-    check(button('Edit queued message', row()).disabled && button('Steer', row()).disabled && button('Steer', row('two')).disabled, 'sending edit and sending/compaction steer remain unavailable')
-    check(container.textContent?.includes('Sending…') && container.textContent.includes('Letting compaction finish'), 'sending and compaction announce status')
-    render({ isConnected: false }); check(button('Resume queue').disabled, 'disconnected Resume disabled')
+    check(button('Edit queued message', row()).disabled && button('Steer queued message', row()).disabled && button('Steer queued message', row('two')).disabled && button('Send all queued messages').disabled, 'sending edit and sending/compaction steer remain unavailable')
+    check(container.textContent?.includes('Sending…') && container.textContent.includes('Compacting'), 'sending and compaction announce status')
+    render({ isConnected: false }); check(button('Resume queue').disabled && button('Send all queued messages').disabled, 'disconnected delivery controls disabled')
     render({ isConnected: true, isStopping: true }); check(button('Resume queue').disabled, 'stopping Resume disabled')
     render({ isStopping: false, queuedMessages: originalMessages })
     for (const width of [760, 360]) {
         container.style.width = `${width}px`
-        await sleep()
+        await settleAnimations()
         const panel = container.querySelector('section')!
         check(panel.scrollWidth <= panel.clientWidth + 1, `queue panel fits ${width}px without horizontal overflow`)
         for (const node of container.querySelectorAll('button, textarea')) {
             const bounds = node.getBoundingClientRect(), outer = panel.getBoundingClientRect()
             check(bounds.left >= outer.left && bounds.right <= outer.right + 1, `queue action stays inside ${width}px panel`)
         }
+        check(row().getBoundingClientRect().height <= 38, `normal queue row stays compact at ${width}px`)
+        const content = row().querySelector('[data-queued-message-preview]')!.getBoundingClientRect()
+        const send = button('Steer queued message', row()).getBoundingClientRect()
+        check(Math.abs(content.top - send.top) < 2, `row actions align beside their own content at ${width}px`)
+        const dragHandle = button('Reorder queued message 1')
+        click('Edit queued message', row())
+        await sleep()
+        checkHeightTransition(row(), 'entering edit animates intrinsic height unless reduced motion is requested')
+        await settleAnimations()
+        const editor = row().querySelector('textarea')!
+        check(document.activeElement === editor && editor.getBoundingClientRect().width >= panel.clientWidth - 60, `editing fills the row beside its drag handle at ${width}px`)
+        check(button('Reorder queued message 1') === dragHandle && dragHandle.draggable, 'editing keeps the same functional drag handle')
+        check(!row().querySelector('[aria-label="Delete queued message"], button[aria-label="Edit queued message"], [aria-label="Steer queued message"]'), 'editing removes duplicate row controls')
+        const editorStyle = getComputedStyle(editor)
+        check(editorStyle.borderTopWidth === '0px' && editorStyle.borderLeftWidth === '0px' && editorStyle.borderRightWidth === '0px' && editorStyle.borderBottomWidth === '1px' && editorStyle.backgroundColor === 'rgba(0, 0, 0, 0)', 'editor is transparent with only an accent underline')
+        check(getComputedStyle(editor).resize === 'none' && editor.scrollHeight <= editor.clientHeight + 1, `short edit text fits without resizing or scrolling at ${width}px`)
+        check(button('Save', row()).getBoundingClientRect().right <= panel.getBoundingClientRect().right && button('Save', row()).getBoundingClientRect().left > button('Cancel', row()).getBoundingClientRect().left, 'edit actions align at the right with Save last')
+        type('A long queued message.\n'.repeat(20))
+        check(editor.getBoundingClientRect().height <= 160 && editor.scrollHeight > editor.clientHeight, 'long edits scroll within a bounded field')
+        await settleAnimations()
+        reorderKey(1, 'ArrowDown')
+        check(editor.value.startsWith('A long queued message.') && calls.at(-1) === 'move:one:two', 'keyboard reordering works without losing an active edit')
+        click('Cancel')
+        await sleep()
+        checkHeightTransition(row(), 'Cancel animates back to preview unless reduced motion is requested')
+        await settleAnimations()
     }
-    container.style.width = '760px'
-    return ['actual queue UI: Save/error/Cancel, held/resume, exact steer/delete, status guards, full-row drag ghost/drop-edge preview and accessible handle Alt+Arrow ordering, Chat/suggestion edit continuity, 360px layout']
+    container.style.width = '560px'
+    render({ queueHeld: false, queuedMessages: originalMessages.map((message, index) => ({ ...message, prompt: index ? 'Check the existing steering behavior and preserve the original turn while the tools keep streaming in the conversation.' : 'continue', contextFiles: [], status: 'queued', dispatchMode: 'queue' })) })
+    return ['actual queue UI: one-line preview/expand, adjacent row icons, header send-all, full-width auto-sized editor with Save/error/Cancel, held/resume, exact steer/delete, status guards, full-row drag and keyboard ordering, Chat/suggestion edit continuity, compact 360px layout']
 }
-

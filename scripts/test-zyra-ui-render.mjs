@@ -1686,6 +1686,26 @@ function runResumedTranscriptInputGapRegression() {
   }
 }
 
+function runCanonicalRecoveryDraftRegression() {
+  const ui = createZyraUi();
+  ui._debugBeginInteractiveForTests();
+  const editor = new EditorComponent({ getHasTranscript: () => ui._host.hasTranscript, suggestions: () => [] });
+  ui._host.setInputComponent(editor);
+  editor.setText('Keep this unsent steering draft');
+  const old = assistantMessage('Old partial snapshot', 'old');
+  ui.event({ type: 'message_start', message: old });
+  const recovered = assistantMessage('Canonical recovered answer', 'recovered');
+  ui.event({ type: 'zyra_history_replaced', events: [
+    { type: 'message_start', message: recovered, historical: true },
+    { type: 'message_end', message: recovered, historical: true },
+  ] });
+  assert.equal(ui._host.inputComponent, editor, 'recovery keeps the mounted editor');
+  assert.equal(editor.buffer, 'Keep this unsent steering draft');
+  const lines = ui._debugRenderLinesForTests(90).map(stripAnsi).join('\n');
+  assert.match(lines, /Canonical recovered answer/);
+  assert.doesNotMatch(lines, /Old partial snapshot/);
+}
+
 function runEditorBusySpacingRegression() {
   const editor = new EditorComponent({
     getBusy: () => true,
@@ -2323,7 +2343,7 @@ function runStatusLineColorRegression() {
       getContextUsage: () => ({ percent: 72 }),
       sessionManager: {
         getCwd: () => "C:\\Users\\dev\\project",
-        getEntries: () => [{ type: "message", message: { role: "assistant", usage: { cost: { total: 0.3 } } } }],
+        getEntries: () => [{ type: "message", message: { role: "assistant", usage: { cost: { total: 0.3 }, costComplete: false } } }],
       },
       modelRegistry: {
         isUsingOAuth: () => false,
@@ -2337,7 +2357,12 @@ function runStatusLineColorRegression() {
   assert.match(line, /\x1b\[38;5;213mfull access/);
   assert.doesNotMatch(stripAnsi(line), /\bbuilder\b/, "the footer shows permission mode instead of the profile overlay");
   assert.match(line, /\x1b\[38;2;255;255;0mContext 28% left/);
-  assert.match(line, /\x1b\[38;5;82m~\$0\.300\+ \?/, "legacy cost is colored and retains its uncertainty markers");
+  assert.match(line, /\x1b\[38;5;82m~\$0\.300\+ \?/, "incomplete legacy cost is colored and retains its uncertainty markers");
+
+  runtime.session.sessionManager.getEntries = () => [{ type: "message", message: { role: "assistant", usage: { cost: { total: 0.3, source: "reported" } } } }];
+  const reportedLine = renderStatusLine(runtime, 120);
+  assert.match(reportedLine, /\x1b\[38;5;82m~\$0\.300\x1b/, "known reported cost keeps its color without an uncertainty suffix");
+  assert.doesNotMatch(stripAnsi(reportedLine), /\+ \?/);
 
   runtime.permissionMode = "approval-required";
   runtime.session.getContextUsage = () => undefined;
@@ -2353,9 +2378,9 @@ function runStatusLineCostCacheRegression() {
   const entries = [
     { type: "message", message: { role: "assistant", usage: { cost: { total: 0.25 } } } },
   ];
-  entries[Symbol.iterator] = function* iterator() {
+  entries.entries = function* iterator() {
     iterations += 1;
-    yield entries[0];
+    yield [0, entries[0]];
   };
   const runtime = {
     profile: "builder",
@@ -2700,8 +2725,8 @@ function runGpt56ThinkingLevelsRegression() {
     assert.deepEqual(payload.reasoning, { effort: "max", summary: "auto" });
     assert.equal(payload.service_tier, "priority", "thinking payload changes must preserve other provider controls");
 
-    assert.equal(setThinking(runtime), "low", "cycling after max should wrap to GPT-5.6 low");
-    assert.equal(session.thinkingLevel, "low", "GPT-5.6 has no selectable no-reasoning level");
+    assert.equal(setThinking(runtime), "default", "cycling after max returns to provider default");
+    assert.equal(session.thinkingLevel, "off", "the engine sentinel is separate from the provider-default selection");
 
     session.model = { provider: "openai-codex", id: "gpt-5.5", reasoning: true };
     assert.deepEqual(getZyraAvailableThinkingLevels(runtime), ["low", "medium", "high", "xhigh"], "ChatGPT models should begin at low in the TUI");
@@ -2918,6 +2943,7 @@ runTranscriptScrollKeepsInputPinnedRegression();
 runRestartTransitionReplacesInputRailRegression();
 runEditorStatusGapRegression();
 runResumedTranscriptInputGapRegression();
+runCanonicalRecoveryDraftRegression();
 runEditorBusySpacingRegression();
 runEditorWordWrapRegression();
 runEditorSoftWrapWhitespaceRegression();

@@ -70,8 +70,10 @@ const props = {
     assistantAvailable: true,
     assistantConnected: true,
     selectedProjectPath: null,
-    availableModels: [{ id: 'fixture/model', label: 'Model', inputModes: ['text', 'image'], supportedEfforts: ['off', 'medium'] }],
-    activeModel: 'fixture/model',
+    availableModels: [{ id: 'openai-codex/fixture-model', label: 'Model', inputModes: ['text', 'image'], supportedEfforts: ['medium', 'high'] }],
+    activeModel: 'openai-codex/fixture-model',
+    activeEffort: 'high' as const,
+    activeServiceTier: 'ultrafast' as const,
     modelsLoading: false,
     runtimeMode: 'full-access' as const,
     interactionMode: 'default' as const,
@@ -168,6 +170,8 @@ const paste = () => {
     await sleep()
     await sleep()
     check(input(), 'Custom answer is visible immediately even with allowOther false')
+    const modelSummary = document.querySelector<HTMLButtonElement>('button[aria-label^="Settings for this question"]')
+    check(modelSummary?.disabled && modelSummary.getAttribute('aria-label')?.includes('High, Ultra Fast'), 'question footer keeps the paused turn settings visible even before catalog speed metadata is available')
     check(
         !button('Type another answer') && !button('Paste'),
         'There is no third option or paste icon',
@@ -666,6 +670,13 @@ const paste = () => {
     results.push('Question dictation, shared recorder, typed-draft append, cancel, latest-answer voice submission, numeric answers and stale-request isolation')
     results.push('Bounded sliders, editable values, 0–100 and fractional ranges, untouched/cleared answers, explicit zero, fixed ranges and unbounded fallback')
     const ordinarySends: string[] = []
+    questionId = 'focus-through-streaming'; choice = false; extraQuestions = []; render(); await sleep()
+    check(input(), 'A text question is available before focus continuity check')
+    const elsewhere = document.createElement('input'); document.body.append(elsewhere); elsewhere.focus()
+    render(); await sleep()
+    check(document.activeElement === elsewhere, 'Refreshing the same pending question cannot take focus back from another input')
+    elsewhere.remove()
+    results.push('Pending question snapshots preserve the user’s current input focus')
     const dismissed: string[] = []
     const paneRef = createRef<HTMLDivElement>()
     const asyncRequest = { id: 'async-card', requestId: 'async-card', mode: 'async', status: 'pending', createdAt: new Date().toISOString(), questions: [{ id: 'later', header: 'Later', question: 'Which target should I use later?', type: 'text', options: [], required: true }] }
@@ -690,16 +701,33 @@ const paste = () => {
     check(!document.querySelector('[data-assistant-async-question] textarea'), 'Answer-later card is compact until explicitly opened')
     button('Answer').click()
     await wait(() => Boolean(document.querySelector('[data-assistant-async-question] textarea')), 'Answer-later question opens only on intent')
-    ordinary.focus()
-    await sleep()
-    check(document.activeElement === ordinary, 'An open async question does not reclaim focus from ordinary drafting')
+    check(!document.querySelector('[data-composer-text-input]'), 'The open async answer replaces the ordinary composer rather than stacking a second one')
+    button('Back to message').click()
+    await wait(() => Boolean(document.querySelector('[data-composer-text-input]')), 'Back restores the ordinary composer')
+    const restoredOrdinary = document.querySelector<HTMLElement>('[data-composer-text-input]')!
+    check(restoredOrdinary.textContent === 'Keep my ordinary draft', 'Returning from the answer preserves the ordinary draft')
+    restoredOrdinary.focus()
     const answerCount = responses.length
-    ordinary.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
-    await wait(() => ordinarySends.length === 1, 'Enter in the ordinary composer sends its draft, not the open async question')
+    restoredOrdinary.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    await wait(() => ordinarySends.length === 1, 'Enter in the restored ordinary composer sends its draft while the async question remains pending')
     check(responses.length === answerCount, 'Normal Enter cannot accidentally submit the async question')
-    button('Dismiss').click()
+    button('Skip').click()
     await wait(() => dismissed.length === 1, 'Dismiss reaches the async request without sending an answer')
     check(responses.length === answerCount && dismissed[0] === 'async-card', 'Dismiss sends no invented answer')
     results.push('Async questions preserve normal drafts/focus, open explicitly, never hijack Enter and dismiss without an answer')
+    const permission = { ...asyncRequest, requestId: 'permission:reset-fixture', questions: [{
+        id: 'decision', header: 'Permission', question: 'Use one banked reset credit for account Work?', type: 'confirm', required: true, allowOther: false,
+        options: [{ label: 'Deny', description: 'Keep the credit.' }, { label: 'Allow once', description: 'Spend credit 1 on Work.' }]
+    }] }
+    pane([permission])
+    document.querySelector<HTMLButtonElement>('[aria-label="Answer agent question"]')!.click()
+    await wait(() => Boolean(document.querySelector('[data-question-tray] [role="radio"]')), 'permission uses the question tool form')
+    const permissionOptions = [...document.querySelectorAll<HTMLElement>('[data-question-tray] [role="radio"]')]
+    check(permissionOptions.length === 2 && permissionOptions.every(option => option.getAttribute('aria-checked') === 'false'), 'no permission choice is preselected')
+    permissionOptions.find(option => option.textContent?.includes('Allow once'))!.click()
+    await wait(() => !!document.querySelector<HTMLButtonElement>('button[aria-label="Submit answer"]:not(:disabled)'), 'explicit choice unlocks submit')
+    document.querySelector<HTMLButtonElement>('button[aria-label="Submit answer"]')!.click()
+    await wait(() => responses.length === answerCount + 1, 'submit returns a permission answer to the exact request')
+    results.push('Reset permission uses the ordinary question tool with explicit consent')
     return results
 })()

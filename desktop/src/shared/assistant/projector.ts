@@ -1,4 +1,5 @@
 import { applyAssistantTextUpdate } from './stream-text-update'
+import { mergeAssistantChatRecords, type AssistantChatRequestEvidence } from './chat-identity'
 import type {
     AssistantDomainEvent,
     AssistantMessage,
@@ -10,6 +11,7 @@ import type {
 } from './contracts'
 import { reconcileAssistantMessageReplays } from './message-reconciliation'
 import { preserveAssistantMessagePhases } from './message-phase'
+import { latestAssistantMessageAt } from './message-recency'
 import { upsertAssistantRequest } from './request-identity'
 
 // A tool-start notification can precede its permission decision. Keep that
@@ -271,7 +273,7 @@ function applyAssistantDomainEventInternal(snapshot: AssistantSnapshot, event: A
             const session = normalizeAssistantSessionRoute(event.payload['session'] as AssistantSession)
             if (previousSessions.some((existing) => existing.id === session.id)) break
             next.sessions = [...previousSessions, session]
-            next.selectedSessionId = session.id
+            if (event.payload['select'] !== false || !next.selectedSessionId) next.selectedSessionId = session.id
             shouldSortSessions = true
             break
         }
@@ -286,10 +288,18 @@ function applyAssistantDomainEventInternal(snapshot: AssistantSnapshot, event: A
             if (!writable) break
 
             Object.assign(writable.session, event.payload['patch'])
+            if (typeof writable.session.settled !== 'boolean') delete writable.session.settled
+            if (typeof writable.session.settlementManual !== 'boolean') delete writable.session.settlementManual
             writable.session.mode = 'work'
             writable.session.playgroundLabId = null
             writable.session.pendingLabRequest = null
             writable.session.threadIds = sortThreadsNewestFirst(writable.session.threadIds, writable.session.threads)
+            shouldSortSessions = true
+            break
+        }
+        case 'session.merged': {
+            next = mergeAssistantChatRecords(next, String(event.payload['sessionId']), String(event.payload['threadId']),
+                String(event.payload['duplicateSessionId']), String(event.payload['duplicateThreadId']), event.payload['requests'] as AssistantChatRequestEvidence | undefined)
             shouldSortSessions = true
             break
         }
@@ -335,6 +345,8 @@ function applyAssistantDomainEventInternal(snapshot: AssistantSnapshot, event: A
 
             const patch = { ...((event.payload['patch'] as Record<string, unknown> | undefined) || {}) }
             const messages = Array.isArray(patch.messages) ? patch.messages as AssistantThread['messages'] : null
+            const removedMessageIds = new Set(Array.isArray(event.payload['removedMessageIds']) ? event.payload['removedMessageIds'] as string[] : [])
+            const removedLatestMessage = writable.thread.messages.some(message => removedMessageIds.has(message.id) && message.createdAt === writable.thread.lastMessageAt)
             const activities = Array.isArray(patch.activities) ? patch.activities as AssistantThread['activities'] : null
             const proposedPlans = Array.isArray(patch.proposedPlans) ? patch.proposedPlans as AssistantThread['proposedPlans'] : null
             const pendingApprovals = Array.isArray(patch.pendingApprovals) ? patch.pendingApprovals as AssistantThread['pendingApprovals'] : null
@@ -349,6 +361,8 @@ function applyAssistantDomainEventInternal(snapshot: AssistantSnapshot, event: A
                 writable.thread.messages = reconcileAssistantMessageReplays(
                     mergeThreadRecordsById(writable.thread.messages, preserveAssistantMessagePhases(writable.thread.messages, messages || []), event.payload['removedMessageIds'])
                 )
+                writable.thread.lastMessageAt = latestAssistantMessageAt(writable.thread.messages,
+                    removedLatestMessage ? null : writable.thread.lastMessageAt)
             }
             if (activities || Array.isArray(event.payload['removedActivityIds'])) writable.thread.activities = mergeThreadRecordsById(writable.thread.activities, activities || [], event.payload['removedActivityIds'])
             if (proposedPlans || Array.isArray(event.payload['removedProposedPlanIds'])) writable.thread.proposedPlans = mergeThreadRecordsById(writable.thread.proposedPlans, proposedPlans || [], event.payload['removedProposedPlanIds'])
@@ -430,6 +444,7 @@ function applyAssistantDomainEventInternal(snapshot: AssistantSnapshot, event: A
             }
 
             writable.thread.messages = reconcileAssistantMessageReplays(writable.thread.messages)
+            writable.thread.lastMessageAt = latestAssistantMessageAt(writable.thread.messages, writable.thread.lastMessageAt)
             const addedMessageCount = Math.max(0, writable.thread.messages.length - loadedMessageCountBefore)
             if (addedMessageCount > 0) writable.thread.messageCount += addedMessageCount
             if (event.type !== 'thread.message.assistant.delta') {
@@ -482,6 +497,9 @@ function applyAssistantDomainEventInternal(snapshot: AssistantSnapshot, event: A
 
             const activity = event.payload['activity'] as AssistantThread['activities'][number]
             const index = writable.thread.activities.findIndex((entry) => entry.id === activity.id)
+            // Reconciliation updates an existing persisted row. A paged client
+            // that has not loaded it must retain its window and global count.
+            if (index < 0 && event.payload['updateOnly'] === true) break
             const nextActivity = {
                 ...activity,
                 timelineSequence: writable.thread.activities[index]?.timelineSequence

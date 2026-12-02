@@ -127,7 +127,7 @@ export interface AssistantLatestTurn {
     completedAt: string | null
     assistantMessageId: string | null
     effort?: AssistantReasoningEffort | null
-    serviceTier?: 'fast' | 'flex' | null
+    serviceTier?: 'fast' | 'ultrafast' | 'flex' | null
     usage?: AssistantTurnUsage | null
 }
 
@@ -166,6 +166,8 @@ export interface AssistantThreadShell {
     profile?: string | null
     cwd: string | null
     messageCount: number
+    /** Latest known message creation time, retained when history is unloaded. */
+    lastMessageAt?: string | null
     activityCount: number
     proposedPlanCount: number
     lastSeenCompletedTurnId: string | null
@@ -369,6 +371,8 @@ export interface AssistantTurnDetail {
 
 export interface AssistantHistoryPage {
     threadId: string
+    /** Persisted event watermark captured atomically with these rows. */
+    snapshotSequence?: number
     messages: AssistantMessage[]
     activities: AssistantActivity[]
     proposedPlans: AssistantProposedPlan[]
@@ -435,7 +439,9 @@ export interface AssistantModelInfo {
     id: string
     label: string
     description?: string
+    serviceTiers?: ('fast' | 'ultrafast')[]
     supportedEfforts?: AssistantReasoningEffort[]
+    reasoningStatus?: 'known' | 'unknown'
     inputModes?: string[]
     contextWindow?: number | null
     provider?: string
@@ -579,6 +585,7 @@ export type AssistantDomainEventType =
     | 'session.selected'
     | 'session.updated'
     | 'session.deleted'
+    | 'session.merged'
     | 'playground.updated'
     | 'thread.created'
     | 'thread.updated'

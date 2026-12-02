@@ -1,4 +1,5 @@
 import { recordStreamQueue } from '@shared/performance-samples'
+import { responseTimingNow } from '@shared/response-timing'
 import { readRememberedChoices } from '@/pages/assistant/assistant-remembered-choices'
 import type {
     AssistantApprovalResponseInput,
@@ -27,6 +28,7 @@ import { applyAssistantDomainEvents, createDefaultAssistantSnapshot } from '@sha
 import { isAssistantToolLifecycleStartEvent } from '@shared/assistant/tool-lifecycle'
 import { collapseAssistantDeltaEvents, isAssistantStreamingPresentationEvent } from './event-batching'
 import { assistantStreamPresentation } from './assistant-stream-presentation'
+import { AssistantHistoryReadJournal, canReplayAssistantHistoryRead, replayAssistantHistoryRead } from './assistant-history-live-read'
 import { applyAssistantLatestHistoryPage } from './assistant-latest-history'
 import { rendererVisibility } from '../renderer-visibility'
 import {
@@ -125,6 +127,7 @@ export class AssistantStore {
     private readonly pendingCanonicalHistoryRehydrations = new Map<string, Promise<void>>()
     private readonly pendingHistoryLoads = new Map<string, Promise<boolean>>()
     private readonly pendingHistoryAnchors = new Map<string, Promise<boolean>>()
+    private readonly historyReads = new AssistantHistoryReadJournal()
     private readonly pendingLatestHistoryLoads = new Map<string, Promise<boolean>>()
     private readonly historyNavigationRevisions = new Map<string, number>()
 
@@ -167,6 +170,7 @@ export class AssistantStore {
 
     async hydrate() {
         if (this.hydratePromise) return this.hydratePromise
+        this.historyReads.invalidate()
         this.flushPendingAssistantEvents()
         this.setState({ hydrating: true, error: null })
         this.hydratePromise = (async () => {
@@ -508,6 +512,7 @@ export class AssistantStore {
     }
 
     async loadLatestHistory(threadId: string): Promise<boolean> {
+        this.flushPendingAssistantEvents()
         const pending = this.pendingLatestHistoryLoads.get(threadId)
         if (pending) return pending
         const history = this.state.historyByThreadId[threadId]
@@ -517,6 +522,7 @@ export class AssistantStore {
         this.historyNavigationRevisions.set(threadId, navigation)
         this.pendingHistoryLoads.delete(threadId)
         this.setState(current => ({ historyByThreadId: { ...current.historyByThreadId, [threadId]: { ...history, loadingOlder: false, loadingNewer: true, loadNewerError: null } } }))
+        const historyRead = this.historyReads.begin(threadId)
         const promise = (async () => {
             try {
                 // No forward cursor: one bounded read reaches the real tail,
@@ -524,11 +530,16 @@ export class AssistantStore {
                 const result = await window.devscope.assistant.getHistoryPage({ threadId, turnLimit: 3 })
                 if (!result.success) throw new Error(result.error)
                 if (result.page.pageInfo.hasNewer) throw new Error('Latest messages are not available yet. Try again.')
+                this.flushPendingAssistantEvents()
                 if (this.historyNavigationRevisions.get(threadId) !== navigation) return false
                 this.setState(current => {
                     const resident = current.historyByThreadId[threadId]
                     if (!resident) return {}
-                    const applied = applyAssistantLatestHistoryPage(current.snapshot, resident, result.page)
+                    if (historyRead.overflow || (historyRead.events.length && !canReplayAssistantHistoryRead(historyRead, result.page))) {
+                        throw new Error('History changed while loading the latest messages. Try again.')
+                    }
+                    const page = replayAssistantHistoryRead(current.snapshot, result.page, historyRead, undefined, 'latest')
+                    const applied = applyAssistantLatestHistoryPage(current.snapshot, resident, page)
                     return {
                         snapshot: dematerializeAssistantHistories(applied.snapshot, getAssistantMaterializedThreadIds(applied.snapshot)),
                         historyByThreadId: { ...current.historyByThreadId, [threadId]: applied.history }
@@ -545,6 +556,7 @@ export class AssistantStore {
                 return false
             }
         })().finally(() => {
+            this.historyReads.finish(historyRead)
             if (this.pendingLatestHistoryLoads.get(threadId) === promise) this.pendingLatestHistoryLoads.delete(threadId)
         })
         this.pendingLatestHistoryLoads.set(threadId, promise)
@@ -632,6 +644,7 @@ export class AssistantStore {
     }
 
     private async loadHistoryPage(direction: 'older' | 'newer', threadId?: string, turnLimit = 1): Promise<boolean> {
+        this.flushPendingAssistantEvents()
         const selectedThreadId = this.state.snapshot.sessions
             .find((session) => session.id === this.state.snapshot.selectedSessionId)?.activeThreadId || null
         const targetThreadId = threadId || selectedThreadId
@@ -661,6 +674,7 @@ export class AssistantStore {
             : currentHistory.pageInfo.hasNewer
         if (!canLoad || !requestedCursor) return false
 
+        const historyRead = this.historyReads.begin(targetThreadId)
         const requestedRevision = currentHistory.shellRevision
         const requestedNavigation = this.historyNavigationRevisions.get(targetThreadId) || 0
         const requestedTurnLimit = Math.max(1, Math.min(3, Math.floor(turnLimit || 1)))
@@ -690,6 +704,7 @@ export class AssistantStore {
                     turnLimit: requestedTurnLimit
                 })
                 if (!result.success) throw new Error(result.error)
+                this.flushPendingAssistantEvents()
                 if ((this.historyNavigationRevisions.get(targetThreadId) || 0) !== requestedNavigation) return false
                 this.setState((current) => {
                     const latest = current.historyByThreadId[targetThreadId]
@@ -700,10 +715,10 @@ export class AssistantStore {
                     const latestThread = current.snapshot.sessions
                         .flatMap((session) => session.threads)
                         .find((thread) => thread.id === targetThreadId) || null
-                    if (
+                    if (historyRead.overflow || !canReplayAssistantHistoryRead(historyRead, result.page) && (
                         latest.shellRevision !== requestedRevision
                         || (latestThread && getAssistantThreadHydrationRevision(latestThread) !== requestedRevision)
-                    ) {
+                    )) {
                         revisionChanged = true
                         return {
                             historyByThreadId: {
@@ -718,7 +733,8 @@ export class AssistantStore {
                             }
                         }
                     }
-                    const applied = applyAssistantHistoryPage(current.snapshot, latest, result.page, direction)
+                    const page = replayAssistantHistoryRead(current.snapshot, result.page, historyRead)
+                    const applied = applyAssistantHistoryPage(current.snapshot, latest, page, direction)
                     return {
                         snapshot: applied.snapshot,
                         historyByThreadId: { ...current.historyByThreadId, [targetThreadId]: applied.history }
@@ -744,6 +760,7 @@ export class AssistantStore {
                     }
                 })
             } finally {
+                this.historyReads.finish(historyRead)
                 if (this.pendingHistoryLoads.get(targetThreadId) === promise) this.pendingHistoryLoads.delete(targetThreadId)
             }
             if (revisionChanged) {
@@ -756,7 +773,21 @@ export class AssistantStore {
                     && this.state.selectionHydrationKey !== targetHydrationKey
                 ) await this.requestSessionHydration(targetSessionId, targetThreadId)
             }
-            return true
+            const updatedHistory = this.state.historyByThreadId[targetThreadId]
+            if (!updatedHistory) return false
+            // Viewport fill can span many short turns. A repeated cursor is a
+            // non-progressing page, not permission to request it indefinitely.
+            const progressed = direction === 'older'
+                ? !updatedHistory.pageInfo.hasOlder || updatedHistory.pageInfo.oldestCursor !== requestedCursor
+                : !updatedHistory.pageInfo.hasNewer || updatedHistory.pageInfo.newestCursor !== requestedCursor
+            if (!progressed) this.setState(current => {
+                const history = current.historyByThreadId[targetThreadId]
+                if (!history) return {}
+                const errorKey = direction === 'older' ? 'loadOlderError' : 'loadNewerError'
+                return { historyByThreadId: { ...current.historyByThreadId, [targetThreadId]: { ...history,
+                    [errorKey]: history[errorKey] || 'More messages could not load. Try again.' } } }
+            })
+            return progressed
         })()
         this.pendingHistoryLoads.set(targetThreadId, promise)
         return promise
@@ -1009,6 +1040,7 @@ export class AssistantStore {
     }
 
     async sendPrompt(prompt: string, options?: AssistantSendPromptOptions, canSubmit: () => boolean = () => true) {
+        options = { ...options, responseTimingStartedAt: responseTimingNow() }
         const selectedSession = this.state.snapshot.sessions
             .find((session) => session.id === this.state.snapshot.selectedSessionId) || null
         const threadId = selectedSession?.activeThreadId || null
@@ -1050,6 +1082,7 @@ export class AssistantStore {
     }
 
     async respondUserInput(input: AssistantUserInputResponseInput) {
+        input = { ...input, responseTimingStartedAt: responseTimingNow() }
         return this.runAction(() => window.devscope.assistant.respondUserInput(input), true)
     }
 
@@ -1197,6 +1230,7 @@ export class AssistantStore {
     }
 
     private queueAssistantEvent(event: AssistantDomainEvent) {
+        this.historyReads.record(event)
         const streamRecordProjected = this.isStreamRecordProjected(event)
         this.pendingAssistantEvents.push(event)
         if (isAssistantToolLifecycleStartEvent(event) || event.type === 'thread.latest-turn.updated') {
@@ -1248,7 +1282,7 @@ export class AssistantStore {
         if (this.pendingAssistantEvents.length === 0) return
 
         recordStreamQueue(this.pendingAssistantEvents)
-        const queuedEvents = collapseAssistantDeltaEvents(this.pendingAssistantEvents)
+        const queuedEvents = this.pendingAssistantEvents
         this.pendingAssistantEvents = []
         const previousSelectedSessionId = this.state.snapshot.selectedSessionId
         let nextSelectedSessionId = previousSelectedSessionId
@@ -1264,7 +1298,7 @@ export class AssistantStore {
                     eventSnapshot = replaceAssistantVisibleHistory(eventSnapshot, threadId, history)
                 }
             }
-            const projectedSnapshot = applyAssistantDomainEvents(eventSnapshot, queuedEvents)
+            const projectedSnapshot = applyAssistantDomainEvents(eventSnapshot, collapseAssistantDeltaEvents(queuedEvents, eventSnapshot))
             let snapshot = preserveAssistantClientRoute(
                 current.snapshot,
                 projectedSnapshot,
@@ -1427,6 +1461,8 @@ export class AssistantStore {
             this.state.snapshot, sessionId, threadId, this.hydratedThreadCache
         ) ? currentThread : null
         const requestedRevision = currentThread ? getAssistantThreadHydrationRevision(currentThread) : null
+        this.flushPendingAssistantEvents()
+        const historyRead = this.historyReads.begin(threadId)
         const requestedNavigation = this.historyNavigationRevisions.get(threadId) || 0
         let request!: Promise<void>
         request = (async () => {
@@ -1453,21 +1489,24 @@ export class AssistantStore {
                     return
                 }
 
+                this.flushPendingAssistantEvents()
                 this.setState((current) => {
                     const latestThread = current.snapshot.sessions
                         .flatMap((session) => session.threads)
                         .find((thread) => thread.id === threadId) || null
-                    if (
+                    if (!latestThread) return {}
+                    if (historyRead.overflow || !canReplayAssistantHistoryRead(historyRead, result.detail.history) && (
                         requestedRevision
-                        && latestThread
                         && getAssistantThreadHydrationRevision(latestThread) !== requestedRevision
-                    ) {
+                    )) {
                         revisionChanged = true
                         return {}
                     }
+                    const detail = { ...result.detail }
+                    detail.history = replayAssistantHistoryRead(current.snapshot, detail.history, historyRead, detail)
                     const applied = applyAssistantThreadDetail(
                         current.snapshot,
-                        result.detail,
+                        detail,
                         resetLoadedRange ? undefined : current.historyByThreadId[threadId],
                         validatedPreview
                     )
@@ -1505,6 +1544,7 @@ export class AssistantStore {
                     }
                 }
             } finally {
+                this.historyReads.finish(historyRead)
                 if (this.pendingSelectionHydrations.get(hydrationKey) === request) {
                     this.pendingSelectionHydrations.delete(hydrationKey)
                 }

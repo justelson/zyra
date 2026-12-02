@@ -571,6 +571,13 @@ export function useAssistantSpeechInput({
 
     const recoverRecordingRef = useRef(() => {})
     recoverRecordingRef.current = () => {
+        // Only a captured Chat job has a durable destination after navigation.
+        // Replaced question scopes must discard their recording and late answers.
+        if (!createDictationJob) {
+            cancelBrowserRecording()
+            cancelCodexRecording()
+            return
+        }
         if (recognitionRef.current) {
             stopBrowserRecording()
             // Some engines never emit onend after leaving the page.

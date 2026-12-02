@@ -8,6 +8,7 @@ import { ACCENT_COLORS, type AccentColor } from '@shared/preferences/accent-pres
  * Main-owned device settings facade with one-time renderer v4 migration.
  */
 
+import { NO_CHAT_WALLPAPER, isChatWallpaper } from '@shared/chat-wallpaper'
 import { loadUiPartConfig } from '@shared/ui-parts'
 import { createContext, useCallback, useContext, useEffect, useRef, useState, ReactNode } from 'react'
 import { dispatchZyraThemeChanged } from './theme-events'
@@ -230,6 +231,7 @@ export interface Settings {
     appearanceLightTheme: LightTheme
     appearanceDarkTheme: DarkTheme
     appearanceResolvedMode: ThemeAppearance
+    appearanceChatWallpaper: import('@shared/chat-wallpaper').ChatWallpaper
     appearanceUiParts: import('@shared/ui-parts').UiPartConfig
     appearanceCustomTheme: AppearanceCustomTheme | null
     appearanceCustomThemeActive: boolean
@@ -268,6 +270,8 @@ export interface Settings {
     terminalFontSize: number
     terminalCursorBlink: boolean
     terminalScrollback: number
+    assistantBrowserStandaloneAiTools: boolean
+    assistantBrowserVerticalTabs: boolean
     assistantBrowserRestoreTabs: boolean
     assistantBrowserGoogleSuggestions: boolean
     assistantBrowserAdBlockEnabled: boolean
@@ -580,6 +584,7 @@ export function loadSettings(source?: Record<string, unknown>): Settings {
                 appearanceLightTheme,
                 appearanceDarkTheme,
                 appearanceResolvedMode,
+                appearanceChatWallpaper: isChatWallpaper(parsed.appearanceChatWallpaper) ? parsed.appearanceChatWallpaper : NO_CHAT_WALLPAPER,
                 appearanceUiParts: loadUiPartConfig(parsed.appearanceUiParts),
                 appearanceCustomTheme,
                 appearanceCustomThemeActive,
@@ -639,6 +644,8 @@ export function loadSettings(source?: Record<string, unknown>): Settings {
                 terminalScrollback: Number.isFinite(Number(candidate.terminalScrollback))
                     ? Math.max(1_000, Math.min(50_000, Math.round(Number(candidate.terminalScrollback))))
                     : 5_000,
+                assistantBrowserStandaloneAiTools: candidate.assistantBrowserStandaloneAiTools !== false,
+                assistantBrowserVerticalTabs: candidate.assistantBrowserVerticalTabs === true,
                 assistantBrowserRestoreTabs: candidate.assistantBrowserRestoreTabs !== false,
                 assistantBrowserGoogleSuggestions: candidate.assistantBrowserGoogleSuggestions !== false,
                 assistantBrowserAdBlockEnabled: candidate.assistantBrowserAdBlockEnabled === true,
@@ -715,7 +722,7 @@ export function loadSettings(source?: Record<string, unknown>): Settings {
                 ),
                 assistantDefaultWebSearch: candidate.assistantDefaultWebSearch !== false,
                 assistantDefaultWebFetch: candidate.assistantDefaultWebFetch !== false,
-                assistantBusyMessageMode: candidate.assistantBusyMessageMode === 'steer' ? 'steer' : 'queue',
+                assistantBusyMessageMode: candidate.assistantBusyMessageMode === 'queue' || candidate.assistantBusyMessageMode === 'force' ? 'queue' : 'steer',
                 assistantAutoReconnect: candidate.assistantAutoReconnect !== false,
                 assistantHistoryPrefetch: Number(parsed.settingsSchemaVersion) >= 3
                     && candidate.assistantHistoryPrefetch === true,

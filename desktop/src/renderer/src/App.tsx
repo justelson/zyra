@@ -25,6 +25,7 @@ import LinkHoverStatus from './components/ui/LinkHoverStatus'
 import { DesktopLinkHost } from './components/ui/DesktopLinkHost'
 import { UpdatePromptCenter } from './components/updates/UpdatePromptCenter'
 import { AppUpdatesProvider } from './lib/app-updates'
+import { UpdateInstallConfirmation } from './components/updates/UpdateInstallConfirmation'
 import { ProjectCreationProvider } from './lib/projects/project-creation'
 import { AssistantTitleBarProvider } from './lib/assistant/assistant-title-bar'
 import { OnboardingProvider } from './lib/onboarding'
@@ -37,9 +38,11 @@ import {
     loadArchivedChatsSettings,
     loadAssistantSettings,
     loadBrowserControlSettings,
+    loadBrowserCapturesSettings,
     loadConnectionsSettings,
     loadDataPrivacySettings,
     loadDiagnosticsSettings,
+    loadResponseTimingSettings,
     loadFilesEditorSettings,
     loadGeneralSettings,
     loadKeyboardShortcutsSettings,
@@ -68,6 +71,7 @@ const KeyboardShortcutsSettings = lazy(loadKeyboardShortcutsSettings)
 const AppearanceSettings = lazy(loadAppearanceSettings)
 const VoiceSettings = lazy(loadVoiceSettings)
 const ConnectionsSettings = lazy(loadConnectionsSettings)
+const BrowserCapturesSettings = lazy(loadBrowserCapturesSettings)
 const BrowserControlSettings = lazy(loadBrowserControlSettings)
 const FilesEditorSettings = lazy(loadFilesEditorSettings)
 const TerminalRuntimeSettings = lazy(loadTerminalRuntimeSettings)
@@ -81,6 +85,7 @@ const ProjectsSettings = lazy(loadProjectsSettings)
 const MemorySettings = lazy(loadMemorySettings)
 const ArchivedChatsSettings = lazy(loadArchivedChatsSettings)
 const LogsSettings = lazy(loadDiagnosticsSettings)
+const ResponseTimingSettings = lazy(loadResponseTimingSettings)
 const DataPrivacySettings = lazy(loadDataPrivacySettings)
 const AboutSettings = lazy(loadAboutSettings)
 const AssistantBrowserPopupWindow = lazy(() => import('./pages/assistant/AssistantBrowserPopupWindow').then((module) => ({ default: module.AssistantBrowserPopupWindow })))
@@ -202,6 +207,7 @@ function MainContent() {
                         <Route path="assistant/memory" element={<MemorySettings />} />
                         <Route path="assistant/memory/inspect" element={<MemorySettings view="inspect" />} />
                         <Route path="workspace/browser" element={<BrowserControlSettings />} />
+                        <Route path="workspace/browser/captures" element={<BrowserCapturesSettings />} />
                         <Route path="workspace/browser/privacy" element={<BrowserControlSettings view="privacy" />} />
                         <Route path="workspace/browser/data" element={<BrowserControlSettings view="data" />} />
                         <Route path="workspace/browser/extensions" element={<BrowserControlSettings view="extensions" />} />
@@ -221,6 +227,7 @@ function MainContent() {
                         <Route path="data/memory" element={<SettingsRedirect to="/settings/assistant/memory" />} />
                         <Route path="data/archived" element={<SettingsRedirect to="/settings/assistant/archived" />} />
                         <Route path="data/diagnostics" element={<LogsSettings />} />
+                        <Route path="data/diagnostics/response-timings" element={<ResponseTimingSettings />} />
                         <Route path="about" element={<AboutSettings />} />
                         <Route path="general" element={<SettingsRedirect to="/settings/app/general" />} />
                         <Route path="appearance" element={<SettingsRedirect to="/settings/app/appearance" />} />
@@ -335,27 +342,25 @@ function AppContent() {
 
 function NormalDesktopApp() {
     return (
-        <AppUpdatesProvider>
-            <CommandPaletteProvider>
-                <TerminalContextProvider>
-                    <HashRouter>
-                        <AssistantTitleBarProvider>
-                            <ProjectCreationProvider>
-                                <AppMenuCommandHost />
-                                <ShortcutHints />
-                                <AgentAppOperations />
-                                <AppContent />
-                                <UiPartsInspector />
-                                <CommandPalette />
-                                <QuickOpenDialog />
-                                <UpdatePromptCenter />
-            <RuntimeActivationNotice />
-                            </ProjectCreationProvider>
-                        </AssistantTitleBarProvider>
-                    </HashRouter>
-                </TerminalContextProvider>
-            </CommandPaletteProvider>
-        </AppUpdatesProvider>
+        <CommandPaletteProvider>
+            <TerminalContextProvider>
+                <HashRouter>
+                    <AssistantTitleBarProvider>
+                        <ProjectCreationProvider>
+                            <AppMenuCommandHost />
+                            <ShortcutHints />
+                            <AgentAppOperations />
+                            <AppContent />
+                            <UiPartsInspector />
+                            <CommandPalette />
+                            <QuickOpenDialog />
+                            <UpdatePromptCenter />
+                            <RuntimeActivationNotice />
+                        </ProjectCreationProvider>
+                    </AssistantTitleBarProvider>
+                </HashRouter>
+            </TerminalContextProvider>
+        </CommandPaletteProvider>
     )
 }
 
@@ -364,7 +369,7 @@ function AppSurface() {
         return <Suspense fallback={null}><AssistantVoiceWidget /></Suspense>
     }
     if (/^#\/accessories(?:[/?]|$)/.test(window.location.hash)) {
-        return <SettingsProvider><TerminalContextProvider><HashRouter><Suspense fallback={<div className="flex h-screen items-center justify-center bg-sparkle-bg text-sm text-sparkle-text-secondary">Opening Accessories…</div>}><AccessoryWindowPage /></Suspense></HashRouter></TerminalContextProvider></SettingsProvider>
+        return <SettingsProvider><TerminalContextProvider><HashRouter><Suspense fallback={<div className="flex h-screen items-center justify-center bg-sparkle-bg text-sm text-sparkle-text-secondary">Opening Accessories…</div>}><AccessoryWindowPage /></Suspense></HashRouter></TerminalContextProvider><AssistantBrowserRecordingHost /></SettingsProvider>
     }
     if (isQuickPreviewRoute(window.location.hash)) return <QuickOpenWindow />
     const assistantUtilityWindow = /^#\/assistant-utility(?:[/?]|$)/.test(window.location.hash)
@@ -374,6 +379,7 @@ function AppSurface() {
                 <Suspense fallback={<AppRouteSkeleton pathname="/assistant-utility" />}>
                     <AssistantUtilityWindow />
                 </Suspense>
+                <AssistantBrowserRecordingHost />
             </SettingsProvider>
         )
     }
@@ -384,16 +390,21 @@ function AppSurface() {
                 <Suspense fallback={<AppRouteSkeleton pathname="/browser-popup" />}>
                     <AssistantBrowserPopupWindow />
                 </Suspense>
+                <AssistantBrowserRecordingHost />
             </SettingsProvider>
         )
     }
     return (
         <SettingsProvider>
-            <OnboardingProvider>
-                <OnboardingGate loadingFallback={<AppBootSkeleton />}>
-                    <AssistantVoiceProvider><NormalDesktopApp /></AssistantVoiceProvider>
-                </OnboardingGate>
-            </OnboardingProvider>
+            <AppUpdatesProvider>
+                <OnboardingProvider>
+                    <OnboardingGate loadingFallback={<AppBootSkeleton />}>
+                        <AssistantVoiceProvider><NormalDesktopApp /></AssistantVoiceProvider>
+                    </OnboardingGate>
+                </OnboardingProvider>
+                <UpdateInstallConfirmation />
+            </AppUpdatesProvider>
+            <AssistantBrowserRecordingHost />
         </SettingsProvider>
     )
 }
@@ -405,7 +416,7 @@ function App() {
         window.addEventListener(ZYRA_THEME_CHANGED_EVENT, refreshBrowserTheme)
         return () => window.removeEventListener(ZYRA_THEME_CHANGED_EVENT, refreshBrowserTheme)
     }, [])
-    return <><AppSurface /><AssistantBrowserRecordingHost /><DesktopLinkHost /></>
+    return <><AppSurface /><DesktopLinkHost /></>
 }
 
 export default App

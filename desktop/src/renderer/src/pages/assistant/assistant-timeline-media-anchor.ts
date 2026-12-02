@@ -21,8 +21,9 @@ function anchorAtRange(scroller: HTMLElement, windowKey: string, range: Range): 
     const text = range.startContainer
     if (text.nodeType !== Node.TEXT_NODE || !text.textContent?.trim()) return null
     const parent = text.parentElement
-    // Interactive controls, hidden copy text and sandbox documents are not reading anchors.
-    if (!parent || parent.closest('button, summary, [aria-hidden="true"], .sr-only')) return null
+    // Player labels/timers can remount or change while prose stays connected.
+    // Controls, hidden copy text and sandbox documents are not reading anchors.
+    if (!parent || parent.closest('button, summary, [aria-hidden="true"], .sr-only, [data-audio-player], [data-video-player]')) return null
     const row = parent.closest<HTMLElement>(ROW_SELECTOR)
     if (!row || !scroller.contains(row)) return null
     const character = range.cloneRange()
@@ -51,9 +52,15 @@ export function captureAssistantTimelineMediaAnchor(scroller: HTMLElement, windo
         const anchor = anchorAtRange(scroller, windowKey, range)
         return anchor && Math.abs(anchor.range.getBoundingClientRect().top - y) < 32 ? anchor : null
     }
-    const blocks = scroller.querySelectorAll('p, li, pre, h1, h2, h3, h4, h5, h6, td, th, blockquote, header, .whitespace-pre-wrap')
-    for (let i = 0; i < Math.min(blocks.length, 256); i++) {
-        const block = blocks[i]
+    // Also works without Chromium's caret API. Only inspect mounted semantic blocks.
+    const blocks = doc.createTreeWalker(scroller, NodeFilter.SHOW_ELEMENT, {
+        acceptNode: node => (node as Element).matches('p, li, pre, h1, h2, h3, h4, h5, h6, td, th, blockquote, header, .whitespace-pre-wrap')
+            ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP
+    })
+    let inspected = 0
+    for (; inspected < 256; inspected++) {
+        const block = blocks.nextNode() as Element | null
+        if (!block) break
         const rect = block.getBoundingClientRect()
         if (rect.bottom <= viewport.top || rect.top >= viewport.bottom || !rect.height) continue
         const walker = doc.createTreeWalker(block, NodeFilter.SHOW_TEXT)
@@ -79,7 +86,7 @@ export function captureAssistantTimelineMediaAnchor(scroller: HTMLElement, windo
     }
     // The visible paragraph can lie beyond the bounded block scan in a single
     // unusually long row. Use one scanline instead of probing 21 media points.
-    if (blocks.length >= 256 && doc.caretRangeFromPoint) {
+    if (inspected >= 256 && doc.caretRangeFromPoint) {
         for (const fraction of [.25, .5, .75]) {
             const anchor = atPoint(viewport.left + viewport.width * fraction, viewport.top + viewport.height / 2)
             if (anchor) return anchor

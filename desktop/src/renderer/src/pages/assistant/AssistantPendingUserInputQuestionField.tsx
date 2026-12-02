@@ -170,8 +170,6 @@ export function AssistantPendingUserInputQuestionField(props: {
     question: AssistantUserInputQuestion
     answer: AssistantUserInputAnswer | null
     responding: boolean
-    expandedOptionKey: string | null
-    setExpandedOptionKey: (value: string | null | ((current: string | null) => string | null)) => void
     onSelectOption: (questionId: string, optionLabel: string) => void
     onToggleOption: (questionId: string, optionLabel: string) => void
     onScalarChange: (questionId: string, value: string) => void
@@ -206,7 +204,7 @@ export function AssistantPendingUserInputQuestionField(props: {
                 <div className="relative min-w-0 flex-1">
                     <span data-number-slider-fill aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-0 rounded-md bg-[var(--surface-active)] transition-[width] duration-100 ease-out motion-reduce:transition-none" style={{ width: `${fill}%` }} />
                     <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-3 z-10 flex max-w-[80%] items-center truncate text-[12px] text-sparkle-text-secondary">{question.header}</span>
-                    <input type="range" min={min} max={max} step={question.step || 'any'} value={sliderValue} title={`${min} to ${max}`} 
+                    <input type="range" min={min} max={max} step={question.step || 'any'} value={sliderValue} title={`${min} to ${max}`}
                         aria-label={question.question} aria-valuetext={value.trim() ? value : 'Not answered'} disabled={responding || min === max}
                         onChange={event => onScalarChange(question.id, event.target.value)}
                         onPointerUp={event => { if (!value.trim()) onScalarChange(question.id, event.currentTarget.value) }}

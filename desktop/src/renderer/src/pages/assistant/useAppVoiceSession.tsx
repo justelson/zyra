@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, ty
 import type { AssistantSendRealtimeVoiceMessageInput } from '@shared/assistant/contracts'
 import { idleVoiceWidgetState, type VoiceWidgetLaunch, type VoiceWidgetState } from '@shared/assistant/voice-widget'
 import { useInstructorVoiceSession } from './useInstructorVoiceSession'
+import { getNativeVoiceWidgetClient } from '@/lib/native-voice-widget'
 
 type Voice = ReturnType<typeof useInstructorVoiceSession>
 type StartResult = { success: boolean; error?: string; disposition?: 'started' | 'existing' | 'handoff-required'; state?: VoiceWidgetState }
@@ -10,9 +11,8 @@ const BrowserVoice = createContext<BrowserOwner | null>(null)
 function BrowserVoiceProvider({ children }: { children: ReactNode }) {
     const [launchState, setLaunchState] = useState<{ callId: string; launch: VoiceWidgetLaunch } | null>(null)
     const voice = useInstructorVoiceSession(launchState ? { conversationId: launchState.launch.conversationId, sessionId: launchState.launch.sessionId } : undefined)
-    const voiceRef = useRef(voice), launchRef = useRef(launchState), startedRef = useRef<string | null>(null)
+    const voiceRef = useRef(voice), startedRef = useRef<string | null>(null)
     voiceRef.current = voice
-    launchRef.current = launchState
     const state: VoiceWidgetState = { ...idleVoiceWidgetState(), ...launchState, status: launchState && startedRef.current !== launchState.callId ? 'connecting' : voice.status, startedAt: voice.startedAt, transcript: voice.transcript, error: voice.error, microphoneMuted: voice.microphoneMuted, speakerMuted: voice.speakerMuted, realtimeVersion: voice.realtimeVersion, activityLevel: voice.activityLevel }
     const stateRef = useRef(state)
     stateRef.current = state
@@ -35,14 +35,14 @@ function BrowserVoiceProvider({ children }: { children: ReactNode }) {
 }
 /** Browser fallback owns audio at application lifetime, never at the selected conversation. */
 export function AssistantVoiceProvider({ children }: { children: ReactNode }) {
-    return window.devscope.voiceWidget ? children : <BrowserVoiceProvider>{children}</BrowserVoiceProvider>
+    return getNativeVoiceWidgetClient(window.devscope.voiceWidget) ? children : <BrowserVoiceProvider>{children}</BrowserVoiceProvider>
 }
 export function useAppVoiceSession(binding?: { conversationId: string; sessionId: string }, title = 'Voice chat') {
     const browser = useContext(BrowserVoice)
     const [nativeState, setNativeState] = useState(idleVoiceWidgetState)
     const [localError, setLocalError] = useState<string | null>(null)
     const [handoff, setHandoff] = useState<{ launch: VoiceWidgetLaunch; previous: VoiceWidgetState } | null>(null)
-    const api = window.devscope.voiceWidget
+    const api = getNativeVoiceWidgetClient(window.devscope.voiceWidget)
     const bindingKey = `${binding?.sessionId || ''}:${binding?.conversationId || ''}`
     const bindingKeyRef = useRef(bindingKey)
     bindingKeyRef.current = bindingKey

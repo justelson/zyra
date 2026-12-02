@@ -14,7 +14,8 @@ import {
     ASSISTANT_TIMELINE_DISCLOSURE_TOGGLE_EVENT,
     ASSISTANT_TIMELINE_FOLLOW_END_EVENT,
     didAssistantTimelineWorkComplete,
-    type AssistantTimelineDisclosureToggleDetail
+    type AssistantTimelineDisclosureToggleDetail,
+    type AssistantActivityRevealRequest
 } from './assistant-timeline-scroll-events'
 import {
     resolveAssistantTimelineModeAfterScroll,
@@ -27,6 +28,9 @@ import {
     shouldRevealAssistantInitialHistory,
     resolveAssistantHistoryStreamPlan,
     resolveAssistantScrollbarHistoryDemand,
+    resolveAssistantScrollbarTrackDirection,
+    resolveAssistantSpaceScrollDirection,
+    resolveAssistantScrollbarReleaseDirection,
     updateAssistantHistoryScrollVelocity
 } from './assistant-history-streaming-policy'
 
@@ -41,6 +45,7 @@ const DEFAULT_DISCLOSURE_SETTLE_MS = 420
 const DISCLOSURE_SETTLE_PADDING_MS = 80
 const COMPLETION_LAYOUT_SETTLE_MS = 720
 const ASSISTANT_TIMELINE_USER_JUMP_EVENT = 'assistant:timeline-user-jump'
+const SPACE_CONSUMING_CONTROL_SELECTOR = 'button,input,textarea,select,summary,audio[controls],video[controls],[role~="button"],[role~="checkbox"],[role~="radio"],[role~="switch"],[role~="tab"],[role~="option"],[role~="menuitem"],[role~="menuitemcheckbox"],[role~="menuitemradio"],[role~="treeitem"],[role~="slider"],[role~="spinbutton"],[role~="combobox"],[role~="listbox"],[role~="textbox"],[role~="searchbox"],[role~="scrollbar"]'
 
 type LegendScrollViewHandle = {
     getScrollableNode?: () => HTMLElement | null
@@ -62,6 +67,7 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
     rows: TimelineDisplayRow[]
     windowKey: string
     focusMessageId?: string | null
+    activityRevealRequest?: AssistantActivityRevealRequest | null
     followLatestRequestKey?: string | null
     listRef: RefObject<LegendListRef | null>
     scrollContainerRef?: RefObject<HTMLDivElement | null>
@@ -88,6 +94,10 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
     const stoppedPresentation = latestWork?.kind === 'turn-work-summary'
         && (latestWork.outcome === 'interrupted' || latestWork.outcome === 'failed')
     const renderRowRef = useRef(props.renderRow)
+    const rowDisclosureState = useMemo(() => ({
+        activityRevealRequest: props.activityRevealRequest,
+        focusMessageId: props.focusMessageId
+    }), [props.activityRevealRequest, props.focusMessageId])
     const disclosureTimerRef = useRef(0)
     const completionFollowTimerRef = useRef(0)
     const endAlignmentFrameRef = useRef<number | null>(null)
@@ -106,7 +116,6 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
     const initialHistoryBackfillWindowKeyRef = useRef(props.windowKey)
     const initialHistoryBackfillReadyRef = useRef(false)
     const initialHistoryBackfillActiveRef = useRef(true)
-    const initialHistoryBackfillPagesRef = useRef(0)
     const mediaAnchorRef = useRef<AssistantTimelineMediaAnchor | null>(null)
     const previousScrollTopRef = useRef(0)
     const previousScrollSampleAtRef = useRef(0)
@@ -134,14 +143,13 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
     if (coldWindowRef.current.key !== props.windowKey) {
         coldWindowRef.current = { key: props.windowKey, cold: props.coldStart === true }
     }
-    if (props.isWorking || props.focusMessageId) coldWindowRef.current.cold = false
-    const coldHistoryPending = coldWindowRef.current.cold
+    if (props.focusMessageId) coldWindowRef.current.cold = false
+    const coldHistoryPending = (coldWindowRef.current.cold || (props.hasOlder && !props.focusMessageId))
         && coldHistoryReadyKey !== props.windowKey && !userNavigationAwayRef.current
     if (initialHistoryBackfillWindowKeyRef.current !== props.windowKey) {
         initialHistoryBackfillWindowKeyRef.current = props.windowKey
         initialHistoryBackfillReadyRef.current = false
         initialHistoryBackfillActiveRef.current = true
-        initialHistoryBackfillPagesRef.current = 0
         olderLoadRequestPendingRef.current = false
         newerLoadRequestPendingRef.current = false
         olderLoadRequestOwnerRef.current = null
@@ -263,7 +271,6 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
         cancelStartupAlignment()
         cancelInitialHistoryBackfillCheck()
         initialHistoryBackfillActiveRef.current = true
-        initialHistoryBackfillPagesRef.current = 0
         setHistoryFillRevision(revision => revision + 1)
         olderLoadRequestOwnerRef.current = null
         newerLoadRequestOwnerRef.current = null
@@ -294,23 +301,35 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
         ) return
         const state = props.listRef.current?.getState()
         const element = props.scrollContainerRef?.current
+        const renderedRows = element ? Array.from(element.querySelectorAll<HTMLElement>('[data-assistant-timeline-row-id]')).filter(row => {
+            const parentRow = row.parentElement?.closest('[data-assistant-timeline-row-id]')
+            return !parentRow || !element.contains(parentRow)
+        }) : []
+        const mountedIds = new Set(renderedRows.map(row => row.dataset.assistantTimelineRowId))
+        let contentLength = state?.contentLength || 0
+        if (renderedRows.length && renderedRows.length === props.rows.length && props.rows.every(row => mountedIds.has(row.id))) {
+            let top = Number.POSITIVE_INFINITY, bottom = Number.NEGATIVE_INFINITY
+            for (const row of renderedRows) { const bounds = row.getBoundingClientRect(); top = Math.min(top, bounds.top); bottom = Math.max(bottom, bounds.bottom) }
+            // A short fully mounted window has real geometry; do not reveal it
+            // based on Legend's earlier item-height estimates.
+            contentLength = Math.min(contentLength, Math.max(0, bottom - top) + 44)
+        }
         const initialHistory = {
             initialLayoutReady: initialHistoryBackfillReadyRef.current,
             selectionSettled: !props.selectionHydrating,
-            isWorking: props.isWorking,
             hasOlder: props.hasOlder,
             loadingOlder: props.loadingOlder,
             hasLoadError: Boolean(props.loadOlderError),
             requestPending: olderLoadRequestPendingRef.current,
-            contentLength: state?.contentLength || 0,
+            contentLength,
             viewportSize: state?.scrollLength || element?.clientHeight || 0,
-            pagesRequested: initialHistoryBackfillPagesRef.current
         }
         const plan = resolveAssistantInitialHistoryBackfill(initialHistory)
         if (!plan.shouldRequest || !props.onLoadOlder) {
             // A queued frame may predate the render that marks startup settled.
             // Read the current window's completion instead of that frame's closure.
             if (settledWindowKeyRef.current === targetWindowKey && (!props.onLoadOlder || shouldRevealAssistantInitialHistory(initialHistory))) {
+                initialHistoryBackfillActiveRef.current = false
                 setColdHistoryReadyKey(targetWindowKey)
             }
             return
@@ -322,15 +341,14 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
         }
         olderLoadRequestPendingRef.current = true
         olderLoadRequestOwnerRef.current = requestOwner
-        initialHistoryBackfillPagesRef.current += 1
         void Promise.resolve(props.onLoadOlder(plan.turnLimit)).then((accepted) => {
             if (olderLoadRequestOwnerRef.current !== requestOwner) return
             olderLoadRequestOwnerRef.current = null
             olderLoadRequestPendingRef.current = false
             setHistoryFillRevision(value => value + 1)
             if (accepted === false) {
+                initialHistoryBackfillActiveRef.current = false
                 setColdHistoryReadyKey(targetWindowKey)
-                initialHistoryBackfillPagesRef.current = Math.max(0, initialHistoryBackfillPagesRef.current - 1)
             }
         }).catch(() => {
             if (olderLoadRequestOwnerRef.current !== requestOwner) return
@@ -341,7 +359,7 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
         })
     }, [
         props.hasOlder,
-        props.isWorking,
+        props.rows.length,
         props.listRef,
         props.loadOlderError,
         props.loadingOlder,
@@ -567,7 +585,6 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
     }, [
         cancelInitialHistoryBackfillCheck,
         historyFillRevision,
-        props.isWorking,
         props.loadingOlder,
         props.rows.length,
         props.windowKey,
@@ -611,9 +628,30 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
                 if (event.clientX < bounds.right - scrollbarGutter) return
                 cancelDisclosureAnchor()
                 stopFollowingForUserNavigation()
-                scrollbarDragActiveRef.current = true
-                scrollbarDragDirectionRef.current = null
-                scrollbarDragLastYRef.current = event.clientY
+                const css = getComputedStyle(scrollElement)
+                const actualGutter = scrollElement.offsetWidth - scrollElement.clientWidth
+                    || parseFloat(getComputedStyle(scrollElement, '::-webkit-scrollbar').width) || 0
+                const nativeScrollbarPress = event.button === 0 && event.clientX >= bounds.right - actualGutter
+                const direction = nativeScrollbarPress ? resolveAssistantScrollbarTrackDirection({
+                    pointerOffset: event.clientY - bounds.top - scrollElement.clientTop,
+                    viewportSize: scrollElement.clientHeight,
+                    scrollHeight: scrollElement.scrollHeight,
+                    scrollTop: scrollElement.scrollTop,
+                    minimumThumbSize: parseFloat(css.getPropertyValue('--assistant-scrollbar-thumb-min-height'))
+                }) : null
+                scrollbarDragActiveRef.current = nativeScrollbarPress
+                scrollbarDragDirectionRef.current = direction
+                // Native track presses keep their click direction. Thumb drags
+                // can reverse direction through subsequent primary motion.
+                scrollbarDragLastYRef.current = nativeScrollbarPress && !direction ? event.clientY : null
+                if (direction === 'older') {
+                    lastDownwardIntentAtRef.current = Number.NEGATIVE_INFINITY
+                    recordUpwardIntent(scrollElement.clientHeight)
+                    requestOlderPage()
+                } else if (direction === 'newer') {
+                    recordDownwardIntent(scrollElement.clientHeight)
+                    requestOrRetryNewerPage()
+                }
                 return
             }
             const button = target.closest('button[aria-expanded]')
@@ -627,15 +665,44 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
             handleTimelinePointerDown(event as unknown as PointerEvent)
         }
         const trackScrollbarDragDirection = (event: PointerEvent) => {
-            if (!scrollbarDragActiveRef.current) return
+            if (!scrollbarDragActiveRef.current || !(event.buttons & 1)) return
             const previousY = scrollbarDragLastYRef.current
-            scrollbarDragLastYRef.current = event.clientY
-            if (scrollbarDragDirectionRef.current || previousY === null) return
+            if (previousY === null) return
             const deltaY = event.clientY - previousY
             if (Math.abs(deltaY) <= 2) return
+            scrollbarDragLastYRef.current = event.clientY
             scrollbarDragDirectionRef.current = deltaY < 0 ? 'older' : 'newer'
+            const now = performance.now()
+            lastUpwardIntentAtRef.current = deltaY < 0 ? now : Number.NEGATIVE_INFINITY
+            lastDownwardIntentAtRef.current = deltaY > 0 ? now : Number.NEGATIVE_INFINITY
         }
-        const finishScrollbarDrag = () => {
+        const finishScrollbarDrag = (event?: Event) => {
+            // Native thumbs may capture movement without DOM pointermove. A
+            // release displacement is still explicit input; layout delta isn't.
+            if (scrollbarDragActiveRef.current && event?.type === 'pointerup' && (event as PointerEvent).button === 0) {
+                const direction = resolveAssistantScrollbarReleaseDirection({
+                    previousY: scrollbarDragLastYRef.current,
+                    pointerY: (event as PointerEvent).clientY,
+                    direction: scrollbarDragDirectionRef.current
+                })
+                if (direction === 'older') {
+                    lastDownwardIntentAtRef.current = Number.NEGATIVE_INFINITY
+                    lastUpwardIntentAtRef.current = performance.now()
+                    requestOlderPage()
+                } else if (direction === 'newer') {
+                    lastUpwardIntentAtRef.current = Number.NEGATIVE_INFINITY
+                    lastDownwardIntentAtRef.current = performance.now()
+                    requestOrRetryNewerPage()
+                    const followState = resolveAssistantTimelineModeAfterScroll({
+                        userNavigatedAway: userNavigationAwayRef.current,
+                        resolvedMode: resolveAssistantTimelineScrollMode(scrollElement),
+                        movingTowardEnd: true,
+                        disclosureLayoutActive: disclosureTimerRef.current !== 0
+                    })
+                    userNavigationAwayRef.current = followState.userNavigatedAway
+                    updateScrollMode(followState.mode)
+                }
+            }
             scrollbarDragActiveRef.current = false
             scrollbarDragDirectionRef.current = null
             scrollbarDragLastYRef.current = null
@@ -649,6 +716,13 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
                 elapsed
             )
             lastUpwardIntentAtRef.current = now
+        }
+        const recordDownwardIntent = (distancePx: number, now = performance.now()) => {
+            const elapsed = previousInputSampleAtRef.current > 0 ? now - previousInputSampleAtRef.current : 16
+            previousInputSampleAtRef.current = now
+            scrollVelocityRef.current = updateAssistantHistoryScrollVelocity(scrollVelocityRef.current, distancePx, elapsed)
+            lastUpwardIntentAtRef.current = Number.NEGATIVE_INFINITY
+            lastDownwardIntentAtRef.current = now
         }
         const handleWheel = (event: WheelEvent) => {
             if (event.ctrlKey || Math.abs(event.deltaY) < Math.abs(event.deltaX)) return
@@ -672,28 +746,22 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
                 recordUpwardIntent(wheelDistance)
                 requestOlderPage()
             } else if (event.deltaY > 0) {
-                const now = performance.now()
-                const elapsed = previousInputSampleAtRef.current > 0 ? now - previousInputSampleAtRef.current : 16
-                previousInputSampleAtRef.current = now
-                scrollVelocityRef.current = updateAssistantHistoryScrollVelocity(scrollVelocityRef.current, wheelDistance, elapsed)
-                lastUpwardIntentAtRef.current = Number.NEGATIVE_INFINITY
-                lastDownwardIntentAtRef.current = now
+                recordDownwardIntent(wheelDistance)
                 requestOrRetryNewerPage()
             }
         }
         const handleKeyDown = (event: KeyboardEvent) => {
-            if (['ArrowDown', 'PageDown', 'End'].includes(event.key)) {
-                const now = performance.now()
-                const distance = event.key === 'ArrowDown' ? 36 : scrollElement.clientHeight
-                const elapsed = previousInputSampleAtRef.current > 0 ? now - previousInputSampleAtRef.current : 16
-                previousInputSampleAtRef.current = now
-                scrollVelocityRef.current = updateAssistantHistoryScrollVelocity(scrollVelocityRef.current, distance, elapsed)
-                lastUpwardIntentAtRef.current = Number.NEGATIVE_INFINITY
-                lastDownwardIntentAtRef.current = now
+            const isSpace = [' ', 'Spacebar'].includes(event.key)
+            const target = isSpace && event.target instanceof Element ? event.target : null
+            const editable = target?.closest<HTMLElement>('[contenteditable]')
+            const consumesSpace = Boolean(editable?.isContentEditable || target?.closest(SPACE_CONSUMING_CONTROL_SELECTOR))
+            const spaceDirection = resolveAssistantSpaceScrollDirection(event, consumesSpace)
+            if (['ArrowDown', 'PageDown', 'End'].includes(event.key) || spaceDirection === 'newer') {
+                recordDownwardIntent(event.key === 'ArrowDown' ? 36 : scrollElement.clientHeight)
                 requestOrRetryNewerPage()
                 return
             }
-            const upwardIntent = ['ArrowUp', 'PageUp', 'Home'].includes(event.key)
+            const upwardIntent = ['ArrowUp', 'PageUp', 'Home'].includes(event.key) || spaceDirection === 'older'
             if (!upwardIntent) return
             cancelDisclosureAnchor()
             stopFollowingForUserNavigation()
@@ -717,12 +785,7 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
                     recordUpwardIntent(Math.abs(nextY - previousY))
                     requestOlderPage()
                 } else {
-                    const now = performance.now()
-                    const elapsed = previousInputSampleAtRef.current > 0 ? now - previousInputSampleAtRef.current : 16
-                    previousInputSampleAtRef.current = now
-                    scrollVelocityRef.current = updateAssistantHistoryScrollVelocity(scrollVelocityRef.current, Math.abs(nextY - previousY), elapsed)
-                    lastUpwardIntentAtRef.current = Number.NEGATIVE_INFINITY
-                    lastDownwardIntentAtRef.current = now
+                    recordDownwardIntent(Math.abs(nextY - previousY))
                     requestOrRetryNewerPage()
                 }
             }
@@ -885,6 +948,7 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
             ref={props.listRef}
             refScrollView={assignScrollViewRef}
             data={props.rows}
+            extraData={rowDisclosureState}
             dataKey={props.windowKey}
             keyExtractor={keyExtractor}
             getItemType={getAssistantTimelineItemType}
@@ -971,7 +1035,7 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
             }}
             style={{ visibility: coldHistoryPending ? 'hidden' : undefined }}
             aria-busy={coldHistoryPending || !startupSettled}
-            className="assistant-chat-scrollbar h-full w-full overflow-x-hidden [overflow-anchor:none]"
+            className="assistant-chat-scrollbar assistant-timeline-scrollbar h-full w-full overflow-x-hidden [overflow-anchor:none]"
             contentContainerClassName="mx-auto w-full max-w-3xl px-4 pt-0 md:translate-x-[2px]"
         />
         {coldHistoryPending ? <div role="status" className="pointer-events-none absolute inset-0 flex items-center justify-center text-xs text-sparkle-text-muted">Loading chat…</div> : null}

@@ -18,6 +18,7 @@ import { AssistantWorkContextIcon } from './AssistantWorkContextIcon'
 import { resolveSidebarWorkContext } from './assistant-work-context'
 import { AssistantSessionTitleText } from './AssistantSessionTitleText'
 import { useStableSidebarGroups } from './useStableSidebarGroups'
+import { useAssistantSidebarDrag } from './useAssistantSidebarDrag'
 import { getSidebarSettlementActivityKey, isAssistantChatSettled, upgradeSidebarSettlementOverrides, type SettlementOverride, type SettlementOverrides } from './assistant-sidebar-settlement'
 import { useAssistantSettlementOverrides, migrateCanonicalSettlementOverrides } from './assistant-settlement-store'
 import { availableChatActionMenuItems, createChatSettlementMenuItem } from './assistant-chat-actions-menu'
@@ -26,6 +27,7 @@ import { AssistantAgentPresenceIndicator } from './AssistantAgentPresenceIndicat
 import { assistantSessionMobileDevices, isAssistantSessionOpenInTui } from './assistant-tui-presence'
 import { resolveAssistantInboxModelPresentation } from './assistant-model-labels'
 import { resolveAssistantAgentInboxSettledInitialCount } from './assistant-agent-inbox-settled-window'
+import { resolveAssistantWorkingStartedAt } from './assistant-conversation-surface-mode'
 import {
     formatAssistantSidebarRelativeTime,
     getPrimarySessionThread,
@@ -107,7 +109,7 @@ function formatWorkingDuration(startedAt: string | null): string {
 }
 
 function WorkingDuration({ thread }: { thread: AssistantThread | null }) {
-    const startedAt = thread?.latestTurn?.startedAt || thread?.latestTurn?.requestedAt || thread?.updatedAt || null
+    const startedAt = resolveAssistantWorkingStartedAt(thread)
     const [, setTick] = useState(0)
     useEffect(() => {
         if (!startedAt) return
@@ -171,8 +173,9 @@ function InboxRowActions({ item, action, onAction, props, showLabel = false }: {
     const menuItems = getAgentInboxMenuItems(item, onAction, props)
     return (
         <div className={cn(
-            'pointer-events-none z-[1] translate-x-1 opacity-0 duration-150 ease-out group-hover/agent-inbox-row:pointer-events-auto group-focus-visible/agent-inbox-row:pointer-events-auto group-has-[:focus-visible]/agent-inbox-row:pointer-events-auto group-has-[[aria-haspopup=menu][aria-expanded=true]]/agent-inbox-row:pointer-events-auto group-hover/agent-inbox-row:translate-x-0 group-focus-visible/agent-inbox-row:translate-x-0 group-has-[:focus-visible]/agent-inbox-row:translate-x-0 group-has-[[aria-haspopup=menu][aria-expanded=true]]/agent-inbox-row:translate-x-0 group-hover/agent-inbox-row:opacity-100 group-focus-visible/agent-inbox-row:opacity-100 group-has-[:focus-visible]/agent-inbox-row:opacity-100 group-has-[[aria-haspopup=menu][aria-expanded=true]]/agent-inbox-row:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:translate-x-0 has-[:focus-visible]:opacity-100 motion-reduce:transition-none',
-            'absolute right-0 top-1/2 -translate-y-1/2 !translate-x-0 transition-opacity',
+            'pointer-events-none z-[1] opacity-0 duration-150 ease-out group-hover/agent-inbox-row:pointer-events-auto group-focus-visible/agent-inbox-row:pointer-events-auto group-has-[:focus-visible]/agent-inbox-row:pointer-events-auto group-has-[[aria-haspopup=menu][aria-expanded=true]]/agent-inbox-row:pointer-events-auto group-hover/agent-inbox-row:opacity-100 group-focus-visible/agent-inbox-row:opacity-100 group-has-[:focus-visible]/agent-inbox-row:opacity-100 group-has-[[aria-haspopup=menu][aria-expanded=true]]/agent-inbox-row:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100 motion-reduce:transition-none',
+            // Translate inside the stable slot shared with recency; never shift the text.
+            'absolute right-0 top-1/2 -translate-y-1/2 translate-x-1 transition-[opacity,transform] group-hover/agent-inbox-row:translate-x-0 group-focus-visible/agent-inbox-row:translate-x-0 group-has-[:focus-visible]/agent-inbox-row:translate-x-0 group-has-[[aria-haspopup=menu][aria-expanded=true]]/agent-inbox-row:translate-x-0 has-[:focus-visible]:translate-x-0',
             showLabel ? 'w-[max(4.75rem,76px)]' : 'w-[max(3.25rem,52px)]'
         )}>
             <div data-zyra-part="sidebar.chatRow.actions" className="relative flex min-w-0 items-center gap-0.5 overflow-hidden">
@@ -197,10 +200,9 @@ function InboxRowActions({ item, action, onAction, props, showLabel = false }: {
                     triggerIcon={<MoreHorizontal size={14} />}
                     presentation="portal"
                     rootClassName="flex shrink-0 items-center"
-                    density="compact"
+                    density="chat-compact"
                     showTooltip={false}
                     menuWidth={164}
-                    menuClassName="[&_[role=menuitem]]:min-h-7 [&_[role=menuitem]]:py-1 [&_[role=menuitem]]:text-xs"
                     buttonClassName="!h-6 !w-6 rounded-md text-sparkle-text-muted hover:bg-[var(--surface-hover)] hover:text-sparkle-text"
                     openButtonClassName="rounded-md bg-[var(--surface-hover)] text-sparkle-text opacity-100"
                 />
@@ -213,35 +215,38 @@ function AgentInboxCard({ item, onSettle, props }: { item: SidebarItem; onSettle
     const title = getSessionDisplayTitle(item.session)
     const work = resolveSidebarWorkContext(item.session, item.thread)
     const model = resolveAssistantInboxModelPresentation(item.thread?.model)
+    const hasStatus = item.status !== 'ready'
     const receded = (item.status === 'ready' || item.status === 'working' || item.status === 'approval' || item.status === 'input') && !item.active
     const activate = () => void props.onSelectSession(item.session.id)
     const menuItems = getAgentInboxMenuItems(item, onSettle, props)
     return (
         <li data-agent-inbox-layout-id={item.session.id} data-shortcut-command={props.getSidebarShortcutCommand(item)} className="list-none py-0.5">
             <div data-zyra-part="sidebar.chatRow" data-row-layout="card" data-zyra-state={rowStates(item)} {...props.getSidebarDragProps?.(item)} role="button" aria-current={item.active ? 'page' : undefined} tabIndex={0} onClick={activate} onDoubleClick={() => void props.onRename(item.session)} onContextMenu={(event) => props.onOpenContextMenu(event, item.session, menuItems)} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); activate() } }} className={cn('group/agent-inbox-row relative w-full cursor-pointer overflow-hidden rounded-md text-left outline-none select-none data-[sidebar-dragging=true]:opacity-40 data-[sidebar-drop=before]:shadow-[inset_0_2px_0_var(--accent-primary)] data-[sidebar-drop=after]:shadow-[inset_0_-2px_0_var(--accent-primary)]', item.active ? 'bg-[var(--surface-active)] text-sparkle-text' : receded ? 'text-sparkle-text-muted/75 hover:bg-[var(--surface-hover)] hover:text-sparkle-text' : 'bg-transparent text-sparkle-text hover:bg-[var(--surface-hover)]', (item.status === 'working' || item.status === 'approval' || item.status === 'input') && !item.active && 'opacity-70 transition-opacity hover:opacity-100')}>
-                <div className="relative z-10 h-[4.875rem] px-2.5 py-2">
-                    <div className="flex h-5 min-w-0 items-center gap-1.5">
+                <div className="relative z-10 grid min-h-20 grid-cols-1 content-start gap-y-1 px-2.5 py-2">
+                    <div className="col-start-1 row-start-1 flex h-5 min-w-0 items-center gap-1.5" data-agent-inbox-heading>
                         {work ? <AssistantWorkContextIcon work={work} /> : <ProjectMark group={item.project} />}
-                        <span data-zyra-part="sidebar.chatRow.context" title={work?.folderPath || undefined} className={cn('min-w-0 flex-1 truncate text-xs text-sparkle-text-secondary/85', receded ? 'font-normal' : 'font-medium')}>{work?.label || (item.project.path ? item.project.label : 'Chat')}</span>
-                        <div className="relative ml-auto flex h-6 min-w-0 shrink-0 items-center justify-end gap-1 pl-1 pr-[max(3.25rem,52px)] text-xs">
-                            <span className="shrink-0">
+                        <span data-zyra-part="sidebar.chatRow.context" data-work-label={work ? true : undefined} title={[work?.folderPath, model.modelName ? `Model: ${item.thread?.model}` : null].filter(Boolean).join('\n') || undefined} className="min-w-0 flex-1 truncate text-xs font-normal text-sparkle-text-muted/85">{work?.label || (item.project.path ? item.project.label : 'Chat')}</span>
+                        <div className="relative ml-auto flex h-5 min-w-[max(3.25rem,52px)] shrink-0 items-center justify-end text-xs">
+                            <span data-agent-inbox-status className={cn('shrink-0', !hasStatus && 'group-hover/agent-inbox-row:invisible group-focus-visible/agent-inbox-row:invisible group-has-[:focus-visible]/agent-inbox-row:invisible group-has-[[aria-haspopup=menu][aria-expanded=true]]/agent-inbox-row:invisible')}>
                                 <span data-zyra-part="sidebar.chatRow.activityIndicator" className="whitespace-nowrap tabular-nums text-sparkle-text-muted/65">{topStatus(item)}</span>
                             </span>
-                            <InboxRowActions item={item} action="settle" onAction={onSettle} props={props} />
                         </div>
                     </div>
-                    <div className="mt-1 flex min-w-0">
-                        <AssistantSessionTitleText sidebar title={title} generating={item.session.titleGenerating === true} className={cn('min-w-0 flex-1 text-sm', receded ? 'font-normal text-sparkle-text-secondary/80' : 'font-medium text-sparkle-text')} />
+                    <div className="col-start-1 row-start-2 flex min-w-0" data-agent-inbox-title>
+                        <AssistantSessionTitleText sidebar title={title} generating={item.session.titleGenerating === true} className="min-w-0 flex-1 text-sm font-normal text-sparkle-text" />
                     </div>
-                    <div data-zyra-part="sidebar.chatRow.model" className="mt-0.5 flex h-4 min-w-0 items-center gap-1.5 text-xs text-sparkle-text-muted/75">
+                    <div className={cn('col-start-1 row-start-3 flex h-4 min-w-0 items-center gap-1.5 text-[11px] leading-4 text-sparkle-text-muted/75', hasStatus && 'pr-[max(3.25rem,52px)]')} data-agent-inbox-metadata data-zyra-part="sidebar.chatRow.model" data-agent-inbox-model={model.modelName || undefined}>
                         {model.provider ? <span role="img" aria-label={`${model.provider} model provider`} className="inline-flex shrink-0"><SettingsProviderIcon provider={model.provider === 'anthropic' ? 'claude' : model.provider === 'google' ? 'gemini' : model.provider} size={13} /></span> : null}
-                        <span className="min-w-0 flex-1 truncate whitespace-nowrap">{model.modelName || 'Assistant'}</span>
+                        <span className="min-w-0 flex-1 truncate">{model.modelName || 'No model selected'}</span>
                         {item.pinned ? <span aria-label="Pinned chat" title="Pinned chat" className="inline-flex shrink-0"><Pin size={12} /></span> : null}
-                        {item.thread?.agentNickname || item.thread?.source === 'subagent' || item.tuiOpen || item.mobileDevices.length > 0 ? <span className="inline-flex shrink-0 items-center" data-assistant-presence-group>
+                        {item.thread?.agentNickname || item.thread?.source === 'subagent' || item.tuiOpen || item.mobileDevices.length > 0 ? <span className={cn('inline-flex shrink-0 items-center', hasStatus && 'translate-x-[max(3.25rem,52px)] transition-transform duration-150 ease-out group-hover/agent-inbox-row:translate-x-0 group-focus-visible/agent-inbox-row:translate-x-0 group-has-[:focus-visible]/agent-inbox-row:translate-x-0 group-has-[[aria-haspopup=menu][aria-expanded=true]]/agent-inbox-row:translate-x-0 motion-reduce:transition-none')} data-assistant-presence-group data-presence-action-slot={hasStatus || undefined}>
                             <AssistantAgentPresenceIndicator thread={item.thread} />
                             {item.tuiOpen ? <AssistantTuiPresenceIndicator focusable={false} /> : null}
                             {item.mobileDevices.length > 0 ? <AssistantTuiPresenceIndicator focusable={false} mobileDevices={item.mobileDevices} /> : null}
                         </span> : null}
+                    </div>
+                    <div className={cn('pointer-events-none relative col-start-1 h-0 w-[max(3.25rem,52px)] justify-self-end self-center', hasStatus ? 'row-start-3' : 'row-start-1')}>
+                        <InboxRowActions item={item} action="settle" onAction={onSettle} props={props} />
                     </div>
                 </div>
             </div>
@@ -259,7 +264,7 @@ function AgentInboxSlimRow({ item, action, onAction, props }: { item: SidebarIte
             <div data-zyra-part="sidebar.chatRow" data-row-layout="slim" data-zyra-state={rowStates(item)} role="button" aria-current={item.active ? 'page' : undefined} tabIndex={0} onClick={activate} onDoubleClick={() => void props.onRename(item.session)} onContextMenu={(event) => props.onOpenContextMenu(event, item.session, menuItems)} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); activate() } }} className={cn('group/agent-inbox-row relative flex h-9 w-full cursor-pointer items-center gap-2.5 overflow-hidden rounded-md px-2.5 text-left outline-none select-none', item.active ? 'bg-[var(--surface-active)] text-sparkle-text' : 'text-sparkle-text-muted/70 hover:bg-[var(--surface-hover)] hover:text-sparkle-text')} title={title}>
                 {work ? <AssistantWorkContextIcon work={work} dimmed={!item.active} /> : <ProjectMark group={item.project} dimmed={!item.active} />}
                 <AssistantSessionTitleText sidebar title={title} generating={item.session.titleGenerating === true} className={cn('min-w-0 flex-1 text-sm group-hover/agent-inbox-row:text-sparkle-text', item.active ? 'text-sparkle-text' : 'text-sparkle-text-muted/70')} />
-                <div className="relative ml-auto flex h-6 min-w-0 shrink-0 items-center justify-end pr-[max(3.25rem,52px)]">
+                <div className="relative ml-auto flex h-6 min-w-0 shrink-0 items-center justify-end">
                     {item.status !== 'ready' ? <span data-zyra-part="sidebar.chatRow.activityIndicator" className="mr-1 inline-flex shrink-0 text-sparkle-text-muted" title={item.status === 'done' ? 'New response' : item.status}>
                         {item.status === 'working' ? <CircleDashed size={13} /> : item.status === 'done' ? <CheckCircle2 size={13} /> : <span className="text-[10px]">{item.status}</span>}
                     </span> : null}
@@ -270,7 +275,7 @@ function AgentInboxSlimRow({ item, action, onAction, props }: { item: SidebarIte
                             {item.mobileDevices.length > 0 ? <AssistantTuiPresenceIndicator focusable={false} mobileDevices={item.mobileDevices} /> : null}
                         </span>
                     ) : null}
-                    <span className="max-w-20 shrink-0 overflow-hidden whitespace-nowrap transition-[max-width,opacity,transform] duration-150 ease-out group-hover/agent-inbox-row:max-w-0 group-focus-visible/agent-inbox-row:max-w-0 group-has-[:focus-visible]/agent-inbox-row:max-w-0 group-has-[[aria-haspopup=menu][aria-expanded=true]]/agent-inbox-row:max-w-0 group-hover/agent-inbox-row:translate-x-1 group-focus-visible/agent-inbox-row:translate-x-1 group-has-[:focus-visible]/agent-inbox-row:translate-x-1 group-has-[[aria-haspopup=menu][aria-expanded=true]]/agent-inbox-row:translate-x-1 group-hover/agent-inbox-row:opacity-0 group-focus-visible/agent-inbox-row:opacity-0 group-has-[:focus-visible]/agent-inbox-row:opacity-0 group-has-[[aria-haspopup=menu][aria-expanded=true]]/agent-inbox-row:opacity-0 motion-reduce:transition-none">
+                    <span className="inline-flex min-w-[max(3.25rem,52px)] shrink-0 justify-end whitespace-nowrap transition-opacity duration-150 group-hover/agent-inbox-row:opacity-0 group-focus-visible/agent-inbox-row:opacity-0 group-has-[:focus-visible]/agent-inbox-row:opacity-0 group-has-[[aria-haspopup=menu][aria-expanded=true]]/agent-inbox-row:opacity-0 motion-reduce:transition-none">
                         <span className="whitespace-nowrap text-xs tabular-nums text-sparkle-text-muted/55">{formatAssistantSidebarRelativeTime(item.activityAt)}</span>
                     </span>
                     <InboxRowActions item={item} action={action} onAction={onAction} props={props} />
@@ -286,7 +291,6 @@ export const AssistantAgentInboxSidebar = memo(function AssistantAgentInboxSideb
     const [projectSearch, setProjectSearch] = useState('')
     const [settledExpanded, setSettledExpanded] = useState(false)
     const [settledMaxHeight, setSettledMaxHeight] = useState(320)
-    const [dragPreview, setDragPreview] = useState<{ id: string; target: string; group: 'pinned' | 'chats'; placement: 'before' | 'after' } | null>(null)
     const [sidebarOrder, setSidebarGroupOrder] = useAssistantInboxOrder()
     const { toast: localToast, showToast: showLocalToast, dismissToast } = useAssistantTransientToast()
     const showToast = props.onShowToast || showLocalToast
@@ -379,6 +383,12 @@ export const AssistantAgentInboxSidebar = memo(function AssistantAgentInboxSideb
     const desiredSettled = settledExpanded ? visibleSettled : visibleSettled.filter((item) => item.active)
     const stableLayout = useStableSidebarGroups([desiredPriority, desiredRecent, desiredSettled])
     const [stablePriority, stableRecent, renderedSettled] = stableLayout.groups
+    const { preview: dragPreview, getRowProps: getDragRowProps } = useAssistantSidebarDrag({
+        scrollRef,
+        onAutoScroll: top => { scrollPositionRef.current = top },
+        rows: [...stablePriority, ...stableRecent].map(item => ({ id: item.session.id, group: item.pinned ? 'pinned' : 'chats', enabled: !item.settled && !props.commandPending })),
+        onMove: (id, target, group, placement) => moveChat(id, target, group, placement)
+    })
     const previewOrder = (group: SidebarItem[], name: 'pinned' | 'chats') => {
         if (!dragPreview || dragPreview.group !== name || dragPreview.id === dragPreview.target) return group
         const dragged = group.find(item => item.session.id === dragPreview.id)
@@ -390,8 +400,10 @@ export const AssistantAgentInboxSidebar = memo(function AssistantAgentInboxSideb
     }
     const priorityItems = previewOrder(stablePriority, 'pinned')
     const recentItems = previewOrder(stableRecent, 'chats')
-    // Explicit pin/unpin and reorder actions move immediately, even while hovered.
-    useLayoutEffect(() => stableLayout.release(), [props.pinnedSessionIds, sidebarOrder, stableLayout.release])
+    // Explicit choices move immediately. Keep hover holds for automatic
+    // status/recency changes, not canonical settlement or header-menu actions.
+    const settlementChoices = JSON.stringify(visibleSessions.map(session => [session.id, session.settled, session.settlementManual]).sort())
+    useLayoutEffect(() => stableLayout.release(), [props.pinnedSessionIds, settlementChoices, settlementOverrides, sidebarOrder, stableLayout.release])
     const navigationRef = useRef<ReturnType<typeof registerAssistantChatNavigation> | null>(null)
     useLayoutEffect(() => {
         const value = {
@@ -400,9 +412,9 @@ export const AssistantAgentInboxSidebar = memo(function AssistantAgentInboxSideb
             activeSessionId: props.activeSessionId,
             scope,
             selectSession: props.onSelectSession,
-            onOrderChange: (undo: (() => boolean) | null, label = 'Chat moved') => {
+            onOrderChange: (undo: (() => boolean) | null, label?: string) => {
                 stableLayout.release()
-                if (undo) showUndoToast(label, () => { undo() })
+                if (undo && label) showUndoToast(label, () => { undo() })
             }
         }
         if (navigationRef.current) navigationRef.current.update(value)
@@ -413,7 +425,8 @@ export const AssistantAgentInboxSidebar = memo(function AssistantAgentInboxSideb
     const moveChat = (sessionId: string, targetId: string, group: 'pinned' | 'chats', placement: 'before' | 'after') => {
         const snapshot = getAssistantChatNavigationSnapshot()
         if (!snapshot.owner) return
-        performAssistantChatOrderOperation({ action: 'move', owner: snapshot.owner, expectedRevision: snapshot.revision, group, sessionId, ...(placement === 'before' ? { beforeSessionId: targetId } : { afterSessionId: targetId }) })
+        const result = performAssistantChatOrderOperation({ action: 'move', owner: snapshot.owner, expectedRevision: snapshot.revision, group, sessionId, ...(placement === 'before' ? { beforeSessionId: targetId } : { afterSessionId: targetId }) })
+        if (!result.success) showToast({ message: result.error || 'Could not save chat order.', tone: 'error' })
     }
     const rowProps: SidebarRowProps = {
         ...props,
@@ -429,36 +442,7 @@ export const AssistantAgentInboxSidebar = memo(function AssistantAgentInboxSideb
                 showUndoToast(action.id === 'pin' ? 'Chat pinned' : 'Chat unpinned', () => { writePinnedSessionIds(previousPins) })
             }
         } : action),
-        getSidebarDragProps: item => ({
-            draggable: !item.settled && !props.commandPending,
-            onDragStart: event => {
-                if ((event.target as Element).closest('button,textarea,input')) { event.preventDefault(); return }
-                event.dataTransfer.setData('application/x-zyra-chat-order', item.session.id)
-                event.dataTransfer.effectAllowed = 'move'
-                event.dataTransfer.setDragImage(event.currentTarget, 32, 24)
-                setDragPreview({ id: item.session.id, target: item.session.id, group: item.pinned ? 'pinned' : 'chats', placement: 'before' })
-            },
-            onDragEnd: () => setDragPreview(null),
-            'data-sidebar-dragging': dragPreview?.id === item.session.id || undefined,
-            'data-sidebar-drop': dragPreview?.target === item.session.id && dragPreview.id !== item.session.id ? dragPreview.placement : undefined,
-            onDragOver: event => {
-                if (item.settled || !dragPreview || dragPreview.id === item.session.id || (item.pinned ? 'pinned' : 'chats') !== dragPreview.group) return
-                event.preventDefault()
-                event.dataTransfer.dropEffect = 'move'
-                const rect = event.currentTarget.getBoundingClientRect()
-                const placement = event.clientY > rect.top + rect.height / 2 ? 'after' : 'before'
-                setDragPreview(current => current?.target === item.session.id && current.placement === placement ? current : { ...dragPreview, target: item.session.id, placement })
-            },
-            onDrop: event => {
-                const draggedId = event.dataTransfer.getData('application/x-zyra-chat-order')
-                const dragged = allItems.find(entry => entry.session.id === draggedId)
-                if (!dragged || dragged.settled || item.settled || dragged.pinned !== item.pinned || draggedId === item.session.id) return
-                event.preventDefault()
-                const rect = event.currentTarget.getBoundingClientRect()
-                moveChat(draggedId, item.session.id, item.pinned ? 'pinned' : 'chats', dragPreview?.target === item.session.id ? dragPreview.placement : event.clientY > rect.top + rect.height / 2 ? 'after' : 'before')
-                setDragPreview(null)
-            }
-        })
+        getSidebarDragProps: item => getDragRowProps({ id: item.session.id, group: item.pinned ? 'pinned' : 'chats', enabled: !item.settled && !props.commandPending })
     }
     const hiddenSettledCount = settledItems.length - visibleSettled.length
     const scopedProject = scope === ALL_PROJECTS ? null : projectByKey.get(scope) || null
@@ -474,8 +458,7 @@ export const AssistantAgentInboxSidebar = memo(function AssistantAgentInboxSideb
         const chats = chatsListRef.current
         const header = settledHeaderRef.current
         if (!container || !chats || !header) return
-        // Settled grows upward, leaving either all short Chats or a usable
-        // independent Chats viewport when both groups are long.
+        // Settled grows upward while Chats retains an independent usable viewport.
         const retainedChats = Math.min(chats.scrollHeight, 160, container.clientHeight * 0.4)
         const maximum = Math.max(header.offsetHeight + 37, container.clientHeight - retainedChats - 12)
         setSettledMaxHeight(current => current === maximum ? current : maximum)
@@ -531,7 +514,7 @@ export const AssistantAgentInboxSidebar = memo(function AssistantAgentInboxSideb
                         opacity: 1
                     }
                 ], {
-                    duration: 240,
+                    duration: 140,
                     easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
                     fill: 'both'
                 })
@@ -558,7 +541,7 @@ export const AssistantAgentInboxSidebar = memo(function AssistantAgentInboxSideb
                     opacity: 1
                 }
             ], {
-                duration: 280,
+                duration: 140,
                 easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
                 fill: 'both'
             })
@@ -582,16 +565,18 @@ export const AssistantAgentInboxSidebar = memo(function AssistantAgentInboxSideb
         if (item.pinned || isWorkingItem(item)) return
         stableLayout.release()
         const previousOrder = sidebarOrder.chats
+        const restoredOrder = state === 'active' ? restoreAssistantInboxItem(
+            orderedRecentRef.current.map(entry => entry.session.id), previousOrder, item.session.id) : null
+        if (restoredOrder) setSidebarGroupOrder('chats', restoredOrder)
         void setChatSettlement(item.session, state === 'settled').then(() => {
             showToast(createChatSettlementToast(item.session, state === 'settled', async () => {
                 await setChatSettlement(item.session, item.settled)
                 setSidebarGroupOrder('chats', previousOrder)
             }))
-            if (state === 'active') {
-                setSidebarGroupOrder('chats', current => restoreAssistantInboxItem(
-                    orderedRecentRef.current.map(entry => entry.session.id), current, item.session.id))
-            }
-        }).catch(error => showToast({ message: error instanceof Error ? error.message : 'Could not update chat settlement.', tone: 'error' }))
+        }).catch(error => {
+            if (restoredOrder) setSidebarGroupOrder('chats', current => JSON.stringify(current) === JSON.stringify(restoredOrder) ? previousOrder : current)
+            showToast({ message: error instanceof Error ? error.message : 'Could not update chat settlement.', tone: 'error' })
+        })
     }
 
     return (

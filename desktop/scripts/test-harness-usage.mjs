@@ -7,7 +7,7 @@ import {spawnSync} from 'node:child_process'
 // Kept in this scoped runner so the regression bundles the real index/parser call sites.
 const compressedRegression=String.raw`
 import assert from 'node:assert/strict'
-import {mkdtemp,mkdir,writeFile,readFile,rm} from 'node:fs/promises'
+import {mkdtemp,mkdir,writeFile,appendFile,readFile,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {zstdCompressSync} from 'node:zlib'
@@ -22,6 +22,46 @@ const log=(input,output,model='gpt-5')=>[
  ...[1,2].map(()=>({type:'event_msg',timestamp,payload:{type:'token_count',info:{total_token_usage:{input_tokens:input,output_tokens:output,cached_input_tokens:20}}}}))
 ].map(value=>JSON.stringify(value)+'\n').join('')
 try {
+ const eofLogs=join(root,'compressed-eof');await mkdir(eofLogs)
+ const eofPath=join(eofLogs,'eof.jsonl.zst'),eofCache=join(root,'eof-cache.json')
+ const eofLog=log(100,10).split('\n').slice(0,2).join('\n')
+ await writeFile(eofPath,zstdCompressSync(eofLog))
+ const eofIndex=new HarnessIndex([{id:'codex',paths:[eofLogs]}],eofCache);await eofIndex.scan()
+ assert.equal(eofIndex.records().length,1,'valid compressed EOF record without a newline must be indexed')
+ assert.equal(eofIndex.records()[0].usage.inputTokens,100)
+ const eofRestored=new HarnessIndex([{id:'codex',paths:[eofLogs]}],eofCache);await eofRestored.scan()
+ assert.deepEqual(eofRestored.records(),eofIndex.records(),'unchanged compressed EOF record survives warm cache reload')
+ await writeFile(eofPath,zstdCompressSync(eofLog+'\n'));await eofIndex.scan()
+ assert.deepEqual(eofIndex.records(),eofRestored.records(),'trailing newline cannot change usage totals')
+ await writeFile(eofPath,zstdCompressSync(eofLog+'\n'+log(200,20).trimEnd().split('\n').at(-1)));await eofIndex.scan()
+ assert.equal(eofIndex.records().reduce((sum,record)=>sum+record.usage.inputTokens,0),200,'final cumulative delta at compressed EOF is retained')
+ const eofGood=eofIndex.records()
+ await writeFile(eofPath,zstdCompressSync(eofLog+'\n{"usage":invalid}'));await eofIndex.scan()
+ assert.equal(eofIndex.sources.get('codex').state,'error')
+ assert.deepEqual(eofIndex.records(),eofGood,'invalid final metadata cannot publish a partial replacement')
+ const plainEofLogs=join(root,'plain-eof');await mkdir(plainEofLogs)
+ const plainEofPath=join(plainEofLogs,'eof.jsonl');await writeFile(plainEofPath,eofLog)
+ const plainEofIndex=new HarnessIndex([{id:'codex',paths:[plainEofLogs]}],join(root,'plain-eof-cache.json'));await plainEofIndex.scan()
+ assert.equal(plainEofIndex.records().length,0,'live plain JSONL still waits for its final newline')
+ await appendFile(plainEofPath,'\n');await plainEofIndex.scan()
+ assert.equal(plainEofIndex.records()[0].usage.inputTokens,100,'plain append completes its pending record exactly once')
+ const deltaLogs=join(root,'append-delta');await mkdir(deltaLogs)
+ const deltaPath=join(deltaLogs,'delta.jsonl'),deltaBase=log(100,10),deltaNext=log(200,20).split('\n').slice(1).join('\n')
+ await writeFile(deltaPath,deltaBase)
+ const deltaIndex=new HarnessIndex([{id:'codex',paths:[deltaLogs]}],join(root,'delta-cache.json'));await deltaIndex.scan()
+ const deltaGood=deltaIndex.records()
+ await appendFile(deltaPath,deltaNext+'{"usage":invalid}\n');await deltaIndex.scan()
+ assert.deepEqual(deltaIndex.records(),deltaGood,'failed plain append retains prior records and cumulative parser state')
+ await writeFile(deltaPath,deltaBase+deltaNext);await deltaIndex.scan()
+ assert.equal(deltaIndex.records().reduce((sum,record)=>sum+record.usage.inputTokens,0),200,'repaired append commits only the new token delta once')
+ const claudeLogs=join(root,'claude-delta');await mkdir(claudeLogs)
+ const claudePath=join(claudeLogs,'claude.jsonl'),claudeLog=(input,output)=>JSON.stringify({type:'assistant',timestamp,sessionId:'claude-session',message:{role:'assistant',id:'claude-response',model:'claude-sonnet-4',usage:{input_tokens:input,output_tokens:output}}})+'\n'
+ await writeFile(claudePath,claudeLog(100,10))
+ const claudeIndex=new HarnessIndex([{id:'claude',paths:[claudeLogs]}],join(root,'claude-cache.json'));await claudeIndex.scan()
+ await appendFile(claudePath,claudeLog(50,20));await claudeIndex.scan()
+ assert.equal(claudeIndex.records().length,1)
+ assert.equal(claudeIndex.records()[0].usage.inputTokens,100,'append deduplication can read prior counters without copying the old map')
+ assert.equal(claudeIndex.records()[0].usage.outputTokens,20)
  const logs=join(root,'sessions'),archives=join(root,'archived_sessions');await mkdir(logs);await mkdir(archives)
  const path=join(logs,'rollout.jsonl.zst'),cache=join(root,'cache.json')
  await writeFile(path,zstdCompressSync(log(100,10)))

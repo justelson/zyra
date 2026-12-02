@@ -1,6 +1,8 @@
+import type { AssistantSpeedPreference } from './assistant-model-groups'
 import type { AssistantChatScopeRoot, AssistantInteractionMode, AssistantModelInfo, AssistantReasoningEffort, AssistantRuntimeMode, AssistantTurnUsage, AssistantVoiceExecutionConfiguration } from '@shared/assistant/contracts'
 import type { PreviewOpenOptions } from '@/components/ui/file-preview/types'
 import type { AssistantBusyMessageMode } from '@/lib/settings'
+import type { AssistantComposerQueueState } from './AssistantComposerQueue'
 import type { AssistantProjectChoice } from './assistant-project-choices'
 
 export type AssistantComposerProjectRoot = AssistantChatScopeRoot
@@ -31,9 +33,12 @@ export type AssistantElementBounds = {
 }
 
 export type AssistantComposerSendOptions = {
+    /** Shared queue delivery identity, retained across renderer retries. */
+    queueEntryId?: string
     /** Stable request identity prevents duplicate queued copies on answer retries. */
     answerRequestId?: string
     targetTurnId?: string
+    expectedThreadId?: string
     startInNewWorktree?: boolean
     model?: string
     /** Captured at acceptance so background/queued sends cannot inherit another Chat's profile. */
@@ -41,7 +46,7 @@ export type AssistantComposerSendOptions = {
     runtimeMode: AssistantRuntimeMode
     interactionMode: AssistantInteractionMode
     effort: AssistantReasoningEffort
-    serviceTier?: 'fast'
+    serviceTier?: 'fast' | 'ultrafast'
     dispatchMode?: 'immediate' | 'queue' | 'steer' | 'force'
 }
 
@@ -65,7 +70,10 @@ export type AssistantComposerProps = {
     onDraftStarted?: () => void
     onStop?: () => Promise<void> | void
     isStopping?: boolean
+    canContinue?: boolean
     queueHeld?: boolean
+    /** The attention dock retains unsaved queue edits while its composer is unmounted. */
+    queueState?: AssistantComposerQueueState
     onHoldQueue?: () => unknown
     onResumeQueue?: () => boolean | Promise<boolean> | void
     onReconnect?: () => Promise<void> | void
@@ -92,7 +100,7 @@ export type AssistantComposerProps = {
     isConnecting?: boolean
     activeModel?: string
     activeEffort?: AssistantReasoningEffort | null
-    activeFastModeEnabled?: boolean
+    activeFastModeEnabled?: AssistantSpeedPreference
     modelOptions?: AssistantModelInfo[]
     modelsLoading?: boolean
     modelsError?: string | null

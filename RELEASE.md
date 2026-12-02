@@ -4,6 +4,10 @@ Zyra is pre-1.0. Release versions still describe meaningful product and compatib
 
 [Checks, personal previews and releases](docs/development/shipping.md) is the contributor workflow. Installer previews are explicitly requested, helper-built test artifacts, not stable releases. Private execution evidence remains under ignored `docs.local/`; historical manual handoffs are not the current development workflow.
 
+The [code signing policy](docs/security/code-signing.md) records the proposed SignPath Foundation integration and the gates before a signed Windows release. Approval, service configuration and signing workflow integration are pending; existing unsigned releases must not be described as signed. Download and installer flows must disclose the [privacy policy and installation changes](docs/privacy/zyra.md) before the first signed release is published.
+
+Maintainer checkout: local release-cycle details are indexed in `docs.local/README.md`, with the current operating workflow at `docs.local/runbooks/pr-preview-handoff.md` and version handoffs under `docs.local/releases/`. These ignored local documents are available only in the maintainer's checkout.
+
 ## Lockstep version policy
 
 The CLI/runtime and Desktop ship as one Zyra product version. These four values must always match exactly:
@@ -211,6 +215,12 @@ node desktop/scripts/test-release-candidate-policy.mjs
 ```
 
 Use a read-capable `GH_TOKEN`/`GITHUB_TOKEN` when necessary; never put credentials in command arguments or manifests. Preflight emits `head`, `approved_source_sha` and `preview_run_url` only after all gates pass. This policy does not grant permission to push tags, start builds, change repository variables, create drafts or publish releases.
+
+## Approved exception for 0.7.1
+
+The maintainer selected Windows Dev preview build 24 as the application-code baseline and requested a lockstep patch release at 0.7.1. A fresh exception permits unsigned Windows, unsigned/unnotarized macOS, and the existing disclosed browser security patch gap for this version only. See [0.7.1 candidate scope and remaining gates](docs/releases/0.7.1.md).
+
+Use the existing unsigned native rehearsal path without weakening normal tagged signing gates. The final versioned candidate still requires fresh exact-source preview evidence, the complete native matrix, release/privacy checks, checksum and updater validation, and independent draft-asset readback. Preview bytes must not be renamed as stable installers. Publication approval does not waive failed gates or authorize exceptions for later versions.
 
 ## Approved exception for 0.6.2
 

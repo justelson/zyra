@@ -54,7 +54,7 @@ function finishCodexWebSocketProbe(key, outcome) {
 function codexWebSocketRetryAt(key) {
   return circuits.get(key)?.retryAt;
 }
-function beginCodexRequestDiagnostic(sessionId, body, accountId, endpoint) {
+function beginCodexRequestDiagnostic(sessionId, body, accountId, endpoint, serializedBytes) {
   if (!sessionId) return void 0;
   prune();
   let state = sessions.get(sessionId);
@@ -92,7 +92,7 @@ function beginCodexRequestDiagnostic(sessionId, body, accountId, endpoint) {
     effort: reasoning?.effort?.slice(0, 32),
     tier: typeof body.service_tier === "string" ? body.service_tier.slice(0, 32) : void 0,
     account: `account-${fingerprint(accountId)}`,
-    fullRequestBytes: new TextEncoder().encode(JSON.stringify(body)).byteLength,
+    fullRequestBytes: serializedBytes ?? new TextEncoder().encode(JSON.stringify(body)).byteLength,
     requestBytes: 0,
     fullBytes: 0,
     deltaBytes: 0,

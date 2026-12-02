@@ -3,7 +3,7 @@ import { mock } from 'bun:test'
 
 const noop = () => undefined
 mock.module('electron-log', () => ({ default: { info: noop, warn: noop, error: noop, debug: noop } }))
-mock.module('../src/main/agent-control', () => ({ getAgentControlBroker: () => ({ revokePrincipal: noop }) }))
+mock.module('../src/main/agent-control', () => ({ getAgentControlBroker: () => ({ revokePrincipal: noop, authorizeUserWindowsTurn: noop }) }))
 mock.module('electron', () => ({
     app: { getPath: () => process.env.TEMP || process.cwd(), isReady: () => true, on: noop, once: noop },
     BrowserWindow: class { static getAllWindows() { return [] } static fromWebContents() { return null } },

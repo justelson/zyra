@@ -1,9 +1,12 @@
-import { normalizeCodexServiceTierPreference } from './codex-service-tier.mjs';
+import { createPermissionQuestion, readPermissionDecision } from './permission-question.mjs';
+import { normalizeCodexServiceTierPreference } from './codex-service-tier-preference.mjs';
 import { normalizePromptImages } from './prompt-images.mjs';
+import { normalizeReasoningChoice } from './reasoning-choices.mjs';
 import { pingActiveModel } from './model-ping.mjs';
 import { abortManagedBashForegroundJobs, assertManagedBashCleanup, listManagedBashJobs, stopManagedBashJobs } from './managed-bash-tool.mjs';
 import { assistantMessageCost } from './model-pricing/message-cost.mjs';
 import { normalizeCanonicalMessageSourceId } from './message-identity.mjs';
+import { createUserTurnContinuity, readUserTurnRootMessageId } from './user-turn-continuity.mjs';
 import { ensureSessionDurable } from './agent-server/session-durability.mjs';
 import { sessionPreferences } from './session-preferences.mjs';
 import { refreshSavedProviderModels, registerSavedProviders } from "./provider-connections.mjs";
@@ -68,26 +71,13 @@ function sendResponse(id, ok, payload = {}) {
 }
 
 function requestToolPermission(request = {}) {
-  const requestId = randomUUID();
-  send({
-    type: "event",
-    event: {
-      type: "approval_requested",
-      requestId,
-      requestType: request.requestType || "command",
-      title: request.title,
-      detail: request.detail,
-      command: request.command,
-      paths: request.paths,
-      toolName: request.toolName,
-      toolCallId: request.toolCallId,
-      grantLabel: request.grantLabel,
-    },
-  });
+  const requestId = `permission:${randomUUID()}`;
+  const question = createPermissionQuestion(request);
   return new Promise((resolve) => {
-    const timer = setTimeout(() => resolvePermissionRequest(requestId, "decline", "Approval timed out."), 10 * 60 * 1000);
+    const timer = setTimeout(() => finishPermissionQuestion(requestId, {}, true, 'Approval timed out.'), 10 * 60 * 1000);
     timer.unref?.();
-    pendingPermissionRequests.set(requestId, { resolve, timer });
+    pendingPermissionRequests.set(requestId, { resolve, timer, question });
+    publishUserInputRequest({ questions: [question], mode: 'async' }, requestId);
   });
 }
 
@@ -132,25 +122,28 @@ function syncPermissionReviewer() {
   });
 }
 
-function resolvePermissionRequest(requestId, decision, reason) {
-  const pending = pendingPermissionRequests.get(String(requestId || ""));
-  if (!pending) return false;
-  pendingPermissionRequests.delete(String(requestId));
+function finishPermissionQuestion(requestId, answers, cancelled, reason) {
+  const pending = pendingPermissionRequests.get(requestId);
+  if (!pending) throw new Error('This permission question is no longer pending.');
+  const decision = readPermissionDecision(pending.question, answers, cancelled);
+  pendingPermissionRequests.delete(requestId);
+  pendingUserInputRequests.delete(requestId);
   clearTimeout(pending.timer);
-  const normalizedDecision = ["acceptOnce", "acceptForSession", "decline"].includes(decision) ? decision : "decline";
-  send({ type: "event", event: { type: "approval_resolved", requestId: String(requestId), decision: normalizedDecision, reason } });
-  pending.resolve(normalizedDecision);
-  return true;
+  const result = { answers, cancelled, permissionDecision: decision, continuationPrompt: null, mode: 'async' };
+  send({ type: 'event', event: { type: 'user_input_resolved', requestId, answers, cancelled, reason } });
+  pending.resolve(decision);
+  return result;
 }
 
-function declinePendingPermissions(reason = "Zyra bridge disconnected.") {
-  for (const requestId of [...pendingPermissionRequests.keys()]) {
-    resolvePermissionRequest(requestId, "decline", reason);
-  }
+function declinePendingPermissions(reason = 'Zyra bridge disconnected.') {
+  for (const id of pendingPermissionRequests.keys()) finishPermissionQuestion(id, {}, true, reason);
 }
 
 function requestUserInput(request = {}) {
-  const requestId = randomUUID();
+  return publishUserInputRequest(request, randomUUID());
+}
+
+function publishUserInputRequest(request, requestId) {
   const questions = Array.isArray(request.questions) ? request.questions : [];
   const mode = request.mode === 'async' ? 'async' : 'blocking';
   pendingUserInputRequests.set(requestId, { questions, mode });
@@ -160,6 +153,7 @@ function requestUserInput(request = {}) {
 
 function resolveUserInputRequest(requestId, result = {}) {
   const id = String(requestId || "");
+  if (id.startsWith('permission:')) return finishPermissionQuestion(id, result.answers || {}, result.cancelled === true, result.reason);
   const pending = pendingUserInputRequests.get(id) || {
     questions: normalizeRequestUserInputQuestions(result.questions),
     mode: result.mode === 'async' ? 'async' : 'blocking',
@@ -203,6 +197,7 @@ function modelToInfo(model, sdk) {
     label: isHarness ? (model.name && !model.name.includes("/") ? model.name : String(model.id).split("/").pop()) : model.id,
     description: isHarness ? "OpenCode harness" : model.name && model.name !== model.id ? model.name : model.provider,
     supportedEfforts: sdk.getZyraModelThinkingLevels(model),
+    reasoningStatus: isHarness && !Array.isArray(model.harness?.variants) ? 'unknown' : 'known',
     inputModes: Array.isArray(model.input) ? [...model.input] : ["text"],
     contextWindow: numberValue(model.contextWindow),
   };
@@ -281,9 +276,9 @@ async function handleConnect(payload) {
     session: requestedThreadId,
     noSession: Boolean(payload.noSession),
     model: payload.model,
-    codexServiceTier: payload.codexServiceTier,
     profile: requestedThreadId ? undefined : payload.profile,
     thinking: payload.thinking ?? "medium",
+    codexServiceTier: payload.codexServiceTier,
     reasoningSummary: payload.reasoningSummary ?? (payload.surface === "memory-worker" ? "auto" : undefined),
     startInNewWorktree: payload.startInNewWorktree,
     contextCompactionThresholdTokens: payload.contextCompactionThresholdTokens,
@@ -307,6 +302,9 @@ async function handleConnect(payload) {
     onChatTitle: payload.surface === 'memory-worker' ? undefined : async (title) => {
       send({ type: 'event', event: { type: 'session_title', ...title } });
     },
+    onNotification: payload.surface === 'memory-worker' || payload.purpose === 'voice-primary' ? undefined : async notification => {
+      send({ type: 'event', event: { type: 'session_notification', ...notification } });
+    },
     onWorkContext: payload.surface === 'memory-worker' || payload.purpose === 'voice-primary' || payload.noSession === true ? undefined : async (workContext) => {
       send({ type: 'event', event: { type: 'session_work_context', workContext } });
     },
@@ -321,6 +319,14 @@ async function handleConnect(payload) {
     }
     runtime = await createRuntime({ session: undefined, noSession: Boolean(payload.noSession) });
   }
+  const configureTools = runtime.session.setActiveToolsByName?.bind(runtime.session);
+  if (configureTools) runtime.session.setActiveToolsByName = names => {
+    const before = runtime.session.getActiveToolNames().join('\0');
+    const result = configureTools(names);
+    const activeToolNames = runtime.session.getActiveToolNames();
+    if (before !== activeToolNames.join('\0')) send({ type: 'event', event: { type: 'session_tools', activeToolNames } });
+    return result;
+  };
   const storedChatConfig = readStoredChatConfig(runtime.session.sessionManager);
   await applyChatConfig(sdk, storedChatConfig || normalizeChatConfig(payload), { emit: false });
   const chatConfig = currentChatConfig(sdk);
@@ -339,7 +345,10 @@ async function handleConnect(payload) {
     });
     idleMemoryScheduler.idle();
   }
+  const userTurnContinuity = createUserTurnContinuity();
+  runtime.userTurnContinuity = userTurnContinuity;
   unsubscribe = runtime.session.subscribe((event) => {
+    userTurnContinuity.observe(event);
     if (event.type === "agent_start") { idleMemoryScheduler?.busy(); memoryJobController?.abort(); }
     if (event.type === "agent_end" && event.willRetry !== true) idleMemoryScheduler?.idle();
     const normalized = normalizeEvent(event, getRuntimeContextWindow(runtime));
@@ -424,8 +433,9 @@ async function handleConnect(payload) {
     webSearch: chatConfig.webSearch,
     webFetch: chatConfig.webFetch,
     config: chatConfig,
-    modelInfo: modelToInfo(runtime.session.model, sdk),
+    modelInfo: runtime.session.model ? modelToInfo(runtime.session.model, sdk) : undefined,
     availableModels: sdk.getZyraAvailableModels(runtime.session.modelRegistry).map(model => modelToInfo(model, sdk)),
+    activeToolNames: runtime.session.getActiveToolNames(),
     usage: described.usage,
     contextUsage: described.contextUsage,
     autoCompactionEnabled: runtime.session.autoCompactionEnabled !== false,
@@ -517,7 +527,7 @@ function normalizeEvent(event, modelContextWindow) {
       maxAttempts: numberValue(event.maxAttempts),
       delayMs: numberValue(event.delayMs),
       errorMessage,
-      recoveryKind: classifyRecoveryError(errorMessage),
+      recoveryKind: ['network', 'provider'].includes(event.recoveryKind) ? event.recoveryKind : classifyRecoveryError(errorMessage),
     };
   }
 
@@ -563,6 +573,7 @@ function normalizeMessage(message, modelContextWindow) {
   const timestamp = normalizeMessageTimestamp(message.timestamp);
   const role = stringValue(message.role);
   return {
+    ...(readUserTurnRootMessageId(message) ? { zyraUserTurn: { version: 1, rootMessageId: readUserTurnRootMessageId(message) } } : {}),
     id: normalizeCanonicalMessageSourceId(stringValue(message.id)
       || stringValue(message.messageId)
       || stringValue(message.entryId)
@@ -701,8 +712,6 @@ function numberValue(value) {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
-const VALID_THINKING_LEVELS = new Set(["off", "none", "minimal", "low", "medium", "high", "xhigh", "max"]);
-
 function normalizeRuntimeMode(value) {
   return normalizeZyraPermissionMode(value) || "approval-required";
 }
@@ -710,12 +719,12 @@ function normalizeRuntimeMode(value) {
 function normalizeChatConfig(value) {
   const source = value && typeof value === "object" ? value : {};
   const model = String(source.model || "").trim();
-  const thinkingValue = String(source.thinking || "").trim().toLowerCase();
+  const thinkingValue = normalizeReasoningChoice(source.thinking);
   const profileValue = String(source.profile || "").trim().toLowerCase();
   return {
     ...(model ? { model } : {}),
+    ...(thinkingValue ? { thinking: thinkingValue } : {}),
     ...(normalizeCodexServiceTierPreference(source.codexServiceTier) ? { codexServiceTier: normalizeCodexServiceTierPreference(source.codexServiceTier) } : {}),
-    ...(VALID_THINKING_LEVELS.has(thinkingValue) ? { thinking: thinkingValue } : {}),
     ...(/^[a-z0-9_-]{1,64}$/.test(profileValue) ? { profile: profileValue } : {}),
     ...(normalizeZyraPermissionMode(source.runtimeMode)
       ? { runtimeMode: normalizeRuntimeMode(source.runtimeMode) }
@@ -741,7 +750,7 @@ function currentChatConfig(sdk) {
   return normalizeChatConfig({
     model: model?.provider && model?.id ? `${model.provider}/${model.id}` : undefined,
     thinking: sdk.getZyraThinkingLevel(runtime),
-    codexServiceTier: runtime?.codexServiceTierState?.value ?? runtime?.codexServiceTier,
+    codexServiceTier: runtime?.codexServiceTierState?.value || runtime?.codexServiceTier || "default",
     profile: runtime?.profile,
     runtimeMode: activePermissionMode,
     webSearch: runtime?.webSearch,
@@ -770,11 +779,11 @@ async function applyChatConfig(sdk, value, options = {}) {
     await sdk.setModel(runtime, requested.model, { skipAvailabilityCheck: true });
   }
   if (requested.thinking && requested.thinking !== current.thinking) {
-    sdk.setThinking(runtime, requested.thinking);
+    // Stored/client settings may outlive a model's advertised controls. Admission
+    // reconciles locally; interactive /thinking still rejects invalid choices.
+    sdk.syncZyraThinkingLevel(runtime, requested.thinking);
   }
-  if (requested.codexServiceTier && requested.codexServiceTier !== current.codexServiceTier) {
-    sdk.setCodexMode(runtime, requested.codexServiceTier);
-  }
+  if (requested.codexServiceTier && requested.codexServiceTier !== current.codexServiceTier) sdk.setCodexMode(runtime, requested.codexServiceTier);
   if (requested.profile && requested.profile !== current.profile) {
     await sdk.setProfile(runtime, requested.profile);
   }
@@ -828,6 +837,13 @@ async function handlePrompt(payload) {
   }
   const sdk = await loadSdk();
   await applyChatConfig(sdk, payload);
+  if (currentChatConfig(sdk).codexServiceTier === 'ultrafast') {
+    const { model, modelRegistry } = runtime.session;
+    const { syncOpenAIModelCatalog } = await import('./openai-model-catalog.mjs');
+    const catalog = await syncOpenAIModelCatalog({ ...modelRegistry.zyraOpenAIModelCatalogOptions, authStorage: modelRegistry.authStorage, allowStale: true });
+    const available = model?.provider === 'openai-codex' && catalog.get(model.provider)?.find(entry => entry.id === model.id);
+    if (!available?.serviceTiers?.includes('ultrafast')) throw new Error('Ultra Fast is unavailable for this ChatGPT account and model. Choose another response speed.');
+  }
   if (typeof payload.memoryEnabled === "boolean") sdk.setZyraMemoryEnabled(runtime, payload.memoryEnabled);
   sdk.setZyraReasoningSummary(runtime, payload.reasoningSummary);
   const images = normalizePromptImages(payload.images);
@@ -977,9 +993,12 @@ async function handleCanonicalMessageOperation(type, payload = {}) {
 
 async function handleSessionOperation(type, payload = {}) {
   if (!runtime?.session) throw new Error("Zyra bridge is not connected.");
+  if (type === 'bash.abort') { await runtime.session.abortBash?.(); await runtime.managedBash?.abortAll?.(); return { aborted: true }; }
   if (type === 'model_ping') return pingActiveModel(runtime, payload.requestId);
   if (type === "steer") {
-    await runtime.session.steer(String(payload.prompt || ""), normalizePromptImages(payload.images));
+    const cancel = runtime.userTurnContinuity?.expectSteeringMessage();
+    try { await runtime.session.steer(String(payload.prompt || ""), normalizePromptImages(payload.images)); }
+    catch (error) { cancel?.(); throw error; }
     return {};
   }
   if (type === "follow_up") {
@@ -988,8 +1007,8 @@ async function handleSessionOperation(type, payload = {}) {
   }
   if (type === "compact") return runtime.session.compact(String(payload.instructions || "").trim() || undefined);
   if (type === "clear_queue") {
-    runtime.session.clearQueue?.();
-    return {};
+    const cleared = runtime.session.clearQueue?.();
+    return { steering: cleared?.steering || [], followUp: cleared?.followUp || [] };
   }
   if (type === "reload") {
     const sdk = await loadSdk();
@@ -1134,6 +1153,16 @@ async function handleMessage(message) {
       sendResponse(id, true, { result: { enabled: sdk.setZyraMemoryEnabled(runtime, enabled) } });
       return;
     }
+    if (message?.type === 'memory.run') {
+      if (!runtime || runtime.session.isStreaming || runtime.session.isCompacting || memoryJobController) throw new Error('Wait for the current work before consolidating memory.');
+      const controller = new AbortController(); memoryJobController = controller;
+      try {
+        const sdk = await loadSdk();
+        const result = await sdk.runZyraMemoryConsolidation(runtime, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(120_000)]) });
+        sendResponse(id, true, { result });
+      } finally { if (memoryJobController === controller) memoryJobController = undefined; }
+      return;
+    }
     if (message?.type === "memory.consolidate") { sendResponse(id, true, await consolidateIdleMemory()); return; }
     if (message?.type === 'plugin.revoke') {
       pluginRevocationPromise ??= Promise.resolve().then(async () => {
@@ -1223,14 +1252,6 @@ async function handleMessage(message) {
       sendResponse(id, true, { result: await stopManagedBashJobs(runtime.managedBash, message.payload ?? {}) });
       return;
     }
-    if (message?.type === "approval.respond") {
-      const requestId = String(message.payload?.requestId || "");
-      if (!resolvePermissionRequest(requestId, message.payload?.decision)) {
-        throw new Error(`Unknown approval request: ${requestId || "missing"}`);
-      }
-      sendResponse(id, true, { result: {} });
-      return;
-    }
     if (message?.type === "user_input.respond") {
       const requestId = String(message.payload?.requestId || "");
       const result = resolveUserInputRequest(requestId, message.payload || {});
@@ -1244,7 +1265,7 @@ async function handleMessage(message) {
       sendResponse(id, true, { result: await handleCanonicalMessageOperation(message.type, message.payload ?? {}) });
       return;
     }
-    if (["steer", "model_ping", "follow_up", "compact", "clear_queue", "reload"].includes(message?.type)) {
+    if (["steer", "model_ping", "follow_up", "compact", "clear_queue", "reload", "bash.abort"].includes(message?.type)) {
       sendResponse(id, true, { result: await handleSessionOperation(message.type, message.payload ?? {}) });
       return;
     }

@@ -2,7 +2,7 @@ import { stripSidebarBrowserContext } from "../browser-context.mjs";
 import { getAgentConversationKind } from '../agents/contracts.mjs';
 import { mobileHistoryStart } from './mobile-history-window.mjs';
 import { normalizeChatModel } from './chat-model.mjs';
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync, statSync } from "node:fs";
 import { replaceFileWithRetry } from '../file-replacement.mjs';
 import path from "node:path";
 import { getProjectSessionsDir } from "../project-paths.mjs";
@@ -10,12 +10,14 @@ import { CanonicalChatIndex } from "./chat-index.mjs";
 import { getAgentServerPaths } from "./paths.mjs";
 import { appendCanonicalMessage, findCanonicalMessageReceipt } from "./canonical-message-ledger.mjs";
 import { ZyraSessionManager } from "./zyra-session-manager.mjs";
-import { projectChatSettlement } from './chat-settlement.mjs';
+import { projectChatSettlement, automaticSettlementDeadline, currentChatSettlementChoice } from './chat-settlement.mjs';
 import { normalizeWorkContextInput, readChatWorkContext } from '../chat-work-context.mjs';
 import {
   EAGER_HISTORY_TOOL_RESULTS,
   HISTORY_TOOL_RESULT_BODY_POLICY,
+  HISTORY_ON_DEMAND_BODY_POLICY,
   inspectToolResultEntry,
+  historyQuestionCallIds,
   projectLoadedHistoryEntries,
   toolResultMatches,
   validateHistoryBodyRef
@@ -73,6 +75,10 @@ export class CanonicalChatCatalog {
 
   projectPaths() { return this.record.projects.map(entry => entry.path); }
 
+  nextSettlementDeadline(chat) {
+    return automaticSettlementDeadline(chat, this.record.metadata[chat.canonicalChatId] || {});
+  }
+
   async list(options = {}) {
     const requestedProject = options.project ? this.registerProject(options.project) : null;
     const knownProjects = this.record.projects.map((entry) => entry.path);
@@ -115,15 +121,21 @@ export class CanonicalChatCatalog {
       // Recover old promoted workers and real threads from one known parent
       // fleet snapshot. No label heuristics, project-wide scans or history deletion.
       const file = path.join(chat.storageProject || chat.project, '.zyra', 'agent-runs', metadata.agentCreatedBy, 'fleet.snapshot.json');
-      let kinds = this.legacyAgentKinds.get(file);
-      if (!kinds) {
-        kinds = new Map();
-        try {
+      // Validate the cache against the current file; missing/changed snapshots
+      // must not keep a legacy independent conversation hidden until restart.
+      let kinds = new Map();
+      try {
+        const stat = statSync(file, { bigint: true });
+        const stamp = `${stat.mtimeNs}:${stat.ctimeNs}:${stat.size}:${stat.ino}`;
+        const cached = this.legacyAgentKinds.get(file);
+        if (cached?.stamp === stamp) kinds = cached.kinds;
+        else {
           const snapshot = JSON.parse(readFileSync(file, 'utf8'));
           for (const run of Object.values(snapshot.agents || {})) if (run?.providerSessionId) kinds.set(run.providerSessionId, getAgentConversationKind(run));
-        } catch { /* Missing private fleet state never promotes a worker into a chat. */ }
-        this.legacyAgentKinds.set(file, kinds);
-      }
+          if (this.legacyAgentKinds.size >= 128) this.legacyAgentKinds.delete(this.legacyAgentKinds.keys().next().value);
+          this.legacyAgentKinds.set(file, { stamp, kinds });
+        }
+      } catch { this.legacyAgentKinds.delete(file); /* Missing private fleet state never promotes a worker into a chat. */ }
       kind = kinds.get(chat.canonicalChatId);
     }
     return applyMetadata(chat, { ...metadata, agentConversationKind: kind || (chat.agentThread || metadata.agentCreatedBy ? 'subagent' : null) }, this.record);
@@ -139,7 +151,7 @@ export class CanonicalChatCatalog {
       const limit = Math.max(1, Math.min(2000, Number(options.limit) || 500));
       const end = options.before == null ? entries.length : Math.max(0, Math.min(entries.length, Number(options.before) || 0));
       let start = Math.max(0, end - limit);
-      if (options.toolResultBodies === HISTORY_TOOL_RESULT_BODY_POLICY) {
+      if ([HISTORY_TOOL_RESULT_BODY_POLICY, HISTORY_ON_DEMAND_BODY_POLICY].includes(options.toolResultBodies)) {
         while (start > 0 && entries[start]?.type === "message" && entries[start].message?.role === "toolResult") start -= 1;
       }
       if (options.toolResultBodies === "lazy-mobile-v1" && options.before == null) {
@@ -157,6 +169,7 @@ export class CanonicalChatCatalog {
       const projected = projectLoadedHistoryEntries(entries.slice(start, end), start, {
         ...options,
         canonicalChatId: chat.canonicalChatId,
+        questionCallIds: options.toolResultBodies === HISTORY_ON_DEMAND_BODY_POLICY ? historyQuestionCallIds(entries, start) : [],
         toolResultEntryIndexes
       });
       return {
@@ -285,7 +298,7 @@ export class CanonicalChatCatalog {
     const previous = this.workContextUpdates.get(canonicalChatId) || Promise.resolve();
     const pending = previous.catch(() => {}).then(async () => {
       const saved = readChatWorkContext(this.record.metadata[canonicalChatId]?.workContext);
-      if (saved && saved.folderPath === next.folderPath && saved.kind === next.kind) return this.find(canonicalChatId, { allProjects: true });
+      if (saved && saved.folderPath === next.folderPath && saved.kind === next.kind && saved.shortName === next.shortName) return this.find(canonicalChatId, { allProjects: true });
       return this.updateChat(canonicalChatId, { workContext: { ...next, updatedAt: new Date().toISOString() } });
     });
     this.workContextUpdates.set(canonicalChatId, pending);
@@ -313,7 +326,7 @@ export class CanonicalChatCatalog {
     const next = {
       ...existing,
       ...(patch.workContext !== undefined ? { workContext: readChatWorkContext(patch.workContext) } : {}),
-      ...(patch.settled !== undefined && !(patch.settlementIfAbsent && existing.settlement) ? { settlement: {
+      ...(patch.settled !== undefined && !(patch.settlementIfAbsent && currentChatSettlementChoice(chat, existing)) ? { settlement: {
         state: patch.settled ? 'settled' : 'active', messageCount: Math.max(0, Number(chat.messageCount) || 0), changedAt: new Date().toISOString()
       } } : {}),
       ...(patch.title !== undefined ? { title: normalizeTitle(patch.title), titleSource: patch.titleSource || 'manual' } : {}),
@@ -415,7 +428,7 @@ function applyMetadata(chat, metadata = {}, record = {}) {
     cwd: metadata.cwd || metadata.project || chat.cwd || chat.project,
     archived: metadata.archived === true,
     settled: projectChatSettlement(chat, metadata),
-    settlementManual: Boolean(metadata.settlement),
+    settlementManual: Boolean(currentChatSettlementChoice(chat, metadata)),
     archivedAt: metadata.archivedAt || null,
     deleted: metadata.deleted === true,
     deletedAt: metadata.deletedAt || null,

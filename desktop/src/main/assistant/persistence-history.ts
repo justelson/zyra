@@ -47,7 +47,7 @@ import {
     parseAssistantActivityPayload,
     parseAssistantActivityTerminalOutcome
 } from './persistence-activity-payload'
-import { parseJson, toNullableString, toNumber } from './persistence-utils'
+import { parseJson, readAssistantMetaValue, toAssistantMessagePhase, toNullableString, toNumber } from './persistence-utils'
 
 export const INITIAL_ASSISTANT_HISTORY_TURN_LIMIT = 3
 export const OLDER_ASSISTANT_HISTORY_TURN_LIMIT = 1
@@ -92,7 +92,8 @@ function mapMessage(row: SqlValue[]): AssistantMessage {
         createdAt: String(row[6] || new Date(0).toISOString()),
         updatedAt: String(row[7] || new Date(0).toISOString()),
         providerItemId: toNullableString(row[8]) || undefined,
-        modality: (toNullableString(row[9]) || undefined) as AssistantMessage['modality']
+        modality: (toNullableString(row[9]) || undefined) as AssistantMessage['modality'],
+        phase: toAssistantMessagePhase(row[10])
     }
 }
 
@@ -129,13 +130,13 @@ function mapPlan(row: SqlValue[]): AssistantProposedPlan {
 function readMessages(db: SqlDatabase, threadId: string, lower: AssistantTimelineOrderKey | null, upper: AssistantTimelineOrderKey | null, limit?: number): AssistantMessage[] {
     const range = keyRangeSql('message', lower, upper)
     const descending = typeof limit === 'number'
-    const rows = db.exec(`SELECT id, role, text, turn_id, streaming, timeline_sequence, created_at, updated_at, provider_item_id, modality FROM assistant_messages WHERE thread_id = ?${range.sql} ORDER BY created_at ${descending ? 'DESC' : 'ASC'}, COALESCE(timeline_sequence, -1) ${descending ? 'DESC' : 'ASC'}, id ${descending ? 'DESC' : 'ASC'}${descending ? ' LIMIT ?' : ''}`, [threadId, ...range.params, ...(descending ? [limit!] : [])])[0]?.values || []
+    const rows = db.exec(`SELECT id, role, text, turn_id, streaming, timeline_sequence, created_at, updated_at, provider_item_id, modality, phase FROM assistant_messages WHERE thread_id = ?${range.sql} ORDER BY created_at ${descending ? 'DESC' : 'ASC'}, COALESCE(timeline_sequence, -1) ${descending ? 'DESC' : 'ASC'}, id ${descending ? 'DESC' : 'ASC'}${descending ? ' LIMIT ?' : ''}`, [threadId, ...range.params, ...(descending ? [limit!] : [])])[0]?.values || []
     const records = rows.map(mapMessage)
     return reconcileAssistantMessageReplays(descending ? records.reverse() : records)
 }
 
 function readMessageById(db: SqlDatabase, threadId: string, messageId: string): AssistantMessage | null {
-    const row = db.exec(`SELECT id, role, text, turn_id, streaming, timeline_sequence, created_at, updated_at, provider_item_id, modality FROM assistant_messages WHERE thread_id = ? AND id = ? LIMIT 1`, [threadId, messageId])[0]?.values?.[0]
+    const row = db.exec(`SELECT id, role, text, turn_id, streaming, timeline_sequence, created_at, updated_at, provider_item_id, modality, phase FROM assistant_messages WHERE thread_id = ? AND id = ? LIMIT 1`, [threadId, messageId])[0]?.values?.[0]
     return row ? mapMessage(row) : null
 }
 
@@ -145,6 +146,12 @@ function readActivities(db: SqlDatabase, threadId: string, lower: AssistantTimel
     const rows = db.exec(`SELECT id, kind, tone, summary, detail, turn_id, ${assistantActivityTerminalOutcomeColumn()}, timeline_sequence, created_at, ${assistantActivityPayloadColumns()} FROM assistant_activities WHERE thread_id = ?${range.sql} ORDER BY created_at ${descending ? 'DESC' : 'ASC'}, COALESCE(timeline_sequence, -1) ${descending ? 'DESC' : 'ASC'}, id ${descending ? 'DESC' : 'ASC'}${descending ? ' LIMIT ?' : ''}`, [threadId, ...range.params, ...(descending ? [limit!] : [])])[0]?.values || []
     const records = rows.map(mapActivity)
     return descending ? records.reverse() : records
+}
+
+/** Bounded metadata hydration for cold runtime attachment, without reading messages or tools. */
+export function readAssistantCompactionActivities(db: SqlDatabase, threadId: string): AssistantActivity[] {
+    const rows = db.exec(`SELECT id, kind, tone, summary, detail, turn_id, ${assistantActivityTerminalOutcomeColumn()}, timeline_sequence, created_at, ${assistantActivityPayloadColumns()} FROM assistant_activities WHERE thread_id = ? AND kind IN (?, ?) ORDER BY created_at DESC, COALESCE(timeline_sequence, -1) DESC, id DESC LIMIT ?`, [threadId, 'context.compaction', 'context-compaction', 256])[0]?.values || []
+    return rows.map(mapActivity).reverse()
 }
 
 export function readAssistantActivity(db: SqlDatabase, threadId: string, activityId: string): AssistantActivity | null {
@@ -268,6 +275,16 @@ function historyBoundaryKey(row: SqlValue[]): AssistantTimelineOrderKey {
     }
 }
 
+// Steering bubbles share a canonical turn with their original prompt. Page
+// whole tasks so reopening cannot strand the reader at a later correction.
+const USER_TURN_BOUNDARY_SQL = `(turn_id IS NULL OR turn_id = '' OR NOT EXISTS (
+    SELECT 1 FROM assistant_messages AS original
+    WHERE original.thread_id = assistant_messages.thread_id AND original.role = 'user'
+      AND original.turn_id = assistant_messages.turn_id
+      AND (original.created_at, COALESCE(original.timeline_sequence, -1), original.id)
+          < (assistant_messages.created_at, COALESCE(assistant_messages.timeline_sequence, -1), assistant_messages.id)
+))`
+
 function readForwardAssistantHistoryPage(
     db: SqlDatabase,
     threadId: string,
@@ -276,8 +293,18 @@ function readForwardAssistantHistoryPage(
     maxRecords: number,
     maxCharacters: number
 ): AssistantHistoryPage {
-    const boundaryRows = db.exec(`SELECT id, timeline_sequence, created_at FROM assistant_messages WHERE thread_id = ? AND role = 'user' AND (created_at, COALESCE(timeline_sequence, -1), 0, id) >= (?, ?, ?, ?) ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC LIMIT ?`, [threadId, ...tupleValues(lower), turnLimit + 1])[0]?.values || []
-    if (boundaryRows.length === 0) {
+    const boundaryRows = db.exec(`SELECT id, timeline_sequence, created_at FROM assistant_messages WHERE thread_id = ? AND role = 'user' AND ${USER_TURN_BOUNDARY_SQL} AND (created_at, COALESCE(timeline_sequence, -1), 0, id) >= (?, ?, ?, ?) ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC LIMIT ?`, [threadId, ...tupleValues(lower), turnLimit + 1])[0]?.values || []
+    const boundaries = boundaryRows.map(historyBoundaryKey)
+    // The renderer may evict a task suffix at a steering bubble. Preserve that
+    // inclusive cursor instead of jumping to the following task's root.
+    if (!boundaries[0] || compareAssistantTimelineOrderKeys(lower, boundaries[0]) < 0) {
+        const hasSuffix = ([['assistant_messages', 'message'], ['assistant_activities', 'activity'], ['assistant_proposed_plans', 'plan']] as const).some(([table, kind]) => {
+            const range = keyRangeSql(kind, lower, boundaries[0] ?? null)
+            return Boolean(db.exec(`SELECT 1 FROM ${table} WHERE thread_id = ?${range.sql} LIMIT 1`, [threadId, ...range.params])[0]?.values?.[0])
+        })
+        if (hasSuffix) boundaries.unshift(lower)
+    }
+    if (boundaries.length === 0) {
         return {
             threadId,
             messages: [],
@@ -293,16 +320,15 @@ function readForwardAssistantHistoryPage(
         }
     }
 
-    const pageLower = historyBoundaryKey(boundaryRows[0]!)
+    const pageLower = boundaries[0]!
     let selectedTurnCount = 1
-    const availableTurns = Math.min(turnLimit, boundaryRows.length)
+    const availableTurns = Math.min(turnLimit, boundaries.length)
     for (let count = 2; count <= availableTurns; count += 1) {
-        const candidateUpper = boundaryRows[count] ? historyBoundaryKey(boundaryRows[count]!) : null
+        const candidateUpper = boundaries[count] ?? null
         if (historyRangeExceedsBudget(db, threadId, pageLower, candidateUpper, maxRecords, maxCharacters)) break
         selectedTurnCount = count
     }
-    const upperRow = boundaryRows[selectedTurnCount]
-    const pageUpper = upperRow ? historyBoundaryKey(upperRow) : null
+    const pageUpper = boundaries[selectedTurnCount] ?? null
     return {
         threadId,
         messages: readMessages(db, threadId, pageLower, pageUpper),
@@ -319,6 +345,15 @@ function readForwardAssistantHistoryPage(
 }
 
 export function readAssistantHistoryPage(db: SqlDatabase, input: AssistantGetHistoryPageInput): AssistantHistoryPage {
+    // SQL.js executes synchronously within the persistence queue. Read rows and
+    // their event watermark together so the renderer can replay only later work.
+    return {
+        ...readAssistantHistoryPageRows(db, input),
+        snapshotSequence: Number(readAssistantMetaValue(db, 'snapshotSequence') || 0)
+    }
+}
+
+function readAssistantHistoryPageRows(db: SqlDatabase, input: AssistantGetHistoryPageInput): AssistantHistoryPage {
     const threadId = String(input.threadId || '').trim()
     if (!threadId) throw new Error('Assistant thread id is required.')
     if (!db.exec('SELECT 1 FROM assistant_threads WHERE id = ? LIMIT 1', [threadId])[0]?.values?.[0]) {
@@ -344,7 +379,7 @@ export function readAssistantHistoryPage(db: SqlDatabase, input: AssistantGetHis
     const beforeClause = upper
         ? ' AND (created_at, COALESCE(timeline_sequence, -1), 0, id) < (?, ?, ?, ?)'
         : ''
-    const boundaryRows = db.exec(`SELECT id, timeline_sequence, created_at FROM assistant_messages WHERE thread_id = ? AND role = 'user'${beforeClause} ORDER BY created_at DESC, COALESCE(timeline_sequence, -1) DESC, id DESC LIMIT ?`, [threadId, ...(upper ? tupleValues(upper) : []), turnLimit])[0]?.values || []
+    const boundaryRows = db.exec(`SELECT id, timeline_sequence, created_at FROM assistant_messages WHERE thread_id = ? AND role = 'user' AND ${USER_TURN_BOUNDARY_SQL}${beforeClause} ORDER BY created_at DESC, COALESCE(timeline_sequence, -1) DESC, id DESC LIMIT ?`, [threadId, ...(upper ? tupleValues(upper) : []), turnLimit])[0]?.values || []
 
     if (boundaryRows.length === 0) return readLegacyFallbackPage(db, threadId, upper, turnLimit)
 
@@ -506,6 +541,7 @@ export function readAssistantHistoryAroundMessage(
         FROM assistant_messages
         WHERE thread_id = ?
           AND role = 'user'
+          AND ${USER_TURN_BOUNDARY_SQL}
           AND (created_at, COALESCE(timeline_sequence, -1), 0, id) <= (?, ?, ?, ?)
         ORDER BY created_at DESC, COALESCE(timeline_sequence, -1) DESC, id DESC
         LIMIT 1
@@ -518,6 +554,7 @@ export function readAssistantHistoryAroundMessage(
             FROM assistant_messages
             WHERE thread_id = ?
               AND role = 'user'
+              AND ${USER_TURN_BOUNDARY_SQL}
               AND (created_at, COALESCE(timeline_sequence, -1), 0, id) > (?, ?, ?, ?)
             ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC
             LIMIT 1
@@ -552,6 +589,7 @@ export function readAssistantHistoryAroundMessage(
         FROM assistant_messages
         WHERE thread_id = ?
           AND role = 'user'
+          AND ${USER_TURN_BOUNDARY_SQL}
           AND (created_at, COALESCE(timeline_sequence, -1), 0, id) > (?, ?, ?, ?)
         ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC
         LIMIT 1
@@ -774,7 +812,7 @@ export function readAssistantReviewIndex(db: SqlDatabase, threadId: string): Ass
     }
 
     const users = reconcileAssistantMessageReplays((db.exec(`
-        SELECT id, role, text, turn_id, streaming, timeline_sequence, created_at, updated_at, provider_item_id, modality
+        SELECT id, role, text, turn_id, streaming, timeline_sequence, created_at, updated_at, provider_item_id, modality, phase
         FROM assistant_messages
         WHERE thread_id = ? AND role = 'user'
         ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC
@@ -790,7 +828,7 @@ export function readAssistantReviewIndex(db: SqlDatabase, threadId: string): Ass
 
     const responseRows = db.exec(`
         WITH ranked_responses AS (
-            SELECT id, role, text, turn_id, streaming, timeline_sequence, created_at, updated_at, provider_item_id, modality,
+            SELECT id, role, text, turn_id, streaming, timeline_sequence, created_at, updated_at, provider_item_id, modality, phase,
                 ROW_NUMBER() OVER (
                     PARTITION BY turn_id
                     ORDER BY created_at DESC, COALESCE(timeline_sequence, -1) DESC, id DESC
@@ -798,7 +836,7 @@ export function readAssistantReviewIndex(db: SqlDatabase, threadId: string): Ass
             FROM assistant_messages
             WHERE thread_id = ? AND role = 'assistant' AND turn_id IS NOT NULL
         )
-        SELECT id, role, text, turn_id, streaming, timeline_sequence, created_at, updated_at, provider_item_id, modality
+        SELECT id, role, text, turn_id, streaming, timeline_sequence, created_at, updated_at, provider_item_id, modality, phase
         FROM ranked_responses
         WHERE response_rank = 1
     `, [normalizedThreadId])[0]?.values || []
@@ -951,7 +989,7 @@ export function mergeAssistantSearchTurnIds(
 
 export function readAssistantTurnDetail(db: SqlDatabase, threadId: string, turnId: string): AssistantTurnDetail {
     const turnRow = db.exec('SELECT requested_at FROM assistant_turns WHERE id = ? AND thread_id = ? LIMIT 1', [turnId, threadId])[0]?.values?.[0]
-    const directMessageRows = db.exec(`SELECT id, role, text, turn_id, streaming, timeline_sequence, created_at, updated_at, provider_item_id, modality FROM assistant_messages WHERE thread_id = ? AND turn_id = ? ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC`, [threadId, turnId])[0]?.values || []
+    const directMessageRows = db.exec(`SELECT id, role, text, turn_id, streaming, timeline_sequence, created_at, updated_at, provider_item_id, modality, phase FROM assistant_messages WHERE thread_id = ? AND turn_id = ? ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC`, [threadId, turnId])[0]?.values || []
     const directActivityRows = db.exec(`SELECT id, kind, tone, summary, detail, turn_id, ${assistantActivityTerminalOutcomeColumn()}, timeline_sequence, created_at, ${assistantActivityPayloadColumns()} FROM assistant_activities WHERE thread_id = ? AND turn_id = ? ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC`, [threadId, turnId])[0]?.values || []
     const directPlanRows = db.exec(`SELECT id, turn_id, plan_markdown, timeline_sequence, created_at, updated_at FROM assistant_proposed_plans WHERE thread_id = ? AND turn_id = ? ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC`, [threadId, turnId])[0]?.values || []
 
@@ -1025,14 +1063,17 @@ export function readAssistantTurnDetail(db: SqlDatabase, threadId: string, turnI
     }
 }
 
+export function readAssistantThreadRequests(db: SqlDatabase, threadId: string): Pick<AssistantThreadDetail, 'pendingApprovals' | 'pendingUserInputs'> {
+    return { pendingApprovals: readPendingApprovals(db, threadId), pendingUserInputs: readPendingUserInputs(db, threadId) }
+}
+
 export function readAssistantThreadDetail(db: SqlDatabase, threadId: string): AssistantThreadDetail {
     const page = readAssistantHistoryPage(db, { threadId, turnLimit: INITIAL_ASSISTANT_HISTORY_TURN_LIMIT })
     const row = db.exec('SELECT active_plan_json FROM assistant_threads WHERE id = ?', [threadId])[0]?.values?.[0]
     return {
         threadId,
         activePlan: parseJson(row?.[0] ?? null, null),
-        pendingApprovals: readPendingApprovals(db, threadId),
-        pendingUserInputs: readPendingUserInputs(db, threadId),
+        ...readAssistantThreadRequests(db, threadId),
         history: {
             ...page,
             initialLoading: false,

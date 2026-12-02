@@ -104,7 +104,7 @@ export type PrivateVoiceTaskInput = {
     runtimeMode?: AssistantRuntimeMode
     interactionMode?: AssistantInteractionMode
     profile?: string
-    serviceTier?: 'fast'
+    serviceTier?: 'fast' | 'ultrafast'
     signal: AbortSignal
 }
 
@@ -262,6 +262,10 @@ function nowIso(): string {
 }
 
 function markTurnCompleted(context: ZyraSessionContext, turnId: string): void {
+    getAgentControlBroker().revokePrincipal(
+        { type: 'root', threadId: context.localThreadId, turnId },
+        'Root control ended with its turn.'
+    )
     context.completedTurnIds.add(turnId)
     while (context.completedTurnIds.size > 256) {
         const oldest = context.completedTurnIds.values().next().value
@@ -1230,7 +1234,11 @@ function normalizeModelInfo(value: unknown): AssistantModelInfo | null {
     const pricing = record?.['pricing'] as AssistantModelInfo['pricing']
     const pricingFetchedAt = asString(record?.['pricingFetchedAt']) || undefined
     const pricingSource = asString(record?.['pricingSource']) || undefined
-    const model = { id, label, description, supportedEfforts, inputModes, contextWindow, pricing, pricingFetchedAt, pricingSource }
+    const reasoningStatus = record?.['reasoningStatus'] === 'unknown' || !Array.isArray(record?.['supportedEfforts']) ? 'unknown' as const : 'known' as const
+    const serviceTiers = Array.isArray(record?.serviceTiers)
+        ? record.serviceTiers.filter((tier): tier is 'fast' | 'ultrafast' => tier === 'fast' || tier === 'ultrafast')
+        : undefined
+    const model = { id, label, description, serviceTiers, supportedEfforts, reasoningStatus, inputModes, contextWindow, pricing, pricingFetchedAt, pricingSource }
     installModelCatalogPricing([model])
     return model
 }
@@ -1269,6 +1277,7 @@ class ZyraWorker {
     private readonly controlAbortControllers = new Map<string, AbortController>()
     private controlRequestHandler: ((operation: unknown, signal: AbortSignal, principal?: unknown) => Promise<Record<string, unknown>>) | null = null
     private disposed = false
+    private connectRequest: Promise<Record<string, unknown>> | null = null
 
     constructor(
         private readonly root: string,
@@ -1304,7 +1313,7 @@ class ZyraWorker {
             return Promise.reject(new Error('Zyra bridge stdin is closed.'))
         }
         const id = this.nextId++
-        return new Promise((resolveRequest, rejectRequest) => {
+        const request = new Promise<Record<string, unknown>>((resolveRequest, rejectRequest) => {
             this.pending.set(id, { resolve: resolveRequest, reject: rejectRequest })
             this.child!.stdin.write(`${JSON.stringify({ id, type, payload })}\n`, (error) => {
                 if (!error) return
@@ -1312,6 +1321,31 @@ class ZyraWorker {
                 rejectRequest(error)
             })
         })
+        if (type === 'connect') this.connectRequest = request
+        return request
+    }
+
+    /** Acknowledged bridge cleanup, including fleet and managed processes. No kill fallback. */
+    async disposeForUpdate(): Promise<void> {
+        // The bridge's dispose handler does not wait for an in-flight connect.
+        // Never acknowledge teardown before that runtime has actually been created.
+        await this.connectRequest
+        if (!this.isAlive()) throw new Error('Private Voice cleanup could not be confirmed.')
+        const child = this.child!
+        await this.request('dispose')
+        this.disposed = true
+        for (const controller of this.controlAbortControllers.values()) controller.abort()
+        this.controlAbortControllers.clear()
+        if (child.exitCode === null && child.signalCode === null) {
+            await new Promise<void>((resolve, reject) => {
+                const exited = () => { child.off('error', failed); resolve() }
+                const failed = (error: Error) => { child.off('exit', exited); reject(error) }
+                child.once('exit', exited)
+                child.once('error', failed)
+            })
+        }
+        this.lines?.close()
+        this.rejectPending(new Error('Private Voice stopped for an update.'))
     }
 
     dispose(): void {
@@ -1430,6 +1464,8 @@ export class ZyraRuntime extends EventEmitter {
     private readonly sessions = new Map<string, ZyraSessionContext>()
     private readonly aliases = new Map<string, string>()
     private readonly navigationBackgroundedThreadIds = new Set<string>()
+    private readonly sessionConnectPromises = new Map<string, Promise<void>>()
+    private readonly sessionConnectTokens = new Map<string, symbol>()
     private warmWorker: ZyraWorker | null = null
     private warmPromise: Promise<AssistantModelInfo[]> | null = null
     private warmWorkerKey: string | null = null
@@ -1453,6 +1489,8 @@ export class ZyraRuntime extends EventEmitter {
     private privateVoiceTaskHistory: PrivateVoiceTaskContext | null = null
     private readonly privateVoiceBackgroundWorkers = new Map<string, { localThreadId: string; worker: ZyraWorker; unsubscribe: () => void }>()
     private readonly privateApprovalWorkers = new Map<string, ZyraWorker>()
+    private privateVoiceUpdatePending: Set<ZyraWorker> | null = null
+    private readonly privateVoiceRuns = new Set<Promise<void>>()
 
     setMemoryEnabledResolver(resolver: () => Promise<boolean>): void {
         this.memoryEnabledResolver = resolver
@@ -1602,18 +1640,91 @@ export class ZyraRuntime extends EventEmitter {
         await this.getAgentServerConnection(resolveZyraRoot()).refreshRuntimeStatus()
     }
 
+    private assertPrivateVoiceAdmission(): void {
+        if (this.privateVoiceUpdatePending) throw new Error('An agent update is prepared. Cancel the update before starting private Voice work.')
+    }
+
+    private localUpdateActivity() {
+        return {
+            requests: [...new Set(this.sessions.values())].filter(context => context.pendingPrompt && !context.pendingPrompt.dispatched).length,
+            activeTurns: Math.max(this.privateVoiceActiveChats.size, this.privateVoiceWorkers.size),
+            backgroundChats: this.privateVoiceBackgroundWorkers.size,
+            attention: this.privateApprovalWorkers.size
+        }
+    }
+
+    private assertLocalUpdateIdle(): void {
+        if (Object.values(this.localUpdateActivity()).some(count => count > 0)) {
+            throw new Error('Local work is running or preparing. Review the update again and consent to stopping blockers.')
+        }
+    }
+
+    private snapshotPrivateVoiceWorkers(): Set<ZyraWorker> {
+        return new Set([
+            ...this.privateVoiceWorkers.values(),
+            ...[...this.privateVoiceBackgroundWorkers.values()].map(owner => owner.worker),
+            ...(this.preparedPrivateVoiceWorker ? [this.preparedPrivateVoiceWorker.worker] : [])
+        ])
+    }
+
+    private async finishLocalUpdateAdmission(stopBlockers: boolean): Promise<void> {
+        if (!stopBlockers) { this.assertLocalUpdateIdle(); return }
+        const queued = [...new Set(this.sessions.values())].filter(context => context.pendingPrompt && !context.pendingPrompt.dispatched)
+        for (const context of queued) await this.cancelPendingPrompt(context.localThreadId, context.pendingPrompt!.turnId)
+        // Admission closes synchronously. Accepted runs recheck after async preparation.
+        const workers = new Set([
+            ...(this.privateVoiceUpdatePending || []),
+            ...this.snapshotPrivateVoiceWorkers()
+        ])
+        let timer: ReturnType<typeof setTimeout> | undefined
+        try {
+            await Promise.race([
+                (async () => {
+                    await Promise.all([...workers].map(worker => worker.disposeForUpdate()))
+                    await Promise.all([...this.privateVoiceRuns])
+                })(),
+                new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Private Voice cleanup was not confirmed. Update cancelled.')), 15_000) })
+            ])
+        } finally { if (timer) clearTimeout(timer) }
+        // Ownership is removed only after every cleanup acknowledgement and run settlement.
+        for (const [id, owner] of this.privateVoiceBackgroundWorkers) {
+            if (!workers.has(owner.worker)) throw new Error('New private Voice work arrived. Review the update again.')
+            owner.unsubscribe()
+            this.privateVoiceBackgroundWorkers.delete(id)
+            this.privateVoiceThreadTargets.delete(id)
+        }
+        if (this.preparedPrivateVoiceWorker && workers.has(this.preparedPrivateVoiceWorker.worker)) this.preparedPrivateVoiceWorker = null
+        for (const [id, worker] of this.privateApprovalWorkers) if (workers.has(worker)) this.privateApprovalWorkers.delete(id)
+        this.assertLocalUpdateIdle()
+    }
+
     async activateRuntimeUpdate(options?: { expectedInstanceId: string; stopBlockers: boolean }, onPrepared?: () => Promise<void>): Promise<void> {
-        await this.getAgentServerConnection(resolveZyraRoot()).activateRuntimeUpdate(options ? { ...options, onPrepared: async () => {
-            await onPrepared?.()
-            const pending = [...this.sessions.values()].filter(context => context.pendingPrompt && !context.pendingPrompt.dispatched).map(context => ({ context, turnId: context.pendingPrompt!.turnId }))
-            for (const item of pending) await this.cancelPendingPrompt(item.context.localThreadId, item.turnId)
-        } } : undefined)
+        this.assertPrivateVoiceAdmission()
+        const stopBlockers = options?.stopBlockers === true
+        if (!stopBlockers) this.assertLocalUpdateIdle()
+        this.privateVoiceUpdatePending = this.snapshotPrivateVoiceWorkers()
+        try {
+            const connection = this.getAgentServerConnection(resolveZyraRoot())
+            if (!options) {
+                // Preserve the verified idle-only retirement path for older callers.
+                await connection.activateRuntimeUpdate()
+                return
+            }
+            await connection.activateRuntimeUpdate({ ...options, onPrepared: async () => {
+                await onPrepared?.()
+                await this.finishLocalUpdateAdmission(stopBlockers)
+            } })
+        } finally { this.privateVoiceUpdatePending = null }
     }
 
     async inspectRuntimeInstallation() {
         const observed = await this.getAgentServerConnection(resolveZyraRoot()).inspectRuntimeInstallation()
-        const local = [...this.sessions.values()].filter(context => context.pendingPrompt && !context.pendingPrompt.dispatched).length
-        return { ...observed, activity: { ...observed.activity, requests: observed.activity.requests + local } }
+        const local = this.localUpdateActivity()
+        return { ...observed, activity: { ...observed.activity,
+            requests: observed.activity.requests + local.requests,
+            activeTurns: observed.activity.activeTurns + local.activeTurns,
+            backgroundChats: observed.activity.backgroundChats + local.backgroundChats,
+            attention: observed.activity.attention + local.attention } }
     }
 
     private preparedInstallConnection: DesktopAgentServerConnection | null = null
@@ -1622,20 +1733,27 @@ export class ZyraRuntime extends EventEmitter {
     async recoverInstallHandoff() { return this.getAgentServerConnection(resolveZyraRoot()).recoverInstallHandoff() }
 
     async prepareRuntimeInstallation(input: import('../../shared/agent-update').RuntimeInstallInput, onPrepared?: () => Promise<void>): Promise<void> {
-        const pending = [...this.sessions.values()].filter(context => context.pendingPrompt && !context.pendingPrompt.dispatched).map(context => ({ context, turnId: context.pendingPrompt!.turnId }))
-        if (pending.length && !input.stopBlockers) throw new Error('A prompt is preparing. Review the update again.')
+        this.assertPrivateVoiceAdmission()
+        if (!input.stopBlockers) this.assertLocalUpdateIdle()
+        this.privateVoiceUpdatePending = this.snapshotPrivateVoiceWorkers()
         this.preparedInstallConnection = this.getAgentServerConnection(resolveZyraRoot())
-        await this.preparedInstallConnection.prepareRuntimeInstallation(input, async () => {
-            await onPrepared?.()
-            const queued = [...this.sessions.values()].filter(context => context.pendingPrompt && !context.pendingPrompt.dispatched).map(context => ({ context, turnId: context.pendingPrompt!.turnId }))
-            if (queued.length && !input.stopBlockers) throw new Error('New work arrived. Review the update again.')
-            for (const item of queued) await this.cancelPendingPrompt(item.context.localThreadId, item.turnId)
-        })
+        try {
+            await this.preparedInstallConnection.prepareRuntimeInstallation(input, async () => {
+                await onPrepared?.()
+                await this.finishLocalUpdateAdmission(input.stopBlockers)
+            })
+        } catch (error) {
+            await this.cancelRuntimeInstallation()
+            throw error
+        }
     }
 
     async cancelRuntimeInstallation(): Promise<void> {
-        await this.preparedInstallConnection?.cancelRuntimeInstallation()
-        this.preparedInstallConnection = null
+        try { await this.preparedInstallConnection?.cancelRuntimeInstallation() }
+        finally {
+            this.preparedInstallConnection = null
+            this.privateVoiceUpdatePending = null
+        }
     }
 
     async listCanonicalChats(): Promise<CanonicalAgentChat[]> {
@@ -1814,6 +1932,48 @@ export class ZyraRuntime extends EventEmitter {
         pluginSkillSources: AssistantPluginSkillSource[] = [],
         pluginMcpSources: AssistantPluginMcpSource[] = []
     ): Promise<void> {
+        const keys = [...new Set([thread.id, thread.providerThreadId].filter((value): value is string => Boolean(value)))]
+        const existingKey = keys.find((key) => this.sessionConnectPromises.has(key))
+        const existing = existingKey ? this.sessionConnectPromises.get(existingKey) : undefined
+        if (existing) {
+            const existingToken = this.sessionConnectTokens.get(existingKey!)
+            if (existingToken) {
+                for (const key of keys) {
+                    this.sessionConnectPromises.set(key, existing)
+                    this.sessionConnectTokens.set(key, existingToken)
+                }
+            }
+            await existing
+            const context = this.getSessionContext(thread.id)
+                || (thread.providerThreadId ? this.getSessionContext(thread.providerThreadId) : null)
+            if (context && !context.activeTurnId
+                && (JSON.stringify(context.pluginSkillSources) !== JSON.stringify(pluginSkillSources)
+                    || JSON.stringify(context.pluginMcpSources) !== JSON.stringify(pluginMcpSources))) {
+                return this.connect(thread, cwd, filesystemScope, pluginSkillSources, pluginMcpSources)
+            }
+            return
+        }
+        const token = Symbol(thread.id)
+        for (const key of keys) this.sessionConnectTokens.set(key, token)
+        const pending = this.connectSession(thread, cwd, token, keys, filesystemScope, pluginSkillSources, pluginMcpSources)
+        for (const key of keys) this.sessionConnectPromises.set(key, pending)
+        try {
+            await pending
+        } finally {
+            for (const [key, candidateToken] of this.sessionConnectTokens) {
+                if (candidateToken !== token) continue
+                this.sessionConnectTokens.delete(key)
+                if (this.sessionConnectPromises.get(key) === pending) this.sessionConnectPromises.delete(key)
+            }
+        }
+    }
+
+    private async connectSession(
+        thread: AssistantThread, cwd: string, token: symbol, keys: string[],
+        filesystemScope?: AssistantChatScope | null,
+        pluginSkillSources: AssistantPluginSkillSource[] = [],
+        pluginMcpSources: AssistantPluginMcpSource[] = []
+    ): Promise<void> {
         let existingContext = this.getSessionContext(thread.id)
             || (thread.providerThreadId ? this.getSessionContext(thread.providerThreadId) : null)
         if (existingContext && !existingContext.activeTurnId
@@ -1838,6 +1998,7 @@ export class ZyraRuntime extends EventEmitter {
         if (!availability.available) {
             throw new Error(availability.reason || 'Zyra runtime is unavailable.')
         }
+        if (keys.some((key) => this.sessionConnectTokens.get(key) !== token)) return
 
         const root = resolveZyraRoot()
         // The registry has verified these installed release pins. Publish the
@@ -1845,6 +2006,7 @@ export class ZyraRuntime extends EventEmitter {
         await this.getAgentServerConnection(root).updatePluginAuthority({ chats: [{
             sessionKey: getAssistantCanonicalThreadId(thread), sources: pluginSkillSources
         }] })
+        if (keys.some((key) => this.sessionConnectTokens.get(key) !== token)) return
         const worker = this.getAgentServerConnection(root).createWorker(
             cwd,
             thread.canonicalPresence?.latestSequence || 0
@@ -2049,11 +2211,12 @@ export class ZyraRuntime extends EventEmitter {
         options?: {
             turnId?: string
             initialManualTitle?: string
+            beforeSubmit?: () => void
             model?: string
             runtimeMode?: AssistantRuntimeMode
             interactionMode?: AssistantInteractionMode
             effort?: AssistantReasoningEffort
-            serviceTier?: 'fast'
+            serviceTier?: 'fast' | 'ultrafast'
             profile?: string
             startInNewWorktree?: boolean
             images?: PreparedAssistantPromptImage[]
@@ -2066,6 +2229,7 @@ export class ZyraRuntime extends EventEmitter {
         const context = this.requireSession(threadId)
         if (context.activeTurnId) throw new Error('Zyra is already working in this thread.')
 
+        options?.beforeSubmit?.()
         const turnId = options?.turnId || randomUUID()
         context.activeTurnId = turnId
         let resolveReady!: () => void
@@ -2092,6 +2256,9 @@ export class ZyraRuntime extends EventEmitter {
         context.runtimeMode = options?.runtimeMode || context.runtimeMode
         context.interactionMode = 'default'
         context.profile = normalizeZyraProfile(options?.profile || context.profile)
+        // This entrypoint submits a user turn. Observed/replayed server turns do
+        // not acquire this provenance, and tools cannot provide it themselves.
+        getAgentControlBroker().authorizeUserWindowsTurn({ type: 'root', threadId: context.localThreadId, turnId })
         try { getAgentControlBroker().materializeUserAuthorizedBrowserGrant(threadId, turnId) }
         catch { /* A stale optional TUI Browser intent must never block the canonical turn. */ }
 
@@ -2111,7 +2278,8 @@ export class ZyraRuntime extends EventEmitter {
             }
         })
 
-        void this.runPromptTurn(context, turnId, prompt, options)
+        const { beforeSubmit: _beforeSubmit, ...promptOptions } = options || {}
+        void this.runPromptTurn(context, turnId, prompt, options ? promptOptions : undefined)
         return { turnId, providerThreadId: context.providerThreadId }
     }
 
@@ -2125,7 +2293,7 @@ export class ZyraRuntime extends EventEmitter {
         await context.worker.request('model_ping', { targetTurnId, requestId })
     }
 
-    async steerPrompt(threadId: string, prompt: string, options: { targetTurnId: string; images?: PreparedAssistantPromptImage[] }): Promise<{ turnId: string }> {
+    async steerPrompt(threadId: string, prompt: string, options: { targetTurnId: string; images?: PreparedAssistantPromptImage[]; beforeSubmit?: () => void }): Promise<{ turnId: string }> {
         const context = this.requireSession(threadId)
         await this.ensureConnected(context)
         const presence = context.worker.readPresence ? await context.worker.readPresence() : null
@@ -2136,11 +2304,12 @@ export class ZyraRuntime extends EventEmitter {
         if (context.pendingPrompt && !context.pendingPrompt.acknowledged) {
             throw new Error('The turn is still starting. Use Send next until it is ready.')
         }
-        await context.worker.request('steer', { prompt, images: options.images, targetTurnId: activeTurnId })
+        await context.worker.request('steer', { prompt, images: options.images, targetTurnId: activeTurnId }, { beforeDispatch: options.beforeSubmit })
         return { turnId: activeTurnId }
     }
 
     async preparePrivateVoiceTask(input: PrivateVoiceTaskPreparationInput): Promise<void> {
+        this.assertPrivateVoiceAdmission()
         const startedAt = Date.now()
         const root = resolveZyraRoot()
         const bridgePath = resolveBridgePath(root)
@@ -2167,9 +2336,10 @@ export class ZyraRuntime extends EventEmitter {
         if (current?.claimed) return
         this.disposePreparedPrivateVoiceTask()
 
+        const memoryEnabled = await this.isMemoryEnabled()
+        this.assertPrivateVoiceAdmission()
         const worker = new ZyraWorker(root, bridgePath, configuration.cwd)
         const privateThreadId = `voice-private:prepared:${randomUUID()}`
-        const memoryEnabled = await this.isMemoryEnabled()
         const prepared: PreparedPrivateVoiceWorker = {
             key,
             privateThreadId,
@@ -2258,10 +2428,14 @@ export class ZyraRuntime extends EventEmitter {
     }
 
     async runPrivateVoiceTask(input: PrivateVoiceTaskInput): Promise<PrivateVoiceTaskResult> {
+        this.assertPrivateVoiceAdmission()
         if (input.signal.aborted) throw input.signal.reason || new Error('Private Voice task cancelled.')
         if (this.privateVoiceActiveChats.has(input.localThreadId)) throw new Error('A private Voice task is already running for this Chat.')
-        this.privateVoiceActiveChats.add(input.localThreadId)
         const history = this.getPrivateVoiceTaskHistory()
+        this.privateVoiceActiveChats.add(input.localThreadId)
+        let settleRun!: () => void
+        const run = new Promise<void>(resolve => { settleRun = resolve })
+        this.privateVoiceRuns.add(run)
         let began = false
         try {
             const recoveryContext = await history.begin(input.localThreadId, input.taskId, input.taskRequest || input.prompt)
@@ -2276,17 +2450,23 @@ export class ZyraRuntime extends EventEmitter {
             throw error
         } finally {
             this.privateVoiceActiveChats.delete(input.localThreadId)
+            this.privateVoiceRuns.delete(run)
+            settleRun()
         }
     }
 
     private async executePrivateVoiceTask(input: PrivateVoiceTaskInput, recoveryContext: string, history: PrivateVoiceTaskContext): Promise<PrivateVoiceTaskResult> {
+        this.assertPrivateVoiceAdmission()
         if (input.signal.aborted) throw input.signal.reason || new Error('Private Voice task cancelled.')
         if (this.privateVoiceWorkers.has(input.taskId)) throw new Error(`Private Voice task ${input.taskId} is already running.`)
         const taskStartedAt = Date.now()
         const root = resolveZyraRoot()
         const bridgePath = resolveBridgePath(root)
         const configuration = resolvePrivateVoiceTaskConfiguration(input)
+        const memoryEnabled = await this.isMemoryEnabled()
+        this.assertPrivateVoiceAdmission()
         const prepared = await this.claimPreparedPrivateVoiceWorker(root, bridgePath, configuration, input.signal)
+        this.assertPrivateVoiceAdmission()
         if (input.signal.aborted) throw input.signal.reason || new Error('Private Voice task cancelled.')
         const worker = prepared?.worker || new ZyraWorker(root, bridgePath, configuration.cwd)
         const privateThreadId = prepared?.privateThreadId || `voice-private:${input.taskId}`
@@ -2346,8 +2526,8 @@ export class ZyraRuntime extends EventEmitter {
             }
             const type = asString(event?.['type'])
             const requestId = asString(event?.['requestId'])
-            if (type === 'approval_requested' && requestId) this.privateApprovalWorkers.set(requestId, worker)
-            if (type === 'approval_resolved' && requestId) this.privateApprovalWorkers.delete(requestId)
+            if (requestId && (type === 'approval_requested' || type === 'user_input_requested' && requestId.startsWith('permission:'))) this.privateApprovalWorkers.set(requestId, worker)
+            if (requestId && (type === 'approval_resolved' || type === 'user_input_resolved')) this.privateApprovalWorkers.delete(requestId)
             this.handleZyraEvent(context, eventValue)
         })
         const abort = () => {
@@ -2358,19 +2538,20 @@ export class ZyraRuntime extends EventEmitter {
         let completedSuccessfully = false
         try {
             const connected = prepared?.connected
-                || await worker.request('connect', getPrivateVoiceConnectPayload(configuration, privateThreadId, await this.isMemoryEnabled()))
+                || await worker.request('connect', getPrivateVoiceConnectPayload(configuration, privateThreadId, memoryEnabled))
             context.providerThreadId = String(connected['threadId'] || connected['providerThreadId'] || privateThreadId)
+            this.assertPrivateVoiceAdmission()
             promptStartedAt = Date.now()
             await worker.request('prompt', {
                 prompt: recoveryContext ? `${recoveryContext}\n\nCurrent task request:\n${input.prompt}` : input.prompt,
                 turnId: input.taskId,
-                memoryEnabled: await this.isMemoryEnabled(),
+                memoryEnabled,
                 model,
                 thinking: effort,
                 profile,
                 runtimeMode,
                 interactionMode,
-                serviceTier: input.serviceTier,
+                codexServiceTier: input.serviceTier ?? 'default',
                 reasoningSummary: 'auto',
                 skipTitleGeneration: true
             })
@@ -2405,7 +2586,8 @@ export class ZyraRuntime extends EventEmitter {
         } finally {
             const finishedAt = Date.now()
             let ownsBackgroundJobs = false
-            if (worker.isAlive() && context.runningManagedCommandJobIds.size > 0) {
+            if (this.privateVoiceUpdatePending) ownsBackgroundJobs = true
+            else if (worker.isAlive() && context.runningManagedCommandJobIds.size > 0) {
                 try {
                     const jobs = readAssistantBackgroundProcessList((await worker.request('managed_bash.list'))['jobs'])
                     ownsBackgroundJobs = jobs.some(job => job.background && (job.status === 'running' || job.cleanupFailed))
@@ -2584,6 +2766,11 @@ export class ZyraRuntime extends EventEmitter {
         questions: AssistantUserInputQuestion[] = [],
         options?: { mode?: 'blocking' | 'async'; cancelled?: boolean }
     ): Promise<{ continuationPrompt: string | null }> {
+        const privateWorker = this.privateApprovalWorkers.get(requestId)
+        if (privateWorker && requestId.startsWith('permission:')) {
+            await privateWorker.request('user_input.respond', { requestId, answers, cancelled: options?.cancelled === true })
+            return { continuationPrompt: null }
+        }
         const context = this.requireSession(threadId)
         await this.ensureConnected(context)
         const result = await context.worker.request('user_input.respond', { requestId, questions, answers, cancelled: options?.cancelled === true, mode: options?.mode, ...(options?.mode === 'async' ? { deferContinuation: true } : {}) })
@@ -2599,6 +2786,10 @@ export class ZyraRuntime extends EventEmitter {
     }
 
     private releaseSessionContext(context: ZyraSessionContext): void {
+        if (context.activeTurnId) getAgentControlBroker().revokePrincipal(
+            { type: 'root', threadId: context.localThreadId, turnId: context.activeTurnId },
+            'The requesting runtime detached.'
+        )
         context.assistantPhaseByItemId?.clear()
         void context.mcpPool?.close()
         void context.mcpPoolPromise?.then((pool) => pool.close()).catch(() => undefined)
@@ -2697,6 +2888,18 @@ export class ZyraRuntime extends EventEmitter {
 
     disconnect(threadId: string, options?: { preserveThreadState?: boolean }): void {
         const context = this.getSessionContext(threadId)
+        const token = this.sessionConnectTokens.get(context?.localThreadId || threadId)
+            || this.sessionConnectTokens.get(threadId)
+        if (token) {
+            for (const [key, candidate] of this.sessionConnectTokens) {
+                if (candidate !== token) continue
+                this.sessionConnectTokens.delete(key)
+                this.sessionConnectPromises.delete(key)
+            }
+        } else {
+            this.sessionConnectPromises.delete(threadId)
+            this.sessionConnectTokens.delete(threadId)
+        }
         if (!context) {
             this.navigationBackgroundedThreadIds.delete(threadId)
             return
@@ -2720,6 +2923,8 @@ export class ZyraRuntime extends EventEmitter {
     }
 
     dispose(): void {
+        this.sessionConnectPromises.clear()
+        this.sessionConnectTokens.clear()
         this.disposePreparedPrivateVoiceTask()
         for (const worker of this.privateVoiceWorkers.values()) worker.dispose()
         this.privateVoiceWorkers.clear()
@@ -2835,7 +3040,7 @@ export class ZyraRuntime extends EventEmitter {
         prompt: string,
         options?: {
             effort?: AssistantReasoningEffort
-            serviceTier?: 'fast'
+            serviceTier?: 'fast' | 'ultrafast'
             initialManualTitle?: string
             startInNewWorktree?: boolean
             images?: PreparedAssistantPromptImage[]
@@ -2853,6 +3058,7 @@ export class ZyraRuntime extends EventEmitter {
             await context.worker.request('prompt', {
                 prompt,
                 turnId,
+                codexServiceTier: options?.serviceTier ?? 'default',
                 memoryEnabled,
                 model: context.model,
                 thinking: context.thinking,
@@ -3074,7 +3280,9 @@ export class ZyraRuntime extends EventEmitter {
                 createdAt: nowIso(),
                 threadId: context.localThreadId,
                 providerThreadId,
-                payload: { providerThreadId, cwd: context.cwd, state: agentServerActiveTurnId ? 'running' : 'ready' }
+                payload: { providerThreadId, cwd: context.cwd, state: agentServerActiveTurnId ? 'running' : 'ready',
+                    activeCompactions: Array.isArray(result['agentServerPendingCompactions'])
+                        ? result['agentServerPendingCompactions'] as Array<{ sequence?: number; occurredAt?: string }> : undefined }
             })
             if (agentServerOrphanedTurnId && !context.completedTurnIds.has(agentServerOrphanedTurnId)) {
                 markTurnCompleted(context, agentServerOrphanedTurnId)
@@ -3295,6 +3503,11 @@ export class ZyraRuntime extends EventEmitter {
             })
         }
         const turnId = observedTurnId || context.activeTurnId
+
+        if (type === 'zyra_server_prompt_accepted' && turnId && metadata?.replay !== true) {
+            this.emitRuntime({ eventId: randomUUID(), type: 'turn.accepted', createdAt: metadata?.occurredAt || nowIso(),
+                threadId: context.localThreadId, providerThreadId: context.providerThreadId, turnId, payload: {} })
+        }
 
         if (type === 'model_request_progress') {
             if (!turnId || metadata?.replay === true || context.completedTurnIds.has(turnId)) return
@@ -3615,6 +3828,16 @@ export class ZyraRuntime extends EventEmitter {
                 : `zyra-connection-recovery-${retryTurnId || context.providerThreadId}`
             context.activeRetry = { activityId, turnId: retryTurnId, recoveryKind, attempt, maxAttempts }
             this.emitRuntime({
+                eventId: randomUUID(), type: 'activity', createdAt: metadata?.occurredAt || nowIso(),
+                threadId: context.localThreadId, providerThreadId: context.providerThreadId,
+                turnId: retryTurnId || undefined,
+                payload: {
+                    activityId: `${activityId}:error`, kind: 'runtime.retry-error',
+                    summary: 'Errored out', detail: errorMessage, tone: 'error',
+                    data: { category: 'retry-error', status: 'failed', attempt, recoveryKind }
+                }
+            })
+            this.emitRuntime({
                 eventId: randomUUID(),
                 type: 'activity',
                 createdAt: nowIso(),
@@ -3651,7 +3874,7 @@ export class ZyraRuntime extends EventEmitter {
             const maxAttempts = Math.max(attempt, lifecycle?.maxAttempts || attempt)
             const activityId = lifecycle?.activityId || `zyra-connection-recovery-${retryTurnId || context.providerThreadId}`
             const summary = success
-                ? (recoveryKind === 'network' ? 'Reconnected' : 'Provider available')
+                ? (recoveryKind === 'network' ? 'Reconnected' : 'Retry succeeded')
                 : (recoveryKind === 'network' ? 'Paused · Network issue' : 'Paused · Provider unavailable')
             this.emitRuntime({
                 eventId: randomUUID(),
@@ -3690,40 +3913,51 @@ export class ZyraRuntime extends EventEmitter {
                 turnId
             }
             context.activeCompaction = lifecycle
-            this.emitRuntime({
-                eventId: randomUUID(),
-                type: 'activity',
-                createdAt: startedAt,
-                threadId: context.localThreadId,
-                providerThreadId: context.providerThreadId,
-                turnId: turnId || undefined,
-                payload: {
-                    activityId: lifecycle.activityId,
-                    kind: 'context.compaction',
-                    summary: 'AUTO-COMPACTING',
-                    detail: 'Conversation context is being compacted.',
-                    tone: 'tool',
-                    data: {
-                        category: 'context-compaction',
-                        sourceMethod: 'pi-sdk',
-                        status: 'running',
-                        replay: metadata?.replay === true,
-                        sourceSequence: metadata?.sequence,
-                        startedSequence: lifecycle.startedSequence,
-                        reason,
-                        startedAt
+            const emitStart = (): void => {
+                if (context.activeCompaction !== lifecycle) return
+                this.emitRuntime({
+                    eventId: randomUUID(),
+                    type: 'activity',
+                    createdAt: startedAt,
+                    threadId: context.localThreadId,
+                    providerThreadId: context.providerThreadId,
+                    turnId: turnId || undefined,
+                    payload: {
+                        activityId: lifecycle.activityId,
+                        kind: 'context.compaction',
+                        summary: 'AUTO-COMPACTING',
+                        detail: 'Conversation context is being compacted.',
+                        tone: 'tool',
+                        data: {
+                            category: 'context-compaction',
+                            sourceMethod: 'pi-sdk',
+                            status: 'running',
+                            replay: metadata?.replay === true,
+                            sourceSequence: metadata?.sequence,
+                            startedSequence: lifecycle.startedSequence,
+                            reason,
+                            startedAt
+                        }
                     }
-                }
-            })
+                })
+            }
+            // Snapshot replay is synchronous. A paired historical end clears the
+            // lifecycle before this callback, so reopening cannot flash a spinner.
+            if (metadata?.replay === true) queueMicrotask(emitStart)
+            else emitStart()
             return
         }
 
         if (type === 'compaction_end') {
             const completedAt = metadata?.occurredAt || nowIso()
             const reason = asString(event['reason']) || context.activeCompaction?.reason || 'threshold'
-            const lifecycle = context.activeCompaction || {
+            const matchingLifecycle = event['recoveredAfterRestart'] === true && context.activeCompaction?.startedSequence !== metadata?.sequence
+                ? null : context.activeCompaction
+            const lifecycle = matchingLifecycle || {
                 activityId: `zyra-context-compaction-${randomUUID()}`,
-                startedAt: completedAt,
+                startedSequence: typeof event['startedSequence'] === 'number' ? event['startedSequence']
+                    : event['recoveredAfterRestart'] === true ? metadata?.sequence : undefined,
+                startedAt: asString(event['startedAt']) || completedAt,
                 reason,
                 turnId
             }
@@ -3760,6 +3994,7 @@ export class ZyraRuntime extends EventEmitter {
                         sourceMethod: 'pi-sdk',
                         status,
                         replay: metadata?.replay === true,
+                        recoveredAfterRestart: event['recoveredAfterRestart'] === true,
                         sourceSequence: metadata?.sequence,
                         startedSequence: 'startedSequence' in lifecycle ? lifecycle.startedSequence : undefined,
                         reason,
@@ -3798,7 +4033,7 @@ export class ZyraRuntime extends EventEmitter {
                     })
                 }
             }
-            context.activeCompaction = null
+            if (context.activeCompaction === matchingLifecycle) context.activeCompaction = null
             return
         }
     }

@@ -17,12 +17,9 @@ const screenshotDirectory = process.argv.find(arg => arg.startsWith('--screensho
 if (screenshotDirectory) await mkdir(resolve(screenshotDirectory), { recursive: true })
 const directory = await mkdtemp(join(tmpdir(), 'zyra-sidebar-edge-'))
 try {
-    const settingsModule = join(directory, 'settings.ts')
-    const realSettings = JSON.stringify(join(desktop, 'src/renderer/src/lib/settings.tsx'))
-    await writeFile(settingsModule, `export * from ${realSettings};import {loadSettings} from ${realSettings};const settings=loadSettings({});export function useSettings(){return {settings}}`)
     const bundle = await build({ absWorkingDir: desktop, entryPoints: [join(desktop, chatMenus ? 'scripts/fixtures/chat-menus.tsx' : priorityPins ? 'scripts/fixtures/sidebar-priority-pins.tsx' : 'scripts/fixtures/sidebar-hover-edge.tsx')],
         bundle: true, write: false, metafile: true, format: 'iife', jsx: 'automatic', platform: 'browser',
-        alias: { '@/lib/settings': settingsModule, '@': join(desktop, 'src/renderer/src'), '@shared': join(desktop, 'src/shared') },
+        alias: { '@': join(desktop, 'src/renderer/src'), '@shared': join(desktop, 'src/shared') },
         define: { 'import.meta.hot': 'undefined' }, loader: { '.png': 'dataurl', '.svg': 'dataurl', '.ico': 'dataurl', '.woff2': 'dataurl' }, logLevel: 'silent',
         plugins: [{ name: 'edge-unrelated-services', setup(build) {
             build.onResolve({ filter: /\/AssistantSidebarFooter$/ }, () => ({ path: 'footer', namespace: 'fixture' }))
@@ -45,12 +42,13 @@ try {
     const harness = join(directory, 'run.cjs')
     await writeFile(harness, `const {app,BrowserWindow}=require('electron');app.setPath('userData',${JSON.stringify(join(directory, 'profile'))});
         const timer=setTimeout(()=>{console.error('Edge fixture timed out');app.exit(1)},30000);
-        app.whenReady().then(async()=>{const window=new BrowserWindow({show:false,width:900,height:700,webPreferences:{offscreen:${chatMenus ? 'false' : 'true'},backgroundThrottling:false,sandbox:true,contextIsolation:true,nodeIntegration:false}});
+        app.whenReady().then(async()=>{const window=new BrowserWindow({show:false,width:900,height:700,webPreferences:{offscreen:true,backgroundThrottling:false,sandbox:true,contextIsolation:true,nodeIntegration:false}});
+        window.webContents.setFrameRate(60);window.webContents.on('paint',()=>{});
         window.webContents.on('console-message',(event)=>{if(event.level==='error')console.error(event.message)});
         await window.loadFile(${JSON.stringify(html)});
         ${chatMenus ? "window.webContents.debugger.attach('1.3');" : ''}
         let pumping=true;const pump=(async()=>{while(pumping){const request=await window.webContents.executeJavaScript('window.sidebarPointerRequest && !window.sidebarPointerRequest.done ? {x:window.sidebarPointerRequest.x,y:window.sidebarPointerRequest.y,type:window.sidebarPointerRequest.type} : null');
-        if(request){${chatMenus ? "await window.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mouseMoved',x:request.x,y:request.y});" : 'window.webContents.sendInputEvent({type:request.type,x:request.x,y:request.y});'}await window.webContents.executeJavaScript('window.sidebarPointerRequest.done=true')}
+        if(request){${chatMenus ? "await window.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type:request.type==='mouseDown'?'mousePressed':request.type==='mouseUp'?'mouseReleased':'mouseMoved',x:request.x,y:request.y,...(request.type==='mouseMove'?{}:{button:'left',buttons:request.type==='mouseDown'?1:0,clickCount:1})});" : 'window.webContents.sendInputEvent({type:request.type,x:request.x,y:request.y});'}await window.webContents.executeJavaScript('window.sidebarPointerRequest.done=true')}
         await new Promise(resolve=>setTimeout(resolve,10))}})();
         const results=await window.webContents.executeJavaScript('window.sidebarEdgeCheck');
         for(const result of results)console.log('PASS: '+result);

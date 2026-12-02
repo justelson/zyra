@@ -1,3 +1,4 @@
+import { readPermissionDecision } from '../permission-question.mjs';
 import { prepareAgentUpdate, cancelAgentUpdate, releaseAgentUpdate } from './update-maintenance.mjs';
 import { assertRuntimeStartAllowed, recordInstallHandoff } from './install-guard.mjs';
 import { normalizePromptImages } from '../prompt-images.mjs';
@@ -47,7 +48,7 @@ const DESKTOP_WORKSPACE_TIMEOUT_MS = 15_000;
 const DESKTOP_WORKSPACE_KINDS = new Set(["browser", "details", "explorer", "resources", "agents", "diff", "terminal"]);
 const DESKTOP_WORKSPACE_OPERATIONS = new Set(["open", "list", "show"]);
 const ACTIVE_FLEET_STATUSES = new Set(["queued", "starting", "running", "waiting", "blocked", "paused", "recovering"]);
-const BRIDGE_REQUEST_PATTERN = /^(?:prompt|thread_message\.receive|configure|preferences\.get|memory\.configure|memory\.global\.configure|auth\.refresh|abort|steer|model_ping|follow_up|compact|clear_queue|reload|canonical_message\.(?:append|find)|managed_bash\.(?:list|stop)|approval\.respond|user_input\.respond|agents\.[a-zA-Z0-9._-]+|workflows\.[a-zA-Z0-9._-]+)$/;
+const BRIDGE_REQUEST_PATTERN = /^(?:prompt|thread_message\.receive|configure|preferences\.get|memory\.configure|memory\.run|memory\.global\.configure|auth\.refresh|abort|bash\.abort|steer|model_ping|follow_up|compact|clear_queue|reload|canonical_message\.(?:append|find)|managed_bash\.(?:list|stop)|approval\.respond|user_input\.respond|agents\.[a-zA-Z0-9._-]+|workflows\.[a-zA-Z0-9._-]+)$/;
 
 function hashAuthorityProof(value) {
   return createHash("sha256").update(String(value || "")).digest("base64url");
@@ -87,6 +88,9 @@ export class ZyraAgentServer extends EventEmitter {
     this.catalog.index?.on?.("modelsChanged", change => this.broadcastCatalogChanged(change));
     this.clients = new Map();
     this.sessions = new Map();
+    this.settlementTimer = null;
+    this.settlementDeadline = null;
+    this.settlementStopping = false;
     this.threads = new AgentThreadCoordinator(this);
     this.pluginAuthority = new ServerPluginAuthority();
     this.utilityWorker = null;
@@ -115,39 +119,51 @@ export class ZyraAgentServer extends EventEmitter {
   }
 
   async start() {
+    this.settlementStopping = false;
     if (this.server) return this.descriptor();
     mkdirSync(this.paths.stateDirectory, { recursive: true });
     this.assertNoIncompatibleServer();
     await assertRuntimeStartAllowed(this.paths, this.root);
-    this.runtimeRevision = await readRuntimeRevision(this.root);
-    this.instanceId = randomUUID();
-    if (!this.desktopAuthorityHash) {
-      try {
-        this.desktopAuthorityHash = readFileSync(this.paths.desktopAuthorityFile, "utf8").trim() || null;
-      } catch {}
-    }
-    if (process.platform !== "win32" && typeof this.endpoint === "string" && existsSync(this.endpoint)) rmSync(this.endpoint, { force: true });
-    this.server = net.createServer((socket) => this.accept(socket));
-    await new Promise((resolve, reject) => {
-      this.server.once("error", reject);
-      this.server.listen(this.endpoint, resolve);
-    });
-    if (this.endpoint === 0) {
-      const address = this.server.address();
-      if (!address || typeof address === "string") throw new Error("Agent-server test endpoint did not bind to TCP.");
-      this.endpoint = address.port;
-    }
-    this.startedAt = new Date().toISOString();
-    if (this.desktopAuthorityHash) {
-      writeFileSync(this.paths.desktopAuthorityFile, this.desktopAuthorityHash, { encoding: "utf8", mode: 0o600 });
-    }
-    this.writeDescriptor();
-    this.memoryQueue.notify();
+    // Preparation loads execution modules only, without credentials or model
+    // calls. Overlap that IO with fingerprinting after install admission passes.
     this.sessionWorkerPool?.prepare();
-    return this.descriptor();
+    try {
+      this.runtimeRevision = await readRuntimeRevision(this.root);
+      this.instanceId = randomUUID();
+      if (!this.desktopAuthorityHash) {
+        try {
+          this.desktopAuthorityHash = readFileSync(this.paths.desktopAuthorityFile, "utf8").trim() || null;
+        } catch {}
+      }
+      if (process.platform !== "win32" && typeof this.endpoint === "string" && existsSync(this.endpoint)) rmSync(this.endpoint, { force: true });
+      this.server = net.createServer((socket) => this.accept(socket));
+      await new Promise((resolve, reject) => {
+        this.server.once("error", reject);
+        this.server.listen(this.endpoint, resolve);
+      });
+      if (this.endpoint === 0) {
+        const address = this.server.address();
+        if (!address || typeof address === "string") throw new Error("Agent-server test endpoint did not bind to TCP.");
+        this.endpoint = address.port;
+      }
+      this.startedAt = new Date().toISOString();
+      if (this.desktopAuthorityHash) {
+        writeFileSync(this.paths.desktopAuthorityFile, this.desktopAuthorityHash, { encoding: "utf8", mode: 0o600 });
+      }
+      this.writeDescriptor();
+      this.memoryQueue.notify();
+      return this.descriptor();
+    } catch (error) {
+      this.sessionWorkerPool?.cancelPreparation('Server startup failed.');
+      throw error;
+    }
   }
 
   async stop(reason = "Agent server stopped.") {
+    this.settlementStopping = true;
+    clearTimeout(this.settlementTimer);
+    this.settlementTimer = null;
+    this.settlementDeadline = null;
     clearTimeout(this.updateMaintenance?.timer);
     this.sessionWorkerPool?.dispose(reason);
     this.externalTools.dispose();
@@ -233,6 +249,7 @@ export class ZyraAgentServer extends EventEmitter {
       instance: this.instanceIdentity(),
       sessions: uniqueSessions.map((session) => session.summary()),
       activity: this.runtimeActivity()
+
     };
   }
 
@@ -680,7 +697,23 @@ export class ZyraAgentServer extends EventEmitter {
     }
   }
 
+  scheduleSettlementDeadline(deadline) {
+    if (!this.server || this.settlementStopping || !Number.isFinite(deadline) || deadline <= Date.now()) return;
+    if (this.settlementDeadline !== null && this.settlementDeadline <= deadline) return;
+    clearTimeout(this.settlementTimer);
+    this.settlementDeadline = deadline;
+    this.settlementTimer = setTimeout(() => {
+      this.settlementTimer = null;
+      this.settlementDeadline = null;
+      if (!this.server) return;
+      if (Date.now() < deadline) { this.scheduleSettlementDeadline(deadline); return; }
+      this.broadcastCatalogChanged({ settlementDue: true });
+    }, Math.min(2_147_483_647, Math.max(1, deadline - Date.now())));
+    this.settlementTimer.unref?.();
+  }
+
   projectCatalogChat(chat) {
+    if (!chat.archived) this.scheduleSettlementDeadline(this.catalog.nextSettlementDeadline?.(chat));
     const connected = this.sessions.get(chat.canonicalChatId)?.connectedResult;
     if (!connected && chat.model == null) this.catalog.index?.queueModelPresentations?.([chat.canonicalChatId]);
     const presence = this.sessionPresence(chat.canonicalChatId);
@@ -710,6 +743,7 @@ export class ZyraAgentServer extends EventEmitter {
       attention: [...session.pendingUserInputRequestIds].some(id => session.pendingUserInputModes.get(id) !== 'async') ? "user-input" : session.pendingApprovalRequestIds.size > 0 ? "approval" : null,
       pendingQuestionCount: [...session.pendingUserInputRequestIds].filter(id => session.pendingUserInputModes.get(id) === 'async').length,
       latestTurn: session.latestTurn ? { ...session.latestTurn } : null,
+      notification: session.notification?.turnId === session.latestTurn?.id ? session.notification : null,
       modelRequestProgress: turnRunning ? session.modelRequestProgress || null : null,
       latestSequence: session.sequence
     };
@@ -751,7 +785,19 @@ export class ZyraAgentServer extends EventEmitter {
     const requested = requestedCandidate;
     this.assertWorkAdmission();
     if (requested?.agentThread || requested?.agentCreatedBy) {
-      const linked = this.findAgentOwner(requested.canonicalChatId);
+      let linked = this.findAgentOwner(requested.canonicalChatId);
+      if (!linked && requested.agentConversationKind === 'thread' && requested.agentCreatedBy) {
+        // Explicit independent conversations retain their durable creator ID.
+        // Reconnect that parent from the catalog before creating the child view,
+        // so opening the sidebar row works after an agent-server restart.
+        const ownerChat = await this.catalog.find(requested.agentCreatedBy, { project, allProjects: true });
+        if (ownerChat && !ownerChat.deleted) {
+          const restored = await this.attachSession(client, { ...params, session: ownerChat.canonicalChatId, localThreadId: undefined });
+          const owner = this.sessions.get(restored.canonicalChatId);
+          if (owner) owner.detach(client);
+          linked = this.findAgentOwner(requested.canonicalChatId);
+        }
+      }
       if (!linked) throw new AgentServerProtocolError('Open the owning chat to restore this agent thread.', 'AGENT_SERVER_SESSION_NOT_FOUND');
       const view = this.ensureAgentView(linked.owner, linked.agent);
       const connected = await view.connect({ ...params, noSession: true, memoryEnabled: false });
@@ -878,6 +924,9 @@ export class ZyraAgentServer extends EventEmitter {
       pendingOperations: [...session.pendingOperationEvents.values()].sort((a, b) => a.sequence - b.sequence),
       liveMessage: session.liveMessage,
       pendingTools: [...session.pendingToolEvents.values()],
+      queue: session.queueState,
+      capabilities: { canonicalTurnCompletion: true, canonicalSnapshots: true, queueReceipts: true, modelCatalog: true, bashAbort: true, serviceTier: true,
+        configurationFields: ['model', 'thinking', 'profile', 'runtimeMode', 'webSearch', 'webFetch', 'codexServiceTier'] },
       latestSequence: session.sequence,
       activeRequestContext: session.latestTurn?.state === "running" ? session.activeRequestContext : null,
       presence: this.sessionPresence(session.sessionKey),
@@ -1072,6 +1121,7 @@ class ServerOwnedSession {
     this.pendingAttentionEvents = new Map();
     this.liveMessage = null;
     this.pendingToolEvents = new Map();
+    this.queueState = { steering: [], followUp: [] };
     this.pendingOperationEvents = new Map();
     this.pendingApprovalRequestIds = new Set();
     this.approvalResponses = new ApprovalResponses(this.pendingApprovalRequestIds);
@@ -1111,13 +1161,13 @@ class ServerOwnedSession {
     });
     this.worker.on("stderr", (text) => this.server.emit("worker-stderr", { sessionKey: this.sessionKey, text }));
     this.worker.on("worker-error", (error) => this.server.emit("worker-error", { sessionKey: this.sessionKey, error }));
-    this.worker.on("exit", ({ error, code }) => {
+    this.worker.on("exit", ({ error, code, diagnostic }) => {
       if (this.worker.shutdownReason && code === 0) {
         const owned = [this, ...new Set(this.server.sessions.values())].filter((value, index, all) => all.indexOf(value) === index && (value === this || value.parentOwner === this));
         for (const session of owned) if (session.latestTurn?.state === 'running') session.publish({ type: 'zyra_server_turn_completed', turnId: session.latestTurn.id, outcome: 'interrupted', interruption: { kind: 'stopped', source: 'user' } });
         for (const session of owned) { session.dispose('Stopped for agent update.'); this.server.removeSession(session); }
       } else {
-        this.publish({ type: "server.worker.exited", error: error.message });
+        this.publish({ type: "server.worker.exited", error: error.message, ...(diagnostic ? { diagnostic } : {}) });
         this.server.removeSession(this);
       }
     });
@@ -1197,6 +1247,7 @@ class ServerOwnedSession {
       this.journal.append(entry);
     }
     this.rebuildLatestTurnSummary();
+    const liveQuestionIds = new Set(this.pendingUserInputRequestIds);
     for (const id of this.pendingUserInputRequestIds) this.pendingAttentionEvents.delete(id);
     this.pendingUserInputRequestIds.clear();
     this.pendingUserInputModes.clear();
@@ -1206,6 +1257,12 @@ class ServerOwnedSession {
       if (['user_input_response_claimed', 'user_input_response_completed'].includes(entry.event?.type)) this.userInputResponses.restore(entry.event);
       const fleet = entry?.event?.fleet || entry?.event?.fleetSnapshot;
       this.latestFleetSnapshot = selectCurrentFleetSnapshot(this.latestFleetSnapshot, fleet);
+    }
+    // An ordinary async answer can resume after restart. A permission answer belongs to one live tool call.
+    for (const id of this.pendingUserInputRequestIds) {
+      if (id.startsWith('permission:') && !liveQuestionIds.has(id)) {
+        this.publish({ type: 'user_input_resolved', requestId: id, answers: {}, cancelled: true, reason: 'The requesting tool is no longer running.' });
+      }
     }
     if (this.latestFleetSnapshot) {
       this.updateBackgroundWork({ fleet: this.latestFleetSnapshot });
@@ -1217,6 +1274,10 @@ class ServerOwnedSession {
     clearTimeout(this.idleTimer);
     this.idleTimer = null;
     this.clients.add(client);
+    if (this.parentOwner) {
+      clearTimeout(this.parentOwner.idleTimer);
+      this.parentOwner.idleTimer = null;
+    }
     if (client.surface === 'tui' && (!this.foregroundTuiClient || !this.clients.has(this.foregroundTuiClient))) this.foregroundTuiClient = client;
     client.attachedSessionIds.add(this.sessionKey);
     this.server.broadcastCatalogChanged({ canonicalChatId: this.sessionKey, presence: true });
@@ -1238,6 +1299,7 @@ class ServerOwnedSession {
     }
     this.server.broadcastCatalogChanged({ canonicalChatId: this.sessionKey, presence: true });
     this.scheduleIdleStop();
+    this.parentOwner?.scheduleIdleStop();
   }
 
   async appendCanonicalMessage(input) {
@@ -1283,6 +1345,9 @@ class ServerOwnedSession {
       || this.isTurnTerminal(this.activeRequestContext?.turnId))) {
       throw new AgentServerProtocolError(`${type === 'model_ping' ? 'Ping' : 'Steering'} requires the exact active turn.`, 'AGENT_SERVER_SESSION_BUSY');
     }
+    if (type === 'model_ping' && this.lastOwnedAgentEnd?.turnId === this.activeRequestContext?.turnId && !this.modelRequestProgress) {
+      throw new AgentServerProtocolError('Ping requires the exact active turn and provider request.', 'AGENT_SERVER_SESSION_BUSY');
+    }
     const approvalResponsePromise = type === "approval.respond" ? this.approvalResponses.respond(client.clientId, payload, () => this.worker.request(type, payload)) : null;
     const continuationEpoch = this.userInputContinuationEpoch;
     const questionId = String(payload?.requestId || '');
@@ -1292,6 +1357,9 @@ class ServerOwnedSession {
     const questionMode = this.pendingUserInputModes.get(questionId) || this.userInputResponseStates.get(questionId)?.mode || 'blocking';
     const questionEvent = this.pendingAttentionEvents.get(questionId);
     if (type === 'user_input.respond') {
+      if (questionId.startsWith('permission:') && questionEvent?.questions?.length) {
+        readPermissionDecision(questionEvent.questions[0], payload.answers, payload.cancelled === true);
+      }
       payload = { ...payload,
         ...(questionMode === 'async' || payload?.mode ? { mode: questionMode } : {}),
         ...(questionMode === 'async' ? {
@@ -1328,7 +1396,7 @@ class ServerOwnedSession {
     // Validate attachments before accepting a visible prompt, using the worker's contract.
     const promptImages = type === "prompt" ? normalizePromptImages(payload?.images) : undefined;
     if (type === "prompt" && (this.activeRequestContext || this.foregroundPromptRequests > 0)) {
-      if (!this.isTurnTerminal(this.activeRequestContext?.turnId)) {
+      if (!this.isTurnTerminal(this.activeRequestContext?.turnId) && this.lastOwnedAgentEnd?.turnId !== this.activeRequestContext?.turnId) {
         throw new AgentServerProtocolError("This canonical chat already has an active turn.", "AGENT_SERVER_SESSION_BUSY");
       }
       // The answer is complete, but context maintenance still owns the worker.
@@ -1361,7 +1429,7 @@ class ServerOwnedSession {
       this.server.notifyDesktopWorkspaceTurn(this.sessionKey, requestContext.turnId);
       // SDK preflight may compact before it appends the canonical user message.
       // This receipt is a presentation event; the worker remains the transcript writer.
-      if (type === 'prompt') this.publish({ type: "zyra_server_prompt_accepted", message: {
+      if (type === 'prompt') this.publish({ type: "zyra_server_prompt_accepted", timingStartedAt: performance.timeOrigin + performance.now(), message: {
         role: "user", content: [{ type: "text", text: String(payload?.prompt || "") }, ...(promptImages || [])], timestamp: Date.now()
       } });
     }
@@ -1390,7 +1458,8 @@ class ServerOwnedSession {
         this.publish({ type: 'zyra_server_turn_completed', turnId: stoppingTurnId, outcome: 'interrupted', interruption: { kind: 'stopped', source: 'user' } });
       }
       if (ownsTurn && !this.isTurnTerminal(requestContext.turnId)) {
-        this.publish({ type: "zyra_server_turn_completed", outcome: "completed" });
+        const ended = this.lastOwnedAgentEnd;
+        this.publish({ type: "zyra_server_turn_completed", ...(ended?.turnId === requestContext.turnId ? ended.result : { outcome: 'completed' }) });
       }
       return result;
     } catch (error) {
@@ -1472,6 +1541,7 @@ class ServerOwnedSession {
     if (event?.type === 'zyra_agent_interruption') this.pendingAgentInterruption = event.interruption;
     if (event?.type === 'agent_start') {
       this.pendingAgentInterruption = null;
+      this.lastOwnedAgentEnd = null;
       // A queued continuation can begin after agent_end but before its owning
       // request returns. Completed IDs are immutable on every client: reuse
       // would hide the new run and make Stop target a completed turn.
@@ -1483,6 +1553,14 @@ class ServerOwnedSession {
     if (event?.type === 'agent_end' && this.pendingAgentInterruption) {
       event = { ...event, outcome: 'interrupted', interruption: this.pendingAgentInterruption };
       this.pendingAgentInterruption = null;
+    }
+    if (event?.type === 'auto_retry_end' && event.success === false && this.foregroundPromptRequests > 0) {
+      const errorMessage = String(event.finalError || 'Provider recovery failed.');
+      this.lastOwnedAgentEnd = { turnId: this.activeRequestContext?.turnId, result: isNetworkRecoveryError(errorMessage)
+        ? { outcome: 'interrupted', errorMessage } : agentEndOutcome({ outcome: 'failed', errorMessage }) };
+    }
+    if (event?.type === 'agent_end' && event.willRetry !== true && this.foregroundPromptRequests > 0) {
+      this.lastOwnedAgentEnd = { turnId: this.activeRequestContext?.turnId, result: { ...agentEndOutcome(event), ...(event.interruption ? { interruption: event.interruption } : {}) } };
     }
     if (event?.type === 'zyra_child_session_event') {
       if (this.server.updateMaintenance) return;
@@ -1549,6 +1627,10 @@ class ServerOwnedSession {
         this.server.broadcastCatalogChanged({ canonicalChatId: this.sessionKey, title: true });
       }).catch(error => this.server.emit('worker-error', { sessionKey: this.sessionKey, error }));
     }
+    if (event?.type === 'compaction_end') {
+      const start = this.pendingOperationEvents.get('compaction');
+      if (start) event = { ...event, startedSequence: start.sequence, startedAt: start.occurredAt };
+    }
     const entry = {
       sequence: ++this.sequence,
       occurredAt,
@@ -1571,8 +1653,8 @@ class ServerOwnedSession {
       && this.activeRequestContext === publishedRequestContext
       && ((event?.type === "agent_end" && event.willRetry !== true) || event?.type === "zyra_server_turn_completed")
     ) {
-      // Keep attribution and serialization until the worker finishes post-turn
-      // maintenance. Presence already reflects the completed answer above.
+      // Keep attribution and serialization until the owning request finishes
+      // maintenance or drains any steering queued during that maintenance.
       if (this.foregroundPromptRequests === 0) {
         this.server.notifyDesktopWorkspaceTurnEnded(this.sessionKey, publishedRequestContext.turnId);
         this.activeRequestContext = null;
@@ -1591,6 +1673,12 @@ class ServerOwnedSession {
       || previousAttention !== (this.pendingApprovalRequestIds.size > 0 || this.pendingUserInputRequestIds.size > 0)
       || previousBackgroundWork !== this.hasBackgroundWork()) this.syncMemoryQueue();
     this.scheduleIdleStop();
+    if (event?.type === 'agent_end' && event.willRetry !== true && this.foregroundPromptRequests === 0) {
+      // Background/legacy workers have no owning prompt RPC to publish this
+      // boundary. Emit the same canonical marker used by foreground requests.
+      const turnId = publishedRequestContext?.turnId || this.latestTurn?.id;
+      if (turnId) this.publish({ type: 'zyra_server_turn_completed', turnId, ...agentEndOutcome(event), ...(event.interruption ? { interruption: event.interruption } : {}) });
+    }
   }
 
   updatePendingOperations(entry) {
@@ -1603,7 +1691,7 @@ class ServerOwnedSession {
     if (type === 'compaction_end') this.pendingOperationEvents.delete('compaction');
     if (type === 'auto_retry_start') this.pendingOperationEvents.set('recovery', entry);
     if (type === 'auto_retry_end') this.pendingOperationEvents.delete('recovery');
-    if (type === 'zyra_server_turn_completed' || type === 'agent_end' && event.willRetry !== true) this.pendingOperationEvents.clear();
+    if (type === 'zyra_server_turn_completed' || type === 'agent_end' && event.willRetry !== true && this.foregroundPromptRequests === 0) this.pendingOperationEvents.clear();
   }
 
   isTurnTerminal(turnIdValue) {
@@ -1625,9 +1713,14 @@ class ServerOwnedSession {
 
   updateRuntimeSummary(event, requestContext, occurredAt) {
     if (event?.canonicalCommit === true) return;
+    if (event?.type === 'queue_update') this.queueState = {
+      steering: Array.isArray(event.steering) ? [...event.steering] : [],
+      followUp: Array.isArray(event.followUp) ? [...event.followUp] : []
+    };
     if ((event?.type === 'message_start' || event?.type === 'message_update') && event.message?.role === 'assistant') this.liveMessage = event.message;
     if (['message_end', 'message_discarded'].includes(event?.type) && event.message?.role === 'assistant') this.liveMessage = null;
     if (event?.type === 'tool_execution_start' && event.toolCallId) this.pendingToolEvents.set(String(event.toolCallId), event);
+    if (event?.type === 'tool_execution_update' && event.toolCallId) this.pendingToolEvents.set(String(event.toolCallId), { ...this.pendingToolEvents.get(String(event.toolCallId)), ...event });
     if (event?.type === 'tool_execution_end' && event.toolCallId) this.pendingToolEvents.delete(String(event.toolCallId));
     if (event?.type === "approval_requested" && event.requestId) {
       this.pendingApprovalRequestIds.add(String(event.requestId));
@@ -1643,11 +1736,7 @@ class ServerOwnedSession {
       this.liveMessage = null;
       this.pendingToolEvents.clear();
       for (const [id, pending] of this.pendingAttentionEvents) {
-        if (pending.type === 'user_input_requested' && pending.mode === 'async') continue;
-        this.pendingAttentionEvents.delete(id);
-        this.pendingUserInputRequestIds.delete(id);
-        this.userInputRequestEpochs.delete(id);
-        this.pendingUserInputModes.delete(id);
+        if (pending.type === 'approval_requested') this.pendingAttentionEvents.delete(id);
       }
       this.pendingApprovalRequestIds.clear();
     }
@@ -1673,7 +1762,7 @@ class ServerOwnedSession {
       this.pendingAttentionEvents.delete(id);
       this.userInputRequestEpochs.delete(id);
     }
-    if (event?.type === 'zyra_server_turn_completed') {
+    if (event?.type === 'zyra_server_turn_completed' && event.outcome && event.outcome !== 'completed') {
       for (const requestId of this.pendingUserInputRequestIds) {
         if (this.pendingUserInputModes.get(requestId) === 'async') continue;
         this.pendingUserInputRequestIds.delete(requestId);
@@ -1701,6 +1790,7 @@ class ServerOwnedSession {
       this.latestTurn = { ...this.latestTurn, assistantMessageId: String(event.message.id) };
     }
     if (event?.type === "auto_retry_end" && event.success === false && this.latestTurn) {
+      if (this.foregroundPromptRequests > 0) return;
       if (this.isTurnTerminal(this.latestTurn.id)) return;
       this.latestTurn = {
         ...this.latestTurn,
@@ -1710,6 +1800,9 @@ class ServerOwnedSession {
       return;
     }
     if (event?.type === "agent_end" && event.willRetry === true) return;
+    // The owning request may still compact, retry or process steering after a
+    // provider ends. Only its explicit completion settles an owned turn.
+    if (event?.type === "agent_end" && this.foregroundPromptRequests > 0) return;
     if (event?.type !== "zyra_server_turn_completed" && event?.type !== "agent_end") return;
     const completedTurnId = turnId || this.latestTurn?.id;
     if (!completedTurnId || this.isTurnTerminal(completedTurnId)) return;
@@ -1761,7 +1854,17 @@ class ServerOwnedSession {
   }
 
   replay(afterSequence) {
-    return this.events.filter((entry) => entry.sequence > afterSequence);
+    let compactionStart = null;
+    return this.events.map((entry) => {
+      if (entry.event?.type === 'compaction_start') compactionStart = entry;
+      if (entry.event?.type !== 'compaction_end') return entry;
+      const start = compactionStart;
+      compactionStart = null;
+      // Old journal terminals can still recover exact identity when their start
+      // remains retained, even if the client's cursor already passed that start.
+      return start && entry.event.startedSequence == null
+        ? { ...entry, event: { ...entry.event, startedSequence: start.sequence, startedAt: start.occurredAt } } : entry;
+    }).filter((entry) => entry.sequence > afterSequence);
   }
 
   summary() {
@@ -1779,11 +1882,15 @@ class ServerOwnedSession {
     };
   }
 
+  hasAttachedChildClients() {
+    return !this.parentOwner && [...this.server.sessions.values()].some(view => view.parentOwner === this && !view.disposed && view.clients.size > 0);
+  }
+
   scheduleIdleStop() {
-    if (this.disposed || this.clients.size > 0 || this.activeRequests > 0 || this.hasBackgroundWork() || this.idleTimer) return;
+    if (this.disposed || this.clients.size > 0 || this.hasAttachedChildClients() || this.activeRequests > 0 || this.hasBackgroundWork() || this.idleTimer) return;
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null;
-      if (this.clients.size > 0 || this.activeRequests > 0 || this.hasBackgroundWork()) return;
+      if (this.clients.size > 0 || this.hasAttachedChildClients() || this.activeRequests > 0 || this.hasBackgroundWork()) return;
       this.dispose("Detached session reached its idle timeout.");
       this.server.removeSession(this);
     }, this.idleTimeoutMs);

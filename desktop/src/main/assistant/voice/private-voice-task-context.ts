@@ -98,13 +98,13 @@ export class PrivateVoiceTaskContext {
         if (!value || value.type !== 'tool_execution_end') return Promise.resolve()
         const result = value.result as { content?: Array<{ type?: string; text?: string }> } | undefined
         // Text evidence only: no screenshots, binary payloads or complete raw tool objects.
-        const text = Array.isArray(result?.content) ? result.content.filter(part => part?.type === 'text' && typeof part.text === 'string').map(part => part.text).join('\n') : ''
-        const tool = typeof value.toolName === 'string' ? value.toolName : 'tool'
+        const text = bounded(Array.isArray(result?.content) ? result.content.filter(part => part?.type === 'text' && typeof part.text === 'string').map(part => part.text).join('\n') : '', 3_000)
+        const evidence: TaskRecord['evidence'][number] = { tool: bounded(typeof value.toolName === 'string' ? value.toolName : 'tool', 100), status: value.isError === true ? 'failed' : 'completed', text }
         return this.enqueue(async () => {
             const journal = await this.load(localThreadId)
             const task = journal.tasks.find(item => item.taskId === taskId)
             if (!task) return
-            task.evidence.push({ tool: bounded(tool, 100), status: value.isError === true ? 'failed' : 'completed', text: bounded(text, 3_000) })
+            task.evidence.push(evidence)
             task.evidence = task.evidence.slice(-24)
             await this.save(journal)
         })

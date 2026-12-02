@@ -2,19 +2,16 @@ export const ASSISTANT_HISTORY_MIN_LOOKAHEAD_VIEWPORTS = 3
 export const ASSISTANT_HISTORY_MAX_LOOKAHEAD_VIEWPORTS = 9
 export const ASSISTANT_HISTORY_MAX_TURNS_PER_PAGE = 3
 export const ASSISTANT_INITIAL_HISTORY_CONTEXT_PX = 96
-export const ASSISTANT_INITIAL_HISTORY_BACKFILL_MAX_PAGES = 3
 
 export type AssistantInitialHistoryBackfillInput = {
     initialLayoutReady: boolean
     selectionSettled: boolean
-    isWorking: boolean
     hasOlder: boolean
     loadingOlder: boolean
     hasLoadError: boolean
     requestPending: boolean
     contentLength: number
     viewportSize: number
-    pagesRequested: number
 }
 
 export function resolveAssistantInitialHistoryBackfill(
@@ -22,7 +19,6 @@ export function resolveAssistantInitialHistoryBackfill(
 ): { shouldRequest: boolean; turnLimit: number } {
     const viewportSize = Math.max(0, Number.isFinite(input.viewportSize) ? input.viewportSize : 0)
     const contentLength = Math.max(0, Number.isFinite(input.contentLength) ? input.contentLength : 0)
-    const pagesRequested = Math.max(0, Math.floor(input.pagesRequested || 0))
     const targetContentLength = viewportSize + ASSISTANT_INITIAL_HISTORY_CONTEXT_PX
     const shouldRequest = input.initialLayoutReady
         && input.selectionSettled
@@ -32,7 +28,6 @@ export function resolveAssistantInitialHistoryBackfill(
         && !input.requestPending
         && viewportSize > 0
         && contentLength < targetContentLength
-        && pagesRequested < ASSISTANT_INITIAL_HISTORY_BACKFILL_MAX_PAGES
     const shortfall = Math.max(0, targetContentLength - contentLength)
     const turnLimit = shortfall > viewportSize * 0.75 ? 2 : 1
     return { shouldRequest, turnLimit }
@@ -110,6 +105,49 @@ export function resolveAssistantHistoryStreamPlan(
 }
 
 export type AssistantHistoryDirection = 'older' | 'newer'
+
+export function resolveAssistantScrollbarReleaseDirection(input: {
+    previousY: number | null
+    pointerY: number
+    direction: AssistantHistoryDirection | null
+}): AssistantHistoryDirection | null {
+    if (input.previousY === null || !Number.isFinite(input.previousY) || !Number.isFinite(input.pointerY)) return null
+    const delta = input.pointerY - input.previousY
+    return Math.abs(delta) > 2 ? delta < 0 ? 'older' : 'newer' : input.direction
+}
+
+export function resolveAssistantSpaceScrollDirection(input: {
+    key: string
+    shiftKey: boolean
+    ctrlKey: boolean
+    altKey: boolean
+    metaKey: boolean
+    defaultPrevented: boolean
+    isComposing: boolean
+}, consumesSpace: boolean): AssistantHistoryDirection | null {
+    if (![' ', 'Spacebar'].includes(input.key) || consumesSpace || input.defaultPrevented
+        || input.isComposing || input.ctrlKey || input.altKey || input.metaKey) return null
+    return input.shiftKey ? 'older' : 'newer'
+}
+
+export function resolveAssistantScrollbarTrackDirection(input: {
+    pointerOffset: number
+    viewportSize: number
+    scrollHeight: number
+    scrollTop: number
+    minimumThumbSize: number
+}): AssistantHistoryDirection | null {
+    if (!Object.values(input).every(Number.isFinite) || input.viewportSize <= 0
+        || input.scrollHeight <= input.viewportSize || input.minimumThumbSize <= 0
+        || input.pointerOffset < 0 || input.pointerOffset > input.viewportSize) return null
+    // Timeline CSS owns a button-free track and this minimum thumb length.
+    // A press inside the thumb remains directionless until actual pointer motion.
+    const thumbSize = Math.min(input.viewportSize, Math.max(input.minimumThumbSize, input.viewportSize ** 2 / input.scrollHeight))
+    const scrollable = input.scrollHeight - input.viewportSize
+    const thumbTop = clamp(input.scrollTop, 0, scrollable) / scrollable * (input.viewportSize - thumbSize)
+    return input.pointerOffset < thumbTop ? 'older'
+        : input.pointerOffset > thumbTop + thumbSize ? 'newer' : null
+}
 
 export function resolveAssistantScrollbarHistoryDemand(input: {
     dragActive: boolean

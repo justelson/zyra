@@ -369,9 +369,8 @@ const multiBatchMarkup = renderToStaticMarkup(
     />
 )
 assert.doesNotMatch(multiBatchMarkup, />Tool Calls(?: \(\d+\))?</, 'separate child Action batches stay label-free')
-assert.equal((multiBatchMarkup.match(/data-assistant-typed-action=/g) || []).length, 2, 'separate child Action batches retain both typed rows')
-assert.match(multiBatchMarkup, /data-assistant-typed-action="agent-tool:read-auth"/)
-assert.match(multiBatchMarkup, /data-assistant-typed-action="agent-tool:search-auth"/)
+assert.equal((multiBatchMarkup.match(/data-assistant-action-batch="true"/g) || []).length, 1, 'child tools share the real collapsed Action batch')
+assert.equal((multiBatchMarkup.match(/data-assistant-typed-action=/g) || []).length, 0, 'collapsed child batches defer their tool rows; the real renderer verifies both rows after expansion')
 assert.doesNotMatch(multiBatchMarkup, /Conversation usage| tokens/, 'chat does not add a token footer')
 
 const missingFinalMarkup = renderToStaticMarkup(

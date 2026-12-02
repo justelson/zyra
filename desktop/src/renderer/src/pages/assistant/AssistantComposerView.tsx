@@ -1,7 +1,7 @@
 // @refresh reset
 import { useComposerDrawerMotion } from './useComposerDrawerMotion'
 import { ComposerTextInput } from './ComposerTextInput'
-import { AssistantComposerQueue, useAssistantComposerQueueState } from './AssistantComposerQueue'
+import { AssistantComposerQueue, useAssistantComposerQueueState, type AssistantComposerQueueState } from './AssistantComposerQueue'
 import { NewChatGitDrawer } from './NewChatGitDrawer'
 import { ASSISTANT_COMPOSER_FOCUS_CLASS_NAME } from './assistant-composer-focus'
 import { useAssistantComposerFocus } from './useAssistantComposerFocus'
@@ -27,7 +27,6 @@ import AssistantAttachmentPreviewModal from './AssistantAttachmentPreviewModal'
 import { AssistantVoiceRecorderBar } from './AssistantVoiceRecorderBar'
 import { AssistantNewChatProjectChip } from './AssistantNewChatProjectChip'
 import { AssistantComposerContextIndicator } from './AssistantComposerContextIndicator'
-import { AssistantBusySendSplitButton } from './AssistantBusySendSplitButton'
 import { AssistantComposerCommandMenu } from './AssistantComposerCommandMenu'
 import { AssistantComposerFileMenu } from './AssistantComposerFileMenu'
 import { ComposerAttachmentsShelf, ComposerFooterControls, ComposerMentionMenu, ComposerRealtimeVoiceButton, ComposerSendButton, ComposerVoiceButton } from './AssistantComposerSections'
@@ -117,19 +116,34 @@ async function loadPromptResources(projectPath?: string | null): Promise<Assista
     return requestEntry.promise
 }
 
-export function AssistantComposerView({
-    controller,
-    modelInactivity,
-    realtimeVoiceDisabled = true,
-    onPrepareRealtimeVoice,
-    onStartRealtimeVoice
-}: {
+type AssistantComposerViewProps = {
     controller: AssistantComposerController
+    queueState?: AssistantComposerQueueState
     modelInactivity?: AssistantModelInactivityPanelProps
     realtimeVoiceDisabled?: boolean
     onPrepareRealtimeVoice?: () => void
     onStartRealtimeVoice?: (configuration: AssistantVoiceExecutionConfiguration) => void
-}) {
+}
+
+export function AssistantComposerView(props: AssistantComposerViewProps) {
+    return props.queueState
+        ? <ComposerViewWithQueue {...props} queueState={props.queueState} />
+        : <LocalQueueComposerView {...props} />
+}
+
+function LocalQueueComposerView(props: AssistantComposerViewProps) {
+    const queueState = useAssistantComposerQueueState(props.controller.loadedSessionId)
+    return <ComposerViewWithQueue {...props} queueState={queueState} />
+}
+
+function ComposerViewWithQueue({
+    controller,
+    queueState,
+    modelInactivity,
+    realtimeVoiceDisabled = true,
+    onPrepareRealtimeVoice,
+    onStartRealtimeVoice
+}: Omit<AssistantComposerViewProps, 'queueState'> & { queueState: AssistantComposerQueueState }) {
     const navigate = useNavigate()
     const { settings, updateSettings } = useSettings()
     const commandMenuId = useId()
@@ -138,7 +152,6 @@ export function AssistantComposerView({
     const canSend = capabilities.canSend
     const showBusySendActions = capabilities.showBusySendActions
     const [textareaScrollTop, setTextareaScrollTop] = useState(0)
-    const queueState = useAssistantComposerQueueState(controller.loadedSessionId)
     const [promptResources, setPromptResources] = useState<AssistantPromptResourcesPayload | null>(() =>
         readCachedPromptResources(controller.projectPath)
     )
@@ -151,7 +164,8 @@ export function AssistantComposerView({
     const drawerRef = useRef<HTMLDivElement | null>(null)
     const attachmentShelfRef = useRef<HTMLDivElement | null>(null)
     const commandActivationPendingRef = useRef(false)
-    const hasFloatingShelf = controller.queuedMessages.length > 0 || (controller.placement !== 'center' && controller.contextFiles.length > 0)
+    const hasAttachmentShelf = controller.placement !== 'center' && controller.contextFiles.length > 0
+    const hasFloatingShelf = controller.queuedMessages.length > 0 || hasAttachmentShelf
     const hasInlineMentionOverlay = controller.text.length > 0 && controller.inlineMentionTags.length > 0
     const {
         iconTheme,
@@ -162,11 +176,14 @@ export function AssistantComposerView({
         settings
     })
     const composerPlaceholder = capabilities.placeholder
-    const sendActionDisabled = capabilities.sendDisabled || Boolean(controller.selectionUnavailableReason) || (voiceBusy && !capabilities.canStop)
+    const primaryActionStops = controller.isStopping || (capabilities.canStop && !canSend)
+    const canContinue = controller.canContinue && !controller.isThinking && !controller.isSending && !controller.isStopping
+        && !voiceBusy && !controller.text.trim() && controller.contextFiles.length === 0 && !controller.isDirty
+    const sendActionDisabled = capabilities.sendDisabled || Boolean(controller.selectionUnavailableReason) || (voiceBusy && !primaryActionStops)
     const currentSubmitLabel = controller.isDirty && controller.dirtySubmitLabel
         ? controller.dirtySubmitLabel
         : controller.submitLabel
-    const showRealtimeVoicePrimaryAction = shouldShowComposerRealtimeVoicePrimaryAction({
+    const showRealtimeVoicePrimaryAction = !canContinue && shouldShowComposerRealtimeVoicePrimaryAction({
         currentSubmitLabel,
         text: controller.text,
         contextFilesLength: controller.contextFiles.length,
@@ -281,13 +298,18 @@ export function AssistantComposerView({
     }, [activeMenuItemCount])
 
     useLayoutEffect(() => {
-        const host = attachmentShelfRef.current
+        const host = slashMenuPresent ? drawerRef.current : attachmentShelfRef.current
         if (!host) {
             controller.onAttachmentShelfBoundsChange?.(null)
             return
         }
 
         const measure = () => {
+            if (slashMenuPresent) {
+                const rect = host.getBoundingClientRect()
+                controller.onAttachmentShelfBoundsChange?.(rect.width > 0 && rect.height > 0 ? { top: rect.top, right: rect.right, bottom: rect.bottom, left: rect.left, width: rect.width, height: rect.height } : null)
+                return
+            }
             const itemRects = Array.from(host.querySelectorAll<HTMLElement>('[data-composer-attachment-item="true"]'))
                 .map((element) => element.getBoundingClientRect())
                 .filter((rect) => rect.width > 0 && rect.height > 0)
@@ -404,7 +426,7 @@ export function AssistantComposerView({
             controller.setInlineMentionTags((current) => [...reconcileInlineMentionTags(controller.text, next.text, current), { id: `${item.id}:${slashToken.start}`, path: item.value, relativePath: item.value, label: item.label.replace(/^\/skill:/, '').replace(/^\//, ''), kind: item.kind, start: slashToken.start, end: slashToken.start + item.value.length }])
             controller.setText(next.text)
             controller.setComposerCursor(next.cursor)
-            if (controller.historyCursor != null) controller.setHistoryCursor(null)
+            controller.promptRecall?.cancel()
             window.requestAnimationFrame(() => {
                 const textarea = controller.textareaRef.current
                 textarea?.focus()
@@ -432,7 +454,7 @@ export function AssistantComposerView({
         controller.setInlineMentionTags((current) => reconcileInlineMentionTags(controller.text, next.text, current))
         controller.setText(next.text)
         controller.setComposerCursor(next.cursor)
-        if (controller.historyCursor != null) controller.setHistoryCursor(null)
+        controller.promptRecall?.cancel()
         window.requestAnimationFrame(() => {
             const textarea = controller.textareaRef.current
             textarea?.focus()
@@ -446,7 +468,9 @@ export function AssistantComposerView({
     }, [])
 
     const handleComposerKeyDown = useCallback((event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-        if (!showSlashMenu) {
+        const historyArrow = (event.key === 'ArrowUp' || event.key === 'ArrowDown')
+            && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey
+        if (!showSlashMenu || (historyArrow && controller.promptRecall?.active)) {
             controller.handleKeyDown(event)
             return
         }
@@ -508,10 +532,10 @@ export function AssistantComposerView({
                         className={cn(
                             'pointer-events-none absolute inset-x-0',
                             slashMenuPresent && controller.placement === 'center' ? 'top-full z-30 -mt-[17px]' : 'bottom-full',
-                            slashMenuPresent ? 'z-30 -mb-[17px]' : 'z-50 mb-[-2px]'
+                            slashMenuPresent || (controller.queuedMessages.length > 0 && !hasAttachmentShelf) ? 'z-30 -mb-[17px]' : 'z-50 mb-[-2px]'
                         )}
                     >
-                        <div className="flex flex-col gap-1" ref={shelfWheelRef}>
+                        <div className={cn('flex flex-col', hasAttachmentShelf ? 'gap-1' : 'gap-0')} ref={shelfWheelRef}>
                             {slashMenuPresent ? (
                                 <AnimatedHeight
                                     isOpen={slashMenuAnimatedOpen}
@@ -551,7 +575,7 @@ export function AssistantComposerView({
                                 </AnimatedHeight>
                             ) : (
                                 <>
-                            <AnimatedHeight isOpen={controller.queuedMessages.length > 0} duration={220}>
+                            <AnimatedHeight isOpen={controller.queuedMessages.length > 0} duration={220} className={controller.queuedMessages.length > 0 && hasAttachmentShelf ? '-mb-[17px]' : undefined}>
                                 <AssistantComposerQueue controller={controller} state={queueState} />
                             </AnimatedHeight>
                             {controller.placement !== 'center' ? <ComposerAttachmentsShelf
@@ -612,7 +636,7 @@ export function AssistantComposerView({
                                 ? 'border-white/[0.09] bg-[color-mix(in_srgb,var(--color-card)_97%,transparent)] shadow-[0_18px_54px_rgba(0,0,0,0.30),0_1px_0_rgba(255,255,255,0.045),inset_0_1px_0_rgba(255,255,255,0.045),inset_0_-1px_0_rgba(0,0,0,0.18)] backdrop-blur-md'
                                 : 'border-[var(--surface-divider)] bg-[color-mix(in_srgb,var(--surface-floating)_94%,transparent)] shadow-[0_22px_68px_color-mix(in_srgb,var(--color-bg)_54%,transparent),0_1px_0_rgba(255,255,255,0.045),inset_0_1px_0_color-mix(in_srgb,var(--color-text)_4%,transparent)] backdrop-blur-[18px]'
                         )}
-                        data-assistant-composer-frame="true"
+                        data-zyra-part="chat.composer" data-assistant-composer-frame="true"
                     >
                         {controller.placement === 'bottom' ? (
                             <>
@@ -651,20 +675,7 @@ export function AssistantComposerView({
                             )}
                         >
                             <div className="relative px-3 pb-1.5 pt-2.5 sm:px-3.5 sm:pt-3">
-
-
                             <div className="flex min-h-[50px] items-start gap-2">
-                                <button
-                                    type="button"
-                                    onClick={() => controller.filePickerRef.current?.click()}
-                                    disabled={capabilities.attachDisabled}
-                                    className="mt-0.5 rounded-md p-1 text-sparkle-text-muted transition-colors hover:bg-sparkle-card-hover hover:text-sparkle-text disabled:opacity-50"
-                                    title={capabilities.attachDisabled
-                                        ? capabilities.detailLabel || 'Attachments are unavailable right now'
-                                        : 'Attach files'}
-                                >
-                                    <Plus size={15} />
-                                </button>
                                 <div className="relative min-w-0 flex-1">
                                     <ComposerTextInput
                                         tags={controller.inlineMentionTags}
@@ -686,9 +697,12 @@ export function AssistantComposerView({
                                             controller.setInlineMentionTags((current) => reconcileInlineMentionTags(controller.text, nextText, current))
                                             controller.setText(nextText)
                                             controller.setComposerCursor(event.target.selectionStart ?? nextText.length)
-                                            if (controller.historyCursor != null) controller.setHistoryCursor(null)
+                                            controller.promptRecall?.cancel()
                                         }}
-                                        onPointerDown={() => controller.voiceInput.stopBrowserOnInput()}
+                                        onPointerDown={() => {
+                                            controller.promptRecall?.cancel()
+                                            controller.voiceInput.stopBrowserOnInput()
+                                        }}
                                         onFocus={() => controller.voiceInput.stopBrowserOnInput()}
                                         onClick={(event) => {
                                             controller.voiceInput.stopBrowserOnInput()
@@ -762,49 +776,62 @@ export function AssistantComposerView({
                                 </>
                             ) : (
                                 <>
-                        <ComposerFooterControls
-                            isCompactFooter={controller.isCompactFooter}
-                            placement={controller.placement}
-                            controlsLocked={capabilities.controlsLocked}
-                            modelDropdownRef={controller.modelDropdownRef}
-                            showModelDropdown={controller.showModelDropdown}
-                                setShowModelDropdown={controller.setShowModelDropdown}
-                                modelsLoading={controller.modelsLoading}
-                                modelsError={controller.modelsError}
-                                modelQuery={controller.modelQuery}
-                                setModelQuery={controller.setModelQuery}
-                                setActiveModelIndex={controller.setActiveModelIndex}
-                                modelListRef={controller.modelListRef}
-                                filteredModelOptions={controller.filteredModelOptions}
-                                activeModelIndex={controller.activeModelIndex}
-                                selectedModel={controller.selectedModel}
-                                selectedModelLabel={controller.selectedModelLabel}
-                                latestModelId={controller.latestModelId}
-                                setSelectedModel={controller.setSelectedModel}
-                                onRefreshModels={controller.onRefreshModels}
-                                traitsDropdownRef={controller.traitsDropdownRef}
-                                showTraitsDropdown={controller.showTraitsDropdown}
-                                setShowTraitsDropdown={controller.setShowTraitsDropdown}
-                                EFFORT_OPTIONS={controller.EFFORT_OPTIONS}
-                                selectedEffort={controller.selectedEffort}
-                                setSelectedEffort={controller.setSelectedEffort}
-                                EFFORT_LABELS={controller.EFFORT_LABELS}
-                                fastModeEnabled={controller.fastModeEnabled}
-                                setFastModeEnabled={controller.setFastModeEnabled}
-                                selectedInteractionMode={controller.selectedInteractionMode}
-                                setSelectedInteractionMode={controller.setSelectedInteractionMode}
-                                selectedRuntimeMode={controller.selectedRuntimeMode}
-                                setSelectedRuntimeMode={controller.setSelectedRuntimeMode}
-                                displayedProfile={controller.displayedProfile}
-                                zyraProfile={controller.zyraProfile}
-                                onZyraProfileChange={controller.onZyraProfileChange}
-                                isConnected={controller.isConnected}
-                                isConnecting={controller.isConnecting}
-                                reconnectPending={controller.reconnectPending}
-                                onReconnect={controller.onReconnect}
-                            />
+                                    <button
+                                        type="button"
+                                        onClick={() => controller.filePickerRef.current?.click()}
+                                        disabled={capabilities.attachDisabled}
+                                        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-sparkle-text-muted transition-colors hover:bg-sparkle-card-hover hover:text-sparkle-text disabled:opacity-50"
+                                        aria-label="Attach files"
+                                        title={capabilities.attachDisabled
+                                            ? capabilities.detailLabel || 'Attachments are unavailable right now'
+                                            : 'Attach files'}
+                                    >
+                                        <Plus size={15} />
+                                    </button>
+                                    <ComposerFooterControls
+                                        isCompactFooter={controller.isCompactFooter}
+                                        placement={controller.placement}
+                                        controlsLocked={capabilities.controlsLocked}
+                                        modelDropdownRef={controller.modelDropdownRef}
+                                        showModelDropdown={controller.showModelDropdown}
+                                        setShowModelDropdown={controller.setShowModelDropdown}
+                                        modelsLoading={controller.modelsLoading}
+                                        modelsError={controller.modelsError}
+                                        modelQuery={controller.modelQuery}
+                                        setModelQuery={controller.setModelQuery}
+                                        setActiveModelIndex={controller.setActiveModelIndex}
+                                        modelListRef={controller.modelListRef}
+                                        filteredModelOptions={controller.filteredModelOptions}
+                                        activeModelIndex={controller.activeModelIndex}
+                                        selectedModel={controller.selectedModel}
+                                        selectedModelLabel={controller.selectedModelLabel}
+                                        latestModelId={controller.latestModelId}
+                                        setSelectedModel={controller.setSelectedModel}
+                                        onRefreshModels={controller.onRefreshModels}
+                                        traitsDropdownRef={controller.traitsDropdownRef}
+                                        showTraitsDropdown={controller.showTraitsDropdown}
+                                        setShowTraitsDropdown={controller.setShowTraitsDropdown}
+                                        EFFORT_OPTIONS={controller.EFFORT_OPTIONS}
+                                        selectedEffort={controller.selectedEffort}
+                                        setSelectedEffort={controller.setSelectedEffort}
+                                        EFFORT_LABELS={controller.EFFORT_LABELS}
+                                        serviceTiers={controller.selectedModelMetadata?.serviceTiers}
+                                        fastModeEnabled={controller.effectiveSpeed}
+                                        setFastModeEnabled={controller.setFastModeEnabled}
+                                        selectedInteractionMode={controller.selectedInteractionMode}
+                                        setSelectedInteractionMode={controller.setSelectedInteractionMode}
+                                        selectedRuntimeMode={controller.selectedRuntimeMode}
+                                        setSelectedRuntimeMode={controller.setSelectedRuntimeMode}
+                                        displayedProfile={controller.displayedProfile}
+                                        zyraProfile={controller.zyraProfile}
+                                        onZyraProfileChange={controller.onZyraProfileChange}
+                                        isConnected={controller.isConnected}
+                                        isConnecting={controller.isConnecting}
+                                        reconnectPending={controller.reconnectPending}
+                                        onReconnect={controller.onReconnect}
+                                    />
 
-                            <div className={cn('assistant-composer-footer-actions flex shrink-0 items-center', showBusySendActions ? 'gap-1.5 [--assistant-footer-action-gap:0.375rem]' : 'gap-2 [--assistant-footer-action-gap:0.5rem]')}>
+                            <div className="assistant-composer-footer-actions flex shrink-0 items-center gap-2 [--assistant-footer-action-gap:0.5rem]">
                                 <AssistantComposerContextIndicator
                                     usage={controller.latestTurnUsage}
                                     modelContextWindow={controller.selectedModelContextWindow}
@@ -826,29 +853,7 @@ export function AssistantComposerView({
                                     disabled={capabilities.voiceDisabled || controller.voiceInput.isStarting || controller.voiceInput.isTranscribing}
                                     onToggle={controller.voiceInput.toggleRecording}
                                 />
-                                {showBusySendActions ? (
-                                    <>
-                                        <AssistantBusySendSplitButton
-                                            defaultMode={controller.busyMessageMode}
-                                            disabled={sendActionDisabled}
-                                            queuedCount={controller.queuedMessageCount}
-                                            onQueue={controller.handleQueueSend}
-                                            onForce={controller.handleForceSend}
-                                        />
-                                        <ComposerSendButton
-                                            disabled={sendActionDisabled}
-                                            isConnected={controller.isConnected}
-                                            isThinking={true}
-                                            isStopping={controller.isStopping}
-                                            canSend={false}
-                                            label={currentSubmitLabel}
-                                            reconnectPending={controller.reconnectPending}
-                                            onStop={controller.onStop}
-                                            onReconnect={controller.onReconnect}
-                                            onSend={() => void controller.handleSend()}
-                                        />
-                                    </>
-                                ) : showRealtimeVoicePrimaryAction ? (
+                                {showRealtimeVoicePrimaryAction ? (
                                     <ComposerRealtimeVoiceButton onPrepare={onPrepareRealtimeVoice} onStart={() => onStartRealtimeVoice?.(
                                         buildAssistantVoiceExecutionConfiguration({
                                             model: controller.selectedModel,
@@ -856,16 +861,18 @@ export function AssistantComposerView({
                                             effort: controller.selectedEffort,
                                             interactionMode: controller.selectedInteractionMode,
                                             profile: controller.zyraProfile,
-                                            fastModeEnabled: controller.fastModeEnabled
+                                            fastModeEnabled: controller.effectiveSpeed
                                         })
                                     )} />
                                 ) : (
                                     <ComposerSendButton
-                                        disabled={sendActionDisabled}
+                                        disabled={canContinue ? capabilities.inputDisabled || Boolean(controller.selectionUnavailableReason) : sendActionDisabled}
                                         isConnected={controller.isConnected}
                                         isThinking={controller.isThinking}
                                         isStopping={controller.isStopping}
                                         canSend={canSend}
+                                        canContinue={canContinue}
+                                        onContinue={() => void controller.handleContinue()}
                                         label={currentSubmitLabel}
                                         reconnectPending={controller.reconnectPending}
                                         onStop={controller.onStop}

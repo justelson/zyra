@@ -17,6 +17,9 @@ import {
     resolveAssistantInitialHistoryBackfill,
     resolveAssistantHistoryStreamPlan,
     resolveAssistantScrollbarHistoryDemand,
+    resolveAssistantScrollbarTrackDirection,
+    resolveAssistantSpaceScrollDirection,
+    resolveAssistantScrollbarReleaseDirection,
     updateAssistantHistoryScrollVelocity
 } from '../src/renderer/src/pages/assistant/assistant-history-streaming-policy'
 import { replaceAssistantTimelineActivityEntry } from '../src/renderer/src/pages/assistant/useAssistantTimelineEntries'
@@ -37,7 +40,7 @@ assert.equal(focus.focusMessageId, null, 'canonical updates cannot resurrect the
 focus = resolveAssistantTimelineFocusAfterFollow(focus.state, { windowKey: 'chat-a', followLatestRequestKey: 'send:one', focusMessageId: 'new-search-target' })
 assert.equal(focus.focusMessageId, 'new-search-target', 'a fresh deliberate search still takes ownership')
 focus = resolveAssistantTimelineFocusAfterFollow(focus.state, { windowKey: 'chat-b', followLatestRequestKey: null, focusMessageId: 'older-prompt' })
-assert.equal(focus.focusMessageId, 'older-prompt', 'a send in another chat cannot suppress this chat’s reveal')
+assert.equal(focus.focusMessageId, 'older-prompt', 'a send in another chat cannot suppress this chatâ€™s reveal')
 
 assert.equal(getAssistantTimelineDistanceFromEnd({ scrollHeight: 2_000, scrollTop: 1_100, clientHeight: 700 }), 200)
 assert.equal(isAssistantTimelineNearEnd({ scrollHeight: 2_000, scrollTop: 1_220, clientHeight: 700 }), true, 'the 96px floor keeps a near-end reader attached')
@@ -76,43 +79,36 @@ assert.equal(idleStreamPlan.shouldRequest, false, 'opening at the latest turn ca
 assert.deepEqual(resolveAssistantInitialHistoryBackfill({
     initialLayoutReady: true,
     selectionSettled: true,
-    isWorking: false,
     hasOlder: true,
     loadingOlder: false,
     hasLoadError: false,
     requestPending: false,
     contentLength: 730,
     viewportSize: 829,
-    pagesRequested: 0
-}), { shouldRequest: true, turnLimit: 1 }, 'an underfilled reopened chat backfills one local turn before it can look like a one-turn transcript')
+    }), { shouldRequest: true, turnLimit: 1 }, 'an underfilled reopened chat backfills one local turn before it can look like a one-turn transcript')
 assert.equal(resolveAssistantInitialHistoryBackfill({
     initialLayoutReady: true,
     selectionSettled: true,
-    isWorking: false,
     hasOlder: true,
     loadingOlder: false,
     hasLoadError: false,
     requestPending: false,
     contentLength: 940,
     viewportSize: 829,
-    pagesRequested: 1
-}).shouldRequest, false, 'a viewport with one row of readable context does not fetch another page')
+    }).shouldRequest, false, 'a viewport with one row of readable context does not fetch another page')
 assert.equal(resolveAssistantInitialHistoryBackfill({
     initialLayoutReady: true,
-    isWorking: false,
     hasOlder: true,
     loadingOlder: false,
     hasLoadError: false,
     requestPending: false,
     contentLength: 200,
     viewportSize: 829,
-    pagesRequested: 0,
     selectionSettled: false
 }).shouldRequest, false, 'an underfilled Chat waits for selection hydration to release the same history cursor')
 assert.equal(resolveAssistantInitialHistoryBackfill({
     initialLayoutReady: true,
     selectionSettled: true,
-    isWorking: true,
     hasOlder: true,
     loadingOlder: false,
     hasLoadError: false,
@@ -124,15 +120,13 @@ assert.equal(resolveAssistantInitialHistoryBackfill({
 assert.equal(resolveAssistantInitialHistoryBackfill({
     initialLayoutReady: true,
     selectionSettled: true,
-    isWorking: false,
     hasOlder: true,
     loadingOlder: false,
     hasLoadError: false,
     requestPending: false,
     contentLength: 200,
     viewportSize: 829,
-    pagesRequested: 3
-}).shouldRequest, false, 'viewport backfill has a strict request cap for short historical turns')
+    }).shouldRequest, true, 'short historical turns keep filling the viewport after three pages')
 const slowStreamPlan = resolveAssistantHistoryStreamPlan({
     startupSettled: true,
     upwardIntent: true,
@@ -172,6 +166,28 @@ assert.ok(updateAssistantHistoryScrollVelocity(0, 700, 16) > updateAssistantHist
 assert.equal(normalizeAssistantHistoryWheelDelta(3, 0, 900), 3)
 assert.equal(normalizeAssistantHistoryWheelDelta(3, 1, 900), 48, 'line-mode wheels match the Markdown viewer pixel normalization')
 assert.equal(normalizeAssistantHistoryWheelDelta(1, 2, 900), 900, 'page-mode wheels normalize to the viewport')
+assert.equal(resolveAssistantScrollbarReleaseDirection({ previousY: 100, pointerY: 140, direction: null }), 'newer')
+assert.equal(resolveAssistantScrollbarReleaseDirection({ previousY: 140, pointerY: 100, direction: null }), 'older')
+assert.equal(resolveAssistantScrollbarReleaseDirection({ previousY: 100, pointerY: 100, direction: null }), null, 'stationary thumb release cannot infer intent from a layout change')
+assert.equal(resolveAssistantScrollbarReleaseDirection({ previousY: null, pointerY: 140, direction: 'newer' }), null, 'track presses retain their own ownership path')
+const space = { key: ' ', shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, defaultPrevented: false, isComposing: false }
+assert.equal(resolveAssistantSpaceScrollDirection(space, false), 'newer')
+assert.equal(resolveAssistantSpaceScrollDirection({ ...space, shiftKey: true }, false), 'older')
+assert.equal(resolveAssistantSpaceScrollDirection({ ...space, key: 'Spacebar' }, false), 'newer')
+assert.equal(resolveAssistantSpaceScrollDirection({ ...space, key: 'Enter' }, false), null)
+assert.equal(resolveAssistantSpaceScrollDirection(space, true), null, 'controls that own Space cannot create page-down intent')
+for (const flag of ['ctrlKey', 'altKey', 'metaKey', 'defaultPrevented', 'isComposing'] as const) {
+    assert.equal(resolveAssistantSpaceScrollDirection({ ...space, [flag]: true }, false), null, `${flag} must preserve a non-paging Space`)
+}
+const track = { viewportSize: 800, scrollHeight: 8000, scrollTop: 3600, minimumThumbSize: 24 }
+assert.equal(resolveAssistantScrollbarTrackDirection({ ...track, pointerOffset: 600 }), 'newer', 'a stationary click below the thumb supplies explicit downward intent')
+assert.equal(resolveAssistantScrollbarTrackDirection({ ...track, pointerOffset: 100 }), 'older')
+assert.equal(resolveAssistantScrollbarTrackDirection({ ...track, pointerOffset: 400 }), null, 'a stationary thumb press cannot turn layout compensation into user motion')
+assert.equal(resolveAssistantScrollbarTrackDirection({ ...track, scrollHeight: 800000, scrollTop: 0, pointerOffset: 20 }), null, 'long histories respect the CSS-owned minimum thumb, not an unrealistically tiny ratio')
+assert.equal(resolveAssistantScrollbarTrackDirection({ ...track, scrollHeight: 800000, scrollTop: 0, pointerOffset: 30 }), 'newer')
+assert.equal(resolveAssistantScrollbarTrackDirection({ ...track, scrollHeight: 800, pointerOffset: 700 }), null)
+assert.equal(resolveAssistantScrollbarTrackDirection({ ...track, pointerOffset: Number.NaN }), null)
+assert.equal(resolveAssistantScrollbarTrackDirection({ ...track, pointerOffset: 400, minimumThumbSize: Number.NaN }), null)
 assert.deepEqual(resolveAssistantScrollbarHistoryDemand({
     dragActive: false,
     dragDirection: null,
@@ -262,7 +278,7 @@ assert.ok(incrementalMs < 100, 'a single tool lifecycle update remains bounded o
 const virtualTimelineSource = readFileSync(new URL('../src/renderer/src/pages/assistant/AssistantVirtualTimeline.tsx', import.meta.url), 'utf8')
 assert.equal(virtualTimelineSource.includes('selectionSettled: !props.selectionHydrating'), true, 'initial backfill waits until Chat selection and detail hydration release the history cursor')
 assert.equal(virtualTimelineSource.includes('if (accepted === false) initialHistoryBackfillActiveRef.current = false'), false, 'a transiently rejected page cannot permanently disable first-screen context')
-assert.match(virtualTimelineSource, /accepted === false[\s\S]{0,180}initialHistoryBackfillPagesRef\.current = Math\.max/, 'a rejected page restores its bounded retry budget')
+assert.match(virtualTimelineSource, /accepted === false[\s\S]{0,180}initialHistoryBackfillActiveRef\.current = false/, 'a rejected initial page stops automatic retries')
 assert.match(virtualTimelineSource, /initialHistoryBackfillWindowKeyRef\.current !== props\.windowKey[\s\S]{0,420}olderLoadRequestOwnerRef\.current = null[\s\S]{0,120}newerLoadRequestOwnerRef\.current = null/, 'each Chat window clears stale page-request ownership synchronously')
 assert.equal(virtualTimelineSource.includes('requestId: ++nextHistoryLoadRequestIdRef.current'), true, 'revisiting the same Chat receives a new page owner instead of reusing its window key')
 const stylesSource = readFileSync(new URL('../src/renderer/src/index.css', import.meta.url), 'utf8')
@@ -301,7 +317,7 @@ assert.equal(timelineSource.includes('ASSISTANT_MARKDOWN_PREWARM_MAX_LENGTH = 32
 assert.equal(timelineSource.includes('prewarmCodeBlocks: false'), true, 'chat-entry prewarming never starts syntax highlighting in the first scroll window')
 assert.equal(virtualTimelineSource.includes('INITIAL_END_FOLLOW_DELAYS_MS'), false, 'bootstrap positioning has no retry-timer ladder')
 assert.equal(virtualTimelineSource.includes('COMPLETION_END_FOLLOW_DELAYS_MS'), false, 'completion positioning has no retry-timer ladder')
-assert.match(virtualTimelineSource, /addEventListener\('wheel', handleWheel, \{ passive: true \}\)/, 'chat leaves physical wheel movement on Chromium’s compositor instead of blocking input')
+assert.match(virtualTimelineSource, /addEventListener\('wheel', handleWheel, \{ passive: true \}\)/, 'chat leaves physical wheel movement on Chromiumâ€™s compositor instead of blocking input')
 assert.equal(virtualTimelineSource.includes('wheelTargetRef'), false, 'chat cannot accumulate a delayed synthetic target ahead of the viewport')
 assert.equal(virtualTimelineSource.includes('event.preventDefault()'), false, 'chat wheel input cannot be swallowed while pagination intent is observed')
 assert.equal(virtualTimelineSource.includes('wheelAnimationFrameRef'), false, 'chat cannot retain a JavaScript animation-frame scroll loop')
@@ -335,7 +351,7 @@ assert.equal(virtualTimelineSource.includes("addEventListener(ASSISTANT_TIMELINE
 assert.equal(virtualTimelineSource.includes('addEventListener(ASSISTANT_TIMELINE_FOLLOW_END_EVENT'), true, 'the latest button restores live-follow through a distinct event')
 assert.match(virtualTimelineSource, /handledFollowRequestRef\.current\.key === key\) return/, 'canonical updates cannot replay a consumed send and steal manual history navigation')
 assert.match(virtualTimelineSource, /maintainScrollAtEndThreshold=\{scrollMode === 'following-end' \? Number\.POSITIVE_INFINITY : 0\.12\}/, 'a tall prompt cannot break explicitly owned live follow')
-assert.match(conversationPaneSource, /followLatestRequestKey=\{optimisticBoundaryBelongsToThread && optimisticPromptBoundary/, 'only a send belonging to the displayed chat can request latest-follow')
+assert.equal(conversationPaneSource.includes('followLatestRequestKey={pendingMessages.followRequestKey || (optimisticBoundaryBelongsToThread && optimisticPromptBoundary'), true, 'only owner-scoped pending sends or the displayed boundary request latest-follow')
 const pageScrollSource = readFileSync(new URL('../src/renderer/src/pages/assistant/useAssistantPageTimelineScroll.ts', import.meta.url), 'utf8')
 assert.match(pageScrollSource, /new CustomEvent\(ASSISTANT_TIMELINE_FOLLOW_END_EVENT/, 'Scroll to bottom does not masquerade as a checkpoint jump')
 assert.doesNotMatch(pageScrollSource, /element\.scrollTo\(/, 'LegendList remains the sole owner of end scrolling')

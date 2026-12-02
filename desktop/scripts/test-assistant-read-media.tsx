@@ -26,7 +26,12 @@ assert.match(preview(fileImage), /zyra:\/\/\/C:\/workspace\/assets\/old%20screen
 for (const [extension, tag, icon] of [['mp4', 'video', 'film'], ['wav', 'audio', 'music4']] as const) {
     const media = read(extension, `C:/workspace/clip.${extension}`, { output: 'Binary file' })
     assert.equal(getAssistantCapturedRead(media), null)
-    assert.match(preview(media), new RegExp(`<${tag}[^>]*controls=""`))
+    const markup = preview(media)
+    if (tag === 'audio') {
+        assert.match(markup, /data-audio-player=""/, 'captured audio uses the shared custom controls')
+        assert.match(markup, /aria-label="Play clip.wav"/)
+        assert.doesNotMatch(markup.match(/<audio\b[^>]*>/)?.[0] || '', /\bcontrols(?:=|\s|>)/, 'custom and native audio controls never overlap')
+    } else assert.match(markup, /<video[^>]*controls=""/)
     assert.doesNotMatch(preview(media), /autoplay|data-assistant-read-snapshot="exact"/)
     assert.match(render(createElement(AssistantTimelineReadAction, { activity: media })), new RegExp(`lucide-${icon}`))
 }

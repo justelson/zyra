@@ -3,11 +3,12 @@ import { readFile, writeFile, mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { previewVersion, previewBuilderConfig, preparePreview, previewRequestIdentity } from './release/build-preview.mjs'
+import { previewVersion, previewBuilderConfig, preparePreview, previewRequestIdentity, validatePreviewWorktree } from './release/build-preview.mjs'
 import { FileMatcher, getMainFileMatchers, getNodeModuleFileMatcher } from 'app-builder-lib/out/fileMatcher.js'
 import { computeFileSets, computeNodeModuleFileSets, getDestinationPath } from 'app-builder-lib/out/util/appFileCopier.js'
 import { PM } from 'app-builder-lib/out/node-module-collector/index.js'
 import { Platform } from 'app-builder-lib/out/core.js'
+import { BUNDLED_RENDERER_PACKAGES } from './release/renderer-payload-contract.mjs'
 assert.equal(previewVersion('0.7.0', 12), '0.7.0-dev.12')
 assert.equal(previewVersion('0.7.0-beta.3', 13), '0.7.0-dev.13')
 assert.equal(previewVersion('0.7.0-alpha.3', 14), '0.7.0-dev.14')
@@ -39,6 +40,21 @@ assert.equal(preview.nsis.uninstallerIcon, 'resources/icon-dev.ico')
 assert.equal(base.win.icon, 'icon.ico', 'Stable icon remains untouched')
 const desktopBuild = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')).build
 const desktopBuildSnapshot = structuredClone(desktopBuild)
+// Runtime sources are manifest-tracked. Only dependency type declarations are
+// unnecessary at runtime; retain TypeScript implementations and all data assets.
+for (const resource of desktopBuild.extraResources.filter(item => /^zyra-runtime(?:\/node_modules)?$/.test(item.to))) {
+    const source = path.resolve('fixture-runtime')
+    const filter = new FileMatcher(source, path.resolve('fixture-output'), value => value, resource.filter).createFilter()
+    const prefix = resource.to.endsWith('/node_modules') ? '' : 'node_modules/'
+    const file = { isDirectory: () => false, isFile: () => true }
+    for (const declaration of ['index.d.ts', 'index.d.mts', 'index.d.cts', 'nested/types.d.ts'])
+        assert.equal(filter(path.join(source, `${prefix}provider/${declaration}`), file), false,
+            `Do not install dependency declaration ${declaration} through ${resource.to}`)
+    for (const asset of ['index.js', 'index.cjs', 'index.mjs', 'source.ts', 'addon.node', 'sql.wasm', 'LICENSE', 'NOTICE', 'routes.map'])
+        assert.equal(filter(path.join(source, `${prefix}provider/${asset}`), file), true, `${asset} remains installed`)
+    if (prefix) assert.equal(filter(path.join(source, 'src/runtime/index.d.mts'), file), true,
+        'Manifest-tracked source declarations remain intact')
+}
 const actualPreviewBuild = previewBuilderConfig(desktopBuild, 'preview-output')
 for (const key of ['asar', 'asarUnpack']) {
     assert.deepEqual(actualPreviewBuild[key], desktopBuild[key], `Preserve actual Desktop ${key}`)
@@ -72,7 +88,7 @@ async function testPreviewFileCollection() {
         const appDir = path.join(fixtureRoot, 'app')
         const destination = path.join(fixtureRoot, 'package')
         const stable = {
-            files: ['!dist/**', '!.release/**', '!resources/branding/icons/*-source.png'],
+            files: [...desktopBuild.files],
             asar: true,
             asarUnpack: ['node_modules/node-pty/**'],
             extraResources: [{ from: '.release/zyra-runtime', to: 'zyra-runtime', filter: ['**/*'] }],
@@ -81,7 +97,7 @@ async function testPreviewFileCollection() {
         const stableSnapshot = structuredClone(stable)
         const config = previewBuilderConfig(stable, path.join(fixtureRoot, 'dist'))
         const metadata = { name: 'preview-file-fixture', version: '1.0.0', main: 'out/main/index.js',
-            dependencies: { 'fixture-prod': '1.0.0' }, devDependencies: { 'fixture-dev': '1.0.0' } }
+            dependencies: { 'fixture-prod': '1.0.0', ...Object.fromEntries(BUNDLED_RENDERER_PACKAGES.map(name => [name, '1.0.0'])) }, devDependencies: { 'fixture-dev': '1.0.0' } }
         const fixtureFiles = {
             'package.json': JSON.stringify(metadata),
             'out/main/index.js': "import 'fixture-prod'",
@@ -115,6 +131,10 @@ async function testPreviewFileCollection() {
             'node_modules/fixture-dev/index.js': 'development-only dependency'
         }
         const maps = []
+        for (const name of BUNDLED_RENDERER_PACKAGES) {
+            fixtureFiles[`node_modules/${name}/package.json`] = JSON.stringify({ name, version: '1.0.0', main: 'index.js' })
+            fixtureFiles[`node_modules/${name}/index.js`] = 'raw package already compiled into the renderer'
+        }
         for (const ext of ['js', 'cjs', 'mjs', 'css']) {
             for (const prefix of ['out/renderer/assets', 'node_modules/fixture-prod/dist']) {
                 const file = `${prefix}/compiled.${ext}.map`
@@ -145,6 +165,9 @@ async function testPreviewFileCollection() {
         const appFiles = names(appSets)
         const dependencyFiles = names(dependencySets)
         const collected = new Set([...appFiles, ...dependencyFiles])
+        for (const name of BUNDLED_RENDERER_PACKAGES)
+            assert.ok(![...collected].some(file => file.startsWith(`node_modules/${name}/`)),
+                `Do not install the raw ${name} package alongside its renderer bundle`)
         const baselinePackager = { ...platformPackager, config: stable, info: { ...info, config: stable } }
         const baselineMatchers = getMainFileMatchers(appDir, destination, macroExpander, stable.win,
             baselinePackager, path.join(fixtureRoot, 'stable-dist'), false)
@@ -196,7 +219,12 @@ const workflow = await readFile(new URL('../../.github/workflows/windows-preview
 assert.ok(workflow.includes("run-name: Preview ${{ inputs.source_sha }}${{ inputs.request_id && format(' request:{0}', inputs.request_id) || '' }}"), 'Token-bearing previews match the relay and candidate policy; legacy direct requests retain their plain SHA title')
 assert.match(workflow, /workflow_dispatch:/)
 assert.doesNotMatch(workflow, /^\s*(push|pull_request|issue_comment|schedule|workflow_run):/m)
-assert.doesNotMatch(workflow, /secrets\./)
+const secretReference = /\bsecrets\s*(?:\.|\[)/i
+for (const expression of ["${{ secrets.TOKEN }}", "${{ secrets['TOKEN'] }}", '${{ secrets [ "TOKEN" ] }}']) {
+    assert.match(expression, secretReference, 'Both property and indexed secret references are rejected')
+}
+assert.doesNotMatch('${{ inputs.source_sha }}', secretReference)
+assert.doesNotMatch(workflow, secretReference)
 assert.match(workflow, /runs-on: windows-2025/)
 assert.equal(workflow.match(/retention-days: 7/g)?.length, 2)
 assert.match(workflow, /group: windows-preview-.*inputs.source_repository.*inputs.source_pr.*inputs.source_sha.*inputs.target/)
@@ -210,6 +238,16 @@ try {
     await mkdir(path.join(root, 'desktop'))
     for (const file of ['package.json', 'desktop/package.json']) await writeFile(path.join(root, file), JSON.stringify({ version: '0.7.0', build: base }))
     for (const file of ['package-lock.json', 'desktop/package-lock.json']) await writeFile(path.join(root, file), JSON.stringify({ version: '0.7.0', packages: { '': { version: '0.7.0' } } }))
+    await writeFile(path.join(root, 'desktop', 'app-source.js'), 'committed source')
+    await mkdir(path.join(root, 'desktop', 'resources'), { recursive: true })
+    await writeFile(path.join(root, 'desktop', 'resources', 'icon-dev.ico'), 'committed icon')
+    await writeFile(path.join(root, '.gitignore'), '.release/\ndesktop/.env*\ndesktop/node_modules/\n')
+    await writeFile(path.join(root, 'desktop', 'line-endings.js'), 'first\nsecond\n')
+    await mkdir(path.join(root, 'desktop', 'scripts', 'maint'), {recursive:true})
+    await mkdir(path.join(root, 'desktop', 'resources', 'branding', 'icons'), {recursive:true})
+    // Deterministic committed generator fixture: validation must derive, not trust, outputs.
+    await writeFile(path.join(root, 'desktop', 'scripts', 'maint', 'generate_branding_assets.py'), "from pathlib import Path\nroot = Path(__file__).resolve().parents[2]\n(root / 'resources' / 'icon-dev.ico').write_bytes(b'expected preview icon')\n")
+    await writeFile(path.join(root, 'desktop', 'resources', 'branding', 'icons', 'zyra-flat-approved-source.png'), 'fixture source artwork')
     const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
     git('init'); git('add', '.')
     git('-c', 'user.name=Preview fixture', '-c', 'user.email=preview@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-m', 'fixture')
@@ -233,6 +271,58 @@ try {
         if (pkg.packages) assert.equal(pkg.packages[''].version, result.version)
     }
     assert.equal(git('rev-parse', 'HEAD'), sha, 'CI-only version derivation does not invent a source commit')
+    await assert.rejects(validatePreviewWorktree(root, { ...env, ZYRA_BUILD_SOURCE_SHA: 'a'.repeat(40) }), /does not match requested SHA/)
+    await validatePreviewWorktree(root, env)
+    await mkdir(path.join(root, 'desktop', 'node_modules'), {recursive:true})
+    await writeFile(path.join(root, 'desktop', 'node_modules', 'generated-fixture'), 'expected derived dependency output')
+    await validatePreviewWorktree(root, env)
+    await writeFile(path.join(root, 'desktop', '.env.production'), 'NODE_ENV=development\n')
+    await assert.rejects(validatePreviewWorktree(root, env), /ignored build input/)
+    await rm(path.join(root, 'desktop', '.env.production'))
+    await writeFile(path.join(root, 'desktop', 'line-endings.js'), 'first\r\nsecond\r\n')
+    await validatePreviewWorktree(root, env)
+    git('update-index', '--assume-unchanged', 'desktop/app-source.js')
+    await writeFile(path.join(root, 'desktop', 'app-source.js'), 'hidden postinstall edit')
+    await assert.rejects(validatePreviewWorktree(root, env), /unexpected tracked changes/)
+    await writeFile(path.join(root, 'desktop', 'app-source.js'), 'committed source')
+    git('update-index', '--no-assume-unchanged', 'desktop/app-source.js')
+    const builderPath = path.join(root, '.release', 'preview-builder.json')
+    const trustedBuilder = await readFile(builderPath)
+    await writeFile(builderPath, Buffer.from(`${trustedBuilder.toString('utf8')} `))
+    await assert.rejects(validatePreviewWorktree(root, env), /metadata differs from exact trusted derivation/)
+    await writeFile(builderPath, trustedBuilder)
+    const requestPath = path.join(root, '.release', 'preview-request.json')
+    const trustedRequest = await readFile(requestPath)
+    await writeFile(requestPath, Buffer.from(`${trustedRequest.toString('utf8')} `))
+    await assert.rejects(validatePreviewWorktree(root, env), /metadata differs from exact trusted derivation/)
+    await writeFile(requestPath, trustedRequest)
+    const sourceFile = path.join(root, 'desktop', 'app-source.js')
+    await writeFile(sourceFile, 'untrusted postinstall edit')
+    assert.equal(git('rev-parse', 'HEAD'), sha, 'Commit-pointer-only validation misses a real tracked postinstall edit')
+    await assert.rejects(validatePreviewWorktree(root, env), /unexpected tracked changes/)
+    await writeFile(sourceFile, 'committed source')
+    const fakeIcon = path.join(root, 'desktop', 'resources', 'icon-dev.ico')
+    await writeFile(fakeIcon, 'expected preview icon')
+    await validatePreviewWorktree(root, env)
+    await writeFile(fakeIcon, 'arbitrary branding bytes')
+    await assert.rejects(validatePreviewWorktree(root, env), /branding output differs from committed generator result/)
+    await writeFile(fakeIcon, 'committed icon')
+    const packagePath = path.join(root, 'desktop/package.json')
+    const transformedPackage = await readFile(packagePath)
+    await writeFile(packagePath, Buffer.from(`${transformedPackage.toString('utf8').replace('0.7.0-dev.7', '0.7.0-dev.7 ' )}`))
+    await assert.rejects(validatePreviewWorktree(root, env), /exact version rewrite/)
+    await writeFile(packagePath, transformedPackage)
+    await writeFile(sourceFile, 'staged source edit')
+    git('add', 'desktop/app-source.js')
+    await assert.rejects(validatePreviewWorktree(root, env), /staged changes/)
+    git('reset', '--', 'desktop/app-source.js')
+    await writeFile(sourceFile, 'committed source')
+    await writeFile(path.join(root, 'desktop', 'injected.js'), 'untracked import')
+    await assert.rejects(validatePreviewWorktree(root, env), /untracked files/)
+    await rm(path.join(root, 'desktop', 'injected.js'))
+    await rm(sourceFile)
+    await assert.rejects(validatePreviewWorktree(root, env), /tracked source file is missing/)
+    await writeFile(sourceFile, 'committed source')
     await assert.rejects(preparePreview(root, env), /clean source/)
 } finally { await rm(root, { recursive: true, force: true }) }
 console.log('Preview packaging: real app/production file collection, isolated installer, four lockstep versions, exact source checkout and request-only Windows workflow passed')

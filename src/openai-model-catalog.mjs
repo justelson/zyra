@@ -1,6 +1,7 @@
 import { refreshModelPricing } from './model-pricing/refresh.mjs';
 import { getModelPricing, runtimeModelCost } from './model-pricing/index.mjs';
 import { createHash } from 'node:crypto';
+import { reasoningChoiceForNativeId, nativeReasoningValue } from './reasoning-choices.mjs';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { resolveZyraAuthPath } from './zyra-auth-store.mjs';
@@ -11,7 +12,7 @@ const EFFORTS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'm
 const TTL_MS = 15 * 60_000;
 const REFRESH_TIMEOUT_MS = 25_000;
 // Protocol compatibility version for OpenAI's models manifest, not a model list.
-const CLIENT_VERSION = '0.159.0';
+const CLIENT_VERSION = '0.169.0';
 const digest = value => createHash('sha256').update(value).digest('hex');
 
 function tokenIdentity(token) {
@@ -50,6 +51,13 @@ export function resolveOpenAITransportCompat(provider, model, existing) {
   return Object.keys(compat).length ? compat : undefined;
 }
 
+function advertisedServiceTiers(model) {
+  const entries = Array.isArray(model.service_tiers) ? model.service_tiers : model.additional_speed_tiers;
+  if (!Array.isArray(entries)) return [];
+  const ids = entries.map(entry => typeof entry === 'string' ? entry : entry?.id);
+  return [...new Set(ids.map(id => id === 'priority' ? 'fast' : id).filter(id => id === 'fast' || id === 'ultrafast'))];
+}
+
 const hasRetired = (date, now) => typeof date === 'string' && Number.isFinite(Date.parse(date)) && Date.parse(date) <= now;
 
 export function normalizeOpenAIManifest(body, provider, now = Date.now()) {
@@ -61,10 +69,11 @@ export function normalizeOpenAIManifest(body, provider, now = Date.now()) {
     if (['hide', 'none'].includes(model.visibility) || model.show_in_picker === false
       || hasRetired(model.upgrade?.retirement_at, now) || hasRetired(model.shutdown_date, now)
       || (provider === 'openai' && model.supported_in_api === false)) return [];
-    const efforts = [...new Set((model.supported_reasoning_levels ?? []).map(level => level.effort).filter(effort => EFFORTS.has(effort)))];
+    const efforts = [...new Set((model.supported_reasoning_levels ?? []).map(level => reasoningChoiceForNativeId(level.effort)).filter(Boolean))];
     const tokens = value => typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
     return [{ id: model.slug, provider, label: model.display_name || model.slug,
       metadataSource: 'openai-models-manifest',
+      reasoningStatus: 'known',
       compat: manifestCompat(model),
       auto_compact_token_limit: tokens(model.auto_compact_token_limit),
       context_window: tokens(model.context_window),
@@ -72,6 +81,7 @@ export function normalizeOpenAIManifest(body, provider, now = Date.now()) {
       effective_context_window_percent: tokens(model.effective_context_window_percent),
       description: typeof model.description === 'string' ? model.description : provider,
       supportedEfforts: efforts,
+      ...(provider === 'openai-codex' ? { serviceTiers: advertisedServiceTiers(model) } : {}),
       inputModes: Array.isArray(model.input_modalities) ? model.input_modalities.filter(mode => ['text', 'image'].includes(mode)) : ['text', 'image'],
       contextWindow: Number(model.context_window) > 0 ? Number(model.context_window) : null,
       maxTokens: Number(model.max_output_tokens) > 0 ? Number(model.max_output_tokens) : 4096,
@@ -111,7 +121,7 @@ async function discoverModels(provider, options) {
       && !/(?:embedding|realtime|audio|transcrib|tts|image)/i.test(model.id))
   )).map(model => metadata.get(model.id) ?? {
     id: model.id, provider, label: model.id, description: 'OpenAI', supportedEfforts: [], inputModes: ['text'], contextWindow: null, maxTokens: 4096,
-    metadataSource: 'openai-models-api', context_window: null, max_context_window: null,
+    metadataSource: 'openai-models-api', reasoningStatus: 'unknown', context_window: null, max_context_window: null,
     auto_compact_token_limit: null, effective_context_window_percent: null,
   });
 }
@@ -157,8 +167,9 @@ async function readOrRefreshCatalog(options, cacheFailure) {
     try { cached = JSON.parse(await readFile(file, 'utf8')); } catch { /* Missing/corrupt cache is rediscovered. */ }
     const valid = cached?.version === 1 && cached.fingerprint === identity.fingerprint && Array.isArray(cached.models)
       && cached.models.every(model => typeof model?.id === 'string' && Array.isArray(model.supportedEfforts) && Array.isArray(model.inputModes));
+    const currentCapabilities = valid && (provider !== 'openai-codex' || cached.models.every(model => Array.isArray(model.serviceTiers)));
     if (cacheFailure && !valid) throw cacheFailure;
-    if (options.cacheOnly || offline || (valid && !options.forceRefresh && Date.now() - cached.updatedAt < TTL_MS)) {
+    if (options.cacheOnly || offline || (currentCapabilities && !options.forceRefresh && Date.now() - cached.updatedAt < TTL_MS)) {
       catalog.set(provider, valid ? cached.models : []);
       return;
     }
@@ -197,7 +208,7 @@ export async function applyOpenAIModelCatalog(registry, catalog) {
       reasoning: model.supportedEfforts.length > 0,
       zyraSupportedEfforts: model.supportedEfforts,
       zyraModelInfo: model,
-      thinkingLevelMap: Object.fromEntries(model.supportedEfforts.filter(effort => effort !== 'max' || !model.supportedEfforts.includes('xhigh')).map(effort => [effort === 'max' ? 'xhigh' : effort === 'none' ? 'off' : effort, effort])),
+      thinkingLevelMap: Object.fromEntries(model.supportedEfforts.filter(effort => EFFORTS.has(effort) && (effort !== 'max' || !model.supportedEfforts.includes('xhigh'))).map(effort => [effort === 'max' ? 'xhigh' : effort === 'none' ? 'off' : effort, nativeReasoningValue(effort)])),
       // Unknown is retained, not fabricated as an 8k model. Extended capacity
       // requires a separate provider/runtime configuration, never a higher limit.
       input: model.inputModes, contextWindow: model.contextWindow, maxTokens: model.maxTokens,

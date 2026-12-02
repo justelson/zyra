@@ -4,7 +4,7 @@ import { looksLikeMarkdownFileReference } from '../src/renderer/src/components/u
 for (const value of ['ordinary', 'working', '12345', '你好', 'héllo', 'C:', 'https:', '#heading', 'input/output', '@scope/package', '.png', 'folder/another/file']) {
     assert.equal(looksLikeMarkdownFileReference(value), false, `${value} must remain prose`)
 }
-for (const value of ['README.md', '.env', '.env.local', '%2Eenv', 'src/components', 'client/server', 'src/component.tsx:12:3', './extensionless', '../config', '~/config', 'C:\\work\\file', 'C:%5Cwork%5Cfile', '\\\\host\\share', '%5C%5Chost%5Cshare', '/home/test/file', 'file:///C:/work/file', 'résumé.txt']) {
+for (const value of ['README.md', '.env', '.env.local', '%2Eenv', 'src/components', 'client/server', 'src/component.tsx:12:3', './extensionless', '../config', '~/config', 'C:\\work\\file', 'C:%5Cwork%5Cfile', '\\\\host\\share', '%5C%5Chost%5Cshare', '/home/test/file', '/opt/example/file', 'file:///C:/work/file', 'résumé.txt']) {
     assert.equal(looksLikeMarkdownFileReference(value), true, `${value} must remain navigable`)
 }
 assert.equal(looksLikeMarkdownFileReference('readme%2Emd'), true, 'encoded filename extensions stay navigable')

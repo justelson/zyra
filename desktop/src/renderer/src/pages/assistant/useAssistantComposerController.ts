@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type SetStateAction } from 'react'
 import type { AssistantInteractionMode, AssistantRuntimeMode, AssistantUpdateSessionConfigurationInput } from '@shared/assistant/contracts'
 import type { DevScopeGitBranchSummary } from '@shared/contracts/devscope-api'
 import { useSettings } from '@/lib/settings'
 import type { MentionCandidate } from './assistant-composer-mentions'
+import { createComposerPromptRecall } from './assistant-composer-prompt-recall'
 import { createAssistantComposerHandlers } from './assistant-composer-handlers'
 import {
     buildAssistantComposerSessionState,
@@ -30,16 +31,16 @@ import { useAssistantSpeechInput } from './useAssistantSpeechInput'
 import { createAssistantDictationJob, registerAssistantDictationOwner } from './assistant-dictation-jobs'
 import { reconcileInlineMentionTags, replaceInlineMentionTokensWithLabels } from './assistant-composer-inline-mentions'
 import { getContextFileMeta } from './assistant-composer-utils'
-import { supportsAssistantFastMode } from './assistant-model-groups'
+import { composerServiceTier, resolveComposerSpeed } from './assistant-model-groups'
 import { useAssistantComposerControllerEffects } from './useAssistantComposerControllerEffects'
 import type { AssistantComposerPreferenceEffort } from './assistant-composer-preferences'
-import { readRememberedChoices, rememberComposerChoices } from './assistant-remembered-choices'
+import { readRememberedChoices, rememberComposerChoices, readRememberedModelEffort, rememberModelEffort } from './assistant-remembered-choices'
 import { registerAppComposerOwner } from './assistant-app-owner-state'
 import {
     serializeAssistantBrowserAnnotation,
     subscribeAssistantBrowserAnnotationAttachments
 } from './assistant-browser-annotation-composer'
-import { coerceAssistantReasoningEffortForModel, getAssistantModelReasoningEfforts } from '@shared/assistant/reasoning-efforts'
+import { coerceAssistantReasoningEffortForModel, getAssistantModelReasoningChoices, isAssistantReasoningEffort } from '@shared/assistant/reasoning-efforts'
 import {
     type AssistantComposerSessionState,
     writeAssistantComposerSessionState
@@ -158,8 +159,12 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
     const [inlineMentionTags, setInlineMentionTags] = useState<InlineMentionTag[]>([])
     const [contextFiles, setContextFiles] = useState<ComposerContextFile[]>([])
     const [sentPromptHistory, setSentPromptHistory] = useState<string[]>([])
-    const [historyCursor, setHistoryCursor] = useState<number | null>(null)
-    const [draftBeforeHistory, setDraftBeforeHistory] = useState('')
+    const promptRecall = useMemo(() => createComposerPromptRecall(!useSettingsDefaults && normalizedSessionId && configurationThreadId ? async before => {
+        const result = await window.devscope.assistant.getHistoryPage({ threadId: configurationThreadId, before, turnLimit: 8 })
+        if (!result.success) throw new Error(result.error || 'Could not read prompt history.')
+        return result.page
+    } : undefined), [normalizedSessionId, configurationThreadId, resetStateToken, useSettingsDefaults])
+    useLayoutEffect(() => promptRecall.cancel, [promptRecall])
     const [showModelDropdown, setShowModelDropdown] = useState(false)
     const [showTraitsDropdown, setShowTraitsDropdown] = useState(false)
     const [showBranchDropdown, setShowBranchDropdown] = useState(false)
@@ -216,7 +221,7 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
     ), [])
     const publishConfiguration = useCallback((patch: Pick<AssistantUpdateSessionConfigurationInput, 'model' | 'runtimeMode' | 'effort'>) => {
         // New/unconnected chats retain their local launch choices until Send.
-        if (isThinking || useSettingsDefaults || !normalizedSessionId || !configurationThreadId || !isConnected) return
+        if (isThinking || useSettingsDefaults || !normalizedSessionId || !configurationThreadId) return
         void configurationPublisher({ sessionId: normalizedSessionId, threadId: configurationThreadId, ...patch })
             .catch(error => {
                 const canonical = canonicalConfigurationRef.current
@@ -232,11 +237,17 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
     }, [configurationPublisher, configurationThreadId, isConnected, isThinking, normalizedSessionId, onBlockedSend, useSettingsDefaults])
     const chooseModel = useCallback((value: SetStateAction<string>) => {
         const next = typeof value === 'function' ? value(selectedModel) : value
+        const option = availableModelOptions.find(model => model.id === next) || { id: next, label: next, supportedEfforts: [] }
+        const effort = coerceAssistantReasoningEffortForModel(readRememberedModelEffort(next) ?? selectedEffort, option)
         setSelectedModel(next)
-        try { rememberComposerChoices({ ...readRememberedChoices(), model: next }) } catch { onBlockedSend?.('Could not remember this model. Your current chat still uses it.') }
-        void updateSettings({ assistantDefaultModel: next })
-        if (next !== selectedModel) publishConfiguration({ model: next })
-    }, [publishConfiguration, selectedModel, updateSettings, onBlockedSend])
+        setSelectedEffort(effort)
+        try {
+            rememberModelEffort(selectedModel, selectedEffort)
+            rememberComposerChoices({ ...readRememberedChoices(), model: next, effort })
+        } catch { onBlockedSend?.('Could not remember this model. Your current chat still uses it.') }
+        void updateSettings({ assistantDefaultModel: next, assistantDefaultEffort: effort })
+        if (next !== selectedModel) publishConfiguration({ model: next, effort })
+    }, [publishConfiguration, selectedModel, selectedEffort, availableModelOptions, updateSettings, onBlockedSend])
     const chooseRuntimeMode = useCallback((value: SetStateAction<AssistantRuntimeMode>) => {
         const next = typeof value === 'function' ? value(selectedRuntimeMode) : value
         setSelectedRuntimeMode(next)
@@ -276,11 +287,10 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
     )
     const selectedModelSupportedEffortsSignature = typeof selectedModelOption === 'string'
         ? ''
-        : (selectedModelOption.supportedEfforts || []).join('\n')
+        : `${selectedModelOption.reasoningStatus || 'known'}:${(selectedModelOption.supportedEfforts || []).join('\n')}`
     const effortOptions = useMemo(
         () => {
-            const supported = getAssistantModelReasoningEfforts(selectedModelOption)
-            return supported.length ? supported : ['off' as const]
+            return getAssistantModelReasoningChoices(selectedModelOption)
         },
         [selectedModel, selectedModelSupportedEffortsSignature]
     )
@@ -296,8 +306,7 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
             model: normalizeComposerDefaultModel(activeModel) || undefined,
             runtimeMode,
             interactionMode,
-            effort: activeEffort || undefined,
-            fastModeEnabled: activeFastModeEnabled
+            effort: activeEffort || undefined
         }
         const previous = canonicalConfigurationRef.current
         const baseline = previous?.sessionId === normalizedSessionId && previous.threadId === configurationThreadId ? previous.configuration : undefined
@@ -311,12 +320,17 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
         if (patch.model !== undefined) setSelectedModel(patch.model)
         if (patch.runtimeMode !== undefined) setSelectedRuntimeMode(patch.runtimeMode)
         if (patch.interactionMode !== undefined) setSelectedInteractionMode(patch.interactionMode)
-        if (patch.effort !== undefined) setSelectedEffort(coerceAssistantReasoningEffortForModel(patch.effort, activeModel || selectedModel))
-        if (patch.fastModeEnabled !== undefined) setFastModeEnabled(patch.fastModeEnabled)
-    }, [activeModel, runtimeMode, interactionMode, activeEffort, activeFastModeEnabled, normalizedSessionId, configurationThreadId, configurationPublisher, isConnected, useSettingsDefaults])
+        if (patch.effort !== undefined && isAssistantReasoningEffort(patch.effort)) setSelectedEffort(patch.effort)
+    }, [activeModel, runtimeMode, interactionMode, activeEffort, normalizedSessionId, configurationThreadId, configurationPublisher, isConnected, useSettingsDefaults])
     useEffect(() => {
-        // Preserve the chosen effort. Unsupported choices must be visible, not silently replaced.
-    }, [effortOptionsSignature, selectedModel])
+        if (typeof selectedModelOption === 'string') return
+        // New drafts reconcile once capabilities arrive. Existing explicit choices
+        // remain recoverable on refresh; unknown metadata uses the provider default.
+        if (useSettingsDefaults || !isConnected || selectedModelOption.reasoningStatus === 'unknown') {
+            setSelectedEffort(current => effortOptions.includes(current) ? current
+                : coerceAssistantReasoningEffortForModel(readRememberedModelEffort(selectedModel) ?? current, selectedModelOption))
+        }
+    }, [effortOptionsSignature, selectedModel, useSettingsDefaults, isConnected])
     const availableModelIdSignature = useMemo(() => availableModelOptions.map((model) => model.id).join('\n'), [availableModelOptions])
     const preferredAvailableModelId = latestModelId || availableModelOptions[0]?.id || ''
     useEffect(() => {
@@ -403,27 +417,27 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
     }, [draftWarmKey, onDraftStarted, text])
 
     useEffect(() => {
-        if (!acceptBrowserAnnotations || !normalizedSessionId) return
-        return subscribeAssistantBrowserAnnotationAttachments(normalizedSessionId, ({ annotation, artifact, reference }) => {
+        if (!acceptBrowserAnnotations || !normalizedSessionId || loadedSessionId !== normalizedSessionId) return
+        return subscribeAssistantBrowserAnnotationAttachments(normalizedSessionId, ({ annotation, artifact, reference, text: draftText }) => {
+            const id = annotation?.id || artifact.artifactId
             setContextFiles((current) => {
-                if (current.some((file) => file.id === annotation.id)) return current
+                if (current.some((file) => file.id === id)) return current
                 return [...current, {
-                    id: annotation.id,
-                    path: reference,
-                    name: `preview-annotation-${annotation.id.replace(/[^a-z0-9_-]/gi, '-').slice(0, 80)}.png`,
-                    content: serializeAssistantBrowserAnnotation(annotation),
+                    id, path: reference,
+                    name: annotation ? `preview-annotation-${id.replace(/[^a-z0-9_-]/gi, '-').slice(0, 80)}.png` : `browser-capture.${artifact.kind === 'screenshot' ? 'png' : artifact.mimeType.startsWith('video/mp4') ? 'mp4' : 'webm'}`,
+                    content: annotation ? serializeAssistantBrowserAnnotation(annotation) : '',
                     mimeType: artifact.mimeType,
-                    kind: 'image',
+                    kind: artifact.kind === 'recording' ? 'video' : 'image',
                     sizeBytes: artifact.sizeBytes,
-                    previewText: annotation.comment || 'Browser annotation',
+                    previewText: annotation?.comment || (artifact.kind === 'recording' ? 'Browser recording' : 'Browser screenshot'),
                     previewDataUrl: artifact.thumbnailDataUrl,
-                    source: 'paste',
-                    animateIn: true
+                    source: 'paste', animateIn: true
                 }]
             })
+            if (draftText?.trim()) setText(current => current.trim() ? `${current}\n${draftText}` : draftText)
             window.requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }))
         })
-    }, [acceptBrowserAnnotations, normalizedSessionId])
+    }, [acceptBrowserAnnotations, loadedSessionId, normalizedSessionId])
 
     const persistComposerSessionStateImmediately = (nextState: AssistantComposerSessionState) =>
         persistAssistantComposerSessionStateImmediately({ sessionId: normalizedSessionId, nextState, persistedSessionStateRef, persistTimeoutRef })
@@ -469,8 +483,6 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
         setInlineMentionTags,
         setContextFiles,
         setSentPromptHistory,
-        setHistoryCursor,
-        setDraftBeforeHistory,
         setShowMentionMenu,
         setPreviewAttachment,
         setRemovingAttachmentIds,
@@ -515,6 +527,8 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
         projectPath, branchName, currentBranch, isSwitchingBranch, setIsSwitchingBranch, setBranchActionError,
         setBranches, setShowBranchDropdown, setBranchQuery, setActiveBranchIndex, setBranchRefreshToken
     })
+    const selectedModelMetadata = availableModelOptions.find(model => model.id === selectedModel) ?? null
+    const effectiveSpeed = resolveComposerSpeed(selectedModelMetadata, fastModeEnabled)
     const handlers = createAssistantComposerHandlers({
         startInNewWorktree: placement === 'center' && isGitRepo && startInNewWorktree,
         disabled,
@@ -534,10 +548,7 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
         setContextFiles,
         sentPromptHistory,
         setSentPromptHistory,
-        historyCursor,
-        setHistoryCursor,
-        draftBeforeHistory,
-        setDraftBeforeHistory,
+        promptRecall,
         showMentionMenu,
         setShowMentionMenu,
         mentionCandidates,
@@ -565,7 +576,7 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
         setSelectedRuntimeMode: chooseRuntimeMode,
         selectedInteractionMode,
         selectedEffort,
-        fastModeEnabled,
+        fastModeEnabled: effectiveSpeed,
         setComposerCursor,
         removingAttachmentIds,
         setRemovingAttachmentIds,
@@ -636,7 +647,7 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
                 startInNewWorktree: placement === 'center' && isGitRepo && startInNewWorktree || undefined,
                 model: selectedModel || undefined, runtimeMode: selectedRuntimeMode,
                 interactionMode: selectedInteractionMode, effort: selectedEffort,
-                serviceTier: fastModeEnabled && supportsAssistantFastMode(selectedModel) ? 'fast' as const : undefined,
+                serviceTier: composerServiceTier(effectiveSpeed),
                 dispatchMode: isThinking ? settings.assistantBusyMessageMode : 'immediate' as const
             }
             return createAssistantDictationJob({ ownerKey: dictationOwnerKey, sessionId: normalizedSessionId,
@@ -668,8 +679,6 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
             setInlineMentionTags,
             setContextFiles,
             setSentPromptHistory,
-            setHistoryCursor,
-            setDraftBeforeHistory,
             setShowMentionMenu,
             setPreviewAttachment,
             setRemovingAttachmentIds,
@@ -693,8 +702,7 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
         setPreviewAttachment(null)
         setRemovingAttachmentIds([])
         setShowMentionMenu(false)
-        setHistoryCursor(null)
-        setDraftBeforeHistory('')
+        promptRecall.cancel()
         setComposerCursor(cursorPosition)
 
         if (typeof window !== 'undefined') {
@@ -705,7 +713,7 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
                 element.setSelectionRange(cursorPosition, cursorPosition)
             })
         }
-    }, [textareaRef])
+    }, [promptRecall, textareaRef])
 
     return buildAssistantComposerControllerResult({
         loadedSessionId,
@@ -735,6 +743,8 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
         onHoldQueue: props.onHoldQueue,
         onResumeQueue: props.onResumeQueue,
         isStopping: props.isStopping ?? false,
+        isSending,
+        canContinue: props.canContinue ?? false,
         reconnectPending,
         latestTurnUsage,
         projectId,
@@ -763,8 +773,7 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
         setInlineMentionTags,
         contextFiles,
         updateAttachment: (file: ComposerContextFile) => setContextFiles(current => current.map(existing => existing.id === file.id ? file : existing)),
-        historyCursor,
-        setHistoryCursor,
+        promptRecall,
         showModelDropdown,
         setShowModelDropdown,
         showTraitsDropdown,
@@ -812,7 +821,8 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
         selectedModelLabel,
         selectedModelInputModes: typeof selectedModelOption === 'string' ? undefined : selectedModelOption.inputModes,
         selectedModelContextWindow: availableModelOptions.find((model) => model.id === selectedModel)?.contextWindow ?? null,
-        selectedModelMetadata: availableModelOptions.find((model) => model.id === selectedModel) ?? null,
+        selectedModelMetadata,
+        effectiveSpeed,
         latestModelId,
         filteredModelOptions,
         setActiveModelIndex,

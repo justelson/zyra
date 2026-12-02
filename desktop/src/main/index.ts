@@ -1,3 +1,4 @@
+import { configureBrowserCaptureHandoff } from './browser-capture-handoff'
 import { KEYBINDING_DISPATCH_CHANNEL, configureShortcutOverrides, shortcutAccelerator, type AppNavigationCommand, type ShortcutPlatform } from '../shared/keybindings'
 import { randomBytes } from 'node:crypto'
 import { prepareAppShortcutInput, registerKeybindingRecording } from './keybindings'
@@ -21,6 +22,7 @@ import { registerIpcHandlers } from './ipc'
 import { ipcMain, registerTrustedIpcSender } from './ipc/trusted-ipc'
 import { configurePreviewTerminalWorkspaceAuthorizer, disposePreviewTerminalRuntime } from './ipc/handlers/preview-terminal-handlers'
 import { configureProjectOpenAnalytics } from './ipc/handlers/project-details-handlers'
+import { disposeDeveloperWorkflowTasks } from './ipc/handlers/developer-workflow-handlers'
 import { configureAssistantService, disposeAssistantService, getAssistantService } from './assistant'
 import { AgentAppService, type AgentAppDependencies } from './assistant/agent-app-service'
 import { createAgentAppActions } from './assistant/agent-app-actions'
@@ -58,9 +60,12 @@ import { disposeBrowserThreatProtectionService, getBrowserThreatProtectionServic
 import { createDesktopSetupServices } from './setup'
 import { initializeDesktopStartup } from './setup/startup-initialization'
 import { resolveZyraRoot } from './zyra/zyra-root'
+import { configurePreviewDataEnvironment } from './zyra/zyra-data-root'
 import { registerInstalledDesktop } from './desktop-install-registration'
+import { syncInstalledTerminalCommand } from './terminal-command-service'
 import { dispatchDesktopTui, isDesktopTuiDispatch } from './desktop-tui-dispatcher'
 import { createRendererHangRecorder } from './diagnostics/renderer-hang-recorder'
+import { reportHangIncident } from './diagnostics/hang-analytics'
 import { BROWSER_POPUP_PRELOAD_ARGUMENT } from '../shared/preload-surfaces'
 import { configureBrowserDownloadAnalytics } from './browser-download-service'
 import { inspectProjectAnalyticsCapabilities } from './analytics/project-capabilities'
@@ -92,6 +97,7 @@ function applyRuntimeIdentity(identity: RuntimeIdentity): void {
 }
 
 applyRuntimeIdentity(runtimeIdentity)
+configurePreviewDataEnvironment(app.getPath('userData'))
 configureDesktopTerminalEnvironment(app.getPath('userData'))
 configureRuntimeInstallation({
     kind: runtimeIdentity.isDevRuntime ? 'development' : 'installed',
@@ -219,20 +225,14 @@ let hasIncognitoBrowserContents = (): boolean => false
 const rendererHangRecorder = createRendererHangRecorder({
     userDataPath: app.getPath('userData'),
     getAssistantContext: () => getAssistantService().getHangDiagnosticContext(),
-    onIncident: (incident) => {
-        if (incident.reason.includes('process-gone')) return
-        if (incident.webContentsId !== null && isIncognitoBrowserWebContents(incident.webContentsId)) return
-        if (hasIncognitoBrowserContents()) return
-        setupServices.analytics.capture({
-            event: 'zyra_v1_app_lifecycle',
-            properties: {
-                action: 'hang',
-                outcome: 'completed',
-                process_kind: incident.processKind,
-                ...(incident.durationMs === undefined ? {} : { duration_ms: incident.durationMs })
-            }
-        })
-    }
+    onIncident: incident => reportHangIncident(incident, {
+        isIncognitoWebContents: id => isIncognitoBrowserWebContents(id),
+        hasIncognitoContents: () => hasIncognitoBrowserContents(),
+        getMainWebContentsId: () => mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents.id : null,
+        getSelectedThreadId: () => getAssistantService().getHangDiagnosticContext().activeThreadId,
+        correlate: (data, threadId) => setupServices.responseTiming.recordStall(data, threadId),
+        capture: input => setupServices.analytics.capture(input)
+    })
 })
 
 let quickPreviewWindow: BrowserWindow | null = null
@@ -324,7 +324,7 @@ function getWindowChromeOptions(): Pick<Electron.BrowserWindowConstructorOptions
     }
 }
 
-function sendAppMenuCommand(command: 'new-chat' | 'search' | 'settings' | 'reload' | 'about'): void {
+function sendAppMenuCommand(command: 'new-chat' | 'search' | 'settings' | 'reload' | 'about' | 'browser-capture' | 'browser-settings'): void {
     sendMainRendererCommand('window:app-menu-command', command)
 }
 
@@ -347,6 +347,8 @@ function sendMainRendererCommand(channel: 'window:app-menu-command' | typeof KEY
     if (openingWindow || target.webContents.isLoadingMainFrame()) target.webContents.once('did-finish-load', deliver)
     else deliver()
 }
+
+configureBrowserCaptureHandoff(() => sendAppMenuCommand('browser-capture'), () => mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents.id : undefined)
 
 // Fixed destination only. Browser clients never receive arbitrary window control.
 ipcMain.handle('desktop:open-settings', () => {
@@ -523,6 +525,8 @@ browserPopupManager.registerIpc()
 
 const accessoryWindowManager = new AccessoryWindowManager({
     rootPath: app.getPath('home'),
+    preferences: setupServices.preferences,
+    openBrowserSettings: () => sendAppMenuCommand('browser-settings'),
     createWindow: createAccessoryShellWindow,
     canOpen: () => setupServices.onboarding.isAccessAllowed(),
     onTerminalWindowClosed: disposePreviewTerminalRuntime
@@ -577,7 +581,6 @@ configureBrowserActionAnalytics(
 assistantUtilityWindowManager = new AssistantUtilityWindowManager({
     userDataPath: app.getPath('userData'),
     createWindow: createAssistantUtilityShellWindow,
-    activateWindow: (window, windowId) => loadRendererRoute(window, `/assistant-utility/${encodeURIComponent(windowId)}`),
     resolveChat: resolveAssistantUtilityChat,
     getMainWindow: () => mainWindow,
     browserViews: browserViewManager,
@@ -1223,6 +1226,7 @@ app.whenReady().then(async () => {
         return
     }
     void initializeProtectedMedia()
+    void syncInstalledTerminalCommand().catch(error => log.warn('[TerminalCommand] update repair deferred', error))
     if (!isPreviewDistribution()) {
         void registerInstalledDesktop().catch((error) => log.warn('[DesktopInstall] could not register this installation', error))
     }
@@ -1284,7 +1288,8 @@ app.whenReady().then(async () => {
         getTitleAutomation: () => setupServices.preferences.getAssistantTitleAutomation(),
         getRuntimePolicy: () => setupServices.preferences.getAssistantRuntimePolicy(),
         getAssistantMemoryEnabled: () => setupServices.preferences.getAssistantMemoryEnabled(),
-        captureAnalytics: (input) => setupServices.analytics.capture(input)
+        captureAnalytics: (input) => setupServices.analytics.capture(input),
+        responseTiming: setupServices.responseTiming
     })
     configureApplicationMenu(setupServices.onboarding.isAccessAllowed())
     setupServices.onboarding.subscribe((snapshot) => {
@@ -1432,12 +1437,14 @@ app.on('before-quit', (event) => {
         await Promise.all([
             browserRuntime?.stop().catch((error) => log.warn('[Shutdown] Browser runtime cleanup failed', error)),
             assistantUtilityWindowManager.dispose(),
+            disposeDeveloperWorkflowTasks(),
             setupServices.auth.dispose().catch((error) => log.warn('[Shutdown] OpenAI auth worker cleanup failed', error)),
             disposeAgentControlBroker().catch((error) => log.warn('[Shutdown] Agent Control cleanup failed', error)),
             disposeBrowserThreatProtectionService().catch((error) => log.warn('[Shutdown] Browser phishing protection cleanup failed', error)),
             setupServices.analytics.flush(1_500)
         ])
         await disposeAssistantService()
+        await setupServices.responseTiming.dispose()
     }).then(async () => {
         await setupServices.analytics.shutdown(250)
         rendererHangRecorder.dispose()

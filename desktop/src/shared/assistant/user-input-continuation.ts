@@ -1,6 +1,19 @@
-import type { AssistantMessage, AssistantPendingUserInput, AssistantUserInputAnswer, AssistantUserInputQuestion } from './contracts'
+import type { AssistantMessage, AssistantPendingUserInput, AssistantThreadShell, AssistantUserInputAnswer, AssistantUserInputQuestion } from './contracts'
 
 export const ASSISTANT_USER_INPUT_CONTEXT_HEADING = 'Supporting files for these answers:'
+
+export function resolveAssistantQuestionExecution(
+    thread: Pick<AssistantThreadShell, 'model' | 'thinking' | 'latestTurn'> | null | undefined,
+    question: Pick<AssistantPendingUserInput, 'turnId'> | null | undefined
+) {
+    const turn = question?.turnId && thread?.latestTurn?.id === question.turnId ? thread.latestTurn : null
+    const tier = turn?.serviceTier
+    return {
+        model: thread?.model || undefined,
+        effort: turn?.effort ?? thread?.thinking ?? undefined,
+        serviceTier: tier === 'fast' || tier === 'ultrafast' ? tier : undefined
+    }
+}
 
 const USER_INPUT_RESPONSE_REPLAY_WINDOW_MS = 5 * 60_000
 

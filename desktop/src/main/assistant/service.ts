@@ -1,4 +1,7 @@
 import { findSupersededRuntimeCompactionIds } from './compaction-reconciliation'
+import { readUserTurnRootMessageId } from '../../../../src/user-turn-continuity.mjs'
+import { findCanonicalChatRecords, isImportedChat } from '../../shared/assistant/chat-identity'
+import { remapAssistantFleetRoot } from '../../shared/assistant/fleet-projection'
 import { VisualizationLibrary, resolveVisualizationLibraryContext } from './visualization-library'
 import type { GetVisualizationInput, ListVisualizationsInput } from '../../shared/visualization-resources'
 import { usageProjectionFallback } from '../../shared/assistant/usage-ownership'
@@ -10,6 +13,7 @@ import { buildUsageSummary, mergeUsageSummaries, usageWindow, type UsageSummaryI
 import { isAssistantSessionProjectLocked } from '../../shared/assistant/session-project'
 import { validateAssistantSessionConfiguration } from '../../shared/assistant/session-configuration'
 import { isAssistantModelCatalogRefreshDue } from './model-catalog-refresh-policy'
+import { withCanonicalAssistantHistoryAvailability } from './canonical-history-availability'
 import { MobileVoicePresence, clearRestoredMobileVoice } from './mobile-voice-presence'
 import { settleActivityAtTurnEnd } from '../../shared/assistant/activity-settlement'
 import { canonicalVoicePresentationEvent } from './voice/canonical-voice-presentation'
@@ -18,7 +22,7 @@ import { resolveImportedAssistantProjectPath } from '../../shared/assistant/proj
 import { prepareDefaultChatWorkspace } from '../setup/default-chat-workspace'
 import { filterAssistantAutomaticProjectImports } from './assistant-project-persistence'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir } from 'node:fs/promises'
+import { mkdir, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { app, safeStorage, shell } from 'electron'
@@ -26,6 +30,7 @@ import * as electron from 'electron'
 import { ChatNotifications, type ChatAttentionNotice } from './chat-notifications'
 import { PluginMcpConnections } from './plugin-mcp-connections'
 import log from 'electron-log'
+import { QueuedPromptDeliveryOwner } from './queued-prompt-delivery'
 import { readChatWorkContext } from '../../shared/assistant/work-context'
 import { requestAssistantBackgroundProcesses } from './service-background-processes'
 import type {
@@ -99,6 +104,7 @@ import {
 } from '../../shared/assistant/runtime-policy'
 import { isAssistantReasoningEffort } from '../../shared/assistant/reasoning-efforts'
 import type { AnalyticsEventInput, AnalyticsEventName } from '../../shared/analytics/contracts'
+import { responseTimingNow } from '../../shared/response-timing'
 import { inspectProjectAnalyticsCapabilities } from '../analytics/project-capabilities'
 import { classifyAnalyticsErrorCode as classifyAnalyticsError } from '../../shared/analytics/error-code'
 import { findAssistantMessageReplayDuplicateIds, preserveCanonicalUserReplayBoundaries } from '../../shared/assistant/message-reconciliation'
@@ -233,6 +239,7 @@ function areAssistantModelListsEqual(left: readonly AssistantModelInfo[], right:
         return candidate?.id === model.id
             && candidate.label === model.label
             && candidate.description === model.description
+            && candidate.reasoningStatus === model.reasoningStatus
             && (candidate.supportedEfforts || []).join('|') === (model.supportedEfforts || []).join('|')
             && (candidate.inputModes || []).join('|') === (model.inputModes || []).join('|')
     })
@@ -309,6 +316,7 @@ export type AssistantServiceOptions = {
     handleDetachedControl?: (input: { canonicalChatId: string; turnId: string | null; operation: unknown; principal?: unknown; signal: AbortSignal }) => Promise<Record<string, unknown>>
     handleDesktopWorkspaceTurnEnded?: (canonicalChatId: string, turnId: string) => void
     captureAnalytics?: <Name extends AnalyticsEventName>(input: AnalyticsEventInput<Name>) => void
+    responseTiming?: import('../diagnostics/response-timing-recorder').ResponseTimingRecorder
 }
 
 export function reconcileCanonicalFileChangeActivity(
@@ -365,6 +373,7 @@ export class AssistantService {
     private readonly accountService = new ZyraAccountService()
     private readonly realtimeVoiceRuntime = new ChatGptRealtimeVoiceRuntime()
     private readonly persistence = new AssistantPersistence()
+    private readonly queuedPromptDeliveries = new QueuedPromptDeliveryOwner(join(app.getPath('userData'), 'assistant', 'queued-prompt-deliveries'))
     private readonly pluginRegistry = new AssistantPluginRegistry({
         rootPath: join(app.getPath('userData'), 'assistant', 'plugins')
     })
@@ -494,7 +503,7 @@ export class AssistantService {
         this.runtime.setPluginMcpConnections(this.pluginMcpConnections)
         this.runtime.setPluginAppViewSettingsResolver(async (pluginId) => {
             const catalog = await this.pluginRegistry.getCatalog()
-            const enabled = catalog.appViews.enabled
+            const enabled = catalog.pluginsEnabled !== false && catalog.appViews.enabled
                 && catalog.appViews.pluginIds.includes(pluginId)
                 && catalog.plugins.some((plugin) => plugin.id === pluginId && plugin.state === 'active')
             return { enabled, displayMode: catalog.appViews.displayMode }
@@ -504,11 +513,23 @@ export class AssistantService {
         this.runtime.setDesktopWorkspaceHandler(options.openDesktopWorkspace || null, options.cancelDesktopWorkspace || null, options.handleDesktopWorkspaceTurn || null, options.handleDetachedControl || null, options.handleDesktopWorkspaceTurnEnded || null)
         this.readyPromise = this.initialize()
         this.actionDeps = {
+            responseTiming: this.options.responseTiming,
             runtime: this.runtime,
+            queuedPromptDeliveries: this.queuedPromptDeliveries,
             ensureReady: () => this.ensureReady(),
             getSnapshot: () => this.state.snapshot,
             hydrateSelectedSession: async (sessionId: string) => {
                 this.state.snapshot = await this.persistence.hydrateSelectedSession(this.state.snapshot, sessionId)
+            },
+            recoverPendingUserInput: async (requestId: string) => {
+                const stored = await this.persistence.readPendingUserInput(requestId)
+                if (!stored) return
+                const record = findThreadRecord(this.state.snapshot, stored.threadId)
+                // A live resolution wins over the older persisted read.
+                if (!record || record.thread.pendingUserInputs.some(input => input.requestId === requestId)) return
+                this.appendEvent('thread.user-input.updated', nowIso(), {
+                    threadId: record.thread.id, userInput: stored.userInput
+                }, record.session.id, record.thread.id)
             },
             getFirstUserMessageText: (sessionId: string) => this.persistence.readFirstUserMessageText(sessionId),
             getNewChatExecutionDefaults: () => this.options.getNewChatExecutionDefaults?.()
@@ -533,6 +554,13 @@ export class AssistantService {
         }
         this.runtime.on('runtime', (event) => {
             this.handleRuntimeEvent(event)
+            // A catalog snapshot can precede server alias registration. Revisit
+            // identities after attachment, including on older alias-less servers.
+            if (event.type === 'thread.started' && findCanonicalChatRecords(this.state.snapshot.sessions, {
+                canonicalChatId: event.payload.providerThreadId
+            }).length > 1) void this.queueCanonicalChatImport().catch(error => {
+                log.warn('[Assistant] Could not reconcile attached chat identity', error)
+            })
         })
         this.runtime.on('chat.attention', (notice: ChatAttentionNotice) => { void this.chatNotifications.receive(notice) })
         this.runtime.on('catalog.changed', (value) => {
@@ -907,7 +935,21 @@ export class AssistantService {
 
     async setPluginAppViewSettings(input: AssistantSetPluginAppViewSettingsInput) {
         await this.ensureReady()
-        return this.pluginRegistry.setAppViewSettings(input)
+        if (input.pluginsEnabled === undefined) return this.pluginRegistry.setAppViewSettings(input)
+        const catalog = await this.pluginRegistry.getCatalog()
+        const affected = catalog.chatScopes.map(scope => scope.sessionId)
+        return this.pluginAuthorityMutations.run(affected, async () => {
+            await this.runtime.updatePluginAuthority({ chats: [] })
+            const result = await this.pluginRegistry.setAppViewSettings(input)
+            const threadIds = this.state.snapshot.sessions.filter(session => affected.includes(session.id))
+                .flatMap(session => session.threads.map(getAssistantCanonicalThreadId))
+            for (const plugin of result.catalog.plugins) {
+                await this.runtime.updatePluginAuthority({
+                    pluginId: plugin.id, state: input.pluginsEnabled && plugin.state === 'active' ? 'active' : 'disabled', chats: []
+                }, input.pluginsEnabled ? [] : threadIds)
+            }
+            return result
+        })
     }
 
     async readPluginAppView(input: { threadId: string; pluginId: string; server: string; tool: string; uri: string }) {
@@ -1234,6 +1276,7 @@ export class AssistantService {
     private async createSessionWithPluginScope(input?: AssistantCreateSessionInput, pluginSelection?: AssistantCreatePluginChatInput) {
         const plannedSessionId = createAssistantId('assistant-session')
         let sessionCreated = false
+        let rollbackWorkspace: (() => Promise<void>) | undefined
         try {
             let requestedPath = String(input?.workingRoot || input?.projectPath || '').trim()
             const project = input?.projectId || input?.mode === 'playground'
@@ -1242,9 +1285,18 @@ export class AssistantService {
             const projectId = String(input?.projectId || project?.id || '').trim()
             if (input?.workspace) {
                 if (!projectId || !requestedPath || input.mode === 'playground') throw new Error('Worktrees require a project chat.')
-                const { resolveChatWorktree } = await import('../services/developer-worktrees')
-                requestedPath = await resolveChatWorktree(requestedPath, input.workspace)
-                await this.persistence.associateProjectFolder({ projectId, path: requestedPath, access: 'read-write' })
+                const { prepareChatWorktree } = await import('../services/developer-worktrees')
+                const workspace = await prepareChatWorktree(requestedPath, input.workspace)
+                requestedPath = workspace.path
+                rollbackWorkspace = workspace.rollback
+                const associated = await this.persistence.associateProjectFolder({ projectId, path: requestedPath, access: 'read-write' })
+                if (workspace.rollback) {
+                    const folder = associated.folders.find(folder => folder.path.replace(/\\/g, '/').toLowerCase() === requestedPath.replace(/\\/g, '/').toLowerCase())
+                    rollbackWorkspace = async () => {
+                        await workspace.rollback!()
+                        if (folder) await this.persistence.removeProjectFolder({ projectId, folderId: folder.folderId })
+                    }
+                }
             }
             let chatScope = projectId
                 ? await this.persistence.createProjectChatScope(projectId, requestedPath || null)
@@ -1279,26 +1331,53 @@ export class AssistantService {
             this.captureAnalytics({ event: 'zyra_v1_chat', properties: { action: 'create', outcome: 'completed' } })
             return result
         } catch (error) {
-            if (!sessionCreated) await this.pluginRegistry.removeChatScope(plannedSessionId).catch(() => undefined)
+            sessionCreated ||= this.state.snapshot.sessions.some(session => session.id === plannedSessionId)
+            if (!sessionCreated) {
+                await this.pluginRegistry.removeChatScope(plannedSessionId).catch(() => undefined)
+                await rollbackWorkspace?.().catch(cleanupError => log.warn('[Assistant] Failed chat workspace cleanup:', cleanupError))
+            }
             this.captureAnalytics({ event: 'zyra_v1_chat', properties: { action: 'create', outcome: 'failed', error_code: classifyAnalyticsError(error) } })
             throw error
         }
     }
 
     /** App-operation only: prepare a new fork workspace without selecting or running a Chat. */
-    async prepareAgentForkWorkspace(sourceSessionId: string, isolated: boolean): Promise<AssistantChatScope | null> {
+    async prepareAgentForkWorkspace(sourceSessionId: string, isolated: boolean, ready?: (rollback: () => Promise<void>) => void): Promise<AssistantChatScope | null> {
         await this.ensureReady()
         const source = this.state.snapshot.sessions.find(session => session.id === sourceSessionId)
         if (!source) throw new Error('The fork source is unavailable.')
         if (!isolated) return source.chatScope ? structuredClone(source.chatScope) : null
         const root = source.workingRoot || source.projectPath
         if (!source.projectId || !root || !source.chatScope?.roots.some(entry => entry.path === root && entry.access === 'read-write')) throw new Error('Isolated forks require a writable, associated Git Project.')
-        const { resolveChatWorktree, scopeChatWorktree } = await import('../services/developer-worktrees')
-        const workingRoot = await resolveChatWorktree(root, { kind: 'new-worktree' })
-        // This expansion is inside the exact user-approved fork operation. Other
-        // Chats retain their immutable scope snapshots; only the fork writes here.
-        await this.persistence.associateProjectFolder({ projectId: source.projectId, path: workingRoot, access: 'read-write' })
-        return scopeChatWorktree(await this.persistence.createProjectChatScope(source.projectId, workingRoot), workingRoot)
+        const { prepareChatWorktree, scopeChatWorktree } = await import('../services/developer-worktrees')
+        const { prepareAgentForkWorkspace, forkWorkspacePathKey: pathKey } = await import('./agent-fork-preparation')
+        const projectId = source.projectId
+        return prepareAgentForkWorkspace({
+            prepare: () => prepareChatWorktree(root, { kind: 'new-worktree' }),
+            project: async () => {
+                const project = (await this.persistence.listProjects()).projects.find(project => project.id === projectId)
+                if (!project) throw new Error('The fork Project is unavailable.')
+                return project
+            },
+            associate: path => this.persistence.associateProjectFolder({ projectId, path, access: 'read-write' }),
+            remove: folderId => this.persistence.removeProjectFolder({ projectId, folderId }),
+            scope: async path => scopeChatWorktree(await this.persistence.createProjectChatScope(projectId, path), path),
+            referenced: async path => {
+                const projects = (await this.persistence.listProjects()).projects
+                if (projects.some(project => project.id !== projectId && project.folders.some(folder => pathKey(folder.path) === pathKey(path)))) return true
+                if (this.state.snapshot.sessions.some(session => [session.workingRoot, session.projectPath, ...session.threads.map(thread => thread.cwd)].some(root => root && pathKey(root) === pathKey(path)))) return true
+                // Failure to read canonical state refuses cleanup, including pending forks.
+                return (await this.runtime.listCanonicalChats()).some(chat => pathKey(chat.cwd || chat.project) === pathKey(path))
+            },
+            ready
+        })
+    }
+
+    async confirmAgentForkWorkspace(scope: AssistantChatScope): Promise<void> {
+        await this.ensureReady()
+        if (!(await stat(scope.workingRoot)).isDirectory()) throw new Error('The prepared fork workspace is unavailable; do not automatically recreate it.')
+        const maximum = await this.persistence.createProjectChatScope(scope.projectId, scope.workingRoot)
+        if (maximum.workingRoot !== scope.workingRoot || scope.roots.some(root => !maximum.roots.some(ceiling => ceiling.path === root.path && (root.access === 'read-only' || ceiling.access === 'read-write')))) throw new Error('The prepared fork workspace scope changed; inspect the original operation.')
     }
 
     async completeAgentForkScope(canonicalChatId: string, sourceSessionId: string, scope: AssistantChatScope | null, config: { model?: unknown; effort?: unknown; runtimeMode?: unknown; expectedProjectPath?: unknown; expectedWorkingRoot?: unknown } = {}) {
@@ -1422,13 +1501,16 @@ export class AssistantService {
         await this.ensureCanonicalHistoryLoaded(record.session, record.thread)
         const refreshedRecord = findThreadRecord(this.state.snapshot, threadId) || record
         const detail = await this.persistence.readThreadDetail(refreshedRecord.thread.id)
+        detail.history = withCanonicalAssistantHistoryAvailability(detail.history,
+            Boolean(refreshedRecord.thread.providerThreadId && this.canonicalHistoryState.get(refreshedRecord.thread.providerThreadId)?.hasOlder))
+        detail.history.fullyLoaded = !detail.history.pageInfo.hasOlder && !detail.history.pageInfo.hasNewer
         detail.history.messages = preserveAssistantMessagePhases(refreshedRecord.thread.messages, detail.history.messages)
         if (refreshedRecord.thread.providerThreadId) {
             detail.history.messages = await this.canonicalMessagePhaseRecovery.recover(refreshedRecord.thread, detail.history.messages, async () => {
                 try {
                     const history = await this.runtime.readCanonicalChatHistory(refreshedRecord.thread.providerThreadId!, this.getSessionRuntimeCwd(refreshedRecord.session, refreshedRecord.thread), {
                         limit: CANONICAL_CHAT_HISTORY_PAGE_LIMIT,
-                        toolResultBodies: 'lazy-v1'
+                        toolResultBodies: 'lazy-desktop-v2'
                     })
                     return history?.entries || null
                 } catch (error) {
@@ -1460,12 +1542,29 @@ export class AssistantService {
         const record = findThreadRecord(this.state.snapshot, input.threadId)
         if (!record) throw new Error(`Assistant thread not found: ${input.threadId}`)
         await this.ensureCanonicalHistoryLoaded(record.session, record.thread)
-        if (input.before && record.thread.providerThreadId) {
-            await this.loadOlderCanonicalHistory(record.thread.providerThreadId)
+        let page = await this.persistence.readHistoryPage({ ...input, threadId: record.thread.id })
+        // Saved history is immediately usable, including while the provider is
+        // offline. A prefix starting mid-turn still needs its prompt boundary.
+        const hasSavedRows = Boolean(page.messages.length || page.activities.length || page.proposedPlans.length)
+        const hasTurnBoundary = page.messages.some(message => message.role === 'user')
+            || page.activities.some(activity => activity.payload?.origin === 'delegation')
+        if (input.before && record.thread.providerThreadId
+            && this.canonicalHistoryState.get(record.thread.providerThreadId)?.hasOlder
+            && (!hasSavedRows || !hasTurnBoundary)) {
+            try {
+                await this.loadOlderCanonicalHistory(record.thread.providerThreadId)
+                page = await this.persistence.readHistoryPage({ ...input, threadId: record.thread.id })
+            } catch (error) {
+                if (!hasSavedRows) throw error
+            }
         }
         return {
             success: true as const,
-            page: await this.persistence.readHistoryPage({ ...input, threadId: record.thread.id })
+            page: withCanonicalAssistantHistoryAvailability(
+                page,
+                Boolean(record.thread.providerThreadId && this.canonicalHistoryState.get(record.thread.providerThreadId)?.hasOlder),
+                input.before
+            )
         }
     }
 
@@ -1703,7 +1802,10 @@ export class AssistantService {
         const record = findThreadRecord(this.state.snapshot, input.threadId)
         if (!record || record.session.id !== input.sessionId) throw new Error('This chat configuration belongs to a stale selection.')
         const runtimeId = record.thread.providerThreadId || record.thread.id
-        if (!this.runtime.hasSession(runtimeId)) throw new Error('Connect this chat before changing its configuration.')
+        if (!this.runtime.hasSession(runtimeId)) {
+            if (!record.thread.providerThreadId || record.thread.source === 'subagent') throw new Error('Choose a canonical root chat before changing its configuration.')
+            await this.connectSessionRuntime(record.session, record.thread)
+        }
         const { sessionId: _sessionId, threadId: _threadId, ...patch } = input
         await this.runtime.configureSession(runtimeId, patch)
         return { success: true as const }
@@ -1818,6 +1920,7 @@ export class AssistantService {
     }
 
     async sendPrompt(prompt: string, options?: AssistantSendPromptOptions) {
+        const receivedAt = responseTimingNow()
         await this.ensureReady()
         const session = options?.sessionId
             ? requireSession(this.state.snapshot, options.sessionId)
@@ -1852,7 +1955,7 @@ export class AssistantService {
             }
         })
         try {
-            return await sendAssistantPromptAction(this.actionDeps, prompt, options)
+            return await sendAssistantPromptAction(this.actionDeps, prompt, options, undefined, { receivedAt })
         } catch (error) {
             this.captureAnalytics({ event: 'zyra_v1_chat', properties: { action: 'fail', outcome: 'failed', error_code: classifyAnalyticsError(error) } })
             throw error
@@ -3157,9 +3260,47 @@ export class AssistantService {
         for (const chat of chats) {
             if (!chat.canonicalChatId) continue
             const agentOrigin = projectCanonicalAgentOrigin(chat)
-            const existing = this.state.snapshot.sessions
-                .flatMap((session) => session.threads.map((thread) => ({ session, thread })))
-                .find(({ thread }) => thread.providerThreadId === chat.canonicalChatId)
+            const matches = findCanonicalChatRecords(this.state.snapshot.sessions, chat)
+            let existing: (typeof matches)[number] | undefined = matches[0]
+            if (existing && !existing.thread.providerThreadId) {
+                this.appendEvent('thread.updated', nowIso(), {
+                    threadId: existing.thread.id, patch: { providerThreadId: chat.canonicalChatId }
+                }, existing.session.id, existing.thread.id)
+            }
+            const duplicates = matches.slice(1).filter(isImportedChat)
+            if (existing && !isImportedChat(existing) && duplicates.length > 0) {
+                for (const duplicate of duplicates) {
+                    this.assistantTextDeltaBuffer.flush({ threadId: duplicate.thread.id })
+                    this.assistantActivityDeltaBuffer.flush({ threadId: duplicate.thread.id })
+                    const [originalRequests, duplicateRequests] = await Promise.all([
+                        this.persistence.readThreadRequests(existing.thread.id),
+                        this.persistence.readThreadRequests(duplicate.thread.id)
+                    ])
+                    const current = findThreadRecord(this.state.snapshot, existing.thread.id)
+                    const imported = findThreadRecord(this.state.snapshot, duplicate.thread.id)
+                    if (!current || !imported || current.thread.providerThreadId !== chat.canonicalChatId
+                        || imported.thread.providerThreadId !== chat.canonicalChatId || !isImportedChat(imported)) continue
+                    this.appendEvent('session.merged', nowIso(), {
+                        requests: {
+                            pendingApprovals: [...originalRequests.pendingApprovals, ...duplicateRequests.pendingApprovals],
+                            pendingUserInputs: [...originalRequests.pendingUserInputs, ...duplicateRequests.pendingUserInputs]
+                        },
+                        sessionId: existing.session.id, threadId: existing.thread.id,
+                        duplicateSessionId: duplicate.session.id, duplicateThreadId: duplicate.thread.id
+                    }, existing.session.id, existing.thread.id)
+                    for (const view of this.threadViews.values()) {
+                        if (view.threadId === duplicate.thread.id) view.threadId = existing.thread.id
+                    }
+                    const fleet = this.state.snapshot.fleetByThreadId[existing.thread.id]
+                    if (fleet) this.fleetProjection.apply(existing.thread.id, fleet)
+                    this.fleetProjection.remove(duplicate.thread.id)
+                    if (getActiveThread(getSelectedSession(this.state.snapshot))?.id === existing.thread.id) {
+                        this.runtime.setNavigationBackgrounded(existing.thread.id, false)
+                    }
+                    this.markCanonicalHistoryDirty(chat.canonicalChatId)
+                }
+                existing = findThreadRecord(this.state.snapshot, existing.thread.id) || undefined
+            }
             const preparedFork = this.agentForkImports.get(chat.canonicalChatId)
             if (chat.forkPending && !existing && !preparedFork) continue
             const createdAt = normalizeCatalogDate(chat.createdAt)
@@ -3194,8 +3335,16 @@ export class AssistantService {
                     sessionPatch['projectPath'] = canonicalProjectPath
                 }
                 if (chat.archived !== existing.session.archived) sessionPatch['archived'] = chat.archived
-                if (typeof chat.settled === 'boolean' && chat.settled !== existing.session.settled) sessionPatch['settled'] = chat.settled
-                if (typeof chat.settlementManual === 'boolean' && chat.settlementManual !== existing.session.settlementManual) sessionPatch['settlementManual'] = chat.settlementManual
+                if (typeof chat.settled === 'boolean') {
+                    if (chat.settled !== existing.session.settled) sessionPatch['settled'] = chat.settled
+                    const manual = chat.settlementManual === true
+                    if (manual !== existing.session.settlementManual) sessionPatch['settlementManual'] = manual
+                } else if (existing.session.settled !== undefined || existing.session.settlementManual !== undefined) {
+                    // Explicit null survives durable event serialization; the
+                    // projector removes these optional fields for legacy fallback.
+                    sessionPatch['settled'] = null
+                    sessionPatch['settlementManual'] = null
+                }
                 if (Object.keys(sessionPatch).length > 0) {
                     sessionPatch['updatedAt'] = updatedAt
                     this.appendEvent('session.updated', updatedAt, {
@@ -3321,7 +3470,9 @@ export class AssistantService {
             session.settled = chat.settled
             session.settlementManual = chat.settlementManual
             session.updatedAt = updatedAt
-            this.appendEvent('session.created', createdAt, { session }, sessionId, threadId)
+            // Discovery is not a user navigation action. Selecting an imported
+            // alias here can silently background the visible chat's control turn.
+            this.appendEvent('session.created', createdAt, { session, select: false }, sessionId, threadId)
         }
         await this.ensureLegacyProjectScopes()
     }
@@ -3355,19 +3506,32 @@ export class AssistantService {
         const canonicalChatId = thread.providerThreadId
         if (!canonicalChatId) return
         const refreshGeneration = this.canonicalHistoryRefresh.current(canonicalChatId)
-        if (refreshGeneration === 0) return
         const existing = this.canonicalHistoryLoadPromises.get(canonicalChatId)
         if (existing) return existing
         const key = createHash('sha256').update(canonicalChatId).digest('hex').slice(0, 24)
-        const pending = this.loadCanonicalHistoryPage({
-            canonicalChatId,
-            project: this.getSessionRuntimeCwd(session, thread),
-            key,
-            sessionId: session.id,
-            threadId: thread.id,
-            before: null,
-            fallbackCreatedAt: thread.createdAt
-        }).then((loaded) => {
+        if (refreshGeneration === 0 && this.canonicalHistoryState.has(canonicalChatId)) return
+        const pending = (async () => {
+            if (refreshGeneration === 0) {
+                const persisted = await this.persistence.readCanonicalHistoryWindow(thread.id)
+                if (persisted && persisted.modifiedAt === thread.canonicalHistoryModifiedAt
+                    && persisted.entryCount === thread.canonicalHistoryEntryCount) {
+                    this.canonicalHistoryState.set(canonicalChatId, {
+                        before: persisted.before, hasOlder: persisted.hasOlder,
+                        project: this.getSessionRuntimeCwd(session, thread), key, sessionId: session.id, threadId: thread.id
+                    })
+                    return true
+                }
+            }
+            return this.loadCanonicalHistoryPage({
+                canonicalChatId,
+                project: this.getSessionRuntimeCwd(session, thread),
+                key,
+                sessionId: session.id,
+                threadId: thread.id,
+                before: null,
+                fallbackCreatedAt: thread.createdAt
+            })
+        })().then((loaded) => {
             if (loaded) this.canonicalHistoryRefresh.clearIfCurrent(canonicalChatId, refreshGeneration)
         }).finally(() => {
             if (this.canonicalHistoryLoadPromises.get(canonicalChatId) === pending) {
@@ -3386,7 +3550,7 @@ export class AssistantService {
         if (!state?.hasOlder || !state.before) return
         const record = findThreadRecord(this.state.snapshot, state.threadId)
         if (!record) return
-        await this.loadCanonicalHistoryPage({
+        const loaded = await this.loadCanonicalHistoryPage({
             canonicalChatId,
             project: state.project,
             key: state.key,
@@ -3395,6 +3559,7 @@ export class AssistantService {
             before: state.before,
             fallbackCreatedAt: record.thread.createdAt
         })
+        if (!loaded) throw new Error('Earlier chat history could not load. Please retry.')
     }
 
     private async loadCanonicalHistoryPage(input: {
@@ -3410,7 +3575,7 @@ export class AssistantService {
             const history = await this.runtime.readCanonicalChatHistory(input.canonicalChatId, input.project, {
                 before: input.before,
                 limit: CANONICAL_CHAT_HISTORY_PAGE_LIMIT,
-                toolResultBodies: 'lazy-v1'
+                toolResultBodies: 'lazy-desktop-v2'
             })
             if (!history) return false
             let canonicalEntries = history.entries || []
@@ -3443,7 +3608,7 @@ export class AssistantService {
                 const older = await this.runtime.readCanonicalChatHistory(input.canonicalChatId, input.project, {
                     before: canonicalOldestCursor,
                     limit: CANONICAL_CHAT_HISTORY_PAGE_LIMIT,
-                    toolResultBodies: 'lazy-v1'
+                    toolResultBodies: 'lazy-desktop-v2'
                 })
                 if (!older) break
                 canonicalEntries = [...(older.entries || []), ...canonicalEntries]
@@ -3531,6 +3696,10 @@ export class AssistantService {
                 sessionId: input.sessionId,
                 threadId: input.threadId
             })
+            await this.persistence.writeCanonicalHistoryWindow(input.threadId, {
+                before: canonicalOldestCursor, hasOlder: canonicalHasOlder,
+                modifiedAt: canonicalHistoryModifiedAt, entryCount: canonicalHistoryEntryCount
+            })
             return true
         } catch (error) {
             log.warn('[Assistant] Failed to import canonical chat history page', { canonicalChatId: input.canonicalChatId, error })
@@ -3566,7 +3735,7 @@ export class AssistantService {
         const project = this.getSessionRuntimeCwd(session, thread)
         const latest = await this.runtime.readCanonicalChatHistory(canonicalChatId, project, {
             limit: 2_000,
-            toolResultBodies: 'lazy-v1'
+            toolResultBodies: 'lazy-desktop-v2'
         })
         if (!latest) return
 
@@ -3603,7 +3772,7 @@ export class AssistantService {
                 const older = await this.runtime.readCanonicalChatHistory(canonicalChatId, project, {
                     before,
                     limit: 2_000,
-                    toolResultBodies: 'lazy-v1'
+                    toolResultBodies: 'lazy-desktop-v2'
                 })
                 if (!older) break
                 pages.push(older.entries || [])
@@ -3770,6 +3939,16 @@ export class AssistantService {
             connect: async ({ session: currentSession, thread: currentThread, pluginSkillSources, pluginMcpSources }) => {
                 const cwd = this.getSessionRuntimeCwd(currentSession, currentThread)
                 await prepareDefaultChatWorkspace(cwd, this.options.getDefaultProjectsFolder?.())
+                // Startup shells omit activities. Reconcile against the exact saved
+                // compaction rows before the runtime emits its attachment snapshot.
+                if (!this.runtime.hasSession(getAssistantCanonicalThreadId(currentThread))) {
+                    const saved = await this.persistence.readCompactionActivities(currentThread.id)
+                    const resident = findThreadRecord(this.state.snapshot, currentThread.id)?.thread
+                    if (!resident) throw new Error('Assistant thread no longer exists.')
+                    const residentIds = new Set(resident.activities.map(activity => activity.id))
+                    resident.activities = [...saved.filter(activity => !residentIds.has(activity.id)), ...resident.activities]
+                    return this.runtime.connect(resident, cwd, currentSession.chatScope, pluginSkillSources, pluginMcpSources)
+                }
                 return this.runtime.connect(currentThread, cwd, currentSession.chatScope, pluginSkillSources, pluginMcpSources)
             },
             disconnect: ({ thread: currentThread }) => this.runtime.disconnect(getAssistantCanonicalThreadId(currentThread))
@@ -3936,6 +4115,26 @@ export class AssistantService {
     }
 
     private handleRuntimeEvent(event: Parameters<typeof handleAssistantRuntimeEvent>[0]) {
+        this.options.responseTiming?.observe(event)
+        if (event.type === 'turn.accepted') return
+        // A worker attached through a repaired imported alias can still emit its
+        // old local ID. Route that evidence to the surviving canonical chat.
+        if (!findThreadRecord(this.state.snapshot, event.threadId) && event.providerThreadId) {
+            const record = findThreadRecord(this.state.snapshot, event.providerThreadId)
+            if (record) {
+                // The removed projection is not allowed to rewrite the original
+                // chat's configuration or working directory after repair.
+                if (event.type === 'session.config.updated' || event.type === 'thread.started') return
+                if (event.type === 'fleet.snapshot.updated') {
+                    const removedSessionId = event.threadId.startsWith('assistant-thread:shared:')
+                        ? event.threadId.replace('assistant-thread:shared:', 'assistant-session:shared:') : undefined
+                    event = { ...event, payload: { ...event.payload, snapshot: remapAssistantFleetRoot(event.payload.snapshot,
+                        { rootThreadId: event.threadId, rootSessionId: removedSessionId },
+                        { rootThreadId: record.thread.id, rootSessionId: record.session.id }) } }
+                }
+                event = { ...event, threadId: record.thread.id }
+            }
+        }
         if (event.type === 'turn.completed') {
             const record = findThreadRecord(this.state.snapshot, event.threadId)
             const startedAt = record?.thread.latestTurn?.startedAt
@@ -3973,7 +4172,8 @@ export class AssistantService {
         if (privateVoiceTarget) {
             if (event.type !== 'activity' && event.type !== 'approval.requested' && event.type !== 'approval.resolved') return
             const activeTask = [...this.activeVoiceStrongTasks.values()].find((task) => task.localThreadId === privateVoiceTarget)
-            const activeVoice = activeTask ? this.activeCanonicalVoice : null
+            const activeVoice = activeTask && this.activeCanonicalVoice?.conversationId === activeTask.conversationId
+                ? this.activeCanonicalVoice : null
             if (activeVoice && activeTask && event.type === 'approval.requested') {
                 const approvalMessage = 'I need your approval for the command shown above before I can continue.'
                 void this.requireCanonicalRealtimeAdapter().appendTransientContext(
@@ -4130,7 +4330,7 @@ function requireCanonicalVoiceExecutionConfiguration(value: unknown): AssistantV
         throw new Error('Voice start is missing the selected Chat interaction mode.')
     }
     if (!/^[a-z0-9_-]{1,64}$/.test(profile)) throw new Error('Voice start is missing the selected Chat profile.')
-    if (record?.serviceTier !== undefined && record.serviceTier !== 'fast') {
+    if (record?.serviceTier !== undefined && record.serviceTier !== 'fast' && record.serviceTier !== 'ultrafast') {
         throw new Error('Voice start carries an unsupported Chat service tier.')
     }
     return {
@@ -4139,7 +4339,7 @@ function requireCanonicalVoiceExecutionConfiguration(value: unknown): AssistantV
         runtimeMode: record.runtimeMode,
         interactionMode: 'default',
         profile,
-        ...(record.serviceTier === 'fast' ? { serviceTier: 'fast' as const } : {})
+        ...(record.serviceTier === 'fast' || record.serviceTier === 'ultrafast' ? { serviceTier: record.serviceTier } : {})
     }
 }
 
@@ -4269,7 +4469,7 @@ export function projectCanonicalTimeline(
         if (role === 'user') {
             suppressInternalTitleTurn = isAssistantTitleGenerationPrompt(text)
             activeActionBatchIntent = null
-            activeTurnId = suppressInternalTitleTurn ? null : `shared-turn:${key}:${sourceMessageId}`
+            activeTurnId = suppressInternalTitleTurn ? null : `shared-turn:${key}:${readUserTurnRootMessageId(message) || sourceMessageId}`
         } else if (role === 'assistant' && !activeTurnId && !suppressInternalTitleTurn) {
             activeTurnId = `shared-turn:${key}:${sourceMessageId}`
         }

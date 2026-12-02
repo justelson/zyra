@@ -11,19 +11,34 @@ import { formatAssistantActionTime } from './AssistantTimelineActionShell'
 import { getActivityDiffStats, getActivityElapsed, getActivityStatus, isAssistantConnectionRecoveryActivity } from './assistant-timeline-helpers'
 import { InlineDiffStats } from './AssistantInlineDiffStats'
 import { AssistantActionBatchScroll } from './AssistantActionBatchScroll'
-import { ASSISTANT_ACTION_ICON_CLASS, ASSISTANT_ACTION_ROW_CLASS } from './assistant-action-row-layout'
-import { requestAssistantTimelineDisclosureAnchor } from './assistant-timeline-scroll-events'
+import { ASSISTANT_ACTION_ICON_CLASS, ASSISTANT_ACTION_ROW_CLASS, ASSISTANT_ACTION_SUMMARY_CLASS } from './assistant-action-row-layout'
+import { requestAssistantTimelineDisclosureAnchor, type AssistantActivityRevealRequest } from './assistant-timeline-scroll-events'
 
 const ACTION_BATCH_MOTION_MS = 220
+
+function ActionBatchContent({ children }: { children: ReactNode | (() => ReactNode) }) {
+    return <>{typeof children === 'function' ? children() : children}</>
+}
 
 export function AssistantTimelineActionBatch(props: {
     activities: AssistantActivity[]
     projectRootPath?: string | null
     controlRun?: boolean
-    children: ReactNode
+    grouped?: boolean
+    revealActivityRequest?: AssistantActivityRevealRequest | null
+    children: ReactNode | (() => ReactNode)
 }) {
     const { settings } = useSettings()
-    const [expanded, setExpanded] = useState(false)
+    const grouped = props.grouped !== false
+    const revealActivityId = props.revealActivityRequest?.activityId
+    const containsRevealTarget = Boolean(revealActivityId && props.activities.some(activity => activity.id === revealActivityId))
+    const [expanded, setExpanded] = useState(containsRevealTarget)
+    // Single actions use this same shell before a group exists. Reader
+    // interaction keeps their contents visible when more actions arrive.
+    const preserveReading = () => { if (!grouped) setExpanded(true) }
+    useEffect(() => {
+        if (containsRevealTarget) setExpanded(true)
+    }, [props.revealActivityRequest, containsRevealTarget])
     const triggerRef = useRef<HTMLButtonElement | null>(null)
     const [nowIso, setNowIso] = useState(() => new Date().toISOString())
     const isRunning = (activity: AssistantActivity) => getActivityStatus(activity) === 'running'
@@ -48,10 +63,10 @@ export function AssistantTimelineActionBatch(props: {
         [currentActivity, nowIso, running]
     )
     useEffect(() => {
-        if (!running) return
+        if (!grouped || !running) return
         const intervalId = window.setInterval(() => setNowIso(new Date().toISOString()), 1000)
         return () => window.clearInterval(intervalId)
-    }, [running])
+    }, [grouped, running])
     const diffTotals = useMemo(() => props.activities.reduce((totals, activity) => {
         if (activity.payload?.approvalPending === true || getActivityStatus(activity) !== 'success') return totals
         const stats = getActivityDiffStats(activity)
@@ -69,14 +84,19 @@ export function AssistantTimelineActionBatch(props: {
 
     return (
         <div
-            className="max-w-4xl py-0.5"
-            data-assistant-action-batch="true"
-            data-assistant-control-run={props.controlRun ? 'true' : undefined}
-            data-action-batch-intent={settledIntent || undefined}
-            data-current-action-intent={currentActionTitle}
-            data-settled-action-intent={!running && settledIntent ? settledIntent : undefined}
+            className={grouped ? 'max-w-4xl py-0.5' : undefined}
+            data-assistant-action-batch={grouped ? 'true' : undefined}
+            data-assistant-control-run={grouped && props.controlRun ? 'true' : undefined}
+            onPointerDownCapture={preserveReading}
+            onClickCapture={preserveReading}
+            onFocusCapture={preserveReading}
+            onWheelCapture={preserveReading}
+            data-action-batch-intent={grouped ? settledIntent || undefined : undefined}
+            data-current-action-intent={grouped ? currentActionTitle : undefined}
+            data-settled-action-intent={grouped && !running && settledIntent ? settledIntent : undefined}
         >
-            <button
+            {grouped ? <button
+                key="trigger"
                 ref={triggerRef}
                 type="button"
                 aria-expanded={expanded}
@@ -90,6 +110,7 @@ export function AssistantTimelineActionBatch(props: {
                 className={cn(ASSISTANT_ACTION_ROW_CLASS, 'group/action-batch transition-colors hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[color-mix(in_srgb,var(--color-text)_25%,transparent)]')}
                 title={expanded ? 'Hide actions' : 'Show actions'}
             >
+                <span data-assistant-action-summary="true" className={ASSISTANT_ACTION_SUMMARY_CLASS}>
                 <span data-assistant-action-icon="true" className={cn(
                     ASSISTANT_ACTION_ICON_CLASS,
                     connecting ? 'text-[var(--status-success)]' : running ? 'text-[color-mix(in_srgb,var(--status-warning)_72%,var(--color-text))]' : failed ? 'text-[color-mix(in_srgb,var(--status-danger)_72%,var(--color-text))]' : 'text-sparkle-text-muted'
@@ -110,10 +131,11 @@ export function AssistantTimelineActionBatch(props: {
                     className={cn('shrink-0 text-sparkle-text-muted transition-transform duration-200', expanded && 'rotate-90')}
                     aria-hidden="true"
                 />
-            </button>
-            <AnimatedHeight isOpen={expanded} duration={ACTION_BATCH_MOTION_MS} crispContent>
-                <AssistantActionBatchScroll expanded={expanded}>
-                    {props.children}
+                </span>
+            </button> : null}
+            <AnimatedHeight key="body" isOpen={!grouped || expanded} duration={ACTION_BATCH_MOTION_MS} crispContent unmountOnExit>
+                <AssistantActionBatchScroll expanded={!grouped || expanded} grouped={grouped}>
+                    <ActionBatchContent>{props.children}</ActionBatchContent>
                 </AssistantActionBatchScroll>
             </AnimatedHeight>
         </div>

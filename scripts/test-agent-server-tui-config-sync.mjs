@@ -12,7 +12,7 @@ const { ZyraAgentServerClient } = await import('../src/agent-server/client.mjs')
 const { createZyraTuiClientRuntime } = await import('../src/agent-server/tui-runtime.mjs');
 const canonical = 'chat:tui-config';
 const chat = { canonicalChatId: canonical, project: dir, cwd: dir, title: 'Synthetic settings sync' };
-const catalog = { registerProject: () => dir, find: async () => chat, resolveAlias: v => v || '', recordAttachment() {},
+const catalog = { record: { metadata: {} }, history: async () => ({ entries: [] }), registerProject: () => dir, find: async () => chat, resolveAlias: v => v || '', recordAttachment() {},
   updateChat: async () => chat, list: async () => [chat], snapshot: () => ({ projects: [{ path: dir }] }) };
 class Worker extends EventEmitter {
   config = { model: 'openai-codex/gpt-5.6-sol', thinking: 'high', codexServiceTier: 'default', runtimeMode: 'approval-required', profile: 'default', webSearch: false, webFetch: false };
@@ -130,7 +130,7 @@ try {
   isolation.assertOffline();
   console.log('TUI canonical permissions/model/thinking/tier propagation and stale-field isolation: passed');
 } finally {
-  tui?.session.dispose(); phone?.close(); desktop?.close(); await server.stop();
+  await tui?.session.dispose(); phone?.close(); desktop?.close(); await server.stop();
   isolation.restore();
   rmSync(dir, { recursive: true, force: true });
 }

@@ -82,10 +82,12 @@ export function shouldRehydrateAssistantHistoryAfterCanonicalEvent(
     event: { type: string; threadId?: string | null; payload?: Record<string, unknown> },
     selectedThreadId: string | null
 ): boolean {
-    if (!selectedThreadId || event.type !== 'thread.updated') return false
+    if (!selectedThreadId) return false
     const payload = event.payload && typeof event.payload === 'object' ? event.payload : {}
     const eventThreadId = String(event.threadId || payload['threadId'] || '')
     if (eventThreadId !== selectedThreadId) return false
+    if (event.type === 'session.merged') return true
+    if (event.type !== 'thread.updated') return false
     const patchValue = payload['patch']
     if (!patchValue || typeof patchValue !== 'object' || Array.isArray(patchValue)) return false
     const patch = patchValue as Record<string, unknown>
@@ -431,12 +433,13 @@ export function boundAssistantActiveHistoryWindow(
     loadedDirection: 'older' | 'newer'
 ): AssistantRetainedHistory {
     let bounded = history
+    const minimumTurns = loadedDirection === 'newer' ? ACTIVE_ASSISTANT_HISTORY_MIN_TURNS : 1
     while (
         bounded.messages.length + bounded.activities.length + bounded.proposedPlans.length > ACTIVE_ASSISTANT_HISTORY_MAX_RECORDS
         || estimateAssistantTimelineCollectionsCharacters(bounded, ACTIVE_ASSISTANT_HISTORY_MAX_CHARACTERS + 1) > ACTIVE_ASSISTANT_HISTORY_MAX_CHARACTERS
     ) {
         const userMessages = bounded.messages.filter((message) => message.role === 'user')
-        if (userMessages.length <= ACTIVE_ASSISTANT_HISTORY_MIN_TURNS) break
+        if (userMessages.length <= minimumTurns) break
         const boundaryMessage = loadedDirection === 'older'
             ? userMessages[userMessages.length - 1]!
             : userMessages[1]!
@@ -492,6 +495,7 @@ export function getAssistantEventHistoryThreadIds(
     for (const event of events) {
         const threadId = String(event.payload['threadId'] || event.threadId || '')
         if (threadId) ids.add(threadId)
+        if (event.type === 'session.merged') ids.add(String(event.payload['duplicateThreadId'] || ''))
         if (event.type.startsWith('session.') || (event.type.startsWith('thread.') && !threadId)) {
             const sessionId = String(event.payload['sessionId'] || event.sessionId || '')
             if (sessionId) sessionIds.add(sessionId)

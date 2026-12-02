@@ -88,12 +88,12 @@ export function DeveloperChanges({ workspace, pending = NO_DEVELOPER_ACTIONS, ru
         </> : <>
             <label className="flex h-8 items-center gap-2 border-b border-[var(--surface-divider)] px-1 text-sparkle-text-muted"><Search size={13} /><input aria-label="Filter changed files" placeholder="Find a file…" value={filter} onChange={event => setFilter(event.target.value)} className="min-w-0 flex-1 bg-transparent text-xs text-sparkle-text outline-none" /></label>
             <div className="flex gap-1" role="group" aria-label="Changed file scope">{(['all', 'staged', 'unstaged'] as const).map(value => <button type="button" key={value} aria-pressed={scope === value} onClick={() => setScope(value)} className={`rounded-md px-2 py-1 text-[10px] ${scope === value ? 'bg-[var(--surface-hover)] text-sparkle-text' : 'text-sparkle-text-muted hover:text-sparkle-text'}`}>{value === 'all' ? 'All' : value === 'staged' ? 'Staged' : 'Unstaged'} <span className="ml-1 opacity-60">{value === 'all' ? entries.length : value === 'staged' ? staged.length : entries.filter(entry => entry.unstaged || !entry.staged).length}</span></button>)}</div>
-            <div>{visible.map(entry => <DeveloperChangeFileRow key={entry.path} entry={entry} opening={pending.has(`git:diff:${entry.path}`)} staging={pending.has(`git:write:stage:${entry.path}`)} onOpen={() => void run(async () => {
-                const result = await window.devscope.getWorkingDiff(root, entry.path, entry.unstaged ? 'unstaged' : 'staged')
+            <div>{visible.map(entry => <DeveloperChangeFileRow key={entry.path} entry={entry} action={scope === 'unstaged' ? 'stage' : entry.staged ? 'unstage' : 'stage'} opening={pending.has(`git:diff:${entry.path}`)} staging={pending.has(`git:write:stage:${entry.path}`)} onOpen={() => void run(async () => {
+                const result = await window.devscope.getWorkingDiff(root, entry.path, scope === 'all' ? 'combined' : scope)
                 if (!result.success) throw new Error(result.error)
                 setDiff({ name: entry.path, patch: result.diff })
-            }, `git:diff:${entry.path}`)} onStage={() => void run(async () => {
-                const result = entry.staged ? await window.devscope.unstageFiles(root, [entry.path], { scope: 'repo' }) : await window.devscope.stageFiles(root, [entry.path], { scope: 'repo' })
+            }, `git:diff:${entry.path}`)} onStage={(action) => void run(async () => {
+                const result = action === 'unstage' ? await window.devscope.unstageFiles(root, [entry.path], { scope: 'repo' }) : await window.devscope.stageFiles(root, [entry.path], { scope: 'repo' })
                 if (!result.success) throw new Error(result.error)
             }, `git:write:stage:${entry.path}`)} />)}
                 {!visible.length && (loading ? <p role="status" className="px-1 py-3 text-sparkle-text-muted">Loading changes...</p> : !error && <div className="flex min-h-[76px] flex-col items-center justify-center gap-1.5 py-3">

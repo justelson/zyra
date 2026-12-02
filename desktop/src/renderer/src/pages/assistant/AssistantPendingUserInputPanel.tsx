@@ -22,7 +22,9 @@ import { ComposerAttachmentsShelf } from './AssistantComposerSections'
 import { clearAssistantComposerSessionState } from './assistant-composer-session-state'
 import { isAssistantUserInputAnswerComplete } from './assistant-pending-user-input'
 import type {
+    AssistantModelInfo,
     AssistantPendingUserInput,
+    AssistantReasoningEffort,
     AssistantRuntimeMode,
     AssistantUserInputAnswer,
 } from '@shared/assistant/contracts'
@@ -56,6 +58,7 @@ import {
 } from './assistant-pending-user-input-drafts'
 
 export const AssistantPendingUserInputPanel = memo(function AssistantPendingUserInputPanel(props: {
+    titleActions?: React.ReactNode
     pendingUserInputs: AssistantPendingUserInput[]
     responding: boolean
     onRespond: (
@@ -67,8 +70,10 @@ export const AssistantPendingUserInputPanel = memo(function AssistantPendingUser
     assistantAvailable: boolean
     assistantConnected: boolean
     selectedProjectPath: string | null
-    availableModels: Array<{ id: string; label: string; description?: string }>
+    availableModels: AssistantModelInfo[]
     activeModel: string | undefined
+    activeEffort?: AssistantReasoningEffort | null
+    activeServiceTier?: 'fast' | 'ultrafast'
     modelsLoading: boolean
     runtimeMode: AssistantRuntimeMode
     interactionMode: 'default' | 'plan'
@@ -124,7 +129,6 @@ export const AssistantPendingUserInputPanel = memo(function AssistantPendingUser
     const [questionShellMinimized, setQuestionShellMinimized] = useState(false)
     const [returnToReview, setReturnToReview] = useState(false)
     const [finishingQuestions, setFinishingQuestions] = useState(false)
-    const [expandedOptionKey, setExpandedOptionKey] = useState<string | null>(null)
     const customTextareaRef = useRef<HTMLTextAreaElement | null>(null)
     const suppressDraftPersistenceRequestIdRef = useRef<string | null>(null)
 
@@ -144,6 +148,8 @@ export const AssistantPendingUserInputPanel = memo(function AssistantPendingUser
         isConnected: props.assistantConnected,
         isConnecting: props.isConnecting ?? false,
         activeModel: props.activeModel,
+        activeEffort: props.activeEffort,
+        activeFastModeEnabled: props.activeServiceTier === 'ultrafast' ? 'ultrafast' : props.activeServiceTier === 'fast',
         modelOptions: props.availableModels,
         modelsLoading: props.modelsLoading,
         modelsError: null,
@@ -198,7 +204,6 @@ export const AssistantPendingUserInputPanel = memo(function AssistantPendingUser
             setQuestionIndex(0)
             setReturnToReview(false)
             setFinishingQuestions(false)
-            setExpandedOptionKey(null)
             setQuestionShellMinimized(false)
             return
         }
@@ -225,7 +230,6 @@ export const AssistantPendingUserInputPanel = memo(function AssistantPendingUser
         setQuestionShellMinimized(false)
         setReturnToReview(persistedDraft?.returnToReview ?? false)
         setFinishingQuestions(persistedDraft?.finishingQuestions ?? false)
-        setExpandedOptionKey(null)
         setQuestionIndex(restoredQuestionIndex)
     }, [activePrompt?.requestId])
 
@@ -250,10 +254,6 @@ export const AssistantPendingUserInputPanel = memo(function AssistantPendingUser
         returnToReview,
         finishingQuestions,
     ])
-
-    useEffect(() => {
-        setExpandedOptionKey(null)
-    }, [activePrompt?.requestId, questionIndex])
 
     const updateDraftAnswer = useCallback(
         (questionId: string, answer: AssistantUserInputAnswer) => {
@@ -543,16 +543,25 @@ export const AssistantPendingUserInputPanel = memo(function AssistantPendingUser
         responding,
     ])
 
+    const focusedQuestionRef = useRef<string | null>(null)
     useLayoutEffect(() => {
-        if (!progress?.activeQuestion || !activePrompt || activePrompt.mode === 'async') return
+        if (!progress?.activeQuestion || !activePrompt || activePrompt.mode === 'async') {
+            focusedQuestionRef.current = null
+            return
+        }
         const activeCustomQuestionId = customQuestionIdByRequestId[activePrompt.requestId] || null
         const shouldFocusCustomComposer =
             progress.activeQuestion.type === 'text' ||
             activeCustomQuestionId === progress.activeQuestion.id ||
             progress.isCustomAnswer
-        if (!shouldFocusCustomComposer) return
+        if (!shouldFocusCustomComposer) { focusedQuestionRef.current = null; return }
+        const focusKey = JSON.stringify([activePrompt.requestId, progress.activeQuestion.id])
+        if (focusedQuestionRef.current === focusKey) return
         const textarea = customTextareaRef.current
-        if (!textarea || document.activeElement === textarea) return
+        if (!textarea) return
+        // Snapshot/object refreshes do not represent opening another question.
+        focusedQuestionRef.current = focusKey
+        if (textarea.ownerDocument.activeElement === textarea) return
         textarea.focus()
         const cursor = textarea.value.length
         textarea.setSelectionRange(cursor, cursor)
@@ -618,7 +627,7 @@ export const AssistantPendingUserInputPanel = memo(function AssistantPendingUser
         allowEmptySubmit: false,
         hasContent: canAdvance,
         controlsLocked: true,
-        attachmentsLocked: false,
+        attachmentsLocked: Boolean(activePrompt?.requestId.startsWith('permission:')),
         isResponding: responding,
         isReviewStep,
     })
@@ -753,6 +762,7 @@ export const AssistantPendingUserInputPanel = memo(function AssistantPendingUser
             >
                 <div className="pointer-events-none absolute inset-x-0 bottom-full z-30 -mb-[17px]" data-question-shelf>
                     <AssistantPendingUserInputStage
+                        titleActions={props.titleActions}
                         questionShellOpen={questionShellOpen}
                         questionShellMinimized={questionShellMinimized}
                         motionKey={animatedStageKey}
@@ -764,18 +774,13 @@ export const AssistantPendingUserInputPanel = memo(function AssistantPendingUser
                         reviewAnswers={reviewAnswers}
                         responding={responding || questionVoiceBusy}
                         returnToReview={returnToReview}
-                        expandedOptionKey={expandedOptionKey}
-                        customTextareaRef={customTextareaRef}
-                        composerCapabilities={composerCapabilities}
                         setQuestionIndex={setQuestionIndex}
                         setReturnToReview={setReturnToReview}
-                        setExpandedOptionKey={setExpandedOptionKey}
                         onToggleQuestionShellMinimized={() => setQuestionShellMinimized(current => !current)}
                         handleSelectOption={handleSelectOption}
                         handleToggleOption={handleToggleOption}
                         handleCustomAnswerChange={handleCustomAnswerChange}
                         handleRankingChange={handleRankingChange}
-                        handleCustomTextareaKeyDown={handleCustomTextareaKeyDown}
                     />
                 </div>
                 <div data-question-composer="true" data-assistant-composer-frame="true"
@@ -783,7 +788,7 @@ export const AssistantPendingUserInputPanel = memo(function AssistantPendingUser
                     <div className="pointer-events-none absolute inset-0 rounded-[inherit] bg-[linear-gradient(116deg,rgba(255,255,255,0.04),rgba(255,255,255,0.014)_26%,transparent_58%)] opacity-55" aria-hidden="true" />
                     <div className="pointer-events-none absolute inset-x-4 top-0 h-px rounded-full bg-white/[0.08]" aria-hidden="true" />
                     <AssistantQuestionTransition sectionKey={`${animatedStageKey}:${showQuestionRecorder ? 'voice' : 'answer'}`} animateContent={false}>
-                    <div className={cn('relative', !showQuestionRecorder && (showAnswerComposer ? 'px-3 pb-1.5 pt-2.5 sm:px-3.5 sm:pt-3' : 'px-3 pt-1.5'))}> 
+                    <div className={cn('relative', !showQuestionRecorder && (showAnswerComposer ? 'px-3 pb-1.5 pt-2.5 sm:px-3.5 sm:pt-3' : 'px-3 pt-1.5'))}>
                         {showAnswerComposer && !showQuestionRecorder ? (
                             <div className="flex min-h-[50px] items-start gap-2">
                                 <button
@@ -870,6 +875,7 @@ export const AssistantPendingUserInputPanel = memo(function AssistantPendingUser
 
                     <AssistantPendingUserInputFooter
                         composerController={composerController}
+                        activeServiceTier={props.activeServiceTier}
                         composerCapabilities={{ ...composerCapabilities, sendDisabled: composerCapabilities.sendDisabled || questionVoiceBusy }}
                         voiceInput={questionVoiceInput}
                         voiceEnabled={settings.assistantTranscriptionEnabled}

@@ -30,7 +30,7 @@ export declare function codexCircuitKey(accountId: string, endpoint: string): st
 export declare function acquireCodexWebSocketProbe(key: string): boolean;
 export declare function finishCodexWebSocketProbe(key: string, outcome: 'success' | 'failure' | 'neutral'): void;
 export declare function codexWebSocketRetryAt(key: string): number | undefined;
-export declare function beginCodexRequestDiagnostic(sessionId: string | undefined, body: Record<string, unknown>, accountId: string, endpoint: string): OpenAICodexRequestDiagnostic | undefined;
+export declare function beginCodexRequestDiagnostic(sessionId: string | undefined, body: Record<string, unknown>, accountId: string, endpoint: string, serializedBytes?: number): OpenAICodexRequestDiagnostic | undefined;
 export declare function recordCodexRequestAttempt(row: OpenAICodexRequestDiagnostic | undefined, transport: 'sse' | 'websocket', context: 'full' | 'delta', bytes: number): void;
 export declare function finishCodexRequestDiagnostic(row: OpenAICodexRequestDiagnostic | undefined, output: {
     stopReason: OpenAICodexRequestDiagnostic['outcome'];

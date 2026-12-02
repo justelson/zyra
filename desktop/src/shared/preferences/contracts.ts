@@ -73,6 +73,7 @@ export const SHARED_DEVICE_PREFERENCE_KEYS = [
 ] as const
 
 export const SURFACE_DEVICE_PREFERENCE_KEYS = [
+    'appearanceChatWallpaper',
     'keyboardShortcuts',
     'sidebarCollapsed',
     'sidebarHoverPreviewEnabled',
@@ -82,6 +83,8 @@ export const SURFACE_DEVICE_PREFERENCE_KEYS = [
     'filePreviewFullscreenShowLeftPanel',
     'filePreviewFullscreenShowRightPanel',
     'filePreviewTerminalPanelHeight',
+    'assistantBrowserStandaloneAiTools',
+    'assistantBrowserVerticalTabs',
     'assistantBrowserRestoreTabs',
     'assistantBrowserGoogleSuggestions',
     'assistantBrowserAdBlockEnabled',

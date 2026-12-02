@@ -1,10 +1,11 @@
+import { applyCodexServiceTier, normalizeCodexServiceTierPreference } from './codex-service-tier-preference.mjs';
+import { installSessionReasoningOptions, reasoningStateReader, applySessionReasoningPayload } from './session-reasoning-options.mjs';
 import { runtimeModelCost } from './model-pricing/index.mjs';
 import { assistantMessageCost } from './model-pricing/message-cost.mjs';
 import { aggregateSessionUsage } from './usage-aggregation.mjs';
 import { taskUsageBaseline, summarizeTaskUsage } from './task-usage.mjs';
 import { hiddenTurnContext, skillTurnContext, estimateContextContributions } from './turn-context.mjs';
 import { createContextManagementTool } from './context-management.mjs';
-import { normalizeCodexServiceTierPreference } from './codex-service-tier.mjs';
 import { refreshSavedProviderModels, registerSavedProviders, resolveHarnessModelSelection } from "./provider-connections.mjs";
 import { withZyraModelInstructions } from "./zyra-model-instructions.mjs";
 import { spawn } from "node:child_process";
@@ -75,6 +76,7 @@ import { WorkflowRuntime } from "./workflows/runtime.mjs";
 import { DEFAULT_TERMINAL_THEME, listTerminalThemes, resolveTerminalTheme } from "./terminal-theme.mjs";
 import { removeZyraTitleGenerationMessages } from "./title-generation.mjs";
 import { createChatTitleController } from './chat-title-tool.mjs';
+import { createUserNotificationTool } from './user-notification-tool.mjs';
 import { createWorkContextController } from './work-context-tool.mjs';
 import {
   checkModelAvailability,
@@ -106,6 +108,7 @@ import {
   coerceThinkingLevelForModel,
   getModelThinkingLevels,
   normalizeZyraThinkingLevel,
+  resolveSessionThinkingModel,
   toRuntimeThinkingLevel,
 } from "./thinking-levels.mjs";
 import {
@@ -332,11 +335,6 @@ function toProviderModelDefinition(model) {
   };
 }
 
-async function loadRuntimeResources() {
-  const { DefaultResourceLoader, SettingsManager, getAgentDir } = await loadRuntimeEngine();
-  return { DefaultResourceLoader, SettingsManager, getAgentDir };
-}
-
 function createEmptyExtensionRuntime() {
   const notInitialized = () => {
     throw new Error("Extension runtime is disabled for Zyra fast startup.");
@@ -396,11 +394,7 @@ function createCodexServiceTierExtension(state) {
     sourceInfo: { source: "builtin", scope: "temporary", label: "Zyra Codex service tier" },
     handlers: new Map([
       ["before_provider_request", [
-        (event) => {
-          const tier = codexServiceTierForPayload(state?.value);
-          if (!tier || !isCodexResponsesPayload(event.payload)) return undefined;
-          return { ...event.payload, service_tier: tier };
-        },
+        (event) => applyCodexServiceTier(event.payload, state?.value),
       ]],
     ]),
     tools: new Map(),
@@ -419,9 +413,8 @@ function createGpt56ThinkingExtension(state) {
     handlers: new Map([
       ["before_provider_request", [
         (event) => {
-          if (Array.isArray(state?.model?.zyraSupportedEfforts) && event.payload?.model === state.model.id && state.model.reasoning) {
-            return { ...event.payload, reasoning: { ...event.payload.reasoning, effort: coerceThinkingLevelForModel(state.value, state.model) } };
-          }
+          if (state?.value === 'default') return undefined;
+          if (Array.isArray(state?.model?.zyraSupportedEfforts) && event.payload?.model === state.model.id) return applySessionReasoningPayload(event.payload, state.model, state.value);
           return applyGpt56ThinkingEffort(event.payload, state?.value);
         },
       ]],
@@ -450,18 +443,6 @@ function createReasoningSummaryExtension(state) {
     flags: new Map(),
     shortcuts: new Map(),
   };
-}
-
-function isCodexResponsesPayload(payload) {
-  return Boolean(
-    payload &&
-    typeof payload === "object" &&
-    !Array.isArray(payload) &&
-    typeof payload.model === "string" &&
-    Array.isArray(payload.include) &&
-    payload.include.includes("reasoning.encrypted_content") &&
-    Object.prototype.hasOwnProperty.call(payload, "prompt_cache_key")
-  );
 }
 
 function createFastResourceLoader(project, options = {}) {
@@ -495,10 +476,7 @@ function createFastResourceLoader(project, options = {}) {
 }
 
 async function createZyraResourceLoader(project, options = {}) {
-  const [{ DefaultResourceLoader, SettingsManager, getAgentDir }, { createExtensionRuntime }] = await Promise.all([
-    loadRuntimeResources(),
-    loadRuntimeEngine(),
-  ]);
+  const { SettingsManager, getAgentDir, createExtensionRuntime } = await loadRuntimeEngine();
   const agentDir = getAgentDir();
   const projectTrusted = options.projectTrusted === true;
   const settingsManager = SettingsManager.create(project, agentDir, { projectTrusted });
@@ -519,6 +497,7 @@ async function createZyraResourceLoader(project, options = {}) {
     }),
   });
   if (options.enableExtensions || options.enablePiExtensions) {
+    const { DefaultResourceLoader } = await import('./runtime/engine/src/core/resource-loader.js');
     let zyraSkills = await loadSkills(skillSources);
     const loader = new DefaultResourceLoader({
       cwd: project,
@@ -546,6 +525,7 @@ async function createZyraResourceLoader(project, options = {}) {
     filesystemScope: options.filesystemScope,
     codexServiceTierState: options.codexServiceTierState,
     thinkingState: options.thinkingState,
+    reasoningSummaryState: options.reasoningSummaryState,
     permissionRequest: options.permissionRequest,
     permissionReview: options.permissionReview,
     permissionGate: options.permissionGate,
@@ -742,6 +722,7 @@ function injectSurfaceGuide(session, surface) {
 }
 
 function refreshZyraPromptContext(runtime, options = {}) {
+  if (runtime.surface === "tui-client") return;
   injectZyraGuide(runtime.session, readPrompt(defaults.prompt));
   injectSurfaceGuide(runtime.session, runtime.surface);
   runtime.session._zyraMemoryEnabled = runtime.memoryEnabled !== false;
@@ -835,7 +816,8 @@ export function prepareZyraBrowserToolsForPrompt(runtime, promptValue) {
   if (!runtime?.browserToolsAvailable || !isDirectBrowserControlPrompt(promptValue) || !session?.getActiveToolNames || !session?.setActiveToolsByName) return false;
   const active = new Set(session.getActiveToolNames());
   active.delete("browser_control");
-  active.add(runtime.browserLoaderToolName || "browser_use");
+  // The real tools are already loaded; avoid a redundant model loader step.
+  active.delete(runtime.browserLoaderToolName || "browser_use");
   for (const name of names) active.add(name);
   session.setActiveToolsByName([...active]);
   return true;
@@ -1083,6 +1065,7 @@ export async function createZyraSession(options = {}) {
         },
       })]),
       ...(chatTitle ? [chatTitle.tool] : []),
+      ...(typeof options.onNotification === 'function' && options.surface !== 'memory-worker' ? [createUserNotificationTool(options.onNotification)] : []),
       ...(workContext ? [workContext.tool] : []),
       createZyraWebSearchTool(),
       createZyraWebFetchTool(),
@@ -1220,6 +1203,7 @@ export async function createZyraSession(options = {}) {
     try { await result.session.dispose?.(); } catch {}
     throw new Error(`Memory processing model '${startupPreferences.model}' is unavailable or unsupported by this Zyra runtime.`);
   }
+  installSessionReasoningOptions(result.session, reasoningStateReader(thinkingState));
   const effectiveThinking = syncZyraThinkingLevel({ session: result.session, thinkingState }, thinking);
   if (options.persistStartupPreferences !== false) {
     persistExplicitStartupPreferences(project, options, {
@@ -1765,14 +1749,10 @@ function normalizeThinkingPreference(value) {
   return normalizeZyraThinkingLevel(value);
 }
 
-function codexServiceTierForPayload(value) {
-  const tier = normalizeCodexServiceTierPreference(value);
-  if (!tier || tier === "default") return undefined;
-  return tier;
-}
 
 function describeCodexServiceTier(value) {
   const tier = normalizeCodexServiceTierPreference(value) ?? "default";
+  if (tier === "ultrafast") return "Ultra Fast";
   if (tier === "priority") return "fast (priority)";
   if (tier === "flex") return "cheap (flex)";
   if (tier === "auto") return "auto";
@@ -1930,6 +1910,9 @@ export async function runZyraPrompt(runtime, prompt, options = {}) {
     await compactZyraContextAfterTurn(runtime, lastMessage);
   } finally {
     runtime.chatTitle?.prepare(null);
+    // A stopped turn or structured question can end at a native tool boundary.
+    // Never leave the private native executor waiting after Zyra has settled.
+    if (runtime.harnessHooks?.conversation?.tools?.record?.active) await runtime.harnessHooks.conversation.tools.clear();
     removeSystemPromptBlock(runtime.session, 'ZYRA_CHAT_TITLE');
     removeSystemPromptBlock(runtime.session, 'ZYRA_NEW_WORKTREE');
   }
@@ -1957,8 +1940,9 @@ export async function queueZyraMidRunInput(runtime, prompt, options = {}) {
   const mode = normalizeInterruptModePreference(options.mode) ?? runtime.interruptMode ?? "steer";
   const promptResource = expandZyraPromptResource(runtime, prompt);
   const contextMessages = prepareZyraTurnContext(runtime, prompt, promptResource, options);
-  const expanded = expandFileMentions(runtime, skillTurnContext(prompt, promptResource) ? prompt : promptResource);
-  await runtime.session.prompt(expanded.text, { source: 'interactive', images: options.images, contextMessages, expandPromptTemplates: false, streamingBehavior: mode === 'queue' ? 'followUp' : 'steer' });
+  const hasSkillContext = contextMessages.some(message => message.customType === 'zyra_skill_context');
+  const expanded = expandFileMentions(runtime, hasSkillContext ? prompt : promptResource);
+  await runtime.session.prompt(expanded.text, { source: 'interactive', images: options.images, contextMessages, ...(hasSkillContext ? { expandPromptTemplates: false } : {}), streamingBehavior: mode === 'queue' ? 'followUp' : 'steer' });
   markRuntimeMemoryPollutedFromTurn(runtime, expanded, options, sessionEntries(runtime).length);
   return mode;
 }
@@ -2004,10 +1988,11 @@ export async function runZyraPrintPrompt(runtime, prompt, options = {}) {
   const beforeEntryCount = sessionEntries(runtime).length;
   const promptResource = expandZyraPromptResource(runtime, prompt);
   const contextMessages = prepareZyraTurnContext(runtime, prompt, promptResource, options);
-  const expanded = expandFileMentions(runtime, skillTurnContext(prompt, promptResource) ? prompt : promptResource);
-  await compactZyraContextBeforePrompt(runtime, expanded.text, { images: options.images, additionalContextTokens: contextMessages.reduce((sum, message) => sum + estimateMessageTokens(message), 0) });
+  const hasSkillContext = contextMessages.some(message => message.customType === 'zyra_skill_context');
+  const expanded = expandFileMentions(runtime, hasSkillContext ? prompt : promptResource);
+  await compactZyraContextBeforePrompt(runtime, expanded.text, { images: options.images, thresholdTokens: options.contextCompactionThresholdTokens, additionalContextTokens: contextMessages.reduce((sum, message) => sum + estimateMessageTokens(message), 0) });
   try {
-    await runtime.session.prompt(expanded.text, { source: "print", images: options.images, contextMessages, expandPromptTemplates: false });
+    await runtime.session.prompt(expanded.text, { source: "print", images: options.images, contextMessages, ...(hasSkillContext ? { expandPromptTemplates: false } : {}) });
   } finally {
     removeSystemPromptBlock(runtime.session, 'ZYRA_NEW_WORKTREE');
     markRuntimeMemoryPollutedFromTurn(runtime, expanded, options, beforeEntryCount);
@@ -2154,7 +2139,7 @@ export function describeRuntime(runtime) {
     usage,
     contextUsage,
     projectMemory: runtime.projectMemory ?? [],
-    memoryOverview: createZyraMemoryController(runtime).overview(),
+    memoryOverview: runtime.agentServer?.memoryOverview?.() ?? createZyraMemoryController(runtime).overview(),
     recommendedPrompts: buildRecommendedPrompts(defaults.dataRoot),
     customCommands: listCustomCommands(runtime),
     terminalTheme: runtime.terminalTheme?.name ?? DEFAULT_TERMINAL_THEME,
@@ -2200,6 +2185,7 @@ export function setProfile(runtime, profile) {
     throw new Error("Choose concise, friendly, direct, thoughtful, playful, or a local speaking style.");
   }
   const requested = next === "auto" ? detectDefaultProfile() : next;
+  if (runtime.surface === "tui-client") { runtime.profile = next; return next; }
   if (!hasProfilePrompt(requested, runtime.project)) {
     throw new Error(`Profile not found: ${requested}. Create .zyra/profiles/${requested}.md or choose a built-in speaking style.`);
   }
@@ -2243,6 +2229,7 @@ export function setWebTools(runtime, options = {}) {
   runtime.webFetch = webFetch;
   writeProjectWebSearchPreference(runtime.project, webSearch);
   writeProjectWebFetchPreference(runtime.project, webFetch);
+  if (runtime.surface === "tui-client") return { webSearch, webFetch };
   applyWebToolState(runtime.session, { webSearch, webFetch });
   refreshZyraPromptContext(runtime);
 
@@ -2871,7 +2858,7 @@ function extractReasoningTokens(usage) {
 export function getZyraAvailableThinkingLevels(runtime) {
   const session = runtime?.session;
   const piLevels = session?.getAvailableThinkingLevels?.();
-  return getModelThinkingLevels(session?.model, piLevels);
+  return getModelThinkingLevels(resolveSessionThinkingModel(session), piLevels);
 }
 
 function parseModelSelector(selector) {
@@ -2898,13 +2885,13 @@ export function getZyraThinkingLevel(runtime) {
   // An older host may omit model metadata. Preserve its reported effective effort
   // instead of turning unknown capabilities into a false "off" display.
   if (runtime?.surface === 'tui-client') return normalizeZyraThinkingLevel(stored) ?? 'off';
-  return coerceThinkingLevelForModel(stored, session?.model, piLevels);
+  return coerceThinkingLevelForModel(stored, resolveSessionThinkingModel(session), piLevels);
 }
 
 export function syncZyraThinkingLevel(runtime, value = getZyraThinkingLevel(runtime)) {
   const session = runtime?.session;
   const piLevels = session?.getAvailableThinkingLevels?.();
-  const effective = coerceThinkingLevelForModel(value, session?.model, piLevels);
+  const effective = coerceThinkingLevelForModel(value, resolveSessionThinkingModel(session), piLevels);
   const sessionLevel = session?.acceptsZyraThinkingLevels ? effective : toRuntimeThinkingLevel(effective);
   session?.setThinkingLevel?.(sessionLevel);
   if (!runtime.thinkingState) runtime.thinkingState = { value: effective };
@@ -2915,8 +2902,8 @@ export function syncZyraThinkingLevel(runtime, value = getZyraThinkingLevel(runt
 }
 
 export function setThinking(runtime, level) {
-  const levels = getZyraAvailableThinkingLevels(runtime);
-  const requested = String(level ?? "").trim().toLowerCase();
+  const levels = ['default', ...getZyraAvailableThinkingLevels(runtime).filter(level => level !== 'default')];
+  const requested = String(level ?? "").trim();
   let next;
 
   if (!requested || requested === "next") {
@@ -2925,8 +2912,8 @@ export function setThinking(runtime, level) {
   } else {
     const normalized = normalizeZyraThinkingLevel(requested);
     if (!normalized) throw new Error(`Thinking must be one of: ${levels.join(", ")}`);
-    next = coerceThinkingLevelForModel(normalized, runtime.session?.model, levels);
-    if (!levels.includes(next)) throw new Error(`Thinking must be one of: ${levels.join(", ")}`);
+    if (!levels.includes(normalized)) throw new Error(`Thinking must be one of: ${levels.join(", ")}`);
+    next = normalized;
   }
 
   const effective = syncZyraThinkingLevel(runtime, next);

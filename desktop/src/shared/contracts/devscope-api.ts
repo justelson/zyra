@@ -402,6 +402,7 @@ export type DevScopeBrowserAnnotationTheme = {
 }
 
 export type DevScopeBrowserAnnotationInput = DevScopeBrowserGuestTargetInput & {
+    standalone?: boolean
     theme: DevScopeBrowserAnnotationTheme
 }
 
@@ -511,7 +512,15 @@ export type DevScopeUpdateActionResult = {
     state: DevScopeUpdateState
 }
 
-export type DevScopeAppMenuCommand = 'new-chat' | 'search' | 'settings' | 'reload' | 'about'
+export type DevScopeBrowserCaptureDraft = {
+    id: string
+    sessionId: string | null
+    reference: string
+    artifact: DevScopeBrowserCaptureArtifact
+    annotation?: DevScopeBrowserAnnotationPayload
+}
+
+export type DevScopeAppMenuCommand = 'new-chat' | 'search' | 'settings' | 'reload' | 'about' | 'browser-capture' | 'browser-settings'
 
 export type DevScopeWindowRuntimeInfo = {
     platform: ZyraClientPlatform
@@ -988,6 +997,7 @@ export interface DevScopeApi {
     discardBrowserExtensionFromWebStore: (id: string) => Promise<DevScopeResult<{ discarded: boolean }>>
     setBrowserExtensionEnabled: (input: { id: string; enabled: boolean }) => Promise<DevScopeResult<{ extension: BrowserExtensionRecord }>>
     removeBrowserExtension: (id: string) => Promise<DevScopeResult<{ removed: boolean }>>
+    openBrowserExtensionPopup: (id: string) => Promise<DevScopeResult>
     reloadBrowserExtension: (id: string) => Promise<DevScopeResult<{ extension: BrowserExtensionRecord }>>
     getBrowserPageIcon: (pageUrl: string) => Promise<DevScopeResult<{ dataUrl: string | null }>>
     listBrowserDownloads: () => Promise<DevScopeResult<{ downloads: BrowserDownloadRecord[] }>>
@@ -1026,6 +1036,11 @@ export interface DevScopeApi {
     setBrowserPreviewColorScheme: (input: DevScopeBrowserGuestTargetInput & { colorScheme: DevScopeBrowserColorScheme }) => Promise<DevScopeResult>
     openBrowserPreviewDevTools: (input: DevScopeBrowserGuestTargetInput & { mode?: 'docked' | 'popout' }) => Promise<DevScopeResult>
     captureBrowserPreviewScreenshot: (input: DevScopeBrowserGuestTargetInput) => Promise<DevScopeResult<{ artifact: DevScopeBrowserCaptureArtifact }>>
+    attachBrowserCaptureToChat: (input: { artifactId: string; sessionId?: string | null; annotation?: DevScopeBrowserAnnotationPayload }) => Promise<DevScopeResult>
+    readBrowserCaptureDraft: () => Promise<DevScopeResult<{ draft: DevScopeBrowserCaptureDraft | null }>>
+    acknowledgeBrowserCaptureDraft: (id: string) => Promise<DevScopeResult>
+    listBrowserCaptures: (input?: { offset?: number; limit?: number; kind?: 'screenshot' | 'recording' }) => Promise<DevScopeResult<{ captures: DevScopeBrowserCaptureArtifact[]; total: number; offset: number; limit: number }>>
+    deleteBrowserCapture: (artifactId: string) => Promise<DevScopeResult>
     stageBrowserPreviewArtifactForAssistant: (artifactId: string) => Promise<DevScopeResult<{ reference: string }>>
     openBrowserPreviewArtifact: (artifactId: string) => Promise<DevScopeResult>
     revealBrowserPreviewArtifact: (artifactId: string) => Promise<DevScopeResult>

@@ -1,3 +1,4 @@
+import { installChatBrowserLinkHandler } from '@/lib/zyra-browser-links'
 import { openDesktopLink } from '@/lib/desktop-links'
 import { desktopWebLink } from '@shared/desktop-link-policy'
 import { AssistantInspectorFrame, AssistantInspectorLoading } from './AssistantInspectorFrame'
@@ -9,7 +10,7 @@ import { reconcileAssistantMessageReplays } from '@shared/assistant/message-reco
 import type { PreviewOpenOptions } from '@/components/ui/file-preview/types'
 import { useFilePreview } from '@/components/ui/file-preview/useFilePreview'
 import { AssistantPreviewResourceNavigator } from './AssistantPreviewResourceNavigator'
-import { buildAssistantResourceIndex } from './assistant-resource-index'
+import { buildAssistantChatResourceTurns, buildAssistantPreviewResources } from './assistant-chat-resources'
 import { assistantResourceForPath } from './assistant-resource-labels'
 import { useAssistantStoreActions, useAssistantStoreSelector } from '@/lib/assistant/store'
 import { getActiveAssistantThread, getSelectedAssistantSession } from '@/lib/assistant/selectors'
@@ -21,7 +22,7 @@ import { useSettings } from '@/lib/settings'
 import { buildAssistantDiffTurns } from './assistant-diff-turns'
 import { resolveAssistantDiffTarget, type AssistantDiffTarget } from './assistant-diff-types'
 import { openAssistantFileTarget } from './assistant-file-navigation'
-import { acknowledgeAssistantInspectorNavigation, subscribeAssistantInspectorNavigation } from './assistant-inspector-navigation'
+import { isAssistantInspectorNavigationForChat, acknowledgeAssistantInspectorNavigation, subscribeAssistantInspectorNavigation } from './assistant-inspector-navigation'
 import { subscribeAssistantConversationFind, cancelAssistantConversationFind } from './assistant-conversation-find'
 import { matchAssistantConversationMessages } from './assistant-conversation-find-matches'
 import { AssistantConversationFindBar } from './AssistantConversationFindBar'
@@ -182,13 +183,23 @@ export default function AssistantPage() {
     const inspectorOpen = rightPanelMode === 'review'
     const [inspectorMounted, setInspectorMounted] = useState(inspectorOpen)
     useEffect(() => { if (inspectorOpen) setInspectorMounted(true) }, [inspectorOpen])
+    const browserLinkSessionId = shell.selectedSessionId
+    const browserLinkThreadId = diffSource.threadId
+    useEffect(() => {
+        if (!browserLinkSessionId || !browserLinkThreadId) return
+        return installChatBrowserLinkHandler({ sessionId: browserLinkSessionId, threadId: browserLinkThreadId })
+    }, [browserLinkSessionId, browserLinkThreadId])
     useEffect(() => subscribeAssistantInspectorNavigation(request => {
+        if (!isAssistantInspectorNavigationForChat(request, browserLinkSessionId, browserLinkThreadId)) {
+            acknowledgeAssistantInspectorNavigation(request)
+            return
+        }
         if (request.workspace === 'tabs' && request.action === 'close') {
             if (!inspectorOpen) acknowledgeAssistantInspectorNavigation(request)
             return
         }
         setRightPanelMode('review')
-    }), [inspectorOpen, setRightPanelMode])
+    }), [inspectorOpen, setRightPanelMode, browserLinkSessionId, browserLinkThreadId])
     const [conversationFindOpen, setConversationFindOpen] = useState(false)
     const [conversationFindQuery, setConversationFindQuery] = useState('')
     const [conversationFindIndex, setConversationFindIndex] = useState(0)
@@ -530,9 +541,12 @@ export default function AssistantPage() {
         setRightPanelMode('none')
     }, [setRightPanelMode])
     const noop = useCallback(() => undefined, [])
-    const previewResources = useMemo(() => preview.previewFile
-        ? buildAssistantResourceIndex({ turns: diffTurns, projectPath: diffSource.projectRootPath }).resources
-        : [], [diffSource.projectRootPath, diffTurns, Boolean(preview.previewFile)])
+    const previewResourceTurns = useMemo(() => preview.previewFile ? buildAssistantChatResourceTurns({
+        messages: reviewDiffSource.messages, activities: reviewDiffSource.activities, projectPath: diffSource.projectRootPath
+    }) : [], [reviewDiffSource.messages, reviewDiffSource.activities, diffSource.projectRootPath, Boolean(preview.previewFile)])
+    const previewResources = useMemo(() => buildAssistantPreviewResources({ turns: previewResourceTurns,
+        projectPath: diffSource.projectRootPath, activeFile: preview.previewFile
+    }), [diffSource.projectRootPath, previewResourceTurns, preview.previewFile])
     const previewDisplayFile = preview.previewFile ? {
         ...preview.previewFile,
         displayName: assistantResourceForPath(previewResources, preview.previewFile.path)?.title || preview.previewFile.displayName
@@ -641,9 +655,11 @@ export default function AssistantPage() {
                         projectPath={diffSource.projectRootPath || undefined}
                         chromeContext="peek"
                         mediaItems={preview.previewMediaItems}
+                        navigationSidebarInitiallyOpen={preview.previewFile.type === 'image' ? previewResources.length > 1 : undefined}
                         navigationSidebar={preview.previewFile.type === 'image' ? (
                             <AssistantPreviewResourceNavigator
-                                turns={diffTurns}
+                                turns={previewResourceTurns}
+                                resources={previewResources}
                                 projectPath={diffSource.projectRootPath}
                                 activeFilePath={preview.previewFile.path}
                                 onOpenPreview={preview.openPreview}

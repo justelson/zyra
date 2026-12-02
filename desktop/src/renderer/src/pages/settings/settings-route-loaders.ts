@@ -12,6 +12,7 @@ export const loadSkillsSettings = () => import('./SkillsSettings')
 export const loadPluginsSettings = () => import('./PluginsSettings')
 export const loadVoiceSettings = () => import('./VoiceSettings')
 export const loadConnectionsSettings = () => import('./ConnectionsSettings')
+export const loadBrowserCapturesSettings = () => import('./BrowserCapturesSettings')
 export const loadBrowserControlSettings = () => import('./BrowserControlSettings')
 export const loadFilesEditorSettings = () => import('./FilesEditorSettings')
 export const loadTerminalRuntimeSettings = () => import('./TerminalRuntimeSettings')
@@ -22,6 +23,7 @@ export const loadProjectsSettings = () => import('./ProjectsSettings')
 export const loadMemorySettings = () => import('./MemorySettings')
 export const loadArchivedChatsSettings = () => import('./ArchivedChatsSettings')
 export const loadDiagnosticsSettings = () => import('./LogsSettings')
+export const loadResponseTimingSettings = () => import('./ResponseTimingSettings')
 export const loadDataPrivacySettings = () => import('./DataPrivacySettings')
 export const loadAboutSettings = () => import('./AboutSettings')
 
@@ -54,6 +56,7 @@ const destinationLoaders: Record<string, () => Promise<unknown>> = {
     'browser-control': loadBrowserControlSettings,
     'browser-privacy': loadBrowserControlSettings,
     'browser-data': loadBrowserControlSettings,
+    'browser-captures': loadBrowserCapturesSettings,
     'browser-extensions': loadBrowserControlSettings,
     'files-editor': loadFilesEditorSettings,
     'file-editor': loadFilesEditorSettings,
@@ -69,6 +72,7 @@ const destinationLoaders: Record<string, () => Promise<unknown>> = {
     'memory-inspect': loadMemorySettings,
     privacy: loadDataPrivacySettings,
     diagnostics: loadDiagnosticsSettings,
+    'response-timings': loadResponseTimingSettings,
     about: loadAboutSettings
 }
 

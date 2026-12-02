@@ -1,5 +1,5 @@
 import { pointerPathIntersectsBounds } from './pointer-path-geometry'
-import { backgroundBrowserOperation } from './background-browser-policy'
+import { backgroundBrowserOperation, isRootOnlyWindowsOperation, isWindowsControlOperation } from './background-browser-policy'
 import { resolveWindowsControlBounds } from './windows-control-geometry'
 import { randomUUID } from 'crypto'
 import { matchesWindowsApplication } from './windows-application-match'
@@ -50,6 +50,8 @@ import { TargetRegistry } from './target-registry'
 import type { AgentControlDriver } from './drivers/driver'
 import type { AssistantRuntimeMode } from '../../shared/assistant/contracts/runtime'
 
+type ToolOperationOptions = { permissionMode?: 'approval-required' | 'auto-review' | 'edits-only' | 'full-access'; deferInitialScreenshot?: boolean; reuseWindowsGrantForActions?: number; backgrounded?: boolean }
+
 export type BrowserSurfaceController = {
     openTab(principal: ControlPrincipal, reveal: boolean, sessionMode: 'normal' | 'incognito', signal?: AbortSignal): Promise<Extract<ControlTarget, { kind: 'zyra-browser' }>>
     revealTabs(
@@ -91,6 +93,9 @@ export class AgentControlBroker extends EventEmitter {
     readonly grants = new GrantStore()
     readonly observations = new ObservationStore()
     readonly actions = new ActionQueue()
+    private readonly windowsForeground = new ActionQueue()
+    private readonly windowsRequests = new Map<AbortController, ControlPrincipal>()
+    private readonly userWindowsTurns = new Map<string, AbortController>()
     readonly audit: AuditStore
     private sequence = 0
     private disposed = false
@@ -683,7 +688,7 @@ export class AgentControlBroker extends EventEmitter {
             const startedAt = Date.now()
             try {
                 const result = await registered.driver.act(registered, request.action, {
-                    allowWindowFocus: currentGrant.capabilities.includes('window.focus'),
+                    allowWindowFocus: false,
                     revision: request.observationRevision,
                     previousObservation,
                     signal,
@@ -852,7 +857,7 @@ export class AgentControlBroker extends EventEmitter {
                     assertSafeObservedElementAction(previousObservation, action, permissionMode)
                     assertVisualActionInsideObservation(previousObservation, action)
                     const actionResult = await registered.driver.act(registered, action, {
-                        allowWindowFocus: currentGrant.capabilities.includes('window.focus'),
+                        allowWindowFocus: false,
                         revision: request.observationRevision,
                         previousObservation,
                         signal: bounded.signal,
@@ -956,9 +961,30 @@ export class AgentControlBroker extends EventEmitter {
         this.changed()
     }
 
+    // Called only by trusted Desktop submission, never by a tool operation or replay.
+    authorizeUserWindowsTurn(principal: Extract<ControlPrincipal, { type: 'root' }>): void {
+        this.assertAlive()
+        const validated = assertControlPrincipal(principal)
+        if (validated.type !== 'root') throw new AgentControlError('CONTROL_PRINCIPAL_MISMATCH', 'Only a submitted root user turn can request a Windows handoff.')
+        const key = JSON.stringify([validated.threadId, validated.turnId])
+        this.userWindowsTurns.get(key)?.abort()
+        this.userWindowsTurns.set(key, new AbortController())
+    }
+
+    private userWindowsTurn(principal: ControlPrincipal): AbortController | undefined {
+        return principal.type === 'root' ? this.userWindowsTurns.get(JSON.stringify([principal.threadId, principal.turnId])) : undefined
+    }
+
     revokeForegroundPrincipal(principal: ControlPrincipal): void {
+        for (const [controller, owner] of this.windowsRequests) {
+            const child = principal.type === 'root' && owner.type === 'agent' && owner.parentThreadId === principal.threadId
+            if (child || (sameControlPrincipal(owner, principal) && !this.userWindowsTurn(principal))) controller.abort()
+        }
         const isForeground = (targetId: string) => {
-            try { return this.targets.get(targetId).target.kind !== 'zyra-browser' } catch { return true }
+            try {
+                const kind = this.targets.get(targetId).target.kind
+                return kind === 'windows-window' && !this.userWindowsTurn(principal)
+            } catch { return true }
         }
         for (const grant of this.grants.listForPrincipal(principal)) {
             if (grant.state === 'active' && isForeground(grant.targetId)) this.revokeGrant(grant.grantId)
@@ -972,6 +998,12 @@ export class AgentControlBroker extends EventEmitter {
     }
 
     revokePrincipal(principal: ControlPrincipal, reason = 'Principal control cancelled.'): void {
+        for (const [controller, owner] of this.windowsRequests) {
+            const child = principal.type === 'root' && owner.type === 'agent' && owner.parentThreadId === principal.threadId
+            if (child || sameControlPrincipal(owner, principal)) controller.abort()
+        }
+        this.userWindowsTurn(principal)?.abort()
+        if (principal.type === 'root') this.userWindowsTurns.delete(JSON.stringify([principal.threadId, principal.turnId]))
         const revoked = this.grants.revokeByPrincipal(principal)
         const pending = this.grants.removePendingByPrincipal(principal)
         for (const targetId of new Set(revoked.map((grant) => grant.targetId))) {
@@ -999,6 +1031,10 @@ export class AgentControlBroker extends EventEmitter {
     }
 
     async emergencyStop(reason = 'Emergency stop requested by user.'): Promise<void> {
+        for (const lifetime of this.userWindowsTurns.values()) lifetime.abort()
+        this.userWindowsTurns.clear()
+        for (const controller of this.windowsRequests.keys()) controller.abort()
+        this.windowsForeground.cancelAll(reason)
         this.actions.cancelAll(reason)
         this.browserSurface?.cancelPending(reason)
         this.grants.revokeAll()
@@ -1039,13 +1075,13 @@ export class AgentControlBroker extends EventEmitter {
         this.changed()
     }
 
-    async listWindows(queryValue?: string): Promise<ControlWindowCandidate[]> {
+    async listWindows(queryValue?: string, signal?: AbortSignal): Promise<ControlWindowCandidate[]> {
         const driver = this.options.drivers?.find((entry) => entry.kind === 'windows-window')
         if (!driver?.listWindows) throw new AgentControlError('CONTROL_DRIVER_UNAVAILABLE', 'Windows computer use is unavailable.')
         const query = String(queryValue || '').trim().toLocaleLowerCase('en-US')
         if (query.length > 128) throw new AgentControlError('CONTROL_VALIDATION_ERROR', 'Windows application search is too long.')
         const selectedTargets = this.targets.list('windows-window')
-        return (await driver.listWindows()).filter((candidate) => (
+        return (await driver.listWindows(signal)).filter((candidate) => (
             !query
             || matchesWindowsApplication(candidate, query)
             || candidate.applicationName.toLocaleLowerCase('en-US').includes(query)
@@ -1071,7 +1107,8 @@ export class AgentControlBroker extends EventEmitter {
         if (!application || application.length > 128 || /[\u0000-\u001f\u007f]/u.test(application)) {
             throw new AgentControlError('CONTROL_VALIDATION_ERROR', 'A registered application name between 1 and 128 characters is required.')
         }
-        const existingWindows = (await this.listWindows(application)).filter(candidate => matchesWindowsApplication(candidate, application))
+        const existingWindows = (await this.listWindows(application, signal)).filter(candidate => matchesWindowsApplication(candidate, application))
+        if (signal?.aborted) throw new AgentControlError('CONTROL_CANCELLED', 'Opening the Windows application was cancelled.')
         if (existingWindows.length > 0) {
             this.audit.append({
                 eventType: 'target', principal,
@@ -1080,6 +1117,7 @@ export class AgentControlBroker extends EventEmitter {
             })
             return { applicationName: application, windows: existingWindows, launched: false }
         }
+        if (signal?.aborted) throw new AgentControlError('CONTROL_CANCELLED', 'Opening the Windows application was cancelled.')
         const opened = await driver.openApp(application, signal)
         const queries = [...new Set([opened.applicationName, application])]
         let windows: ControlWindowCandidate[] = []
@@ -1089,7 +1127,7 @@ export class AgentControlBroker extends EventEmitter {
             if (signal?.aborted) throw new AgentControlError('CONTROL_CANCELLED', 'Opening the Windows application was cancelled.')
             let current: ControlWindowCandidate[] = []
             for (const query of queries) {
-                current = await this.listWindows(query)
+                current = await this.listWindows(query, signal)
                 if (current.length > 0) break
             }
             const exactMatches = current.filter(candidate => queries.some(query => matchesWindowsApplication(candidate, query)))
@@ -1109,10 +1147,10 @@ export class AgentControlBroker extends EventEmitter {
         return { applicationName: opened.applicationName, windows, launched: true }
     }
 
-    async selectWindow(windowToken: string): Promise<ControlTarget> {
+    async selectWindow(windowToken: string, signal?: AbortSignal): Promise<ControlTarget> {
         const driver = this.options.drivers?.find((entry) => entry.kind === 'windows-window')
         if (!driver?.selectWindow) throw new AgentControlError('CONTROL_DRIVER_UNAVAILABLE', 'Windows computer use is unavailable.')
-        const selected = await driver.selectWindow(assertControlIdentifier(windowToken, 'windowToken'))
+        const selected = await driver.selectWindow(assertControlIdentifier(windowToken, 'windowToken'), signal)
         const existing = this.targets.list('windows-window').find((entry) => (
             entry.target.kind === 'windows-window'
             && entry.target.sidecarSessionId === selected.target.sidecarSessionId
@@ -1152,7 +1190,7 @@ export class AgentControlBroker extends EventEmitter {
         principalValue: unknown,
         operationValue: unknown,
         signal?: AbortSignal,
-        options: { permissionMode?: 'approval-required' | 'auto-review' | 'edits-only' | 'full-access'; deferInitialScreenshot?: boolean; reuseWindowsGrantForActions?: number; backgrounded?: boolean } = {}
+        options: ToolOperationOptions = {}
     ): Promise<Record<string, unknown>> {
         this.assertAlive()
         assertBridgeMessageSize(operationValue)
@@ -1160,22 +1198,59 @@ export class AgentControlBroker extends EventEmitter {
         if (!operationValue || typeof operationValue !== 'object' || Array.isArray(operationValue)) {
             throw new AgentControlError('CONTROL_VALIDATION_ERROR', 'Control operation is invalid.')
         }
-        let operation = operationValue as AgentControlBridgeOperation
-        if (options.backgrounded) {
-            let targetId = 'targetId' in operation ? operation.targetId : undefined
-            if (!targetId && 'grantId' in operation) targetId = this.grants.requireActive(operation.grantId, principal).targetId
-            if (!targetId && 'planId' in operation && operation.planId) targetId = this.requirePausedPlan(operation.planId, principal).request.targetId
-            operation = backgroundBrowserOperation(principal, operation, targetId ? this.targets.get(targetId).target : undefined)
+        const operation = operationValue as AgentControlBridgeOperation
+        const target = this.toolOperationTarget(principal, operation)
+        if (principal.type !== 'root' && isRootOnlyWindowsOperation(operation, target)) {
+            throw new AgentControlError('CONTROL_CAPABILITY_DENIED', 'Only the root agent may acquire Windows applications or targets.')
         }
+        const lifetime = this.userWindowsTurn(principal)
+        if (options.backgrounded) backgroundBrowserOperation(principal, operation, target, Boolean(lifetime))
+        if (!isWindowsControlOperation(operation, target)) return this.executeToolOperation(principal, operation, signal, options)
+        const controller = new AbortController()
+        this.windowsRequests.set(controller, principal)
+        const boundedSignal = AbortSignal.any([controller.signal, ...(lifetime ? [lifetime.signal] : []), ...(signal ? [signal] : [])])
+        try {
+            return await this.windowsForeground.enqueue('windows-foreground', async () => {
+                if (lifetime && lifetime !== this.userWindowsTurn(principal)) throw new AgentControlError('CONTROL_CANCELLED', 'The requesting user turn ended.')
+                const result = await this.executeToolOperation(principal, operation, boundedSignal, options)
+                if (boundedSignal.aborted) {
+                    const grant = result.grant as ControlGrant | undefined
+                    if (grant) this.revokeGrant(grant.grantId)
+                    throw new AgentControlError('CONTROL_CANCELLED', 'The native request was cancelled.')
+                }
+                return result
+            }, boundedSignal)
+        } finally { this.windowsRequests.delete(controller) }
+    }
+
+    private toolOperationTarget(principal: ControlPrincipal, operation: AgentControlBridgeOperation): ControlTarget | undefined {
+        if (operation.operation === 'plan_status') return undefined
+        let targetId = 'targetId' in operation ? operation.targetId : undefined
+        if (!targetId && 'grantId' in operation && operation.grantId) targetId = this.grants.requireActive(operation.grantId, principal).targetId
+        if (!targetId && 'planId' in operation && operation.planId) targetId = this.requirePausedPlan(operation.planId, principal).request.targetId
+        return targetId ? this.targets.get(targetId).target : undefined
+    }
+
+    private async executeToolOperation(principal: ControlPrincipal, input: AgentControlBridgeOperation, signal: AbortSignal | undefined, options: ToolOperationOptions): Promise<Record<string, unknown>> {
+        this.assertAlive()
+        if (signal?.aborted) throw new AgentControlError('CONTROL_CANCELLED', 'Control action was cancelled.')
+        const operation = options.backgrounded
+            ? backgroundBrowserOperation(principal, input, this.toolOperationTarget(principal, input), Boolean(this.userWindowsTurn(principal)))
+            : input
         switch (operation.operation) {
             case 'open_tab': {
+                const requestedTarget = this.toolOperationTarget(principal, operation)
+                const targetKind = operation.targetKind ?? requestedTarget?.kind ?? 'zyra-browser'
+                if (!['zyra-browser', 'chrome-tab'].includes(targetKind)) {
+                    throw new AgentControlError('CONTROL_VALIDATION_ERROR', 'Choose the in-app Browser or paired Chrome.')
+                }
+                if (requestedTarget && targetKind !== requestedTarget.kind) throw new AgentControlError('CONTROL_SCOPE_DENIED', 'The requested browser surface does not match its target.')
                 if (operation.reveal !== undefined && typeof operation.reveal !== 'boolean') {
                     throw new AgentControlError('CONTROL_VALIDATION_ERROR', 'Browser reveal must be a boolean.')
                 }
                 if (operation.sessionMode !== undefined && operation.sessionMode !== 'normal' && operation.sessionMode !== 'incognito') {
                     throw new AgentControlError('CONTROL_VALIDATION_ERROR', 'Browser session mode must be normal or incognito.')
                 }
-                if (!this.browserSurface) throw new AgentControlError('CONTROL_DRIVER_UNAVAILABLE', 'The in-app Browser workspace is unavailable.')
                 if (principal.type === 'agent' && operation.reveal) {
                     throw new AgentControlError('CONTROL_CAPABILITY_DENIED', 'Child agents may create background Browser tabs but cannot reveal or take over the user interface.')
                 }
@@ -1185,6 +1260,27 @@ export class AgentControlBroker extends EventEmitter {
                 if (requestedUrl && (!normalizedOrigin(requestedUrl) || requestedUrl.length > CONTROL_BOUNDS.maxUrlLength)) {
                     throw new AgentControlError('CONTROL_VALIDATION_ERROR', 'Opening a Browser tab requires a bounded HTTP(S) URL.')
                 }
+                if (targetKind === 'chrome-tab') {
+                    if (principal.type !== 'root') throw new AgentControlError('CONTROL_CAPABILITY_DENIED', 'Only the root chat can create paired Chrome tabs.')
+                    if (sessionMode !== 'normal' || revealed) throw new AgentControlError('CONTROL_CAPABILITY_DENIED', 'Paired Chrome tabs open without focus in the existing normal browser window.')
+                    if (!requestedUrl) throw new AgentControlError('CONTROL_VALIDATION_ERROR', 'Provide the HTTP(S) URL for the new Chrome tab.')
+                    const anchor = this.targets.get(assertControlIdentifier(requestedTarget?.targetId, 'targetId'))
+                    if (anchor.target.kind !== 'chrome-tab') throw new AgentControlError('CONTROL_SCOPE_DENIED', 'Choose an exact paired Chrome target for the new tab.')
+                    const grant = this.requireBrowserGrant(principal, anchor.target, operation.grantId, 'tab.manage')
+                    if (grant.allowedOrigins?.length && !grant.allowedOrigins.includes(normalizedOrigin(requestedUrl)!)) {
+                        throw new AgentControlError('CONTROL_SCOPE_DENIED', 'The new Chrome tab URL is outside the grant origin scope.')
+                    }
+                    if (!anchor.driver.openTab) throw new AgentControlError('CONTROL_DRIVER_UNAVAILABLE', 'Update the paired Chrome extension to create tabs through Zyra.')
+                    this.grants.consume(grant.grantId)
+                    const openedId = await anchor.driver.openTab(anchor, requestedUrl, signal)
+                    const target = this.targets.get(openedId).target
+                    if (target.kind !== 'chrome-tab' || target.pairId !== anchor.target.pairId) throw new AgentControlError('CONTROL_SCOPE_DENIED', 'The new Chrome tab belongs to another browser connection.')
+                    this.audit.append({ eventType: 'action', principal, targetId: target.targetId, targetKind: target.kind,
+                        grantId: grant.grantId, outcome: 'completed', message: 'Inactive Chrome tab created in the granted browser window.', redactions: [] })
+                    this.changed()
+                    return { target, revealed: false, ...(requestedUrl ? { url: requestedUrl } : {}) }
+                }
+                if (!this.browserSurface) throw new AgentControlError('CONTROL_DRIVER_UNAVAILABLE', 'The in-app Browser workspace is unavailable.')
                 const target = await this.browserSurface.openTab(principal, revealed, sessionMode, signal)
                 this.assertBrowserTargetOwnedByPrincipal(principal, target)
                 if (requestedUrl) await this.browserSurface.commandTab(principal, target, 'navigate', requestedUrl, signal)
@@ -1298,7 +1394,7 @@ export class AgentControlBroker extends EventEmitter {
                 if (!String(operation.query || '').trim()) {
                     throw new AgentControlError('CONTROL_VALIDATION_ERROR', 'Windows tool search requires the application requested by the user.')
                 }
-                return { windows: await this.listWindows(operation.query) }
+                return { windows: await this.listWindows(operation.query, signal) }
             case 'open_app':
                 if (principal.type !== 'root') throw new AgentControlError('CONTROL_CAPABILITY_DENIED', 'Child agents cannot open Windows applications.')
                 return await this.openWindowsApp(principal, operation.application, signal)
@@ -1329,7 +1425,7 @@ export class AgentControlBroker extends EventEmitter {
                                 : `The requested app has ${candidates.length} matching windows. Select one exact window before requesting access.`
                         )
                     }
-                    result = await this.handleToolOperation(principal, {
+                    result = await this.executeToolOperation(principal, {
                         operation: 'request_grant',
                         windowToken: candidates[0].windowToken,
                         capabilities,
@@ -1406,9 +1502,13 @@ export class AgentControlBroker extends EventEmitter {
                     if (principal.type !== 'root') {
                         throw new AgentControlError('CONTROL_CAPABILITY_DENIED', 'Child agents cannot select Windows targets.')
                     }
-                    requestedTarget = await this.selectWindow(assertControlIdentifier(operation.windowToken, 'windowToken'))
+                    requestedTarget = await this.selectWindow(assertControlIdentifier(operation.windowToken, 'windowToken'), signal)
                 } else {
                     requestedTarget = this.targets.get(assertControlIdentifier(operation.targetId, 'targetId')).target
+                }
+                if (signal?.aborted) {
+                    this.releaseTargetIfIdle(requestedTarget.targetId)
+                    throw new AgentControlError('CONTROL_CANCELLED', 'Control acquisition was cancelled.')
                 }
                 if (principal.type === 'agent' && requestedTarget.kind !== 'zyra-browser') {
                     throw new AgentControlError('CONTROL_CAPABILITY_DENIED', 'Child agents may request only an integrated Zyra Browser tab. Chrome and Windows require root delegation.')
@@ -1420,12 +1520,23 @@ export class AgentControlBroker extends EventEmitter {
                     || (options.permissionMode === 'auto-review' && requestedTarget.kind === 'zyra-browser')
                 )
                 const completeGrant = async (request: ReturnType<AgentControlBroker['requestGrant']> | undefined, grant: ControlGrant) => {
+                    if (signal?.aborted) {
+                        this.revokeGrant(grant.grantId)
+                        throw new AgentControlError('CONTROL_CANCELLED', 'Control acquisition was cancelled.')
+                    }
                     const includeScreenshot = requestedTarget.kind === 'windows-window'
                         && grant.capabilities.includes('observe.screenshot') && !options.deferInitialScreenshot
                     const includeStructure = grant.capabilities.includes('observe.structure')
                     const observation = (includeStructure || includeScreenshot)
-                        ? await this.observe(principal, grant.grantId, requestedTarget.targetId, includeScreenshot, signal, includeStructure ? 'structure' : 'visual')
+                        ? await this.observe(principal, grant.grantId, requestedTarget.targetId, includeScreenshot, signal, includeStructure ? 'structure' : 'visual').catch(error => {
+                            this.revokeGrant(grant.grantId)
+                            throw error
+                        })
                         : undefined
+                    if (signal?.aborted) {
+                        this.revokeGrant(grant.grantId)
+                        throw new AgentControlError('CONTROL_CANCELLED', 'Control acquisition was cancelled.')
+                    }
                     const screenshot = observation?.screenshotRef
                         ? this.targets.get(requestedTarget.targetId).driver.readScreenshot?.(observation.screenshotRef)
                         : undefined
@@ -1672,7 +1783,7 @@ export class AgentControlBroker extends EventEmitter {
 
     private requireBrowserGrant(
         principal: ControlPrincipal,
-        target: Extract<ControlTarget, { kind: 'zyra-browser' }>,
+        target: Extract<ControlTarget, { kind: 'zyra-browser' | 'chrome-tab' }>,
         grantIdValue: unknown,
         capability: ControlCapability
     ): ControlGrant {

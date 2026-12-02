@@ -56,7 +56,7 @@ try {
     canonical = null
     await assert.rejects(runtime.pingModel('zyra_remote', 'turn-1', 'request-1'), /changed/)
     assert.equal(calls.length, 1)
-    const thread: any = { id: 'local', providerThreadId: 'zyra_remote', latestTurn: { id: 'turn-1', state: 'running' }, pendingApprovals: [], pendingUserInputs: [], activities: [] }
+    const thread: any = { id: 'local', providerThreadId: 'zyra_remote', latestTurn: { id: 'turn-1', state: 'running' }, pendingApprovals: [], pendingUserInputs: [], activities: [], messages: [] }
     const session: any = { id: 'session', activeThreadId: 'local', threads: [thread] }
     const projected: any[] = []
     const deps: any = { ensureReady: async () => {}, getSnapshot: () => ({ sessions: [session] }), runtime: { pingModel: async (...args: any[]) => { projected.push(args) } } }

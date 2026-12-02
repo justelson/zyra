@@ -38,10 +38,15 @@ try {
     const policy = shell.match(/<meta http-equiv="Content-Security-Policy"[\s\S]*?\/>/)?.[0]
     if (!policy) throw new Error('Real app CSP must be present')
     await writeFile(join(directory, 'fixture.js'), bundle.outputFiles[0].text)
+    const playerCss = bundle.outputFiles.find(file => file.path.endsWith('.css'))?.text || ''
+    if (!playerCss) throw new Error('The real media player styles must be bundled for the scroll fixture')
     await writeFile(join(directory, 'visualization-frame.html'), visualizationFrameDocument())
     for (const [name, bytes] of Object.entries(mediaScrollVideos)) await writeFile(join(directory, `${name}.webm`), Buffer.from(bytes, 'base64'))
-    await writeFile(join(directory, 'index.html'), `<!doctype html><html><head>${policy}<style>
-    html,body,#root{height:100%;margin:0}.assistant-chat-scrollbar{overflow-anchor:none}:root{--color-bg:#101318;--color-card:#181c22;--color-text:#eef1f6;--color-text-muted:#a8b0bd;--accent-primary:#568cff;--surface-divider:#343b46}
+    const appCss = await readFile(join(desktop, 'src/renderer/src/index.css'), 'utf8')
+    const scrollbarCss = (appCss.match(/\.assistant-(?:chat|timeline)-scrollbar[^{}]*\{[^{}]*\}/g) || []).join('\n')
+    await writeFile(join(directory, 'index.html'), `<!doctype html><html><head>${policy}<style>${scrollbarCss}
+    ${playerCss}
+    html,body,#root{height:100%;margin:0}:root{--color-bg:#101318;--color-card:#181c22;--color-text:#eef1f6;--color-text-muted:#a8b0bd;--accent-primary:#568cff;--surface-divider:#343b46}
     body{font:14px system-ui;background:var(--color-bg);color:var(--color-text)}.h-full{height:100%}.w-full{width:100%}.relative{position:relative}.absolute{position:absolute}.inset-0{inset:0}.pb-4{padding-bottom:16px}.my-3{margin:12px 0}.mb-2{margin-bottom:8px}.flex{display:flex}.items-center{align-items:center}iframe{display:block;width:100%;border:0}figure{margin:12px 0}p{margin:8px 0}header{height:26px}.markdown-image-frame,.markdown-image-open,.markdown-video-frame{display:block}.markdown-image-open{position:relative;width:fit-content;max-width:100%}.markdown-image-open-label,.markdown-image-loading{display:none}img{height:auto;max-width:100%}video{display:block;max-width:100%;max-height:560px}.min-w-0{min-width:0}.gap-1{gap:4px}.text-sparkle-text-muted{color:var(--color-text-muted)}
     </style></head><body><div id="root"></div><script src="./fixture.js"></script></body></html>`)
     const metadata = JSON.parse(await readFile(join(desktop, 'node_modules/@legendapp/list/package.json'), 'utf8'))
@@ -69,6 +74,7 @@ try {
             // CDP dispatch reaches an offscreen Chromium surface without OS focus.
             // These are trusted compositor inputs, not synthetic DOM wheel events.
             window.webContents.debugger.attach('1.3');
+            await window.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled',{enabled:true});
             await window.webContents.debugger.sendCommand('Performance.enable');
             const beforeMetrics=await window.webContents.debugger.sendCommand('Performance.getMetrics');
             if(${profile}) {await window.webContents.debugger.sendCommand('Profiler.enable');await window.webContents.debugger.sendCommand('Profiler.start');}
@@ -81,7 +87,28 @@ try {
                     for(const input of inputs){
                         let value;
                         if(input.type==='resize')window.setSize(input.width,input.height);
-                        else if(input.type==='frame-eval'){
+                        else if(input.type==='thumb-reverse'){
+                            const thumbTrace={before:await window.webContents.executeJavaScript('document.querySelector(".assistant-timeline-scrollbar").scrollTop')};
+                            await window.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mouseMoved',x:input.x,y:input.y});
+                            await window.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mousePressed',x:input.x,y:input.y,button:'left',buttons:1,clickCount:1});
+                            await window.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mouseMoved',x:input.x,y:input.upY,button:'left',buttons:1});
+                            await new Promise(resolve=>setTimeout(resolve,150));
+                            thumbTrace.afterUp=await window.webContents.executeJavaScript('document.querySelector(".assistant-timeline-scrollbar").scrollTop');
+                            await window.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mouseMoved',x:input.x,y:input.downY,button:'left',buttons:1});
+                            await new Promise(resolve=>setTimeout(resolve,150));
+                            thumbTrace.afterDown=await window.webContents.executeJavaScript('document.querySelector(".assistant-timeline-scrollbar").scrollTop');
+                            await window.webContents.executeJavaScript('window.visualizationThumbTrace='+JSON.stringify(thumbTrace));
+                            await window.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mouseReleased',x:input.x,y:input.downY,button:'left',buttons:0,clickCount:1});
+                        } else if(input.type==='key'){
+                            const parameters={key:' ',code:'Space',windowsVirtualKeyCode:32,nativeVirtualKeyCode:32,modifiers:input.shift?8:0};
+                            await window.webContents.debugger.sendCommand('Input.dispatchKeyEvent',{type:'keyDown',...parameters,text:' ',unmodifiedText:' '});
+                            await window.webContents.debugger.sendCommand('Input.dispatchKeyEvent',{type:'keyUp',...parameters});
+                        } else if(input.type==='scrollbar'){
+                            await window.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mouseMoved',x:input.x,y:input.y});
+                            await window.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mousePressed',x:input.x,y:input.y,button:'left',buttons:1,clickCount:1});
+                            await new Promise(resolve=>setTimeout(resolve,input.holdMs));
+                            await window.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mouseReleased',x:input.x,y:input.y,button:'left',buttons:0,clickCount:1});
+                        } else if(input.type==='frame-eval'){
                             const send=(method,params={},session)=>window.webContents.debugger.sendCommand(method,params,session);
                             const owner=await send('Runtime.evaluate',{expression:'document.querySelector('+JSON.stringify(input.selector)+')'});
                             if(!owner.result.objectId)throw Error('Frame probe did not find its owner');
@@ -144,7 +171,7 @@ try {
         if (result.frameCache.entries > result.frameCache.maxEntries || result.frameCache.bytes > result.frameCache.maxBytes) throw new Error('Parked frame cache exceeded its limits')
         if (result.supportsAtomicMove && (result.samples.slice(1).some(sample => sample.frameLoads > 0) || !result.frameReuse?.passed)) throw new Error('Warm scroll must reuse loaded frames and preserve isolated state')
         if (result.samples[2].sanitizations > 0) throw new Error('Warm scrolling must reuse sanitized documents')
-        if (!result.mixedMedia?.trustedWheels || !result.mixedMedia.iframeWheel || !result.mixedMedia.explicitLatest || result.mixedMedia.stability.some(check => check.driftPx > 2)) throw new Error('Mixed-media reading/follow checks did not pass')
+        if (!result.mixedMedia?.trustedWheels || !result.mixedMedia.iframeWheel || !result.mixedMedia.explicitLatest || !result.mixedMedia.scrollbarTrack || !result.mixedMedia.thumbReversal || !result.mixedMedia.keyboardPaging || !result.mixedMedia.keyboardControls || result.mixedMedia.trustedScrollbarPresses < 2 || result.mixedMedia.stability.some(check => check.driftPx > 2)) throw new Error('Mixed-media reading/follow checks did not pass')
         console.log('PASS: unchanged-frame reuse, bounded cache, trusted wheel input and stable mixed-media prose within 2px')
     }
     if (report) { await mkdir(dirname(resolve(report)), { recursive: true }); await writeFile(resolve(report), await readFile(join(directory, 'report.json'))) }

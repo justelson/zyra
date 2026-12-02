@@ -25,6 +25,8 @@ export class DeviceStore {
 }
 export function createGateway(options: { tls: ServerOptions; directory: string; projects: string[]; allProjects?: boolean; hiddenProjects?: string[]; name?: string;
   runtimeStatus?: () => unknown;
+  timingSummary?: (properties: Record<string, unknown>) => void;
+  captures?: { reference(id: string): unknown; list(input: { offset?: number; limit?: number }): unknown; get(id: string): Promise<unknown>; chunk(ref: any, offset: number): Promise<unknown>; delete(id: string): unknown };
   searchChats?: (input: { query: string; limit: number }) => Promise<{ matches: any[]; indexingOlderChats: boolean }>;
   searchContext?: (input: { session: string; threadId: string; messageId: string }) => Promise<unknown>;
   projectPresentation?: (project: string) => Promise<unknown>;
@@ -35,4 +37,5 @@ export function createGateway(options: { tls: ServerOptions; directory: string; 
   voiceFactory?: (device: Device, receive: (event: Record<string, unknown>) => void) => { dispatch(method: string, params: any, chat: any): Promise<any>; close(): Promise<void> };
   clientFactory: (device: Device) => MobileHostClient | Promise<MobileHostClient>; fleet?: { read(session: string, type: string, payload: Record<string, unknown>, live?: any): Promise<any> }; prepareChat?: (id: string) => Promise<boolean>; resolveScope?: (id: string) => Promise<unknown>; terminalFactory?: (device: Device, receive: (event: Record<string, unknown>) => void) => { supportsSplit?: boolean; dispatch(method: string, params: any, chat: any, roots: any[]): Promise<any>; close(): void } }): Gateway;
 export function hostTls(directory: string): Promise<ServerOptions & { fingerprint: string }>;
+export function prepareHostProcessIdentity(): Promise<void>;
 export function pairingDisplay(gateway: Gateway, tls: { fingerprint: string }, url: string, name: string): Promise<{ link: string; image: string; expiresAt: number }>;

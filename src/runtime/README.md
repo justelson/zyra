@@ -58,9 +58,12 @@ Sources: [Google models](https://ai.google.dev/gemini-api/docs/models?hl=en),
 original user message after preflight. Streaming queues preserve these batches
 in one-at-a-time mode. Session-bound `inspectContext` and
 `requestContextCompaction` expose own-context state and defer requested
-maintenance until all tool results are persisted. Empty/incomplete checkpoints
-are never committed. Host model policy and dispatch-budget checks apply to
-queued inputs as well as foreground prompts; original history remains durable.
+maintenance until all tool results are persisted. Failed authentication,
+compaction or input handling must not leave an orphan custom entry. Agent
+steering/follow-up APIs accept a single message or an atomic message array;
+ordinary `sendCustomMessage` retains its existing semantics. Empty/incomplete
+checkpoints are never committed. Host model policy and dispatch-budget checks
+apply to queued inputs as well as foreground prompts; original history remains durable.
 
 Extensions can import `@zyra/engine`, `@zyra/agent`, `@zyra/providers`, and
 `@zyra/terminal` through the local extension loader. Historical Pi import names

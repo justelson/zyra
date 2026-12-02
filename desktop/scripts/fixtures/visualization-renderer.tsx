@@ -171,6 +171,53 @@ const snacks = [['Moon chips', 84], ['Byte bites', 57], ['RAM rolls', 32]] as co
     return document.querySelector('iframe')!.getBoundingClientRect().height
 }
 
+;(window as any).visualizationScrollablePanelCase = async () => {
+    render('<visualization title="Scrollable panel" height="160">\n<div id="scroll-panel" style="height:160px;overflow-y:auto"><div style="height:640px">Scrollable chart details</div></div><p>Caption</p>\n</visualization>', false)
+    await until(() => document.querySelector('iframe'))
+    await waitForFrame(document.querySelector('iframe')!)
+    await until(() => document.querySelector('iframe')!.getBoundingClientRect().height >= 180)
+    document.body.style.minHeight = '2000px'
+    window.scrollTo(0, 0)
+}
+
+;(window as any).visualizationViewportHeightCase = async () => {
+    const host = document.querySelector<HTMLElement>('#root')!
+    host.style.width = '320px'
+    const checks: { label: string; height: number }[] = []
+    const stable = async (label: string, expected: number) => {
+        await until(() => Math.abs(document.querySelector('iframe')!.getBoundingClientRect().height - expected) <= 1).catch(() => { throw new Error(`${label}: expected ${expected}px, got ${document.querySelector('iframe')!.getBoundingClientRect().height}px`) })
+        const heights: number[] = []
+        for (let i = 0; i < 10; i++) { await wait(40); heights.push(document.querySelector('iframe')!.getBoundingClientRect().height) }
+        assert(heights.every(height => Math.abs(height - expected) <= 1), `${label} must settle without frame-height feedback: ${heights}`)
+        checks.push({ label, height: heights.at(-1)! })
+    }
+    for (const test of [
+        { label: 'inline vh', html: '<div style="height:100vh">Chart</div>', height: 181 },
+        { label: 'custom property and calc', html: '<style>.chart{--basis:100dvh;height:calc(var(--basis) + 12px)}.literal:before{content:"100vh"}@keyframes sample{from{height:50vh}to{height:100vh}}</style><div class="chart"><span class="literal"></span>Chart</div>', height: 193 },
+        { label: 'vmin', html: '<div style="height:100vmin">Chart</div>', height: 181, narrow: 141 },
+        { label: 'vmax', html: '<div style="height:100vmax">Chart</div>', height: 341, narrow: 181 },
+        { label: 'height media oscillation', html: '<style>.chart{height:240px}@media(min-height:200px){.chart{height:80px}}</style><div class="chart">Chart</div>', height: 261 },
+        { label: 'orientation media oscillation', html: '<style>.chart{height:40px}@media(orientation:landscape){.chart{height:500px}}</style><div class="chart">Chart</div>', height: 521, narrow: 61 },
+        { label: 'aspect-ratio media oscillation', html: '<style>.chart{height:80px}@media(min-aspect-ratio:3/2){.chart{height:500px}}</style><div class="chart">Chart</div>', height: 521, narrow: 101 },
+        { label: 'width media breakpoint', html: '<style>.chart{height:80px}@media(min-width:300px){.chart{height:180px}}</style><div class="chart">Chart</div>', height: 201, narrow: 101 },
+        { label: 'mixed native motion preference', html: '<style>.chart{height:40px}@media(min-height:100px) and (prefers-reduced-motion:reduce){.chart{height:180px}}</style><div class="chart">Chart</div>', height: matchMedia('(prefers-reduced-motion:reduce)').matches ? 201 : 61 },
+    ]) {
+        host.style.width = '320px'
+        render(`<visualization title="${test.label}" height="160">\n${test.html}<p>Caption</p>\n</visualization>`, false)
+        await until(() => document.querySelector('iframe'))
+        await waitForFrame(document.querySelector('iframe')!)
+        await stable(test.label, test.height)
+        if (test.narrow !== undefined) {
+            const frame = document.querySelector('iframe')!
+            host.style.width = '120px'
+            await stable(`${test.label} narrow`, test.narrow)
+            assert(document.querySelector('iframe') === frame, 'width changes retain the iframe instead of remounting it')
+        }
+    }
+    host.style.width = '320px'
+    return checks
+}
+
 const heatRows = [
     ['Kitchen', [15, 40, 85, 30, 65, 95, 20]],
     ['Lab', [70, 25, 45, 95, 35, 60, 80]],
@@ -190,15 +237,15 @@ const showcaseHtml = `<style>
 @media(max-width:360px){.snack{gap:6px;grid-template-columns:78px minmax(0,1fr) 24px}.snack-axis{margin-left:84px;margin-right:30px}.heat-grid{grid-template-columns:54px repeat(7,minmax(0,1fr));gap:3px}.heat-legend{margin-left:54px}}
 </style>
 <section class="snacks" aria-label="Robot snack demand, fictional units">
-<h3>Robot snack demand · fictional units</h3>
+<h3>Robot snack demand</h3>
 ${snacks.map(([name, value], index) => `<div class="snack"><span class="snack-label">${name}</span><div class="snack-track"><div id="snack-${index}" class="snack-fill" style="width:${value}%;background:var(--viz-series-${index + 1})" aria-label="${name}: ${value} fictional units"></div></div><span class="snack-value">${value}</span></div>`).join('')}
 <div class="snack-axis"><span>0</span><span>50</span><span>100 units</span></div>
 </section>
 <section class="heatmap" aria-label="Chaos intensity, fictional scores, 0–100">
-<h3>Chaos intensity · fictional scores, 0–100</h3>
+<h3>Chaos intensity</h3>
 <div class="heat-grid"><span></span>${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(day => `<span class="heat-day">${day}</span>`).join('')}
 ${heatRows.map(([name, values], row) => `<span class="heat-label">${name}</span>${values.map((value, col) => `<span id="heat-${row}-${col}" class="heat-cell" style="--level:${value}%" aria-label="${name}, ${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][col]}: ${value}">${value}</span>`).join('')}`).join('')}</div>
-<div class="heat-legend"><span>0</span><span class="heat-scale" aria-hidden="true"></span><span>100 · same scale for every row</span></div>
+<div class="heat-legend"><span>0</span><span class="heat-scale" aria-hidden="true"></span><span>100</span></div>
 </section>`
 
 ;(window as any).visualizationShowcase = async (mode: 'dark' | 'light', width?: number) => {

@@ -76,8 +76,7 @@ export function AssistantTransientToast({ toast, onDismiss }: { toast: Assistant
         const view = ownerRef.current?.ownerDocument.defaultView
         if (!view || !region || readyRegion !== region || !toast?.visible) return
         const id = toast.id
-        // The hook's visibility timer may finish before a cold native portal exists.
-        // Paint the hidden visual only after native presentation, then enter it.
+        // The visibility timer may finish before a cold native portal exists.
         let second = 0
         let entered = false
         const enter = () => {
@@ -145,8 +144,7 @@ export function AssistantTransientToast({ toast, onDismiss }: { toast: Assistant
         </div>
     return <AnchoredNativeOverlay anchorRef={ownerRef} inputRegionRef={regionRef} autoFocus={false} browserZIndex={110} onReady={onReady}>
         {native ? <div ref={mountRegion} data-assistant-toast-region style={{ position: 'absolute', width: geometry.width, bottom: geometry.inset, right: geometry.inset, pointerEvents: presented ? 'auto' : 'none' }}>
-            {/* Measure this untransformed box, never the moving visual. The native
-                crop viewport must not participate in owner-window geometry. */}
+            {/* Measure the untransformed box, never the moving visual or native crop viewport. */}
             {visual}
         </div> : visual}
     </AnchoredNativeOverlay>

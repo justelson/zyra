@@ -9,7 +9,8 @@ export function taskUsageBaseline(primary, agents = {}) {
 export function summarizeTaskUsage(primary, agents = {}, baseline = taskUsageBaseline({})) {
   const delta = (current, previous) => Object.fromEntries(keys.map(key => [key, Math.max(0, count(current[key]) - count(previous?.[key]))]));
   const primaryDelta = delta(rootUsage(primary), baseline.primary);
-  const supporting = Object.values(Object.fromEntries(Object.entries(agents).map(([id, agent]) => [id, delta(copy(agent.usage), baseline.agents[id])]))).reduce((total, usage) => {
+  const supporting = Object.entries(agents).reduce((total, [id, agent]) => {
+    const usage = delta(copy(agent.usage), baseline.agents[id]);
     for (const key of keys) total[key] += usage[key]; return total;
   }, empty());
   return { scope: 'current-task-since-submission', primary: primaryDelta, supporting,

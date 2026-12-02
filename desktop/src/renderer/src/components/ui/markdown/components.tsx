@@ -134,7 +134,6 @@ function HeadingPermalink({ id }: { id?: string }) {
 }
 
 const MARKDOWN_VIDEO_EXTENSION_PATTERN = /\.(?:mp4|webm|ogv|mov|m4v)(?:[?#].*)?$/i
-
 const MARKDOWN_IMAGE_EXTENSION_PATTERN = /\.(?:png|jpe?g|gif|webp|avif|svg|bmp|ico)(?:[?#].*)?$/i
 
 function isMarkdownVideoHref(value: string): boolean {

@@ -30,7 +30,7 @@ import { chooseProjectFolder, useProjectCreation } from '@/lib/projects/project-
 import { resolveAssistantComposerContextUsage } from './assistant-composer-context-usage'
 import { buildAssistantTurnUsageIndex } from './assistant-turn-usage-index'
 import { buildPromptImageInputs, buildPromptWithContextFiles } from './assistant-composer-utils'
-import { ASSISTANT_USER_INPUT_CONTEXT_HEADING, formatAssistantUserInputContinuationPrompt } from '@shared/assistant/user-input-continuation'
+import { ASSISTANT_USER_INPUT_CONTEXT_HEADING, formatAssistantUserInputContinuationPrompt, resolveAssistantQuestionExecution } from '@shared/assistant/user-input-continuation'
 import { clearAssistantComposerSessionState } from './assistant-composer-session-state'
 import { projectVoiceLiveTimelineMessages } from './assistant-voice-live-timeline'
 import { resolveAssistantComposerLaunchConfiguration } from './assistant-new-chat-composer-config'
@@ -807,10 +807,11 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
                 const epoch = stopEpochRef.current[answerSessionId] || 0
                 holdComposerQueueRef.current(answerSessionId)
                 const prompt = formatAssistantUserInputContinuationPrompt(question.questions, answers)
+                const execution = resolveAssistantQuestionExecution(controller.activeThread, question)
                 const accepted = await queue.send(prompt, files || [], {
+                    ...execution,
                     answerRequestId: requestId,
-                    model: controller.activeThread?.model || undefined,
-                    effort: controller.activeThread?.thinking || 'medium',
+                    effort: execution.effort ?? 'medium',
                     runtimeMode: controller.activeThread?.runtimeMode || 'approval-required', interactionMode: 'default',
                     dispatchMode: controller.activeThread?.latestTurn?.state === 'running' ? 'steer' : 'queue'
                 })
@@ -1511,6 +1512,7 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
                         onMoveQueuedMessage={handleMoveQueuedMessage}
                         selectedSessionId={visibleComposerSessionId}
                         configurationThreadId={controller.activeThread?.id}
+                        questionThread={controller.activeThread}
                         useSettingsDefaults={selectedSessionIsDraft || newChatHandoffActive}
                         resetComposerStateToken={resetComposerStateToken}
                         selectedSessionMode={selectedSessionMode}

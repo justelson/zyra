@@ -1592,13 +1592,15 @@ class ServerOwnedSession {
       const config = {
         model: event.model ?? this.connectedResult?.config?.model ?? this.connectedResult?.model,
         thinking: event.thinking,
+        codexServiceTier: event.codexServiceTier ?? this.connectedResult?.config?.codexServiceTier,
         profile: event.profile,
         runtimeMode: event.runtimeMode,
         webSearch: event.webSearch,
         webFetch: event.webFetch
       };
       const previousModel = normalizeChatModel(this.connectedResult?.config?.model || this.connectedResult?.model);
-      this.connectedResult = { ...(this.connectedResult || {}), ...config, config };
+      this.connectedResult = { ...(this.connectedResult || {}), ...config, config,
+        ...(event.modelInfo ? { modelInfo: event.modelInfo } : {}) };
       if (normalizeChatModel(config.model) !== previousModel) this.server.broadcastCatalogChanged({ canonicalChatId: this.sessionKey, model: true });
     }
     const fleetSnapshot = event?.fleet || event?.fleetSnapshot;

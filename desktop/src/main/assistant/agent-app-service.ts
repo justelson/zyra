@@ -188,6 +188,7 @@ export class AgentAppService {
             if (operation === 'preview') return this.settings.preview(params, input.reset === true)
             if (operation === 'apply' || operation === 'reset') return this.settings.apply(params, actor.approved, operation === 'reset')
             if (operation === 'history') return { receipts: await this.receipts.history(actor.canonicalChatId), source: 'agent operations in this Chat', detailedReceiptRetention: 500, durableIdentityClaims: 'retained independently; expired results never re-execute' }
+
             if (operation === 'open') {
                 const result = await this.settings.inspect(params)
                 const route = result.settings[0]?.settingsRoute || '/settings'

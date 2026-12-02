@@ -134,8 +134,8 @@ class PendingMessageQueue {
 	}
 
 	enqueue(message: AgentMessage | AgentMessage[]): void {
-		const batch = Array.isArray(message) ? [...message] : [message];
-		if (batch.length) this.messages.push(batch);
+		const batch = Array.isArray(message) ? message.slice() : [message];
+		if (batch.length > 0) this.messages.push(batch);
 	}
 
 	hasItems(): boolean {

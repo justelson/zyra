@@ -4,17 +4,19 @@ import { reconcileAssistantComposerCanonicalConfiguration as reconcile, retainAs
 const original = { model: 'provider/model-a', runtimeMode: 'approval-required' as const, effort: 'medium' as const, fastModeEnabled: true }
 const stored = { ...original, draft: 'Keep this unsent message', contextFiles: [{ id: 'image', path: '/image.png' }] }
 assert.deepEqual(reconcile(original, { ...original, runtimeMode: 'full-access' }, stored), { runtimeMode: 'full-access' }, 'terminal permission updates replace previously persisted desktop values')
-assert.deepEqual(reconcile(original, { ...original, model: 'provider/model-b', effort: 'high', fastModeEnabled: false }, stored), { model: 'provider/model-b', effort: 'high', fastModeEnabled: false }, 'model/thinking updates and explicit false arrive together')
+const historyUpdate = { ...original, model: 'provider/model-b', effort: 'high' as const, fastModeEnabled: false }
+assert.deepEqual(reconcile(original, historyUpdate, stored), { model: 'provider/model-b', effort: 'high' }, 'model and thinking sync without replaying turn speed')
 assert.deepEqual(reconcile(original, original, { ...stored, model: 'provider/pending-model', runtimeMode: 'full-access' }), {}, 'unchanged server values must not overwrite an unsent desktop choice')
-assert.deepEqual(reconcile(undefined, original, { model: 'provider/new-chat-choice' }), { runtimeMode: 'approval-required', effort: 'medium', fastModeEnabled: true }, 'first hydration preserves explicit new-chat overrides while filling absent fields')
+assert.deepEqual(reconcile(undefined, original, { model: 'provider/new-chat-choice' }), { runtimeMode: 'approval-required', effort: 'medium' }, 'first hydration preserves explicit new-chat overrides while filling absent fields')
 assert.deepEqual(reconcile(original, {}, stored), {}, 'partial/loading payloads are not configuration resets')
-assert.deepEqual(reconcile({}, original, stored), original, 'a newly loaded canonical configuration is authoritative after initial loading')
+const { fastModeEnabled: _priorSpeed, ...canonical } = original
+assert.deepEqual(reconcile({}, original, stored), canonical, 'a newly loaded canonical configuration is authoritative after initial loading')
 assert.deepEqual(reconcile(undefined, original, stored), {}, 'switching chats initializes a separate canonical baseline and keeps its pending configuration')
 assert.equal(stored.draft, 'Keep this unsent message')
 assert.equal(stored.contextFiles[0].path, '/image.png')
 assert.deepEqual(Object.keys(reconcile(original, { ...original, model: 'provider/model-b' }, stored)), ['model'], 'canonical sync never patches drafts or attachments')
 assert.deepEqual(reconcile(retain(original, { model: undefined }), original, { ...stored, model: 'provider/pending-model' }), {}, 'a transient partial snapshot cannot erase the baseline and overwrite pending edits on rehydration')
-assert.deepEqual(reconcile(undefined, original, {}), original, 'reopening an existing connected chat uses canonical values instead of last-used storage')
+assert.deepEqual(reconcile(undefined, original, {}), canonical, 'reopening an existing connected chat uses canonical values instead of last-used storage')
 assert.deepEqual(reconcile(original, { ...original, model: 'provider/intermediate', runtimeMode: 'edits-only', effort: 'high' }, {}, { model: 'provider/latest-choice' }), { runtimeMode: 'edits-only' }, 'an older model acknowledgement cannot replace a newer optimistic selection; unrelated permission changes still arrive')
 const { validateAssistantSessionConfiguration: validate } = await import('../src/shared/assistant/session-configuration')
 const { createAssistantComposerConfigurationPublisher: publisher } = await import('../src/renderer/src/pages/assistant/assistant-composer-configuration-publisher')

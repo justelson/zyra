@@ -806,7 +806,7 @@ async function applyChatConfig(sdk, value, options = {}) {
   if (!sameChatConfig(stored, next) && typeof sessionManager?.appendCustomEntry === "function" && sessionManager.getSessionFile?.()) {
     sessionManager.appendCustomEntry(ZYRA_CHAT_CONFIG_CUSTOM_TYPE, { ...next, savedAt: new Date().toISOString() });
   }
-  if (options.emit !== false && configurationChanged) send({ type: "event", event: { type: "session_config", ...next } });
+  if (options.emit !== false && configurationChanged) send({ type: "event", event: { type: "session_config", ...next, modelInfo: modelToInfo(runtime.session.model, sdk) } });
   return next;
 }
 

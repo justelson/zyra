@@ -49,6 +49,13 @@ export function renderStatusBox(status = {}, theme = fallbackTheme, terminalColu
     alignedField("Theme", status.terminalTheme ?? "default", theme, valueWidth),
     alignedField("Thread", status.threadId ?? status.sessionId, theme, valueWidth),
     alignedField("Presence", formatPresence(status.presence), theme, valueWidth),
+    ...(status.host ? [
+      alignedField('Host state', formatHomePath(status.host.stateDirectory), theme, valueWidth),
+      alignedField('Host channel', status.host.channel, theme, valueWidth),
+      alignedField('Namespace', status.host.namespaceId, theme, valueWidth),
+      alignedField('Host connection', status.host.connection, theme, valueWidth),
+      alignedField('Host revision', status.host.runtimeRevision || 'unknown', theme, valueWidth),
+    ] : []),
     alignedField("Thread file", formatHomePath(status.sessionFile), theme, valueWidth),
     alignedField("Threads dir", formatHomePath(status.sessions), theme, valueWidth),
     "",

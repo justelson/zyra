@@ -2,10 +2,9 @@ import { randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve } from 'node:path'
-import { BrowserWindow, screen, type IpcMainInvokeEvent } from 'electron'
+import { BrowserWindow, type IpcMainInvokeEvent } from 'electron'
 import { ipcMain } from '../ipc/trusted-ipc'
 import {
-    ASSISTANT_UTILITY_GROUP_COLORS,
     ASSISTANT_UTILITY_IPC,
     type AssistantUtilityAddTabInput,
     type AssistantUtilityDropZoneInput,
@@ -58,7 +57,6 @@ type UtilityWindowFactory = (windowId: string, options?: UtilityWindowCreationOp
 type UtilityWindowManagerOptions = {
     userDataPath: string
     createWindow: UtilityWindowFactory
-    activateWindow: (window: BrowserWindow, windowId: string) => void
     resolveChat: (canonicalChatId: string) => Promise<ResolvedUtilityChat | null>
     getMainWindow: () => BrowserWindow | null
     browserViews?: BrowserViewTransferHost
@@ -81,7 +79,6 @@ type TearOffSession = {
     sourceTabId: string
     targetWindowId: string
     grabOffset: { x: number; y: number }
-    followTimer: NodeJS.Timeout
     expiryTimer: NodeJS.Timeout
 }
 
@@ -294,7 +291,6 @@ export class AssistantUtilityWindowManager {
         }
         this.pendingMainMoves.clear()
         for (const session of this.tearOffSessions.values()) {
-            clearInterval(session.followTimer)
             clearTimeout(session.expiryTimer)
         }
         this.tearOffSessions.clear()
@@ -438,11 +434,8 @@ export class AssistantUtilityWindowManager {
         target.provisional = true
         target.tabs.push({ ...tab, updatedAt: new Date().toISOString() })
         target.activeTabId = tab.id
-        const targetWindow = this.ensureWindow(target.id, {
-            provisional: true,
-            label: tab.title,
-            accentColor: ASSISTANT_UTILITY_GROUP_COLORS[tab.colorIndex % ASSISTANT_UTILITY_GROUP_COLORS.length]
-        })
+        // Warm the final renderer while dragging, without exposing a preview window.
+        const targetWindow = this.ensureWindow(target.id)
         const sourceWindow = BrowserWindow.fromWebContents(event.sender)
         if (sourceWindow && !sourceWindow.isDestroyed()) {
             const bounds = sourceWindow.getBounds()
@@ -450,18 +443,10 @@ export class AssistantUtilityWindowManager {
         }
         this.positionTearOffWindow(targetWindow, input.screenPoint, input.grabOffset)
         targetWindow.setIgnoreMouseEvents(true, { forward: true })
-        await this.waitForProvisionalSurface(targetWindow)
-        this.reveal(targetWindow, false)
-        targetWindow.moveTop()
         await this.commitAndPublish(target.id)
 
         const sessionId = `tear-off:${randomUUID()}`
         let session: TearOffSession
-        const followTimer = setInterval(() => {
-            const window = this.windows.get(target.id)
-            if (!window || window.isDestroyed()) return
-            this.positionTearOffWindow(window, screen.getCursorScreenPoint(), input.grabOffset)
-        }, 16)
         const expiryTimer = setTimeout(() => {
             void this.serializeMove(() => this.discardTearOff(session))
         }, 30_000)
@@ -472,7 +457,6 @@ export class AssistantUtilityWindowManager {
             sourceTabId: tab.id,
             targetWindowId: target.id,
             grabOffset: { ...input.grabOffset },
-            followTimer,
             expiryTimer
         }
         this.tearOffSessions.set(sessionId, session)
@@ -484,7 +468,7 @@ export class AssistantUtilityWindowManager {
         await this.load()
         assertFinitePoint(input.screenPoint, 'Tear-off drop position')
         const session = this.requireOwnedTearOff(event, input.sessionId)
-        this.stopTearOffFollow(session)
+        clearTimeout(session.expiryTimer)
         const provisionalWindow = this.windows.get(session.targetWindowId)
         if (provisionalWindow && !provisionalWindow.isDestroyed()) {
             this.positionTearOffWindow(provisionalWindow, input.screenPoint, session.grabOffset)
@@ -521,7 +505,6 @@ export class AssistantUtilityWindowManager {
                 provisional.provisional = false
                 if (!provisionalWindow || provisionalWindow.isDestroyed()) throw new Error('The Browser transfer destination closed.')
                 const ready = this.waitForDestination(tab, provisional.id, provisionalWindow)
-                this.options.activateWindow(provisionalWindow, provisional.id)
                 await this.commitAndPublish(provisional.id)
                 await ready
             }
@@ -566,39 +549,15 @@ export class AssistantUtilityWindowManager {
         return session
     }
 
-    private stopTearOffFollow(session: TearOffSession): void {
-        clearInterval(session.followTimer)
-        clearTimeout(session.expiryTimer)
-    }
-
     private async discardTearOff(session: TearOffSession): Promise<void> {
         if (!this.tearOffSessions.has(session.id) && !this.state.windows.some((window) => window.id === session.targetWindowId)) return
-        this.stopTearOffFollow(session)
+        clearTimeout(session.expiryTimer)
         this.tearOffSessions.delete(session.id)
         const target = this.state.windows.find((window) => window.id === session.targetWindowId)
         if (!target) return
         removeTabFromWindow(target, session.sourceTabId)
         await this.commitAndPublish(target.id)
         await this.pruneEmptyWindow(target)
-    }
-
-    private async waitForProvisionalSurface(window: BrowserWindow): Promise<void> {
-        if (window.isDestroyed() || (!window.webContents.isLoadingMainFrame() && window.webContents.getURL() !== 'about:blank')) return
-        await new Promise<void>((resolve) => {
-            let settled = false
-            const finish = () => {
-                if (settled) return
-                settled = true
-                clearTimeout(timer)
-                window.webContents.removeListener('did-finish-load', finish)
-                window.webContents.removeListener('did-fail-load', finish)
-                resolve()
-            }
-            const timer = setTimeout(finish, 750)
-            window.webContents.once('did-finish-load', finish)
-            window.webContents.once('did-fail-load', finish)
-            if (!window.webContents.isLoadingMainFrame() && window.webContents.getURL() !== 'about:blank') finish()
-        })
     }
 
     private positionTearOffWindow(window: BrowserWindow, point: { x: number; y: number }, grabOffset: { x: number; y: number }): void {

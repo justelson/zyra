@@ -306,8 +306,7 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
             model: normalizeComposerDefaultModel(activeModel) || undefined,
             runtimeMode,
             interactionMode,
-            effort: activeEffort || undefined,
-            fastModeEnabled: activeFastModeEnabled
+            effort: activeEffort || undefined
         }
         const previous = canonicalConfigurationRef.current
         const baseline = previous?.sessionId === normalizedSessionId && previous.threadId === configurationThreadId ? previous.configuration : undefined
@@ -322,8 +321,7 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
         if (patch.runtimeMode !== undefined) setSelectedRuntimeMode(patch.runtimeMode)
         if (patch.interactionMode !== undefined) setSelectedInteractionMode(patch.interactionMode)
         if (patch.effort !== undefined && isAssistantReasoningEffort(patch.effort)) setSelectedEffort(patch.effort)
-        if (patch.fastModeEnabled !== undefined) setFastModeEnabled(patch.fastModeEnabled)
-    }, [activeModel, runtimeMode, interactionMode, activeEffort, activeFastModeEnabled, normalizedSessionId, configurationThreadId, configurationPublisher, isConnected, useSettingsDefaults])
+    }, [activeModel, runtimeMode, interactionMode, activeEffort, normalizedSessionId, configurationThreadId, configurationPublisher, isConnected, useSettingsDefaults])
     useEffect(() => {
         if (typeof selectedModelOption === 'string') return
         // New drafts reconcile once capabilities arrive. Existing explicit choices

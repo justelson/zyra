@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { readFile, writeFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { BrowserExtensionManager } from '../../src/main/browser-extension-manager';
+import { prepareBrowserExtensionPopup } from '../../src/main/ipc/handlers/browser-extension-handlers';
 import { fixtureExtension } from './signed-extension';
 app.setPath('userData', process.env.ZYRA_EXTENSION_TEST_PROFILE!);
 let window: BrowserWindow | undefined;
@@ -29,9 +30,10 @@ app.whenReady().then(async () => {
             return new Response(new Uint8Array(pack.bytes)); return fetch(input, init); };
         if ('repack' in pack) {
             const original = pack.bytes;
-            pack.bytes = pack.repack({ 'manifest.json': JSON.stringify({ manifest_version: 3, name: 'Compatibility review', version: '1', optional_permissions: ['contextMenus'] }) }).bytes;
+            pack.bytes = pack.repack({ 'manifest.json': JSON.stringify({ manifest_version: 3, name: 'Compatibility review', version: '1', optional_permissions: ['contextMenus', 'proxy'] }) }).bytes;
             const cancelled = await manager.inspectWebStore(id);
             assert.ok(cancelled.warnings.some(warning => warning.includes('contextMenus')));
+            assert.ok(cancelled.warnings.some(warning => warning.includes('Chrome proxy API')));
             assert.ok(cancelled.warnings.some(warning => warning.includes('Optional permission prompts')));
             await manager.discardWebStore(id);
             assert.equal((await manager.list()).length, 0);
@@ -45,7 +47,7 @@ app.whenReady().then(async () => {
         assert.equal(installed.id, id, 'runtime identity matches the requested store extension');
         await writeFile(join(profile, 'fixture-receipt.json'), JSON.stringify({ id }));
         if ('repack' in pack)
-            pack.bytes = pack.repack({ 'manifest.json': JSON.stringify({ manifest_version: 3, name: 'Zyra install check', version: '2.0.0', action: { default_popup: 'action.html' }, content_scripts: [{ matches: ['http://127.0.0.1/*'], js: ['content.js'] }] }), 'action.html': '<button>Fixture action</button>', 'content.js': 'document.documentElement.dataset.zyraInstalled=chrome.runtime.id;document.documentElement.dataset.zyraVersion="2";' }).bytes;
+            pack.bytes = pack.repack({ 'manifest.json': JSON.stringify({ manifest_version: 3, name: 'Zyra install check', version: '2.0.0', action: { default_popup: 'action.html' }, content_scripts: [{ matches: ['http://127.0.0.1/*'], js: ['content.js'] }] }), 'action.html': '<style>body{margin:0;width:440px;height:240px}</style><button>Fixture action</button>', 'content.js': 'document.documentElement.dataset.zyraInstalled=chrome.runtime.id;document.documentElement.dataset.zyraVersion="2";' }).bytes;
         const previousPath = installed.path;
         const again = await manager.inspectWebStore(id);
         const reinstalled = await manager.approveWebStore(again.id);
@@ -78,10 +80,13 @@ app.whenReady().then(async () => {
         const action = manager.actionPopup(id)
         assert.ok(action && action.session === browserSession)
         assert.equal(action.url.href, `chrome-extension://${id}/action.html`)
-        const popup = new BrowserWindow({ show: false, webPreferences: { session: action.session, sandbox: true, contextIsolation: true } })
+        const popup = await prepareBrowserExtensionPopup(window, action)
         try {
-            await popup.loadURL(action.url.href)
             assert.equal(await popup.webContents.executeJavaScript("document.querySelector('button').textContent"), 'Fixture action')
+            assert.equal(await popup.webContents.executeJavaScript('chrome.runtime.id'), id, 'the popup runs in the installed extension context')
+            const fits = () => popup.webContents.executeJavaScript('document.documentElement.scrollWidth <= innerWidth && document.documentElement.scrollHeight <= innerHeight')
+            for (let i = 0; i < 40 && !await fits(); i++) await new Promise(resolve => setTimeout(resolve, 25))
+            assert.equal(await fits(), true, 'the extension document fits without unnecessary scrollbars')
         } finally { popup.destroy() }
     }
     if (!restart) {

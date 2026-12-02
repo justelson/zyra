@@ -70,6 +70,8 @@ try {
   });
   assert.match(attached.canonicalChatId, /.+/);
   assert.equal(attached.connected.model, fixtureModel, "the real SDK must resolve the authenticated fixture model");
+  assert.equal(attached.connected.modelInfo.id, fixtureModel);
+  assert.ok(attached.connected.availableModels.some(model => model.id === fixtureModel));
   const preferences = await desktop.request('session.request', { sessionKey: attached.sessionKey, type: 'preferences.get', payload: {} });
   assert.ok(preferences.profiles.some(profile => profile.name === 'friendly'));
   assert.ok(preferences.profiles.every(profile => Object.keys(profile).every(key => ['name', 'description'].includes(key))));
@@ -84,6 +86,7 @@ try {
     payload: {
       model: attached.connected.model,
       thinking: "high",
+      codexServiceTier: 'priority',
       profile: "default",
       runtimeMode: "full-access",
       webSearch: true,
@@ -97,6 +100,7 @@ try {
     .filter((entry) => entry.type === "custom" && entry.customType === "zyra.chat-config.v1")
     .at(-1)?.data;
   assert.equal(persistedConfig?.thinking, "high", "chat configuration must be recorded in canonical Pi history");
+  assert.equal(persistedConfig?.codexServiceTier, 'priority', 'Tier must be durable canonical configuration');
   assert.equal(persistedConfig?.runtimeMode, "full-access");
   for (const runtimeMode of ["auto-review", "edits-only"]) {
     await desktop.request("session.request", {
@@ -143,6 +147,7 @@ try {
   });
   assert.equal(reopened.canonicalChatId, attached.canonicalChatId, "TUI must reopen the desktop-created canonical chat");
   assert.equal(reopened.connected.thinking, "high", "reopened surfaces must inherit the canonical chat thinking level");
+  assert.equal(reopened.connected.config.codexServiceTier, 'priority', 'Fresh bridge process must restore the tier');
   assert.equal(reopened.connected.runtimeMode, "edits-only", "reopened surfaces must inherit the canonical permission mode");
   assert.equal(reopened.connected.model, attached.connected.model, "reopened surfaces must inherit the canonical model");
   assert.equal(server.state().sessions.length, 1, "both surfaces must resolve to the same bridge worker");

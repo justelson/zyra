@@ -22,6 +22,7 @@ import {
     isAssistantThreadProjectWarmupOnly
 } from '../../shared/assistant/session-project'
 import { normalizeAssistantRuntimePolicy } from '../../shared/assistant/runtime-policy'
+import { resolveAssistantQuestionExecution } from '../../shared/assistant/user-input-continuation'
 import { isAssistantReasoningEffort } from '../../shared/assistant/reasoning-efforts'
 import { is } from '../utils'
 import { prepareAssistantPromptImages, type PreparedAssistantPromptImage } from './prompt-images'
@@ -896,6 +897,7 @@ export async function respondAssistantUserInputAction(
         }, target.session.id, target.thread.id)
         if (input.deferContinuation) return { success: true as const }
         return sendAssistantPromptAction(deps, contextText.trim() ? `${continuationPrompt}\n\n${contextText.trim()}` : continuationPrompt, {
+            ...resolveAssistantQuestionExecution(target.thread, pendingInput),
             responseTimingStartedAt: input.responseTimingStartedAt,
             sessionId: target.session.id,
             dispatchMode: pendingInput.mode === 'async' && target.thread.latestTurn?.state === 'running' ? 'steer' : 'immediate',

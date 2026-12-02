@@ -24,7 +24,7 @@ const first = 'openai-codex/unreleased-model-999'
 const second = 'opencode-harness/new-provider/future-model'
 const unknown = 'opencode-harness/new-provider/no-metadata'
 let models: AssistantModelInfo[] = [
-    { id: first, label: 'Future model', supportedEfforts: ['low', 'high', 'max'] },
+    { id: first, label: 'Future model', supportedEfforts: ['low', 'high', 'max'], serviceTiers: ['fast', 'ultrafast'] },
     { id: second, label: 'Native variants', supportedEfforts: ['none', 'variant:Deep%20mode'] },
     { id: unknown, label: 'Metadata unavailable', reasoningStatus: 'unknown' },
 ]
@@ -33,6 +33,9 @@ let stopped = 0
 let defaults = true
 let activeModel = first
 let activeEffort: any = 'high'
+let sessionId = 'reasoning-fixture'
+let connected = true
+let latestTurnSpeed: boolean | 'ultrafast' | undefined
 let controller!: ReturnType<typeof useAssistantComposerController>
 const sent: any[] = []
 ;(window as any).devscope = {
@@ -41,14 +44,14 @@ const sent: any[] = []
 }
 rememberComposerChoices({ model: first, effort: 'high', runtimeMode: 'approval-required' })
 function Fixture() {
-    controller = useAssistantComposerController({ sessionId: 'reasoning-fixture', useSettingsDefaults: defaults,
-        disabled: false, isConnected: true, isSending: false, isThinking: working, onStop: () => { stopped++ },
-        activeModel, activeEffort, runtimeMode: 'approval-required', modelOptions: models,
+    controller = useAssistantComposerController({ sessionId, useSettingsDefaults: defaults,
+        disabled: false, isConnected: connected, isSending: false, isThinking: working, onStop: () => { stopped++ },
+        activeModel, activeEffort, activeFastModeEnabled: latestTurnSpeed, runtimeMode: 'approval-required', modelOptions: models,
         onSend: async (_text, _files, options) => { sent.push(options); return true },
     })
     return <div style={{ padding: 24, marginTop: 220, boxSizing: 'border-box', width: 'min(100%, 650px)' }}>
         <textarea ref={controller.textareaRef} value={controller.text} onChange={event => controller.setText(event.target.value)} />
-        <ComposerFooterControls {...controller as any} placement="bottom" />
+        <ComposerFooterControls {...controller as any} placement="bottom" fastModeEnabled={controller.effectiveSpeed} serviceTiers={controller.selectedModelMetadata?.serviceTiers} />
         <ComposerSendButton disabled={controller.capabilities.sendDisabled || Boolean(controller.selectionUnavailableReason)}
             isConnected isThinking={working} canSend={controller.capabilities.canSend}
             onStop={() => { stopped++ }} onSend={() => void controller.handleSend()} />
@@ -95,7 +98,47 @@ const render = () => flushSync(() => root.render(<SettingsProvider><Fixture /></
     await wait(() => Boolean(document.querySelector('[aria-label="Stop current turn"]')), 'empty draft restores Stop')
     document.querySelector<HTMLButtonElement>('[aria-label="Stop current turn"]')!.click()
     check(stopped === 1, 'empty working composer still stops the turn')
-    return ['working draft sends steer, empty draft stops, fresh settings default to steer', 'future models/native variants, per-model restore, exact submission, refresh invalidation/recovery, unknown capabilities']
+    working = false
+    activeModel = first
+    activeEffort = 'high'
+    sessionId = 'speed-fixture'
+    latestTurnSpeed = undefined
+    render()
+    await wait(() => controller.selectedModel === first, 'fresh speed fixture selects the eligible model')
+    flushSync(() => controller.setShowTraitsDropdown(true))
+    const chooseSpeed = async (label: string, speed: boolean | 'ultrafast') => {
+        flushSync(() => controller.setShowTraitsDropdown(true))
+        const findSpeed = () => document.querySelector<HTMLButtonElement>('button[aria-label^="Response speed:"]')
+        await wait(() => Boolean(findSpeed()), 'response speed control is offered in the composer')
+        for (let step = 0; step < 3 && controller.fastModeEnabled !== speed; step++) {
+            flushSync(() => findSpeed()!.click())
+        }
+        await wait(() => controller.fastModeEnabled === speed && Boolean(findSpeed()?.ariaLabel?.startsWith(`Response speed: ${label}.`)), `${label} is selected and shown`)
+    }
+    await chooseSpeed('Ultra Fast', 'ultrafast')
+    latestTurnSpeed = false
+    render(); await sleep()
+    check(controller.effectiveSpeed === 'ultrafast', 'late Standard turn history must not reset Ultra Fast for the next message')
+    connected = false; render(); await sleep()
+    connected = true; render(); await sleep()
+    check(controller.effectiveSpeed === 'ultrafast', 'reconnect must retain the chosen tier')
+    flushSync(() => controller.setText('ultrafast after reconnect'))
+    await controller.handleSend()
+    check(sent.at(-1)?.serviceTier === 'ultrafast', 'send uses the retained Ultra Fast tier')
+    await chooseSpeed('Fast', true)
+    latestTurnSpeed = 'ultrafast'; render(); await sleep()
+    check(controller.effectiveSpeed === true, 'an older Ultra Fast turn cannot overwrite a newer Fast selection')
+    flushSync(() => controller.setText('fast after history update'))
+    await controller.handleSend()
+    check(sent.at(-1)?.serviceTier === 'fast', 'send uses the retained Fast tier')
+    sessionId = 'different-speed-fixture'; latestTurnSpeed = false
+    render(); await wait(() => controller.fastModeEnabled === false, 'a different chat does not inherit this local choice')
+    sessionId = 'speed-fixture'; render()
+    await wait(() => controller.effectiveSpeed === true, 'reopening a chat restores its saved speed over turn history')
+    await chooseSpeed('Standard', false)
+    latestTurnSpeed = true; render(); await sleep()
+    check(controller.effectiveSpeed === false, 'a late Fast turn cannot re-enable speed after selecting Standard')
+    return ['working draft sends steer, empty draft stops, fresh settings default to steer', 'future models/native variants, per-model restore, exact submission, refresh invalidation/recovery, unknown capabilities', 'composer speed choices survive late history, reconnect and chat reopening; sends retain the chosen tier']
 })()
 
 ;(window as any).showNativeChoices = async () => {

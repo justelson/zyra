@@ -2,13 +2,14 @@ import type { AssistantSpeedPreference } from './assistant-model-groups'
 // @refresh reset
 import { memo, useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { useNonPassiveWheel } from '@/lib/useNonPassiveWheel'
-import type { AssistantApprovalDecision, AssistantPendingApproval, AssistantPendingUserInput, AssistantPlaygroundPendingLabRequest, AssistantReasoningEffort, AssistantRuntimeMode, AssistantTurnUsage, AssistantVoiceExecutionConfiguration } from '@shared/assistant/contracts'
+import type { AssistantApprovalDecision, AssistantPendingApproval, AssistantPendingUserInput, AssistantPlaygroundPendingLabRequest, AssistantReasoningEffort, AssistantRuntimeMode, AssistantThreadShell, AssistantTurnUsage, AssistantVoiceExecutionConfiguration } from '@shared/assistant/contracts'
 import type { ControlPendingActionApproval, ControlPendingGrant, ControlTarget } from '@shared/agent-control/contracts'
 import type { PreviewOpenOptions } from '@/components/ui/file-preview/types'
 import { cn } from '@/lib/utils'
 import { AssistantComposer } from './AssistantComposer'
 import { useAssistantComposerQueueState } from './AssistantComposerQueue'
 import type { AssistantModelRequestProgress } from '@shared/assistant/model-progress'
+import { resolveAssistantQuestionExecution } from '@shared/assistant/user-input-continuation'
 import { AssistantNewChatGreeting } from './AssistantNewChatGreeting'
 import { AssistantPendingApprovalPanel } from './AssistantPendingApprovalPanel'
 import { AssistantPendingControlApprovalPanel } from './AssistantPendingControlApprovalPanel'
@@ -69,6 +70,7 @@ export const AssistantConversationComposerPane = memo(function AssistantConversa
     availableModels: Array<{ id: string; label: string; description?: string }>
     activeModel: string | undefined
     activeEffort?: AssistantReasoningEffort | null
+    questionThread?: Pick<AssistantThreadShell, 'model' | 'thinking' | 'latestTurn'> | null
     activeFastModeEnabled: AssistantSpeedPreference
     modelsLoading: boolean
     latestTurnUsage?: AssistantTurnUsage | null
@@ -140,6 +142,8 @@ export const AssistantConversationComposerPane = memo(function AssistantConversa
     const pendingQuestionInputs = questionInputs.filter(request => request.mode !== 'async')
     const asyncQuestions = questionInputs.filter(request => request.mode === 'async')
     const hasPendingQuestions = pendingQuestionInputs.length > 0
+    const questionExecution = resolveAssistantQuestionExecution(props.questionThread, pendingQuestionInputs[0])
+    const asyncQuestionExecution = resolveAssistantQuestionExecution(props.questionThread, asyncQuestions[0])
     // Only a deliberate Answer click replaces the message dock. Keep the owner
     // with the selection so request/session changes can never auto-open a dock.
     const [answering, setAnswering] = useState<{ sessionId: string | null; resetToken: string | null; requestId: string } | null>(null)
@@ -207,7 +211,9 @@ export const AssistantConversationComposerPane = memo(function AssistantConversa
                     assistantConnected={props.assistantConnected}
                     selectedProjectPath={props.selectedProjectPath}
                     availableModels={props.availableModels}
-                    activeModel={props.activeModel}
+                    activeModel={questionExecution.model ?? props.activeModel}
+                    activeEffort={questionExecution.effort ?? props.activeEffort}
+                    activeServiceTier={questionExecution.serviceTier}
                     modelsLoading={props.modelsLoading}
                     runtimeMode={props.runtimeMode}
                     interactionMode={props.interactionMode}
@@ -252,7 +258,10 @@ export const AssistantConversationComposerPane = memo(function AssistantConversa
                         }}
                         pendingUserInputs={asyncQuestions} responding={props.userInputResponding} onRespond={props.respondUserInput} onDismiss={props.onDismissUserInput}
                         agentWorking={props.thinking} sessionId={props.selectedSessionId} assistantAvailable={props.assistantAvailable} assistantConnected={props.assistantConnected}
-                        selectedProjectPath={props.selectedProjectPath} availableModels={props.availableModels} activeModel={props.activeModel} modelsLoading={props.modelsLoading}
+                        selectedProjectPath={props.selectedProjectPath} availableModels={props.availableModels} modelsLoading={props.modelsLoading}
+                        activeModel={asyncQuestionExecution.model ?? props.activeModel}
+                        activeEffort={asyncQuestionExecution.effort ?? props.activeEffort}
+                        activeServiceTier={asyncQuestionExecution.serviceTier}
                         runtimeMode={props.runtimeMode} interactionMode={props.interactionMode} activeProfile={props.activeProfile} activeStatusLabel={props.activeStatusLabel} isConnecting={isConnecting}
                     /> : null}
                     {/* Unmounting flushes the session draft/attachments and stops mic

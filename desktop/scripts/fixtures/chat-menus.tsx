@@ -122,6 +122,10 @@ async function hover(label: string) {
     // Re-enter reopened menus so the real submenu pointer-enter runs.
     await move(Math.max(4, innerWidth - 20), Math.max(4, innerHeight - 20))
     await move(rect.left + 40, rect.top + rect.height / 2)
+    if (label === 'Thread' && !button('New thread')) {
+        const x = rect.left + 40, y = rect.top + rect.height / 2
+        console.error(JSON.stringify({ label, rect: rect.toJSON(), hover: button(label).matches(':hover'), hit: document.elementFromPoint(x, y)?.outerHTML.slice(0, 500), menu: [...document.querySelectorAll('[role="menu"]')].map(menu => menu.outerHTML.slice(0, 1200)) }))
+    }
 }
 async function sidebar(id = 'other') {
     const row = document.querySelector<HTMLElement>(`[data-agent-inbox-layout-id="${id}"] [role="button"]`)!

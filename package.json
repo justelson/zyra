@@ -5,6 +5,11 @@
   "description": "Local Zyra coding assistant CLI.",
   "type": "module",
   "scripts": {
+    "test:terminal-host": "node scripts/test-terminal-host.mjs",
+    "test:tui-model-catalog": "node scripts/test-tui-model-catalog.mjs",
+    "test:terminal-model-parity": "node scripts/test-terminal-model-parity.mjs",
+    "test:terminal-parity": "node scripts/test-terminal-host.mjs && node scripts/test-tui-model-catalog.mjs && node scripts/test-terminal-model-parity.mjs && node scripts/test-agent-server-tui-config-sync.mjs && node scripts/test-zyra-agent-server-bridge.mjs",
+    "test:model-instructions": "node scripts/test-zyra-model-instructions.mjs",
     "benchmark:chat-latency": "node scripts/benchmark-chat-latency.mjs",
     "test:chat-latency": "node scripts/test-chat-latency-metrics.mjs && node scripts/test-chat-latency-observer.mjs && node scripts/test-chat-latency-gate.mjs && node scripts/test-chat-latency-provider.mjs",
     "test:runtime-schema-paths": "node scripts/test-runtime-schema-paths.mjs",

@@ -639,6 +639,15 @@ function runThemes(runtime, ui, arg) {
 }
 
 async function runModels(runtime, ui, arg) {
+  if (runtime.surface === 'tui-client' && (!arg || ['refresh', '--refresh', 'ping', 'check'].includes(arg.trim().toLowerCase()))) {
+    const models = await runtime.agentServer.refreshModels({ checkAvailability: ['ping', 'check'].includes(arg.trim().toLowerCase()) });
+    const lines = models.length
+      ? ['Models from the connected host:', ...models.map(model => `  ${model.provider}/${model.id}`), 'Choose with /models provider/model.']
+      : ['The connected host returned no available models. Check its provider setup and use /models refresh.'];
+    if (typeof ui.block === 'function') ui.block(lines);
+    else ui.info(lines.join('\n'));
+    return true;
+  }
   if (!arg) {
     ui.info("Choose a model from the picker: type /models and press Enter. Use /models refresh to ping OpenAI models.");
     return true;

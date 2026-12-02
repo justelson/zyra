@@ -22,7 +22,9 @@ import { ComposerAttachmentsShelf } from './AssistantComposerSections'
 import { clearAssistantComposerSessionState } from './assistant-composer-session-state'
 import { isAssistantUserInputAnswerComplete } from './assistant-pending-user-input'
 import type {
+    AssistantModelInfo,
     AssistantPendingUserInput,
+    AssistantReasoningEffort,
     AssistantRuntimeMode,
     AssistantUserInputAnswer,
 } from '@shared/assistant/contracts'
@@ -68,8 +70,10 @@ export const AssistantPendingUserInputPanel = memo(function AssistantPendingUser
     assistantAvailable: boolean
     assistantConnected: boolean
     selectedProjectPath: string | null
-    availableModels: Array<{ id: string; label: string; description?: string }>
+    availableModels: AssistantModelInfo[]
     activeModel: string | undefined
+    activeEffort?: AssistantReasoningEffort | null
+    activeServiceTier?: 'fast' | 'ultrafast'
     modelsLoading: boolean
     runtimeMode: AssistantRuntimeMode
     interactionMode: 'default' | 'plan'
@@ -144,6 +148,8 @@ export const AssistantPendingUserInputPanel = memo(function AssistantPendingUser
         isConnected: props.assistantConnected,
         isConnecting: props.isConnecting ?? false,
         activeModel: props.activeModel,
+        activeEffort: props.activeEffort,
+        activeFastModeEnabled: props.activeServiceTier === 'ultrafast' ? 'ultrafast' : props.activeServiceTier === 'fast',
         modelOptions: props.availableModels,
         modelsLoading: props.modelsLoading,
         modelsError: null,
@@ -869,6 +875,7 @@ export const AssistantPendingUserInputPanel = memo(function AssistantPendingUser
 
                     <AssistantPendingUserInputFooter
                         composerController={composerController}
+                        activeServiceTier={props.activeServiceTier}
                         composerCapabilities={{ ...composerCapabilities, sendDisabled: composerCapabilities.sendDisabled || questionVoiceBusy }}
                         voiceInput={questionVoiceInput}
                         voiceEnabled={settings.assistantTranscriptionEnabled}

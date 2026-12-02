@@ -129,6 +129,7 @@ export function AssistantPendingUserInputStage(props: {
 
 export function AssistantPendingUserInputFooter(props: {
     composerController: AssistantComposerController
+    activeServiceTier?: 'fast' | 'ultrafast'
     composerCapabilities: { controlsLocked: boolean; sendDisabled: boolean }
     voiceInput: ReturnType<typeof useAssistantSpeechInput>
     voiceEnabled: boolean
@@ -179,8 +180,9 @@ export function AssistantPendingUserInputFooter(props: {
                 selectedEffort={composerController.selectedEffort}
                 setSelectedEffort={composerController.setSelectedEffort}
                 EFFORT_LABELS={composerController.EFFORT_LABELS}
-                serviceTiers={composerController.selectedModelMetadata?.serviceTiers}
-                fastModeEnabled={composerController.effectiveSpeed}
+                serviceTiers={props.activeServiceTier ? [props.activeServiceTier] : composerController.selectedModelMetadata?.serviceTiers}
+                fastModeEnabled={props.activeServiceTier === 'ultrafast' ? 'ultrafast' : props.activeServiceTier === 'fast'}
+                lockedModelSummary="Settings for this question’s continuation"
                 setFastModeEnabled={composerController.setFastModeEnabled}
                 selectedInteractionMode={composerController.selectedInteractionMode}
                 setSelectedInteractionMode={composerController.setSelectedInteractionMode}

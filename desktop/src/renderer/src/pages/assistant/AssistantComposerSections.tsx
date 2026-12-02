@@ -391,6 +391,7 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
     forceSingleRow = false,
     placement = 'bottom',
     controlsLocked = false,
+    lockedModelSummary,
     modelDropdownRef,
     setShowModelDropdown,
     modelsLoading,
@@ -427,6 +428,7 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
     forceSingleRow?: boolean
     placement?: 'bottom' | 'center'
     controlsLocked?: boolean
+    lockedModelSummary?: string
     modelDropdownRef: RefObject<HTMLDivElement | null>
     showModelDropdown: boolean
     setShowModelDropdown: Dispatch<SetStateAction<boolean>>
@@ -850,7 +852,8 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
                         'relative inline-flex h-7 w-fit min-w-0 max-w-full items-center overflow-hidden whitespace-nowrap rounded-md px-1 text-[12px] font-medium text-sparkle-text-secondary transition-colors hover:text-sparkle-text sm:px-1.5',
                         controlsLocked && 'cursor-not-allowed opacity-45 hover:text-sparkle-text-secondary'
                     )}
-                    title={showModelRefreshState ? 'Refreshing controls...' : `Model${canChooseEffort ? ', reasoning' : ''}${canChooseSpeed ? ', speed' : ''}`}
+                    aria-label={controlsLocked && lockedModelSummary ? `${lockedModelSummary}: ${[selectedModelText, selectedEffortText, speedLabel(fastModeEnabled)].filter(Boolean).join(', ')}` : undefined}
+                    title={controlsLocked && lockedModelSummary || (showModelRefreshState ? 'Refreshing controls...' : `Model${canChooseEffort ? ', reasoning' : ''}${canChooseSpeed ? ', speed' : ''}`)}
                 >
                     <span
                         className={cn(

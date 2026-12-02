@@ -4,14 +4,14 @@ import { cn } from '@/lib/utils'
 export const AssistantSessionTitleText = memo(function AssistantSessionTitleText({
     title,
     generating = false,
-    sidebar = false,
     reveal = true,
+    sidebar = false,
     className
 }: {
     title: string
     generating?: boolean
-    sidebar?: boolean
     reveal?: boolean
+    sidebar?: boolean
     className?: string
 }) {
     return (

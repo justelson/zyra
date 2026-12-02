@@ -19,6 +19,7 @@ Status words used below:
 - [Repository map](repository-map.md) — **Current.** Ownership and cleanup policy for every top-level Zyra surface.
 - [Subagents and workflows](guides/subagents-workflows.md) — **Current.** User/developer guide for fleet and workflow behavior.
 - [Model support](guides/model-support.md) — **Current.** Supported providers/models and deferred compatibility work.
+- [Model-specific instructions](guides/model-instructions.md) — **Current.** Optional local model notes alongside speaking styles and workspace instructions.
 - [Agent-control security and operations](security/agent-control.md) — **Current.** Authority, approval, transport, and incident boundaries.
 - [Product analytics setup](guides/product-analytics-setup.md) — **Current.** Opt-in PostHog credentials, endpoint validation, and local status.
 - [Product analytics security and privacy](security/product-analytics.md) — **Current.** Data prohibition, process boundaries, and incident response.

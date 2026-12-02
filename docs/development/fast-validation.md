@@ -38,6 +38,8 @@ For repeated compaction after reopening, start with `npm --prefix desktop run te
 
 ## Command map
 
+For terminal host/model parity, start with `npm run test:terminal-host`, `npm run test:tui-model-catalog`, or `npm run test:terminal-model-parity`. `npm run test:terminal-parity` adds canonical configuration/stale-write and real bridge persistence checks with isolated profiles and no provider calls. It does not activate an installed runtime or prove application UI parity. See [the cross-surface contract](surface-parity.md).
+
 For repeated first-answer latency diagnosis, use `npm run test:chat-latency` for the offline metric/observer contracts. The [chat latency runner](chat-latency-runner.md) reuses the actual installed server/bridge/provider in an isolated project. It spends model credits only with explicit `--live` and is never run by CI.
 
 For toast, sidebar, queue and mixed-media UI regressions, run `npm --prefix desktop run test:ui-repair`. It covers owner-sized native toast crop/entrance and action lifetime, independent bottom-anchored Settled scrolling, compact menus, queue editing/drag/keyboard behavior, short work labels, decoded media geometry, natural-height saved HTML/Mermaid and mixed-media reading anchors. The hidden disposable renderers use synthetic data; no installed app, provider, microphone or local installer is used. This target also runs in the requested Dev preview behavior gate. Installed-app acceptance remains separate.

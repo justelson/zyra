@@ -70,8 +70,10 @@ const props = {
     assistantAvailable: true,
     assistantConnected: true,
     selectedProjectPath: null,
-    availableModels: [{ id: 'fixture/model', label: 'Model', inputModes: ['text', 'image'], supportedEfforts: ['off', 'medium'] }],
-    activeModel: 'fixture/model',
+    availableModels: [{ id: 'openai-codex/fixture-model', label: 'Model', inputModes: ['text', 'image'], supportedEfforts: ['medium', 'high'] }],
+    activeModel: 'openai-codex/fixture-model',
+    activeEffort: 'high' as const,
+    activeServiceTier: 'ultrafast' as const,
     modelsLoading: false,
     runtimeMode: 'full-access' as const,
     interactionMode: 'default' as const,
@@ -168,6 +170,8 @@ const paste = () => {
     await sleep()
     await sleep()
     check(input(), 'Custom answer is visible immediately even with allowOther false')
+    const modelSummary = document.querySelector<HTMLButtonElement>('button[aria-label^="Settings for this question"]')
+    check(modelSummary?.disabled && modelSummary.getAttribute('aria-label')?.includes('High, Ultra Fast'), 'question footer keeps the paused turn settings visible even before catalog speed metadata is available')
     check(
         !button('Type another answer') && !button('Paste'),
         'There is no third option or paste icon',

@@ -117,7 +117,6 @@ export async function checkVoiceRecorderInput(root: Root): Promise<string[]> {
     check(draft === 'long draft spoken words' && sent.length === 0, 'A long Stop result remains a draft, not an automatic send')
     clockOffset = 0
 
-
     await start()
     action('Transcribe and send voice note').click()
     voice.submitAndSendRecording()

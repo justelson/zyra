@@ -59,8 +59,8 @@ class PendingMessageQueue {
     this.mode = mode;
   }
   enqueue(message) {
-    const batch = Array.isArray(message) ? [...message] : [message];
-    if (batch.length) this.messages.push(batch);
+    const batch = Array.isArray(message) ? message.slice() : [message];
+    if (batch.length > 0) this.messages.push(batch);
   }
   hasItems() {
     return this.messages.length > 0;

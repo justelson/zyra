@@ -1,8 +1,10 @@
 import type { AssistantComposerSessionState } from './assistant-composer-session-state'
 
-type ConfigurationKey = 'model' | 'runtimeMode' | 'interactionMode' | 'effort' | 'fastModeEnabled'
+// Speed is a local next-message preference. The latest turn's tier is history,
+// so it can seed a new composer but must not be merged as a live setting.
+type ConfigurationKey = 'model' | 'runtimeMode' | 'interactionMode' | 'effort'
 export type AssistantComposerCanonicalConfiguration = Pick<AssistantComposerSessionState, ConfigurationKey>
-const configurationKeys: ConfigurationKey[] = ['model', 'runtimeMode', 'interactionMode', 'effort', 'fastModeEnabled']
+const configurationKeys: ConfigurationKey[] = ['model', 'runtimeMode', 'interactionMode', 'effort']
 
 /** Stored composer state also contains last-used values, so its presence is not a lock.
  * Preserve unsent choices while the server value is unchanged; a new canonical value

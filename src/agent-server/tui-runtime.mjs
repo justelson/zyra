@@ -1,4 +1,4 @@
-import { createTuiModelCatalog, unknownTuiModel } from './tui-model-catalog.mjs';
+import { createTuiModelCatalog, createTuiModelRefresher, resolveTuiModel } from './tui-model-catalog.mjs';
 import { normalizeCodexServiceTierPreference } from '../codex-service-tier-preference.mjs';
 import { tuiHistoryCoverage, isCoveredTuiEvent, normalizeTuiQueue, tuiSnapshotEvents } from './tui-recovery.mjs';
 import { TuiApprovals } from './tui-approvals.mjs';
@@ -17,6 +17,7 @@ import {
   registerZyraRuntimeModels,
   resolveZyraStartupPreferences
 } from "../zyra-sdk.mjs";
+import { terminalHostClientOptions } from '../terminal-host.mjs';
 import { resolveTerminalTheme } from "../terminal-theme.mjs";
 import { launchInstalledDesktop } from "../desktop-app.mjs";
 import { removeZyraTitleGenerationMessages } from "../title-generation.mjs";
@@ -40,7 +41,7 @@ export async function createZyraTuiClientRuntime(options = {}) {
   const requestedPermissionFields = resolveTuiPermissionAttachFields(options, preferences);
   const requestedChatConfig = normalizeRemoteChatConfig({
     thinking: options.thinking,
-    codexServiceTier: options.codexServiceTier,
+    codexServiceTier: options.codexServiceTier ?? options.serviceTier ?? options.mode,
     ...requestedPermissionFields,
   });
   const clientId = `tui:${process.pid}:${randomUUID()}`;
@@ -48,7 +49,8 @@ export async function createZyraTuiClientRuntime(options = {}) {
     root: defaults.root,
     clientId,
     surface: "tui",
-    ...(options.agentServer || {})
+    ...(options.agentServer || {}),
+    ...terminalHostClientOptions()
   });
   await client.connect();
   const earlyServerEvents = [];
@@ -81,9 +83,9 @@ export async function createZyraTuiClientRuntime(options = {}) {
   let viewLeaseTimer;
   const { modelRegistry: localModelRegistry } = await createZyraRuntime();
   registerZyraRuntimeModels(localModelRegistry);
-  const hostModels = createTuiModelCatalog(localModelRegistry, connected.availableModels || (connected.modelInfo ? [connected.modelInfo] : []));
+  const hostModels = createTuiModelCatalog(localModelRegistry, connected.availableModels ?? (connected.modelInfo ? [connected.modelInfo] : []));
   const modelRegistry = hostModels.registry;
-  const model = resolveModel(modelRegistry, String(connectedConfig.model || connected.model || preferences.model));
+  const model = resolveTuiModel(modelRegistry, String(connectedConfig.model || connected.model || preferences.model), connected.modelInfo);
   const sessionFile = typeof connected.sessionFile === "string" ? connected.sessionFile : null;
   const state = {
     messages: dedupeRemoteMessages(Array.isArray(connected.messages) ? connected.messages.filter(Boolean) : [])
@@ -148,7 +150,7 @@ export async function createZyraTuiClientRuntime(options = {}) {
   let settledTurnId = currentPresence?.latestTurn?.state !== "running" ? asString(currentPresence?.latestTurn?.id) : null;
   let remotelyAttached = true;
   let reconnectDetached = () => Promise.resolve();
-  let currentServiceTier = connectedConfig.codexServiceTier || preferences.codexServiceTier;
+  let currentServiceTier = connectedConfig.codexServiceTier || preferences.codexServiceTier || 'default';
   let thinkingLevel = requestedChatConfig.thinking || connectedConfig.thinking || connected.thinking || preferences.thinking;
   const thinkingState = { value: thinkingLevel };
   let currentModel = model;
@@ -254,7 +256,7 @@ export async function createZyraTuiClientRuntime(options = {}) {
         confirmedChatConfig[field] = value;
         configRevisions[field] = (configRevisions[field] || 0) + 1;
       }
-      if (config.model) currentModel = resolveModel(modelRegistry, config.model);
+      if (config.model) currentModel = resolveTuiModel(modelRegistry, config.model, event.modelInfo);
       if (config.thinking) {
         thinkingLevel = config.thinking;
         thinkingState.value = config.thinking;
@@ -408,14 +410,14 @@ export async function createZyraTuiClientRuntime(options = {}) {
       historyHasOlder = history.pageInfo?.hasOlder === true;
       latestSequence = Number(result.latestSequence) || 0;
       hostCapabilities = result.capabilities || {};
-      if (Array.isArray(result.connected?.availableModels)) hostModels.update(result.connected.availableModels);
+      if (Array.isArray(result.connected?.availableModels)) hostModels.replace(result.connected.availableModels);
       if (Array.isArray(result.connected?.activeToolNames)) { activeTools.clear(); for (const name of result.connected.activeToolNames) activeTools.add(name); }
       synchronizePresence(result.presence);
       currentPresence = { ...currentPresence, latestSequence };
       // Restore current config, never historical transcript events outside the
       // bounded canonical page. Attention and live work have separate snapshots.
       const config = normalizeRemoteChatConfig(asRecord(result.connected?.config) || result.connected);
-      dispatch({ type: 'session_config', ...config }, undefined, true);
+      dispatch({ type: 'session_config', ...config, modelInfo: result.connected?.modelInfo }, undefined, true);
       if (result.queue) dispatch({ type: 'queue_update', ...normalizeTuiQueue(result.queue) }, undefined, true);
       for (const item of queueSubmissions) if (item.uncertain) queueSubmissions.delete(item);
       compacting = (result.pendingOperations || []).some(entry => entry.event?.type === 'compaction_start');
@@ -702,12 +704,9 @@ export async function createZyraTuiClientRuntime(options = {}) {
     if (!hostCapabilities.bashAbort) return Promise.reject(new Error('Update the background agent to cancel managed commands independently.'));
     return abortBashPromise ||= request('bash.abort').finally(() => { abortBashPromise = null; });
   };
-  let refreshingModels;
-  const refreshModels = () => refreshingModels ||= client.request('runtime.models', { skipAvailability: true }).then(result => {
-    if (!hostModels.update(result?.models)) throw new Error('The host model catalog is unavailable.');
-    currentModel = resolveModel(modelRegistry, `${currentModel.provider}/${currentModel.id}`);
-    return modelRegistry.getAvailable();
-  }).finally(() => { refreshingModels = null; });
+  const refreshModels = createTuiModelRefresher({ client, catalog: hostModels, onUpdate() {
+    currentModel = resolveTuiModel(modelRegistry, `${currentModel.provider}/${currentModel.id}`);
+  } });
 
   const session = {
     state,
@@ -924,6 +923,9 @@ export async function createZyraTuiClientRuntime(options = {}) {
         if (focused) { viewLeaseTimer = setInterval(report, 10_000); viewLeaseTimer.unref?.(); }
       },
       connectionStatus: () => client.connectionStatus,
+      hostInfo: () => ({ stateDirectory: client.paths.stateDirectory, channel: client.paths.channel,
+        namespaceId: client.paths.namespaceId, connection: client.connectionStatus.connection,
+        runtimeRevision: client.serverRuntimeRevision }),
       canonicalChatId,
       activeTurnId: () => activeTurnId,
       presence: () => currentPresence,
@@ -954,7 +956,8 @@ export async function listCanonicalZyraChats(options = {}) {
     root: defaults.root,
     clientId: `tui-catalog:${process.pid}:${randomUUID()}`,
     surface: "tui",
-    ...(options.agentServer || {})
+    ...(options.agentServer || {}),
+    ...terminalHostClientOptions()
   });
   try {
     const result = await client.request("catalog.list", {
@@ -1020,13 +1023,6 @@ function createWorkflowProxy(request, snapshot, definitions) {
 
 function normalizeDefinitions(value) {
   return asRecord(value) || { active: [], shadowed: [], invalid: [], all: [] };
-}
-
-function resolveModel(modelRegistry, selector) {
-  const [provider, ...idParts] = String(selector || defaults.model).split("/");
-  const id = idParts.join("/");
-  return modelRegistry.find(provider, id)
-    || unknownTuiModel(selector);
 }
 
 function updateMessages(messages, event) {

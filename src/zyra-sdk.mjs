@@ -7,6 +7,7 @@ import { taskUsageBaseline, summarizeTaskUsage } from './task-usage.mjs';
 import { hiddenTurnContext, skillTurnContext, estimateContextContributions } from './turn-context.mjs';
 import { createContextManagementTool } from './context-management.mjs';
 import { refreshSavedProviderModels, registerSavedProviders, resolveHarnessModelSelection } from "./provider-connections.mjs";
+import { withZyraModelInstructions } from "./zyra-model-instructions.mjs";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -1104,6 +1105,13 @@ export async function createZyraSession(options = {}) {
   });
 
   installZyraSessionModelRegistry(result.session, piRuntime);
+  if (options.surface !== 'memory-worker') {
+    const agent = result.session.agent;
+    agent.streamFunction = withZyraModelInstructions(agent.streamFunction, {
+      dataRoot: defaults.dataRoot,
+      guideMarker: ZYRA_GUIDE_MARKER,
+    });
+  }
   traceStartup('agent-session');
   const disposeHarnessSession = result.session.dispose.bind(result.session);
   result.session.dispose = () => {
@@ -2121,6 +2129,7 @@ export function describeRuntime(runtime) {
     project: runtime.project,
     sessions: runtime.sessions,
     theme: runtime.theme,
+    host: runtime.agentServer?.hostInfo?.() ?? null,
     profile: runtime.profile,
     threadId: sessionManager.getSessionId(),
     sessionId: sessionManager.getSessionId(),
@@ -2873,6 +2882,9 @@ export function getZyraThinkingLevel(runtime) {
   const session = runtime?.session;
   const piLevels = session?.getAvailableThinkingLevels?.();
   const stored = runtime?.thinkingState?.value ?? runtime?.thinking ?? session?.thinkingLevel ?? "off";
+  // An older host may omit model metadata. Preserve its reported effective effort
+  // instead of turning unknown capabilities into a false "off" display.
+  if (runtime?.surface === 'tui-client') return normalizeZyraThinkingLevel(stored) ?? 'off';
   return coerceThinkingLevelForModel(stored, resolveSessionThinkingModel(session), piLevels);
 }
 
@@ -2935,19 +2947,24 @@ export async function setModel(runtime, selector, options = {}) {
   }
 
   if (runtime.surface === 'tui-client') {
-    let available = runtime.session.modelRegistry.getAvailable();
-    const find = models => models.find(model => [`${model.provider}/${model.id}`, `${model.provider}:${model.id}`, model.id].some(value => value.toLowerCase() === query))
-      || models.find(model => `${model.provider}/${model.id} ${model.name || ''}`.toLowerCase().includes(query));
-    let selected = find(available);
-    if (!selected) {
+    const registry = runtime.session.modelRegistry;
+    const find = () => {
+      const available = registry.getAvailable();
+      return available.find(model => [`${model.provider}/${model.id}`, `${model.provider}:${model.id}`, model.id].some(id => id.toLowerCase() === query))
+        ?? available.find(model => `${model.provider}/${model.id} ${model.name || ''}`.toLowerCase().includes(query));
+    };
+    let model = find();
+    if (!model) {
       await runtime.agentServer.refreshModels();
-      available = runtime.session.modelRegistry.getAvailable();
-      selected = find(available);
+      model = find();
     }
-    if (!selected) throw new Error(describeModelLookupFailure(selector, available));
-    await runtime.session.setModel(selected);
-    return selected;
+    if (!model) throw new Error(`Model '${selector}' is not in the connected host catalog (${registry.getAvailable().length} available). Use /models or check the host shown by /session.`);
+    // Selection and effort coercion belong to the host, not this client's auth
+    // files, provider caches or project defaults. No local availability probes.
+    await runtime.session.setModel(model);
+    return runtime.session.model;
   }
+
   const currentModel = runtime.session?.model;
   if (currentModel) {
     const currentSelectors = new Set([

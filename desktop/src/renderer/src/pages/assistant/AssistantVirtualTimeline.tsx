@@ -8,6 +8,8 @@ import {
     useRendererVisibilitySnapshot
 } from '@/lib/renderer-visibility'
 import type { TimelineDisplayRow } from './assistant-timeline-helpers'
+import { getAssistantTimelineItemType } from './assistant-timeline-layout-policy'
+import { markMarkdownScrollActivity } from '@/components/ui/markdown/markdownScrollActivity'
 import {
     ASSISTANT_TIMELINE_DISCLOSURE_TOGGLE_EVENT,
     ASSISTANT_TIMELINE_FOLLOW_END_EVENT,
@@ -28,8 +30,13 @@ import {
     updateAssistantHistoryScrollVelocity
 } from './assistant-history-streaming-policy'
 
+import {
+    captureAssistantTimelineMediaAnchor,
+    measureAssistantTimelineMediaAnchorDelta,
+    type AssistantTimelineMediaAnchor
+} from './assistant-timeline-media-anchor'
+
 const keyExtractor = (row: TimelineDisplayRow) => row.id
-const getItemType = (row: TimelineDisplayRow) => row.kind
 const DEFAULT_DISCLOSURE_SETTLE_MS = 420
 const DISCLOSURE_SETTLE_PADDING_MS = 80
 const COMPLETION_LAYOUT_SETTLE_MS = 720
@@ -77,6 +84,9 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
     const visibilitySnapshot = useRendererVisibilitySnapshot()
     const reducedMotion = usePresentationReducedMotion()
     const textStreaming = props.rows.some(row => row.kind === 'message' && row.message.streaming)
+    const latestWork = [...props.rows].reverse().find(row => row.kind === 'turn-work-summary')
+    const stoppedPresentation = latestWork?.kind === 'turn-work-summary'
+        && (latestWork.outcome === 'interrupted' || latestWork.outcome === 'failed')
     const renderRowRef = useRef(props.renderRow)
     const disclosureTimerRef = useRef(0)
     const completionFollowTimerRef = useRef(0)
@@ -97,6 +107,7 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
     const initialHistoryBackfillReadyRef = useRef(false)
     const initialHistoryBackfillActiveRef = useRef(true)
     const initialHistoryBackfillPagesRef = useRef(0)
+    const mediaAnchorRef = useRef<AssistantTimelineMediaAnchor | null>(null)
     const previousScrollTopRef = useRef(0)
     const previousScrollSampleAtRef = useRef(0)
     const previousInputSampleAtRef = useRef(0)
@@ -189,6 +200,7 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
         anchorRowId: string | null = null
     ) => {
         window.clearTimeout(disclosureTimerRef.current)
+        mediaAnchorRef.current = null
         disclosureAnchorRowIdRef.current = anchorRowId
         setDisclosureLayoutActive(true)
         disclosureTimerRef.current = window.setTimeout(() => {
@@ -215,14 +227,48 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
 
     const updateScrollMode = useCallback((nextMode: AssistantTimelineScrollMode) => {
         scrollModeRef.current = nextMode
+        if (nextMode === 'following-end') mediaAnchorRef.current = null
         setScrollMode((current) => current === nextMode ? current : nextMode)
     }, [])
+
+    const canAnchorMedia = useCallback(() => (
+        activeWindowKeyRef.current === props.windowKey
+        && settledWindowKeyRef.current === props.windowKey
+        && scrollModeRef.current === 'free-scrolling'
+        && !completionFollowActiveRef.current
+        && !disclosureTimerRef.current
+        && !props.selectionHydrating
+    ), [props.selectionHydrating, props.windowKey])
+
+    const compensateIntraRowMedia = useCallback(() => {
+        const element = props.scrollContainerRef?.current || scrollElement
+        const anchor = mediaAnchorRef.current
+        if (!element || !anchor || !canAnchorMedia()) {
+            mediaAnchorRef.current = null
+            return
+        }
+        const delta = measureAssistantTimelineMediaAnchorDelta(anchor, element, props.windowKey)
+        if (delta === null) {
+            mediaAnchorRef.current = null
+            return
+        }
+        // Row-origin movement belongs to LegendList MVCP. Only restore the
+        // visible character's changing offset INSIDE its existing row.
+        if (Math.abs(delta) > 0.01) element.scrollTop += delta
+    }, [canAnchorMedia, props.scrollContainerRef, props.windowKey, scrollElement])
 
     const followLatest = useCallback((animated = false) => {
         clearCompletionEndFollow()
         cancelEndAlignment()
         cancelStartupAlignment()
-        stopInitialHistoryBackfill()
+        cancelInitialHistoryBackfillCheck()
+        initialHistoryBackfillActiveRef.current = true
+        initialHistoryBackfillPagesRef.current = 0
+        setHistoryFillRevision(revision => revision + 1)
+        olderLoadRequestOwnerRef.current = null
+        newerLoadRequestOwnerRef.current = null
+        olderLoadRequestPendingRef.current = false
+        newerLoadRequestPendingRef.current = false
         cancelDisclosureAnchor()
         window.clearTimeout(disclosureTimerRef.current)
         disclosureTimerRef.current = 0
@@ -238,7 +284,7 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
         settleInitialPresentation(props.windowKey, props.onInitialLayout)
         const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches || document.body.classList.contains('zyra-reduce-motion')
         void props.listRef.current?.scrollToEnd({ animated: animated && !reduceMotion })
-    }, [cancelDisclosureAnchor, cancelEndAlignment, cancelStartupAlignment, clearCompletionEndFollow, props.listRef, props.onInitialLayout, props.windowKey, settleInitialPresentation, stopInitialHistoryBackfill, updateScrollMode])
+    }, [cancelDisclosureAnchor, cancelEndAlignment, cancelStartupAlignment, cancelInitialHistoryBackfillCheck, clearCompletionEndFollow, props.listRef, props.onInitialLayout, props.windowKey, settleInitialPresentation, updateScrollMode])
 
     const requestInitialHistoryBackfill = useCallback((targetWindowKey: string) => {
         if (
@@ -515,7 +561,6 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
             !initialHistoryBackfillReadyRef.current
             || !initialHistoryBackfillActiveRef.current
             || props.loadingOlder
-            || props.isWorking
         ) return
         scheduleInitialHistoryBackfillCheck()
         return cancelInitialHistoryBackfillCheck
@@ -530,6 +575,20 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
         scheduleInitialHistoryBackfillCheck,
         startupSettled
     ])
+
+    useEffect(() => {
+        if (!startupSettled || !scrollElement) return
+        const target = props.windowKey
+        // A page can arrive after the last wheel input. Refill the lookahead
+        // after layout so reaching the edge doesn't require another wheel nudge.
+        const frame = window.requestAnimationFrame(() => {
+            if (activeWindowKeyRef.current !== target) return
+            const now = performance.now()
+            if (now - lastUpwardIntentAtRef.current < 1500) requestOlderPage()
+            else if (now - lastDownwardIntentAtRef.current < 1500) requestNewerPage()
+        })
+        return () => window.cancelAnimationFrame(frame)
+    }, [props.rows, props.loadingOlder, props.loadingNewer, props.windowKey, requestOlderPage, requestNewerPage, scrollElement, startupSettled])
 
     useEffect(() => {
         if (!scrollElement) return
@@ -602,6 +661,7 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
                 return
             }
             stopFollowingForUserNavigation()
+            markMarkdownScrollActivity()
             const wheelDistance = normalizeAssistantHistoryWheelDelta(
                 event.deltaY,
                 event.deltaMode,
@@ -772,9 +832,9 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
         // LegendList owns live size/data follow. A second instant alignment on
         // every token canceled its animation and produced visible line jumps.
         if (startupSettled && textStreaming) return
-        if (!props.selectionHydrating && !disclosureLayoutActive && !props.focusMessageId
+        if (!stoppedPresentation && !props.selectionHydrating && !disclosureLayoutActive && !props.focusMessageId
             && scrollModeRef.current === 'following-end') requestEndAlignment()
-    }, [disclosureLayoutActive, props.focusMessageId, props.rows, props.selectionHydrating, props.windowKey, requestEndAlignment, startupSettled, textStreaming])
+    }, [disclosureLayoutActive, props.focusMessageId, props.rows, props.selectionHydrating, props.windowKey, requestEndAlignment, startupSettled, stoppedPresentation, textStreaming])
 
     useEffect(() => () => {
         window.clearTimeout(disclosureTimerRef.current)
@@ -827,13 +887,14 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
             data={props.rows}
             dataKey={props.windowKey}
             keyExtractor={keyExtractor}
-            getItemType={getItemType}
+            getItemType={getAssistantTimelineItemType}
             renderItem={renderItem}
             estimatedItemSize={90}
             initialScrollAtEnd
             onLoad={handleInitialLoad}
+            onItemSizeChanged={compensateIntraRowMedia}
             maintainVisibleContentPosition={maintainVisibleContentPosition}
-            maintainScrollAtEnd={scrollMode === 'following-end' ? {
+            maintainScrollAtEnd={scrollMode === 'following-end' && !(startupSettled && stoppedPresentation) ? {
                 animated: startupSettled && textStreaming && !reducedMotion,
                 on: {
                     dataChange: true,
@@ -848,14 +909,23 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
             ListHeaderComponent={header}
             estimatedHeaderSize={44}
             onScroll={() => {
+                markMarkdownScrollActivity()
                 const element = props.scrollContainerRef?.current || scrollElement
                 if (!element) return
+                // Media can resize again before the scroll event caused by the
+                // first compensation. Settle that old character before replacing
+                // its anchor, or a shrink/error can lose the inverse adjustment.
+                compensateIntraRowMedia()
                 if (!completionFollowActiveRef.current) {
                     const now = performance.now()
                     const resolvedMode = resolveAssistantTimelineScrollMode(element)
                     const previousScrollTop = previousScrollTopRef.current
                     const scrollDelta = element.scrollTop - previousScrollTop
+                    // MVCP/media compensation can increase scrollTop without
+                    // user motion. Reacquire follow only after real down intent.
                     const movingTowardEnd = scrollDelta > 0.5
+                        && lastDownwardIntentAtRef.current > lastUpwardIntentAtRef.current
+                        && now - lastDownwardIntentAtRef.current < 1500
                     const scrollbarDemand = resolveAssistantScrollbarHistoryDemand({
                         dragActive: scrollbarDragActiveRef.current,
                         dragDirection: scrollbarDragDirectionRef.current,
@@ -872,7 +942,7 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
                         lastDownwardIntentAtRef.current = Number.NEGATIVE_INFINITY
                         lastUpwardIntentAtRef.current = now
                         requestOlderPage()
-                    } else if (scrollbarDemand.requestDirection === 'newer' && userNavigationAwayRef.current && props.hasNewer) {
+                    } else if (scrollbarDemand.requestDirection === 'newer' && userNavigationAwayRef.current) {
                         const elapsed = previousScrollSampleAtRef.current > 0 ? now - previousScrollSampleAtRef.current : 16
                         scrollVelocityRef.current = updateAssistantHistoryScrollVelocity(
                             scrollVelocityRef.current,
@@ -886,7 +956,7 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
                     const followState = resolveAssistantTimelineModeAfterScroll({
                         userNavigatedAway: userNavigationAwayRef.current,
                         resolvedMode,
-                        movingTowardEnd,
+                        movingTowardEnd: movingTowardEnd || scrollbarDemand.requestDirection === 'newer',
                         disclosureLayoutActive
                     })
                     userNavigationAwayRef.current = followState.userNavigatedAway
@@ -894,6 +964,9 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
                     previousScrollTopRef.current = element.scrollTop
                     previousScrollSampleAtRef.current = now
                 }
+                mediaAnchorRef.current = canAnchorMedia()
+                    ? captureAssistantTimelineMediaAnchor(element, props.windowKey)
+                    : null
                 props.onScrollContainer?.(element)
             }}
             style={{ visibility: coldHistoryPending ? 'hidden' : undefined }}

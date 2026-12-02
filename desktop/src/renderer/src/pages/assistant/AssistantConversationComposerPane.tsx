@@ -6,12 +6,14 @@ import type { ControlPendingActionApproval, ControlPendingGrant, ControlTarget }
 import type { PreviewOpenOptions } from '@/components/ui/file-preview/types'
 import { cn } from '@/lib/utils'
 import { AssistantComposer } from './AssistantComposer'
+import type { AssistantModelRequestProgress } from '@shared/assistant/model-progress'
 import { AssistantNewChatGreeting } from './AssistantNewChatGreeting'
 import { AssistantPendingApprovalPanel } from './AssistantPendingApprovalPanel'
 import { AssistantPendingControlApprovalPanel } from './AssistantPendingControlApprovalPanel'
 import { AssistantPendingPlaygroundLabPanel } from './AssistantPendingPlaygroundLabPanel'
 import { AssistantPendingTerminalAccessPanel, getPendingTerminalAccessRequest } from './AssistantPendingTerminalAccessModal'
 import { AssistantPendingUserInputPanel } from './AssistantPendingUserInputPanel'
+import { AssistantAsyncQuestionCard } from './AssistantAsyncQuestionCard'
 import { deriveAssistantComposerDisabledReason } from './assistant-composer-capabilities'
 import { ASSISTANT_COMPOSER_OVERLAY_TOP_PADDING_PX } from './assistant-pane-layout'
 import type { AssistantComposerProjectRoot, AssistantComposerSendOptions, AssistantElementBounds, AssistantQueuedComposerMessage, ComposerContextFile } from './assistant-composer-types'
@@ -22,7 +24,6 @@ export const AssistantConversationComposerPane = memo(function AssistantConversa
     placement?: 'bottom' | 'center'
     paneRef?: RefObject<HTMLDivElement | null>
     newChatPrompt?: string | null
-    settled?: boolean
     pendingPlaygroundLabRequest: AssistantPlaygroundPendingLabRequest | null
     pendingApprovals: AssistantPendingApproval[]
     pendingControlActions: ControlPendingActionApproval[]
@@ -37,8 +38,8 @@ export const AssistantConversationComposerPane = memo(function AssistantConversa
     queuedMessageCount: number
     queuedMessages: AssistantQueuedComposerMessage[]
     onForceQueuedMessage?: (messageId: string) => Promise<void> | void
-    onDeleteQueuedMessage?: (messageId: string) => Promise<void> | void
-    onMoveQueuedMessage?: (messageId: string, targetMessageId: string) => Promise<void> | void
+    onDeleteQueuedMessage?: (messageId: string) => boolean | Promise<void> | void
+    onMoveQueuedMessage?: (messageId: string, targetMessageId: string) => boolean | Promise<void> | void
     selectedSessionId: string | null
     configurationThreadId?: string | null
     useSettingsDefaults: boolean
@@ -71,7 +72,16 @@ export const AssistantConversationComposerPane = memo(function AssistantConversa
     activeStatusLabel: string
     isConnecting?: boolean
     reconnectPending?: boolean
+    modelRequestProgress?: AssistantModelRequestProgress | null
+    modelProgressTurnId?: string | null
+    onPingModel?: (requestId: string) => Promise<void>
     onStop?: () => Promise<void> | void
+    isStopping?: boolean
+    queueHeld?: boolean
+    onHoldQueue?: () => unknown
+    onResumeQueue?: () => boolean | Promise<boolean> | void
+    onUpdateQueuedMessage?: (id: string, prompt: string) => boolean | Promise<boolean> | void
+    onDismissUserInput?: (requestId: string) => Promise<void> | void
     onReconnect?: () => Promise<void> | void
     onPrepareRealtimeVoice?: (configuration: AssistantVoiceExecutionConfiguration) => void
     onStartRealtimeVoice?: (configuration: AssistantVoiceExecutionConfiguration) => void
@@ -92,7 +102,7 @@ export const AssistantConversationComposerPane = memo(function AssistantConversa
     ) => Promise<boolean>
     refreshModels: () => void
     respondApproval: (requestId: string, decision: AssistantApprovalDecision) => Promise<void>
-    respondUserInput: (requestId: string, answers: Record<string, string | string[]>) => Promise<void>
+    respondUserInput: (requestId: string, answers: Record<string, string | string[]>, files?: import('./assistant-composer-types').ComposerContextFile[]) => Promise<void>
     setPlaygroundTerminalAccess: (enabled: boolean) => void
     setPlaygroundTerminalAccessRequestMuted: (muted: boolean) => void
     approvePendingPlaygroundLabRequest: (input: { title?: string; source: 'empty' | 'git-clone'; repoUrl?: string }) => Promise<void>
@@ -104,9 +114,9 @@ export const AssistantConversationComposerPane = memo(function AssistantConversa
     const isWaitingForControlApproval = props.pendingControlActions.length > 0 || props.pendingControlGrants.length > 0
     const isWaitingForApproval = props.pendingApprovals.length > 0
     const pendingTerminalAccessRequest = getPendingTerminalAccessRequest(props.pendingUserInputs)
-    const pendingQuestionInputs = pendingTerminalAccessRequest
-        ? props.pendingUserInputs.filter((request) => request.requestId !== pendingTerminalAccessRequest.requestId)
-        : props.pendingUserInputs
+    const questionInputs = props.pendingUserInputs.filter(request => request.requestId !== pendingTerminalAccessRequest?.requestId)
+    const pendingQuestionInputs = questionInputs.filter(request => request.mode !== 'async')
+    const asyncQuestions = questionInputs.filter(request => request.mode === 'async')
     const hasPendingQuestions = pendingQuestionInputs.length > 0
     const isConnecting = props.isConnecting ?? (props.commandPending && !props.assistantConnected)
     const reconnectPending = props.reconnectPending ?? (props.commandPending && !props.assistantConnected)
@@ -164,6 +174,7 @@ export const AssistantConversationComposerPane = memo(function AssistantConversa
             ) : null}
             {!isWaitingForControlApproval && !isWaitingForApproval && !pendingTerminalAccessRequest && hasPendingQuestions ? (
                 <AssistantPendingUserInputPanel
+                    key={pendingQuestionInputs[0]?.requestId}
                     pendingUserInputs={pendingQuestionInputs}
                     responding={props.userInputResponding}
                     onRespond={props.respondUserInput}
@@ -189,7 +200,14 @@ export const AssistantConversationComposerPane = memo(function AssistantConversa
                     onDecline={props.declinePendingPlaygroundLabRequest}
                 />
             ) : null}
-            {!isWaitingForControlApproval && !isWaitingForApproval && !hasPendingQuestions && !hasPendingPlaygroundLabRequest && !pendingTerminalAccessRequest ? (
+            {!isWaitingForControlApproval && !isWaitingForApproval && !hasPendingQuestions && !pendingTerminalAccessRequest && asyncQuestions.length > 0 ? <AssistantAsyncQuestionCard
+                key={asyncQuestions[0]?.requestId}
+                pendingUserInputs={asyncQuestions} responding={props.userInputResponding} onRespond={props.respondUserInput} onDismiss={props.onDismissUserInput}
+                agentWorking={props.thinking} sessionId={props.selectedSessionId} assistantAvailable={props.assistantAvailable} assistantConnected={props.assistantConnected}
+                selectedProjectPath={props.selectedProjectPath} availableModels={props.availableModels} activeModel={props.activeModel} modelsLoading={props.modelsLoading}
+                runtimeMode={props.runtimeMode} interactionMode={props.interactionMode} activeProfile={props.activeProfile} activeStatusLabel={props.activeStatusLabel} isConnecting={isConnecting}
+            /> : null}
+            {!hasPendingQuestions && !hasPendingPlaygroundLabRequest && !pendingTerminalAccessRequest ? (
                 <div
                     className={cn(
                         'mx-auto w-full transition-[max-width] duration-[460ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none',
@@ -200,9 +218,14 @@ export const AssistantConversationComposerPane = memo(function AssistantConversa
                     {placement === 'center' ? (
                         <AssistantNewChatGreeting prompt={props.newChatPrompt} />
                     ) : null}
-                    {props.settled && placement === 'bottom' ? <div role="status" className="mx-3 -mb-2 rounded-t-xl border border-b-0 border-[var(--surface-divider)] bg-[var(--surface-hover)] px-4 pb-4 pt-2 text-center text-[11px] leading-4 text-sparkle-text-muted">Send a message to unsettle this thread</div> : null}
                     <AssistantComposer
                         sessionId={props.selectedSessionId}
+                        modelInactivity={props.assistantConnected && !isWaitingForApproval && !isWaitingForControlApproval && props.onPingModel && props.onStop ? {
+                            progress: props.modelRequestProgress || null,
+                            turnId: props.modelProgressTurnId || null,
+                            onPing: props.onPingModel,
+                            onStop: async () => { await props.onStop?.() }
+                        } : undefined}
                         configurationThreadId={props.configurationThreadId}
                         useSettingsDefaults={props.useSettingsDefaults}
                         resetStateToken={props.resetComposerStateToken}
@@ -210,7 +233,7 @@ export const AssistantConversationComposerPane = memo(function AssistantConversa
                         disabled={Boolean(composerDisabledReason) || props.composerDisabled === true}
                         disabledReason={composerDisabledReason}
                         isSending={props.sending}
-                        isThinking={props.thinking}
+                        isThinking={props.thinking || isWaitingForApproval || isWaitingForControlApproval || props.isStopping === true}
                         thinkingLabel={props.activeStatusLabel}
                         queuedMessageCount={props.queuedMessageCount}
                         queuedMessages={props.queuedMessages}
@@ -253,6 +276,11 @@ export const AssistantConversationComposerPane = memo(function AssistantConversa
                         onDraftStarted={props.onDraftStarted}
                         onRefreshModels={props.refreshModels}
                         onStop={props.onStop}
+                        isStopping={props.isStopping}
+                        queueHeld={props.queueHeld}
+                        onHoldQueue={props.onHoldQueue}
+                        onResumeQueue={props.onResumeQueue}
+                        onUpdateQueuedMessage={props.onUpdateQueuedMessage}
                         onSend={props.sendPrompt}
                         reconnectPending={reconnectPending}
                     />

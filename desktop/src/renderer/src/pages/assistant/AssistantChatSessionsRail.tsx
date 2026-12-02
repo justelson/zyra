@@ -36,7 +36,7 @@ import { useAssistantRailTitleRegeneration } from './useAssistantRailTitleRegene
 
 import { usePinnedSessionIds } from './assistant-pinned-sessions'
 import { useAssistantSettlementOverrides } from './assistant-settlement-store'
-import { copyChatThreadId, resolveChatMenuSettlement, setChatSettlement, toggleChatPinned } from './assistant-chat-menu-state'
+import { copyChatThreadId, createChatSettlementToast, resolveChatMenuSettlement, setChatSettlement, toggleChatPinned } from './assistant-chat-menu-state'
 const EXPANDED_PROJECT_PATH_KEYS_KEY = 'assistant:expanded-project-path-keys:v1'
 
 function getProjectExpansionKey(path: string): string {
@@ -489,7 +489,7 @@ export const AssistantChatSessionsRail = memo(function AssistantChatSessionsRail
             onCreateThread: props.onCreateThread,
             onChooseProject: props.onChooseSessionProject,
             onCopyThreadId: async id => { await copyChatThreadId(id, onShowToast) },
-            onToggleSettlement: () => { if (!settlement.priority) setChatSettlement(session, !settlement.settled) },
+            onToggleSettlement: () => { if (!settlement.priority) void setChatSettlement(session, !settlement.settled).then(() => onShowToast(createChatSettlementToast(session, !settlement.settled))).catch(error => onShowToast({ message: error.message, tone: 'error' })) },
             onOpenRename: (target) => { void renameSession(target) },
             onRegenerateTitle: regenerateTitle,
             onTogglePinned: () => togglePinnedSession(session),
@@ -774,7 +774,7 @@ export const AssistantChatSessionsRail = memo(function AssistantChatSessionsRail
                     <RailButton
                         icon={<SquarePen size={15} strokeWidth={1.7} />}
                         label="New chat"
-                        shortcut="Ctrl N"
+                        shortcutCommand="app.newChat"
                         disabled={commandPending}
                         onClick={() => void onCreateChat()}
                     />
@@ -784,11 +784,11 @@ export const AssistantChatSessionsRail = memo(function AssistantChatSessionsRail
                     <Search size={15} strokeWidth={1.7} />
                 </button>
             </div>
-            <RailButton icon={<Plug size={15} strokeWidth={1.7} />} label="Plugins" onClick={() => navigate('/plugins')} />
+            <RailButton icon={<Plug size={15} strokeWidth={1.7} />} shortcutCommand="app.plugins" label="Plugins" onClick={() => navigate('/plugins')} />
             <RailButton
                 icon={<NewProjectIcon />}
                 label="New project"
-                shortcut="Ctrl Shift N"
+                shortcutCommand="app.newProject"
                 disabled={commandPending}
                 onClick={() => void onCreateProjectChat()}
             />
@@ -823,7 +823,7 @@ export const AssistantChatSessionsRail = memo(function AssistantChatSessionsRail
                 style={layoutShellStyle}
                 aria-hidden={loadingScreenActive || (collapsed && !previewOpen)}
             >
-                <aside
+                <aside data-zyra-part="sidebar" data-zyra-state={sessions.length ? 'populated' : 'empty'}
                     ref={sidebarSurfaceRef}
                     onMouseEnter={() => {
                         previewPointerInsideRef.current = true
@@ -854,6 +854,7 @@ export const AssistantChatSessionsRail = memo(function AssistantChatSessionsRail
                         onCreateProjectChat={onCreateProjectChat}
                         onSelectSession={onSelectSession}
                         onRename={renameSession}
+                        onShowToast={onShowToast}
                         getSessionMenuItems={getSessionMenuItems}
                         onOpenContextMenu={openSessionContextMenu}
                     />
@@ -1158,6 +1159,7 @@ function ChatRow(props: {
             <div
                 role="button"
                 tabIndex={0}
+                data-zyra-part="sidebar.chatRow" data-row-layout="standard" data-zyra-state={[isActiveSession && 'selected', hasPendingControlApproval && 'approval'].filter(Boolean).join(' ')}
                 onClick={() => void onSelectSession(session.id)}
                 onDoubleClick={() => void onRename(session)}
                 onContextMenu={(event) => onOpenContextMenu(event, session)}
@@ -1176,12 +1178,12 @@ function ChatRow(props: {
                 )}
                 title={getSessionDisplayTitle(session)}
             >
-                <AssistantSessionTitleText
+                <AssistantSessionTitleText sidebar
                     title={getSessionDisplayTitle(session)}
                     generating={session.titleGenerating === true}
                     className="min-w-0 flex-1 text-[13px] leading-none"
                 />
-                <span className="inline-flex shrink-0 items-center gap-1.5">
+                <span data-zyra-part="sidebar.chatRow.activityIndicator" className="inline-flex shrink-0 items-center gap-1.5">
                     {hasPendingControlApproval ? (
                         <span className="inline-flex h-4 shrink-0 items-center gap-1 rounded-full bg-amber-400/10 px-1.5 text-[9px] font-medium leading-none text-amber-200 ring-1 ring-inset ring-amber-300/15" title="Review permission in chat">
                             <span className="h-1 w-1 animate-pulse rounded-full bg-amber-300" aria-hidden="true" />

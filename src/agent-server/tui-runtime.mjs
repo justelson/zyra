@@ -3,6 +3,8 @@ import { assistantMessageCost } from '../model-pricing/message-cost.mjs';
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { createZyraRuntime } from "../zyra-runtime.mjs";
+import { createTuiModelCatalog, createTuiModelRefresher, resolveTuiModel } from './tui-model-catalog.mjs';
+import { normalizeCodexServiceTierPreference } from '../codex-service-tier.mjs';
 import {
   defaults,
   getProjectSessionsDir,
@@ -10,6 +12,7 @@ import {
   registerZyraRuntimeModels,
   resolveZyraStartupPreferences
 } from "../zyra-sdk.mjs";
+import { terminalHostClientOptions } from '../terminal-host.mjs';
 import { resolveTerminalTheme } from "../terminal-theme.mjs";
 import { launchInstalledDesktop } from "../desktop-app.mjs";
 import { removeZyraTitleGenerationMessages } from "../title-generation.mjs";
@@ -33,6 +36,7 @@ export async function createZyraTuiClientRuntime(options = {}) {
   const requestedPermissionFields = resolveTuiPermissionAttachFields(options, preferences);
   const requestedChatConfig = normalizeRemoteChatConfig({
     thinking: options.thinking,
+    codexServiceTier: options.codexServiceTier ?? options.serviceTier ?? options.mode,
     ...requestedPermissionFields,
   });
   const clientId = `tui:${process.pid}:${randomUUID()}`;
@@ -40,7 +44,8 @@ export async function createZyraTuiClientRuntime(options = {}) {
     root: defaults.root,
     clientId,
     surface: "tui",
-    ...(options.agentServer || {})
+    ...(options.agentServer || {}),
+    ...terminalHostClientOptions()
   });
   await client.connect();
   const earlyServerEvents = [];
@@ -60,6 +65,7 @@ export async function createZyraTuiClientRuntime(options = {}) {
     noSession: Boolean(options.noSession),
     model: preferences.model,
     thinking: preferences.thinking,
+    codexServiceTier: preferences.codexServiceTier,
     profile: preferences.profile || "default",
     ...requestedPermissionFields,
     webSearch: preferences.webSearch,
@@ -70,9 +76,11 @@ export async function createZyraTuiClientRuntime(options = {}) {
   const connectedConfig = normalizeRemoteChatConfig(asRecord(connected.config) || connected);
   const canonicalChatId = String(attached.canonicalChatId || attached.sessionKey);
   let viewLeaseTimer;
-  const { modelRegistry } = await createZyraRuntime();
-  registerZyraRuntimeModels(modelRegistry);
-  const model = resolveModel(modelRegistry, String(connectedConfig.model || connected.model || preferences.model));
+  const { modelRegistry: localModelRegistry } = await createZyraRuntime();
+  registerZyraRuntimeModels(localModelRegistry);
+  const hostModels = createTuiModelCatalog(localModelRegistry, connected.availableModels ?? []);
+  const modelRegistry = hostModels.registry;
+  const model = resolveTuiModel(modelRegistry, String(connectedConfig.model || connected.model || preferences.model), connected.modelInfo);
   const sessionFile = typeof connected.sessionFile === "string" ? connected.sessionFile : null;
   const state = {
     messages: dedupeRemoteMessages(Array.isArray(connected.messages) ? connected.messages.filter(Boolean) : [])
@@ -130,6 +138,7 @@ export async function createZyraTuiClientRuntime(options = {}) {
   let systemPrompt = "";
   let thinkingLevel = requestedChatConfig.thinking || connectedConfig.thinking || connected.thinking || preferences.thinking;
   const thinkingState = { value: thinkingLevel };
+  const codexServiceTierState = { value: connectedConfig.codexServiceTier || preferences.codexServiceTier || 'default' };
   let currentModel = model;
   let currentProfile = connectedConfig.profile || connected.profile || preferences.profile || "default";
   const connectedPermissionMode = connectedConfig.runtimeMode || connected.runtimeMode;
@@ -142,6 +151,7 @@ export async function createZyraTuiClientRuntime(options = {}) {
   const confirmedChatConfig = {
     model: `${model.provider}/${model.id}`,
     thinking: connectedConfig.thinking || connected.thinking || preferences.thinking,
+    codexServiceTier: codexServiceTierState.value,
     profile: currentProfile,
     runtimeMode: normalizeRemoteRuntimeMode(connectedPermissionMode),
     webSearch: currentWebSearch,
@@ -215,7 +225,8 @@ export async function createZyraTuiClientRuntime(options = {}) {
         confirmedChatConfig[field] = value;
         configRevisions[field] = (configRevisions[field] || 0) + 1;
       }
-      if (config.model) currentModel = resolveModel(modelRegistry, config.model);
+      if (config.model) currentModel = resolveTuiModel(modelRegistry, config.model, event.modelInfo);
+      if (config.codexServiceTier) codexServiceTierState.value = config.codexServiceTier;
       if (config.thinking) {
         thinkingLevel = config.thinking;
         thinkingState.value = config.thinking;
@@ -350,6 +361,8 @@ export async function createZyraTuiClientRuntime(options = {}) {
     remotelyAttached = true;
     synchronizePresence(result.presence);
     for (const entry of Array.isArray(result.replay) ? result.replay : []) consumeServerEntry(entry, true);
+    const resumed = asRecord(result.connected);
+    if (resumed) dispatch({ type: 'session_config', ...(resumed.config || resumed), modelInfo: resumed.modelInfo });
     queueMicrotask(() => { void flushPendingUserInputResponses(); });
   };
 
@@ -567,10 +580,12 @@ export async function createZyraTuiClientRuntime(options = {}) {
 
   if (
     (requestedChatConfig.thinking && requestedChatConfig.thinking !== connectedConfig.thinking)
+    || (requestedChatConfig.codexServiceTier && requestedChatConfig.codexServiceTier !== connectedConfig.codexServiceTier)
     || (requestedChatConfig.runtimeMode && requestedChatConfig.runtimeMode !== connectedPermissionMode)
   ) {
     await syncRemoteChatConfig({
       ...(requestedChatConfig.thinking ? { thinking: requestedChatConfig.thinking } : {}),
+      ...(requestedChatConfig.codexServiceTier ? { codexServiceTier: requestedChatConfig.codexServiceTier } : {}),
       ...(requestedChatConfig.runtimeMode ? { runtimeMode: requestedChatConfig.runtimeMode } : {}),
     });
   }
@@ -621,7 +636,10 @@ export async function createZyraTuiClientRuntime(options = {}) {
     abortBash: () => undefined,
     async steer(prompt, images) {
       steering.push(String(prompt || ""));
-      try { return await request("steer", { prompt, images }); }
+      try {
+        if (!activeTurnId) throw new Error('The turn has ended. Send this message as a new turn instead.');
+        return await request("steer", { prompt, images, targetTurnId: activeTurnId });
+      }
       finally { steering.shift(); }
     },
     async followUp(prompt, images) {
@@ -754,8 +772,14 @@ export async function createZyraTuiClientRuntime(options = {}) {
     statusLine: preferences.statusLine,
     notifications: preferences.notifications,
     interruptMode: preferences.interruptMode,
-    codexServiceTier: preferences.codexServiceTier,
-    codexServiceTierState: { value: preferences.codexServiceTier },
+    get codexServiceTier() { return codexServiceTierState.value; },
+    set codexServiceTier(value) {
+      const tier = normalizeCodexServiceTierPreference(value);
+      if (!tier) return;
+      codexServiceTierState.value = tier;
+      queueRemoteChatConfigSync({ codexServiceTier: tier });
+    },
+    codexServiceTierState,
     managedBash: { abortAll: () => undefined, subscribe: () => () => undefined },
     modelAvailability: null,
     modelFallbackMessage: null,
@@ -791,10 +815,16 @@ export async function createZyraTuiClientRuntime(options = {}) {
         if (focused) { viewLeaseTimer = setInterval(report, 10_000); viewLeaseTimer.unref?.(); }
       },
       connectionStatus: () => client.connectionStatus,
+      hostInfo: () => ({ stateDirectory: client.paths.stateDirectory, channel: client.paths.channel,
+        namespaceId: client.paths.namespaceId, connection: client.connectionStatus.connection,
+        runtimeRevision: client.serverRuntimeRevision }),
       canonicalChatId,
       activeTurnId: () => activeTurnId,
       presence: () => currentPresence,
       refreshPresence,
+      refreshModels: createTuiModelRefresher({ client, catalog: hostModels, onUpdate() {
+        currentModel = resolveTuiModel(modelRegistry, `${currentModel.provider}/${currentModel.id}`);
+      } }),
       openDesktopWorkspace,
       setApprovalHandler(handler) {
         approvalHandler = typeof handler === "function" ? handler : null;
@@ -821,7 +851,8 @@ export async function listCanonicalZyraChats(options = {}) {
     root: defaults.root,
     clientId: `tui-catalog:${process.pid}:${randomUUID()}`,
     surface: "tui",
-    ...(options.agentServer || {})
+    ...(options.agentServer || {}),
+    ...terminalHostClientOptions()
   });
   try {
     const result = await client.request("catalog.list", {
@@ -889,13 +920,6 @@ function normalizeDefinitions(value) {
   return asRecord(value) || { active: [], shadowed: [], invalid: [], all: [] };
 }
 
-function resolveModel(modelRegistry, selector) {
-  const [provider, ...idParts] = String(selector || defaults.model).split("/");
-  const id = idParts.join("/");
-  return modelRegistry.find(provider, id)
-    || { provider: provider || "openai-codex", id: id || "gpt-5.6-sol", name: id || "GPT-5.6 Sol", reasoning: true, contextWindow: 400_000 };
-}
-
 function updateMessages(messages, event) {
   if (!["message_start", "message_update", "message_end"].includes(event.type) || !event.message) return;
   const incoming = { ...event.message, id: normalizeCanonicalMessageSourceId(event.message.id) };
@@ -943,6 +967,7 @@ function normalizeRemoteChatConfig(value) {
   const thinking = asString(source.thinking);
   return {
     model: asString(source.model),
+    codexServiceTier: normalizeCodexServiceTierPreference(source.codexServiceTier),
     thinking: ["off", "none", "minimal", "low", "medium", "high", "xhigh", "max"].includes(thinking) ? thinking : null,
     profile: asString(source.profile),
     runtimeMode: normalizeZyraPermissionMode(source.runtimeMode),
@@ -1038,7 +1063,7 @@ export function projectHistoryEntries(entries) {
           visibleParts.push({ type: "text", text: `[Image ${partIndex + 1}: ${part.mimeType || part.mime_type || "image"}]` });
           continue;
         }
-        if (part?.type !== "toolCall") continue;
+        if (part?.type !== "toolCall" || ['set_chat_title', 'set_work_context'].includes(part.name)) continue;
         flushVisibleParts();
         const toolCallId = asString(part.id) || `${id}:tool:${tools.size + 1}`;
         const toolEvent = {
@@ -1058,6 +1083,7 @@ export function projectHistoryEntries(entries) {
       continue;
     }
     if (role === "toolResult") {
+      if (['set_chat_title', 'set_work_context'].includes(message.toolName)) continue;
       const toolCallId = asString(message.toolCallId) || asString(message.tool_call_id) || `${id}:tool-result`;
       const started = tools.get(toolCallId) || {};
       const details = asRecord(message.details);

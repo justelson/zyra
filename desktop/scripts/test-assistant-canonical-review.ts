@@ -232,6 +232,15 @@ const newDelegation = projectCanonicalTimeline([{ type: 'custom_message', id: 't
     details: { messageId: 'task', senderThreadId: 'parent', recipientThreadId: 'child', senderLabel: 'Xara', text: 'Inspect the sidebar.', origin: 'delegation' } }], 'child', 'child', canonicalCreatedAt, 0)
 assert.equal(newDelegation.messages.length, 0)
 assert.equal(newDelegation.activities[0]?.payload?.senderLabel, 'Xara')
+for (const sender of [
+    { senderThreadId: 'agent-run:worker', senderConversationKind: 'subagent' },
+    { senderThreadId: 'agent-run:worker' },
+]) {
+    const internal = projectCanonicalTimeline([{ type: 'custom_message', id: 'internal', customType: 'zyra_thread_message', timestamp: canonicalCreatedAt,
+        details: { ...sender, messageId: 'internal', recipientThreadId: 'root', senderLabel: 'Helper', text: 'Internal status.' } }], 'root', 'root', canonicalCreatedAt, 0)
+    assert.equal(internal.messages.length, 0, 'Canonical supporting context cannot become user chat')
+    assert.equal(internal.activities.length, 0, 'Reopening history cannot restore supporting updates as peer bubbles')
+}
 const reconciledCanonicalActivity = reconcileCanonicalFileChangeActivity({
     id: 'zyra-tool-review-edit-call',
     kind: 'file-change',
@@ -454,8 +463,8 @@ try {
     assert.equal(firstReview.index.turns[0]?.changes[0]?.additions, 1)
     assert.equal(firstReview.index.turns[0]?.changes[0]?.deletions, 1)
     assert.equal(historyBodyReads, 2, 'opening the Review index keeps every deferred historical body lazy')
-    assert.deepEqual(historyRequests.map((request) => request.before), ['128', null, '2'], 'one startup title lookup precedes the explicit canonical indexer backfill')
-    assert.equal(historyRequests[0]?.limit, 128, 'startup title eligibility never performs a full history backfill')
+    assert.deepEqual(historyRequests.map((request) => request.before), [null, '2'], 'explicit Review indexing backfills canonical history without an unrelated startup title lookup')
+    assert.equal(historyRequests[0]?.limit, 2_000, 'explicit Review indexing uses its bounded lazy-body backfill page size')
     const indexedEditActivity = await (service as any).persistence.readActivity(thread.id, 'zyra-tool-review-edit-call')
     assert.equal(indexedEditActivity?.turnId, firstReview.index.turns[0]!.id)
     assert.equal(indexedEditActivity?.payload?.patch, undefined, 'Review indexing keeps the exact provider patch lazy')
@@ -479,7 +488,7 @@ try {
     assert.equal(hydratedReviewIndex.turns[0]?.changes[0]?.deletions, 1)
 
     await service.getReviewIndex(thread.id)
-    assert.equal(historyRequests.length, 3, 'opening or refreshing Review adds no requests after startup and explicit indexing')
+    assert.equal(historyRequests.length, 2, 'opening or refreshing Review adds no requests after explicit indexing')
 
     const runtime = (service as any).runtime
     runtime.emit('catalog.changed', { canonicalChatId, presence: true })
@@ -492,7 +501,7 @@ try {
     assert.equal(updatedReview.index.totalTurns, 2)
     assert.equal(updatedReview.index.turns[0]?.prompt?.text, 'Review the follow-up')
     assert.equal(updatedReview.index.turns[1]?.changes.length, 1, 'incremental canonical refresh retains older indexed changes')
-    assert.equal(historyRequests.length, 4, 'the explicit indexer adds a later TUI turn from the latest page without rereading older pages')
+    assert.equal(historyRequests.length, 3, 'the explicit indexer adds a later TUI turn from the latest page without rereading older pages')
 } finally {
     await service.dispose()
     rmSync(userDataPath, { recursive: true, force: true })

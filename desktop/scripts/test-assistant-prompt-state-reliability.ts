@@ -86,4 +86,84 @@ const sending = slowStatus.sendPrompt(user.text)
 for (let tick = 0; tick < 20 && !releaseStatus; tick++) await new Promise(resolve => setTimeout(resolve, 0))
 assert.equal(slowStatus.getState().snapshot.sessions[0]?.threads[0]?.latestTurn?.id, user.turnId, 'the visible acknowledged turn recovers before a slow status request settles')
 releaseStatus(status); await sending; slowStatus.release()
-console.log('Prompt UI state: stale snapshot, pending frame, missed event and acknowledgement recovery: ok')
+// A recovery bootstrap is only the newest page, not a replacement for the
+// older turns already visible in this chat. Exercise the actual send path.
+for (const sendsEvents of ['all', 'user-only', 'none'] as const) {
+    const previousMessages = Array.from({ length: 6 }, (_, index) => ({
+        ...user,
+        id: `retained-message-${index}`,
+        turnId: `retained-turn-${Math.floor(index / 2)}`,
+        role: index % 2 === 0 ? 'user' as const : 'assistant' as const,
+        text: `Saved conversation ${index}`,
+        timelineSequence: index + 1,
+        createdAt: new Date(Date.parse(at) - (6 - index) * 60_000).toISOString(),
+        updatedAt: new Date(Date.parse(at) - (6 - index) * 60_000).toISOString()
+    }))
+    const savedThread = { ...thread, messages: previousMessages, messageCount: previousMessages.length }
+    const savedSnapshot = { ...initial, sessions: [{ ...session, threads: [savedThread] }] }
+    const recovered = applyAssistantDomainEvents(savedSnapshot, events)
+    let sent = false
+    Object.assign(window.devscope.assistant, {
+        bootstrap: async () => ({ snapshot: savedSnapshot, status }),
+        getStatus: async () => status,
+        getSnapshot: async () => recovered,
+        getThreadDetailBootstrap: async () => ({ success: true, detail: {
+            ...detail(),
+            history: {
+                ...detail().history,
+                messages: sent ? [user] : previousMessages,
+                fullyLoaded: !sent,
+                pageInfo: { oldestCursor: sent ? 'newest-turn' : 'saved-start', newestCursor: null, hasOlder: sent, hasNewer: false, turnCount: sent ? 1 : 3 }
+            }
+        } }),
+        sendPrompt: async () => {
+            sent = true
+            if (sendsEvents !== 'none') listener?.({ events: sendsEvents === 'all' ? events : events.slice(0, 1) })
+            return { success: true, sessionId: session.id, threadId: thread.id, turnId: user.turnId }
+        }
+    })
+    const retained = new AssistantStore()
+    retained.retain(); await retained.hydrate()
+    for (let tick = 0; tick < 20 && !retained.getState().historyByThreadId[thread.id]; tick++) await new Promise(resolve => setTimeout(resolve, 0))
+    assert.equal(retained.getState().snapshot.sessions[0]?.threads[0]?.messages.length, 6)
+    await retained.sendPrompt(user.text)
+    assert.deepEqual(
+        retained.getState().snapshot.sessions[0]?.threads[0]?.messages.map(message => message.id),
+        [...previousMessages.map(message => message.id), user.id],
+        `${sendsEvents} notification delivery must preserve the loaded conversation when recovering a send`
+    )
+    assert.equal(retained.getState().historyByThreadId[thread.id]?.pageInfo.oldestCursor, 'saved-start', 'recovery retains the earlier paging boundary')
+    retained.release()
+}
+// Stop during the newest-history preflight must still gate the eventual IPC.
+let newestReads = 0
+let releaseNewest: (() => void) | undefined
+let stoppedIpcCalls = 0
+Object.assign(window.devscope.assistant, {
+    bootstrap: async () => ({ snapshot: initial, status }),
+    getStatus: async () => status,
+    getThreadDetailBootstrap: async () => {
+        newestReads++
+        return { success: true, detail: { ...detail(), history: { ...detail().history, messages: [],
+            pageInfo: { oldestCursor: 'history', newestCursor: 'history', hasOlder: false, hasNewer: newestReads === 1, turnCount: 1 } } } }
+    },
+    getHistoryPage: async () => {
+        await new Promise<void>(resolve => { releaseNewest = resolve })
+        return { success: true, page: { ...detail().history, messages: [], pageInfo: { oldestCursor: 'latest', newestCursor: null, hasOlder: true, hasNewer: false, turnCount: 1 } } }
+    },
+    sendPrompt: async () => { stoppedIpcCalls++; return { success: true, sessionId: session.id, threadId: thread.id, turnId: user.turnId } }
+})
+const stoppedPreflight = new AssistantStore()
+stoppedPreflight.retain(); await stoppedPreflight.hydrate()
+for (let tick = 0; tick < 40 && !stoppedPreflight.getState().historyByThreadId[thread.id]?.pageInfo.hasNewer; tick++) await new Promise(resolve => setTimeout(resolve, 0))
+assert.equal(stoppedPreflight.getState().historyByThreadId[thread.id]?.pageInfo.hasNewer, true)
+let allowed = true
+const preparedSend = stoppedPreflight.sendPrompt('Preserve this stopped draft', undefined, () => allowed)
+for (let tick = 0; tick < 40 && !releaseNewest; tick++) await new Promise(resolve => setTimeout(resolve, 0))
+assert.ok(releaseNewest, 'the real send path waits for newest-history preflight')
+allowed = false
+releaseNewest!()
+assert.equal((await preparedSend).success, false, 'Stop invalidates a prepared send before submission')
+assert.equal(stoppedIpcCalls, 0, 'no prompt IPC runs after Stop during hydration')
+stoppedPreflight.release()
+console.log('Prompt UI state: stale snapshot, pending frame, missed event, retained-history acknowledgement recovery and Stop preflight guard: ok')

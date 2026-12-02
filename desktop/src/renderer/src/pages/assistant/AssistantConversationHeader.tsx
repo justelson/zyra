@@ -1,15 +1,16 @@
 import { memo, useState } from 'react'
-import { Check, Folder, MoreHorizontal, PanelRightClose, PanelRightOpen, Radio } from 'lucide-react'
+import { Check, Folder, MoreHorizontal, PanelRightClose, PanelRightOpen, Radio, Square } from 'lucide-react'
 import { FileActionsMenu } from '@/components/ui/FileActionsMenu'
 import type { AssistantChatDisplayMode } from '@/lib/settings'
 import { cn } from '@/lib/utils'
 import { copyChatThreadId } from './assistant-chat-menu-state'
-import { createChatActionMenuItems } from './assistant-chat-actions-menu'
+import { availableChatActionMenuItems, createChatActionMenuItems } from './assistant-chat-actions-menu'
 import { AssistantProjectIcon } from './AssistantProjectIcon'
 import { AssistantSessionTitleText } from './AssistantSessionTitleText'
 import { AssistantAgentPresenceIndicator } from './AssistantAgentPresenceIndicator'
 import { AssistantTuiPresenceIndicator } from './AssistantTuiPresenceIndicator'
 import { assistantMobileDevices, assistantMobileVoiceDevice, hasAssistantTuiPresence } from './assistant-tui-presence'
+import { DeveloperWorkspaceMenu } from './DeveloperWorkspaceMenu'
 
 export const AssistantConversationHeader = memo(function AssistantConversationHeader(props: {
     displayMode?: AssistantChatDisplayMode
@@ -46,6 +47,7 @@ export const AssistantConversationHeader = memo(function AssistantConversationHe
     onChooseProject: () => void
     onArchiveChat: () => void
     onDeleteChat: () => void
+    onStopActiveTurn?: () => Promise<void>
     onToggleRightSidebar: () => void
     onShowToast?: (message: string, tone?: 'success' | 'error' | 'info') => void
 }) {
@@ -78,6 +80,7 @@ export const AssistantConversationHeader = memo(function AssistantConversationHe
         onShowToast
     } = props
     const [threadIdCopied, setThreadIdCopied] = useState(false)
+    const [stopPending, setStopPending] = useState(false)
     const minimal = displayMode === 'minimal'
     const RightSidebarIcon = rightPanelOpen && rightPanelMode === 'review' ? PanelRightClose : PanelRightOpen
     const tuiOpen = showPresenceBadge && hasAssistantTuiPresence(canonicalPresence)
@@ -108,6 +111,20 @@ export const AssistantConversationHeader = memo(function AssistantConversationHe
         onTogglePinned: props.onTogglePinned, onToggleSettlement: props.onToggleSettlement,
         onRegenerateTitle: props.onRegenerateTitle,
         onArchive: onArchiveChat, onDelete: onDeleteChat
+    }, true)
+
+    if (canonicalThreadId && props.onStopActiveTurn) headerMenuItems.push({
+        id: 'stop-active-turn', label: stopPending ? 'Checking active turn…' : 'Stop active turn',
+        icon: <Square size={13} />, separatorBefore: true, danger: true, disabled: stopPending,
+        onSelect: async () => {
+            setStopPending(true)
+            try {
+                await props.onStopActiveTurn!()
+                onShowToast?.('Stop request checked with the agent.', 'info')
+            } catch (error) {
+                onShowToast?.(error instanceof Error ? error.message : 'Could not stop the active turn. Reconnect and try again.', 'error')
+            } finally { setStopPending(false) }
+        }
     })
 
     return (
@@ -135,13 +152,17 @@ export const AssistantConversationHeader = memo(function AssistantConversationHe
                         <AssistantSessionTitleText title={selectedSessionTitle} generating={titleGenerating} reveal={false} />
                     </h2>
                     <FileActionsMenu
-                        items={headerMenuItems}
+                        items={availableChatActionMenuItems(headerMenuItems, actionsDisabled || stopPending)}
                         rootClassName={minimal ? 'assistant-header-actions' : undefined}
                         title="Chat actions"
+                        density="compact"
+                        showTooltip={false}
+                        menuWidth={164}
+                        menuClassName="[&_[role=menuitem]]:min-h-7 [&_[role=menuitem]]:py-1 [&_[role=menuitem]]:text-xs"
                         triggerIcon={<MoreHorizontal size={14} className="rotate-90" />}
                         presentation="portal"
                         buttonClassName={cn(
-                            'h-5 w-5 rounded-md border-transparent bg-transparent p-0 text-sparkle-text-muted hover:border-transparent hover:bg-[var(--surface-hover)] hover:text-sparkle-text',
+                            '!h-5 !w-5 rounded-md border-transparent bg-transparent p-0 text-sparkle-text-muted hover:border-transparent hover:bg-[var(--surface-hover)] hover:text-sparkle-text',
                             minimal && 'shrink-0'
                         )}
                         openButtonClassName="rounded-md border-transparent bg-[var(--surface-hover)] p-0 text-sparkle-text"
@@ -175,6 +196,7 @@ export const AssistantConversationHeader = memo(function AssistantConversationHe
                     </span>
                 ) : null}
             </div>
+            {selectedProjectPath && !activeThreadIsSubagent && <DeveloperWorkspaceMenu root={selectedProjectPath} />}
             {showRightSidebarToggle ? (
                 <button
                     type="button"

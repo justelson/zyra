@@ -14,6 +14,10 @@ const SAFE_TOOL_NAMES = new Set([
   "web_fetch",
   "request_user_input",
   "begin_action_batch",
+  "set_chat_title",
+  "set_work_context",
+  // This tool is bound to the caller's own session and accepts no target.
+  "context",
 ]);
 
 function asRecord(value) {
@@ -294,6 +298,12 @@ export function createZyraPermissionGateExtension(options = {}) {
     access?.consume([...collectPaths(input, true), ...collectCommandPathHints(input.command || input.cmd || input.script)], normalizeToolName(event?.toolName || event?.name));
   };
   const handleToolCall = async (event) => {
+    // The saved-resource tool authorizes its trusted store destination from its
+    // executor. Caller arguments cannot supply that path or bypass this check.
+    if (['visualization', 'set_work_context'].includes(normalizeToolName(event?.toolName || event?.name))) return undefined;
+    // App operations are authorized at the canonical server and owning service,
+    // against the exact action/patch. Do not request a second generic tool grant.
+    if (['settings', 'settings_action', 'app', 'usage'].includes(normalizeToolName(event?.toolName || event?.name))) return undefined;
     const permissionMode = getPermissionMode();
     if (permissionMode === "full-access") {
       consumeAccess(event);
@@ -355,7 +365,31 @@ export function createZyraPermissionGateExtension(options = {}) {
     };
   };
 
+  const workRoots = scopedRoots || normalizeFilesystemRoots(options, path.resolve(options.project || process.cwd()))
+    .map(root => ({ ...root, realPath: canonicalPermissionPath(root.path) }));
   return {
+    // The metadata executor may inspect an existing readable directory, but it
+    // cannot prompt for or consume a grant just to decorate the sidebar.
+    canReadWorkFolder(folderPath) {
+      if (getPermissionMode() === 'full-access') return true;
+      return Boolean(filesystemRootForPath(folderPath, options.project || process.cwd(), access?.currentRoots() || workRoots, true, 'read'));
+    },
+    async authorizeVisualization(context, action, toolCallId) {
+      if (!['list', 'read', 'embed', 'create', 'revise'].includes(action)) throw new Error('Unknown visualization action.');
+      if (!context || typeof context.cwd !== 'string' || !context.cwd) throw new Error('Visualization workspace is unavailable.');
+      const mutation = action === 'create' || action === 'revise';
+      const destination = path.join(path.resolve(context.cwd), '.zyra', 'visualizations');
+      const roots = access?.currentRoots() || scopedRoots;
+      const mode = getPermissionMode();
+      if (mutation && mode === 'read-only') throw new Error('Visualization revisions cannot be saved in read-only mode.');
+      if (roots) {
+        const matched = filesystemRootForPath(destination, options.project || process.cwd(), roots, true, mutation ? 'write' : 'read');
+        if (!matched) throw new Error('Visualization store is outside this chat\'s filesystem scope.');
+        if (mutation && matched.access === 'read-only') throw new Error('Visualization store is inside a read-only Project folder.');
+      }
+      const blocked = await handleToolCall({ toolName: mutation ? 'write' : 'read', toolCallId, input: { path: destination } });
+      if (blocked?.block) throw new Error(blocked.reason || 'Visualization access was denied.');
+    },
     path: "<zyra:permission-gate>",
     resolvedPath: "<zyra:permission-gate>",
     sourceInfo: { source: "builtin", scope: "temporary", label: "Zyra permission gate" },

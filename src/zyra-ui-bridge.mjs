@@ -1,4 +1,6 @@
+import { normalizeCodexServiceTierPreference } from './codex-service-tier.mjs';
 import { normalizePromptImages } from './prompt-images.mjs';
+import { pingActiveModel } from './model-ping.mjs';
 import { abortManagedBashForegroundJobs, assertManagedBashCleanup, listManagedBashJobs, stopManagedBashJobs } from './managed-bash-tool.mjs';
 import { assistantMessageCost } from './model-pricing/message-cost.mjs';
 import { normalizeCanonicalMessageSourceId } from './message-identity.mjs';
@@ -150,8 +152,9 @@ function declinePendingPermissions(reason = "Zyra bridge disconnected.") {
 function requestUserInput(request = {}) {
   const requestId = randomUUID();
   const questions = Array.isArray(request.questions) ? request.questions : [];
-  pendingUserInputRequests.set(requestId, { questions });
-  send({ type: "event", event: { type: "user_input_requested", requestId, questions } });
+  const mode = request.mode === 'async' ? 'async' : 'blocking';
+  pendingUserInputRequests.set(requestId, { questions, mode });
+  send({ type: "event", event: { type: "user_input_requested", requestId, questions, mode } });
   return Promise.resolve({ answers: {}, cancelled: false, deferred: true, requestId });
 }
 
@@ -159,6 +162,7 @@ function resolveUserInputRequest(requestId, result = {}) {
   const id = String(requestId || "");
   const pending = pendingUserInputRequests.get(id) || {
     questions: normalizeRequestUserInputQuestions(result.questions),
+    mode: result.mode === 'async' ? 'async' : 'blocking',
   };
   if (pending.questions.length === 0) return null;
   pendingUserInputRequests.delete(id);
@@ -172,14 +176,18 @@ function resolveUserInputRequest(requestId, result = {}) {
     answers,
     cancelled,
     questions: pending.questions,
+    mode: pending.mode,
     continuationPrompt: cancelled ? null : formatRequestUserInputContinuationPrompt(pending.questions, answers),
   };
   send({ type: "event", event: { type: "user_input_resolved", requestId: id, answers, cancelled, reason: result.reason } });
   return resolved;
 }
 
-function abandonPendingUserInputs() {
-  pendingUserInputRequests.clear();
+function abandonPendingUserInputs({ preserveAsync = false } = {}) {
+  for (const [id, pending] of pendingUserInputRequests) {
+    if (preserveAsync && pending.mode === 'async') continue;
+    pendingUserInputRequests.delete(id);
+  }
 }
 
 function stopTemporaryBrowserRelay() {
@@ -273,10 +281,13 @@ async function handleConnect(payload) {
     session: requestedThreadId,
     noSession: Boolean(payload.noSession),
     model: payload.model,
+    codexServiceTier: payload.codexServiceTier,
     profile: requestedThreadId ? undefined : payload.profile,
     thinking: payload.thinking ?? "medium",
     reasoningSummary: payload.reasoningSummary ?? (payload.surface === "memory-worker" ? "auto" : undefined),
+    startInNewWorktree: payload.startInNewWorktree,
     contextCompactionThresholdTokens: payload.contextCompactionThresholdTokens,
+    modelCompactionOverrides: payload.modelCompactionOverrides,
     tools: Array.isArray(payload.tools) ? payload.tools : undefined,
     excludeTools: Array.isArray(payload.excludeTools) ? payload.excludeTools : undefined,
     surface: payload.surface === "memory-worker" ? "memory-worker" : "agent-server",
@@ -293,6 +304,12 @@ async function handleConnect(payload) {
       if (normalized) send({ type: "event", event: normalized });
     },
     requestUserInput,
+    onChatTitle: payload.surface === 'memory-worker' ? undefined : async (title) => {
+      send({ type: 'event', event: { type: 'session_title', ...title } });
+    },
+    onWorkContext: payload.surface === 'memory-worker' || payload.purpose === 'voice-primary' || payload.noSession === true ? undefined : async (workContext) => {
+      send({ type: 'event', event: { type: 'session_work_context', workContext } });
+    },
     getPermissionMode: () => activePermissionMode,
     ...overrides,
   });
@@ -327,6 +344,8 @@ async function handleConnect(payload) {
     if (event.type === "agent_end" && event.willRetry !== true) idleMemoryScheduler?.idle();
     const normalized = normalizeEvent(event, getRuntimeContextWindow(runtime));
     if (!normalized) return;
+    if ((isToolExecutionEvent(normalized) && ['set_chat_title', 'set_work_context'].includes(normalized.toolName))
+      || event.message?.role === 'toolResult' && ['set_chat_title', 'set_work_context'].includes(event.message?.toolName)) return;
     if (isActionBatchIntentEvent(normalized)) {
       activeActionBatchIntent = readActionBatchIntentFromEvent(normalized) || activeActionBatchIntent;
       return;
@@ -405,6 +424,8 @@ async function handleConnect(payload) {
     webSearch: chatConfig.webSearch,
     webFetch: chatConfig.webFetch,
     config: chatConfig,
+    modelInfo: modelToInfo(runtime.session.model, sdk),
+    availableModels: sdk.getZyraAvailableModels(runtime.session.modelRegistry).map(model => modelToInfo(model, sdk)),
     usage: described.usage,
     contextUsage: described.contextUsage,
     autoCompactionEnabled: runtime.session.autoCompactionEnabled !== false,
@@ -476,8 +497,12 @@ function normalizeEvent(event, modelContextWindow) {
     return { ...normalized, surface: normalizeAgentSurfaceTool(normalized) };
   }
 
+  if (type === 'model_request_progress') return { type, progress: cloneJsonValue(event.progress) };
+  if (type === 'model_ping') return { type, requestId: stringValue(event.requestId), status: stringValue(event.status) };
+  if (type === 'message_discarded') return { type, message: normalizeMessage(event.message, modelContextWindow), requestId: stringValue(event.requestId), reason: event.reason };
+
   if (type === "session_title") {
-    return { type, title: stringValue(event.title) };
+    return { type, title: stringValue(event.title), titleSource: stringValue(event.titleSource), expectedTitle: stringValue(event.expectedTitle) };
   }
 
   if (type === "agent_end") {
@@ -689,6 +714,7 @@ function normalizeChatConfig(value) {
   const profileValue = String(source.profile || "").trim().toLowerCase();
   return {
     ...(model ? { model } : {}),
+    ...(normalizeCodexServiceTierPreference(source.codexServiceTier) ? { codexServiceTier: normalizeCodexServiceTierPreference(source.codexServiceTier) } : {}),
     ...(VALID_THINKING_LEVELS.has(thinkingValue) ? { thinking: thinkingValue } : {}),
     ...(/^[a-z0-9_-]{1,64}$/.test(profileValue) ? { profile: profileValue } : {}),
     ...(normalizeZyraPermissionMode(source.runtimeMode)
@@ -715,6 +741,7 @@ function currentChatConfig(sdk) {
   return normalizeChatConfig({
     model: model?.provider && model?.id ? `${model.provider}/${model.id}` : undefined,
     thinking: sdk.getZyraThinkingLevel(runtime),
+    codexServiceTier: runtime?.codexServiceTierState?.value ?? runtime?.codexServiceTier,
     profile: runtime?.profile,
     runtimeMode: activePermissionMode,
     webSearch: runtime?.webSearch,
@@ -725,6 +752,7 @@ function currentChatConfig(sdk) {
 function sameChatConfig(left, right) {
   return left?.model === right?.model
     && left?.thinking === right?.thinking
+    && left?.codexServiceTier === right?.codexServiceTier
     && left?.profile === right?.profile
     && left?.runtimeMode === right?.runtimeMode
     && left?.webSearch === right?.webSearch
@@ -743,6 +771,9 @@ async function applyChatConfig(sdk, value, options = {}) {
   }
   if (requested.thinking && requested.thinking !== current.thinking) {
     sdk.setThinking(runtime, requested.thinking);
+  }
+  if (requested.codexServiceTier && requested.codexServiceTier !== current.codexServiceTier) {
+    sdk.setCodexMode(runtime, requested.codexServiceTier);
   }
   if (requested.profile && requested.profile !== current.profile) {
     await sdk.setProfile(runtime, requested.profile);
@@ -766,7 +797,7 @@ async function applyChatConfig(sdk, value, options = {}) {
   if (!sameChatConfig(stored, next) && typeof sessionManager?.appendCustomEntry === "function" && sessionManager.getSessionFile?.()) {
     sessionManager.appendCustomEntry(ZYRA_CHAT_CONFIG_CUSTOM_TYPE, { ...next, savedAt: new Date().toISOString() });
   }
-  if (options.emit !== false && configurationChanged) send({ type: "event", event: { type: "session_config", ...next } });
+  if (options.emit !== false && configurationChanged) send({ type: "event", event: { type: "session_config", ...next, modelInfo: modelToInfo(runtime.session.model, sdk) } });
   return next;
 }
 
@@ -799,61 +830,17 @@ async function handlePrompt(payload) {
   await applyChatConfig(sdk, payload);
   if (typeof payload.memoryEnabled === "boolean") sdk.setZyraMemoryEnabled(runtime, payload.memoryEnabled);
   sdk.setZyraReasoningSummary(runtime, payload.reasoningSummary);
-  const shouldGenerateTitle = !runtime.session.sessionManager?.getSessionName?.();
   const images = normalizePromptImages(payload.images);
   await sdk.runZyraPrompt(runtime, payload.prompt, {
     images,
+    startInNewWorktree: payload.startInNewWorktree,
+    privateVoiceTaskContext: payload.privateVoiceTaskContext,
     contextCompactionThresholdTokens: payload.contextCompactionThresholdTokens,
+    modelCompactionOverrides: payload.modelCompactionOverrides,
+    chatTitleState: payload.chatTitleState,
+    workContext: payload.workContext,
   });
-  if (shouldGenerateTitle && payload.skipTitleGeneration !== true) {
-    const titleTargetRuntime = runtime;
-    void generateAndPersistSessionTitle(titleTargetRuntime, payload.cwd || runtime.project).catch((error) => {
-      process.stderr.write(`[session-title] ${error instanceof Error ? error.message : String(error)}\n`);
-    });
-  }
   return {};
-}
-
-async function generateAndPersistSessionTitle(targetRuntime, cwd) {
-  const sessionManager = targetRuntime?.session?.sessionManager;
-  if (!sessionManager?.appendSessionInfo || sessionManager.getSessionName?.()) return;
-  const transcript = buildCompletedTitleTranscript(targetRuntime.session.state?.messages);
-  if (!transcript) return;
-  const result = await handleGenerateText({
-    cwd: cwd || targetRuntime.project,
-    model: targetRuntime.session.model?.provider === "openai-codex" ? "openai-codex/gpt-5.6-luna" : `${targetRuntime.session.model.provider}/${targetRuntime.session.model.id}`,
-    thinking: "low",
-    prompt: [
-      "You write concise titles for coding assistant chat sessions.",
-      "Return only the title text. Do not use quotes, markdown, JSON, or commentary.",
-      "Keep the title under 60 characters.",
-      "Prefer concrete technical nouns and task intent over generic wording.",
-      "Do not mention tools, implementation steps, or title generation.",
-      "",
-      "Completed conversation:",
-      transcript
-    ].join("\n")
-  });
-  const title = String(result.text || "")
-    .replace(/^title\s*:\s*/i, "")
-    .replace(/^[\"'`]+|[\"'`]+$/g, "")
-    .split(/\r?\n/)[0]
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 60);
-  if (!title || runtime !== targetRuntime || sessionManager.getSessionName?.()) return;
-  sessionManager.appendSessionInfo(title);
-  send({ type: "event", event: { type: "session_title", title } });
-}
-
-function buildCompletedTitleTranscript(messages = []) {
-  const visible = Array.isArray(messages) ? messages : [];
-  const userMessage = visible.find((message) => message?.role === "user");
-  const assistantMessage = [...visible].reverse().find((message) => message?.role === "assistant" && message.stopReason !== "error" && message.stopReason !== "aborted");
-  const userText = messageTextForTitle(userMessage).replace(/\s+/g, " ").trim().slice(0, 720);
-  const assistantText = messageTextForTitle(assistantMessage).replace(/\s+/g, " ").trim().slice(0, 1_200);
-  if (!userText) return "";
-  return [`User prompt: ${userText}`, assistantText ? `Final assistant response: ${assistantText}` : ""].filter(Boolean).join("\n");
 }
 
 function messageTextForTitle(message) {
@@ -918,6 +905,8 @@ async function handleModels(payload) {
     const { syncOpenAIModelCatalog, applyOpenAIModelCatalog } = await import('./openai-model-catalog.mjs');
     const registry = runtime.session.modelRegistry;
     await applyOpenAIModelCatalog(registry, await syncOpenAIModelCatalog({ ...registry.zyraOpenAIModelCatalogOptions, authStorage: registry.authStorage, forceRefresh: Boolean(payload.forceRefresh) }));
+    const { refreshDirectApiModelCatalog } = await import('./direct-api-model-catalog.mjs');
+    await refreshDirectApiModelCatalog(registry, { forceRefresh: Boolean(payload.forceRefresh) });
     return {
       models: sdk.getZyraAvailableModels(runtime.session.modelRegistry).map((model) => modelToInfo(model, sdk)),
     };
@@ -940,7 +929,7 @@ async function handleAbort() {
   const currentRuntime = runtime;
   send({ type: 'event', event: { type: 'zyra_agent_interruption', interruption: { kind: 'stopped', source: 'user' } } });
   declinePendingPermissions("Root turn stopped.");
-  abandonPendingUserInputs();
+  abandonPendingUserInputs({ preserveAsync: true });
   controlBridgeClient.cancelPending("Root turn stopped.");
   const foregroundJobs = abortManagedBashForegroundJobs(currentRuntime?.managedBash, "Root turn stopped");
   currentRuntime?.session?.abortCompaction?.();
@@ -954,16 +943,28 @@ async function handleAbort() {
 }
 
 async function handleCanonicalMessageOperation(type, payload = {}) {
-  const sessionManager = runtime?.session?.sessionManager;
+  const session = runtime?.session;
+  const sessionManager = session?.sessionManager;
   if (!sessionManager) throw new Error("Zyra canonical session is not connected.");
   if (type === "canonical_message.append") {
+    // Replacing live context during an SDK run/compaction would discard transient
+    // state. Reject before touching the ledger so the caller can retry when idle.
+    if (session.isStreaming || session.isCompacting) {
+      throw new Error("Wait for the current response or compaction to finish before appending a canonical message.");
+    }
     const receipt = appendCanonicalMessage(sessionManager, payload);
     const entries = sessionManager.getEntries();
     const receiptEntryId = /^(?:pi|zyra)_entry_(.+)$/.exec(String(receipt.receiptId || ""))?.[1];
     const index = entries.findIndex(entry => entry.id === receiptEntryId);
     const entry = entries[index];
     if (!entry?.message) throw new Error("The committed canonical message could not be read back.");
-    // Publish only after the ledger has durably flushed the exact entry. Every
+    if (!session.agent?.state) throw new Error("Zyra live canonical context is unavailable.");
+    // Always repair live state, including receipt replays after an interrupted
+    // sync. The SDK projection preserves the current branch and compaction;
+    // flattening getEntries() would resurrect summarized/abandoned messages.
+    session.agent.state.messages = sessionManager.buildSessionContext().messages;
+    // Publish only after durable append AND live-context sync, without emitting
+    // SDK events (which would persist twice) or starting another model turn. Every
     // attached client receives the same message identity as a later history read.
     send({ type: "event", event: { type: "message_end", canonicalCommit: true, historyEntryIndex: index, message: entry.message } });
     return { receipt };
@@ -976,6 +977,7 @@ async function handleCanonicalMessageOperation(type, payload = {}) {
 
 async function handleSessionOperation(type, payload = {}) {
   if (!runtime?.session) throw new Error("Zyra bridge is not connected.");
+  if (type === 'model_ping') return pingActiveModel(runtime, payload.requestId);
   if (type === "steer") {
     await runtime.session.steer(String(payload.prompt || ""), normalizePromptImages(payload.images));
     return {};
@@ -1152,6 +1154,14 @@ async function handleMessage(message) {
       return;
     }
     if (pluginRevocationPromise && message?.type !== 'dispose') throw new Error('Chat Plugin authority revoked.');
+    if (message?.type === 'app.authorize') {
+      if (!runtime) throw new Error('Zyra is not connected.');
+      const decision = await requestToolPermission({ requestType: 'command', toolName: 'app', toolCallId: message.payload?.toolCallId,
+        title: String(message.payload?.title || 'Allow this app operation?').slice(0, 160),
+        detail: String(message.payload?.detail || '').slice(0, 96_000), grantLabel: 'This exact app operation only' });
+      sendResponse(id, true, { result: { allowed: decision === 'acceptOnce' || decision === 'acceptForSession' } });
+      return;
+    }
     if (message?.type === 'prepare') {
       const sdk = await loadSdk();
       sendResponse(id, true, { result: await sdk.prepareZyraSessionRuntime(message.payload || {}) });
@@ -1234,7 +1244,7 @@ async function handleMessage(message) {
       sendResponse(id, true, { result: await handleCanonicalMessageOperation(message.type, message.payload ?? {}) });
       return;
     }
-    if (["steer", "follow_up", "compact", "clear_queue", "reload"].includes(message?.type)) {
+    if (["steer", "model_ping", "follow_up", "compact", "clear_queue", "reload"].includes(message?.type)) {
       sendResponse(id, true, { result: await handleSessionOperation(message.type, message.payload ?? {}) });
       return;
     }

@@ -124,14 +124,17 @@ export type ChatGptRoutingPolicy = {
 export type ChatGptAccountUsageWindow = { usedPercent: number; resetAt: string | null; windowSeconds: number | null }
 export type ChatGptAccountProfile = {
     id: string; email: string | null; plan: string | null; primary: boolean; enabled: boolean
+    alias?: string
     state: 'ready' | 'limited' | 'paused' | 'needs-sign-in'; resetAt: string | null
     lastUsedAt: string | null; requestCount: number
     tokenExpiresAt: string | null
-    usage: { primary: ChatGptAccountUsageWindow | null; secondary: ChatGptAccountUsageWindow | null; updatedAt: string } | null
+    usage: { primary: ChatGptAccountUsageWindow | null; secondary: ChatGptAccountUsageWindow | null; availableResetCount?: number | null; updatedAt: string } | null
 }
 export type ChatGptPoolSnapshot = { accounts: ChatGptAccountProfile[]; policy: ChatGptRoutingPolicy; checkedAt: string }
 export type ChatGptAccountsUpdate =
     | { action: 'policy'; policy: ChatGptRoutingPolicy }
+    | { action: 'alias'; accountId: string; alias: string }
+    | { action: 'primary'; accountId: string }
     | { action: 'enabled'; accountId: string; enabled: boolean }
     | { action: 'remove'; accountId: string; confirmed: true }
 

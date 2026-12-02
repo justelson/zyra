@@ -1,3 +1,4 @@
+import { findReplayedCompaction } from './compaction-reconciliation'
 import { reconcileAssistantUserInputResponseMessageIds } from '../../shared/assistant/user-input-continuation'
 import { remoteAssistantPromptMessageId } from './canonical-message-identity'
 import { settleActivityAtTurnEnd } from '../../shared/assistant/activity-settlement'
@@ -701,6 +702,14 @@ export function handleAssistantRuntimeEvent(event: AssistantRuntimeEvent, deps: 
     let eventThreadRecord = deps.findThreadRecord(event.threadId)
     let eventSession = eventThreadRecord?.session || deps.findSessionByThreadId(event.threadId)
     let eventThreadId = eventThreadRecord?.thread.id || event.threadId
+    if (event.type === 'model.progress') {
+        if (!eventSession || !eventThreadRecord || !event.turnId || eventThreadRecord.thread.latestTurn?.id !== event.turnId
+            || eventThreadRecord.thread.latestTurn?.state !== 'running') return
+        deps.appendEvent('thread.updated', event.createdAt, {
+            threadId: eventThreadId, patch: { modelRequestProgress: event.payload.progress }
+        }, eventSession.id, eventThreadId)
+        return
+    }
     const terminalSessionState = event.type === 'session.state.changed'
         && !['starting', 'running', 'waiting'].includes(event.payload.state)
     const shouldFlushActivityOutput = event.type === 'activity'
@@ -708,6 +717,18 @@ export function handleAssistantRuntimeEvent(event: AssistantRuntimeEvent, deps: 
         || event.type === 'turn.completed'
         || terminalSessionState
     if (event.type === 'turn.completed' || terminalSessionState) {
+        if (eventSession && eventThreadRecord && (!event.turnId || eventThreadRecord.thread.latestTurn?.id === event.turnId)) {
+            deps.appendEvent('thread.updated', event.createdAt, { threadId: eventThreadId, patch: { modelRequestProgress: null } }, eventSession.id, eventThreadId)
+            for (const activity of eventThreadRecord.thread.activities) {
+                if (activity.kind !== 'model.ping' || activity.payload?.status !== 'retrying'
+                    || activity.turnId !== eventThreadRecord.thread.latestTurn?.id) continue
+                deps.appendEvent('thread.activity.appended', event.createdAt, { threadId: eventThreadId, activity: {
+                    ...activity, summary: 'Pinged model due to suspected hang.',
+                    detail: 'Recovery ended before the replacement request started.',
+                    payload: { ...activity.payload, status: 'cancelled' }
+                } }, eventSession.id, eventThreadId)
+            }
+        }
         deps.flushAssistantTextDelta({ threadId: eventThreadId })
     }
     if (shouldFlushActivityOutput) {
@@ -904,6 +925,7 @@ export function handleAssistantRuntimeEvent(event: AssistantRuntimeEvent, deps: 
         const latestTurn: AssistantLatestTurn = continuesExistingTurn
             ? {
                 ...existingThread.latestTurn!,
+                runtimeRecoveryPending: undefined,
                 state: 'running',
                 completedAt: null,
                 effort: event.payload.effort || existingThread.latestTurn!.effort || null,
@@ -946,6 +968,7 @@ export function handleAssistantRuntimeEvent(event: AssistantRuntimeEvent, deps: 
         const latestTurn: AssistantLatestTurn = completionMatchesLatestTurn
             ? {
                 ...existingThread.latestTurn!,
+                runtimeRecoveryPending: undefined,
                 state: completedTurnState,
                 completedAt: existingThread.latestTurn!.state !== 'running'
                     ? existingThread.latestTurn!.completedAt || event.createdAt
@@ -1350,6 +1373,7 @@ export function handleAssistantRuntimeEvent(event: AssistantRuntimeEvent, deps: 
         const userInput: AssistantPendingUserInput = current
             ? {
                 ...current,
+                mode: event.type === 'user-input.requested' ? event.payload.mode || 'blocking' : current.mode,
                 status: event.type === 'user-input.requested' ? 'pending' : 'resolved',
                 answers: event.type === 'user-input.resolved' ? event.payload.answers : current.answers,
                 resolvedAt: event.type === 'user-input.resolved' ? event.createdAt : current.resolvedAt
@@ -1358,6 +1382,7 @@ export function handleAssistantRuntimeEvent(event: AssistantRuntimeEvent, deps: 
                 id: createAssistantId('assistant-user-input'),
                 requestId: event.requestId || createAssistantId('assistant-request'),
                 questions: event.type === 'user-input.requested' ? event.payload.questions : [],
+                mode: event.type === 'user-input.requested' ? event.payload.mode || 'blocking' : 'blocking',
                 status: event.type === 'user-input.requested' ? 'pending' : 'resolved',
                 answers: event.type === 'user-input.resolved' ? event.payload.answers : null,
                 responseMessageId: null,
@@ -1400,10 +1425,22 @@ export function handleAssistantRuntimeEvent(event: AssistantRuntimeEvent, deps: 
         const turnDiffTargetActivity = readRuntimePayloadString(payload['category']) === 'turn-diff'
             ? findFileChangeReconciliationTarget(existingThread.activities, turnId, payload)
             : null
-        const contextCompactionReconciliation = event.payload.kind === 'context.compaction'
+        const isContextCompaction = event.payload.kind === 'context.compaction'
             || readRuntimePayloadString(payload['category']) === 'context-compaction'
-            ? findContextCompactionReconciliation(existingThread.activities)
-            : null
+        const replayedCompaction = isContextCompaction ? findReplayedCompaction(existingThread.activities, payload) : null
+        // An old replayed start cannot turn a completed operation back into a spinner.
+        if (replayedCompaction && payload.status === 'running'
+            && normalizeRuntimeCompactionStatus(replayedCompaction.payload?.status, replayedCompaction.tone) !== 'running') return
+        const contextCompactionReconciliation = isContextCompaction
+            ? findContextCompactionReconciliation(existingThread.activities) : null
+        if (replayedCompaction && contextCompactionReconciliation) {
+            const replayedStart = existingThread.activities.find(activity => activity.id === event.payload.activityId
+                && activity.id !== replayedCompaction.id && activity.payload?.status === 'running')
+            contextCompactionReconciliation.target = replayedCompaction
+            if (replayedStart && !contextCompactionReconciliation.duplicateIds.includes(replayedStart.id)) contextCompactionReconciliation.duplicateIds.push(replayedStart.id)
+            if (replayedCompaction.payload?.startedAt) payload.startedAt = replayedCompaction.payload.startedAt
+            if (replayedCompaction.payload?.startedSequence) payload.startedSequence = replayedCompaction.payload.startedSequence
+        }
         if (turnDiffTargetActivity) {
             payload['category'] = readRuntimePayloadString(turnDiffTargetActivity.payload?.['category']) || 'file-change'
         }
@@ -1422,6 +1459,10 @@ export function handleAssistantRuntimeEvent(event: AssistantRuntimeEvent, deps: 
         const existingActivity = targetActivityId
             ? existingThread.activities.find((activity) => activity.id === targetActivityId) || null
             : null
+        if (event.payload.kind === 'model.ping' && payload.status === 'retrying') {
+            if (existingActivity && ['completed', 'cancelled'].includes(String(existingActivity.payload?.status))) return
+            if (existingThread.latestTurn?.id !== turnId || existingThread.latestTurn?.state !== 'running') payload.status = 'cancelled'
+        }
         const activity = mergeRuntimeFileChangeActivity(
             existingActivity,
             {
@@ -1429,7 +1470,7 @@ export function handleAssistantRuntimeEvent(event: AssistantRuntimeEvent, deps: 
                 activityId: targetActivityId,
                 data: payload
             },
-            turnId,
+            replayedCompaction ? replayedCompaction.turnId || null : turnId,
             event.createdAt
         )
         deps.appendEvent('thread.activity.appended', event.createdAt, {

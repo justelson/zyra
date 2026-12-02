@@ -81,12 +81,15 @@ export const ASSISTANT_IPC = {
     getHistoryAroundMessage: 'devscope:assistant:getHistoryAroundMessage',
     hydrateHistoryBody: 'devscope:assistant:hydrateHistoryBody',
     getReviewIndex: 'devscope:assistant:getReviewIndex',
+    listVisualizations: 'devscope:assistant:listVisualizations',
+    getVisualization: 'devscope:assistant:getVisualization',
     getTurnDetail: 'devscope:assistant:getTurnDetail',
     searchChats: 'devscope:assistant:searchChats',
     searchTurns: 'devscope:assistant:searchTurns',
     renameSession: 'devscope:assistant:renameSession',
     regenerateSessionTitle: 'devscope:assistant:regenerateSessionTitle',
     archiveSession: 'devscope:assistant:archiveSession',
+    settleSession: 'devscope:assistant:settleSession',
     deleteSession: 'devscope:assistant:deleteSession',
     deleteMessage: 'devscope:assistant:deleteMessage',
     clearLogs: 'devscope:assistant:clearLogs',
@@ -104,6 +107,7 @@ export const ASSISTANT_IPC = {
     newThread: 'devscope:assistant:newThread',
     sendPrompt: 'devscope:assistant:sendPrompt',
     interruptTurn: 'devscope:assistant:interruptTurn',
+    pingModel: 'devscope:assistant:pingModel',
     listBackgroundProcesses: 'devscope:assistant:listBackgroundProcesses',
     stopBackgroundProcesses: 'devscope:assistant:stopBackgroundProcesses',
     respondApproval: 'devscope:assistant:respondApproval',
@@ -117,6 +121,7 @@ export const ASSISTANT_IPC = {
     realtimeVoiceEvent: 'devscope:assistant:realtimeVoice:event',
     getVoiceTranscriptionState: 'devscope:assistant:getVoiceTranscriptionState',
     transcribeVoice: 'devscope:assistant:transcribeVoice',
+    cancelVoiceTranscription: 'devscope:assistant:cancelVoiceTranscription',
     saveVoiceHistory: 'devscope:assistant:saveVoiceHistory',
     listVoiceHistory: 'devscope:assistant:listVoiceHistory',
     getFailedVoiceRecording: 'devscope:assistant:getFailedVoiceRecording',
@@ -220,10 +225,12 @@ export interface AssistantBootstrapPayload {
 }
 
 export interface AssistantAccountOverviewPayload {
+    resetAccountId?: string
     overview: AssistantAccountOverview
 }
 
 export interface AssistantRedeemAccountResetInput {
+    accountId?: string
     creditId: string
     confirmed: true
 }
@@ -302,6 +309,10 @@ export interface AssistantUpdateSessionConfigurationInput {
 }
 
 export interface AssistantSendPromptOptions {
+    /** Steer the exact active turn without cancelling it or changing its configuration. */
+    dispatchMode?: 'immediate' | 'steer'
+    targetTurnId?: string
+    startInNewWorktree?: boolean
     sessionId?: string
     model?: string
     runtimeMode?: AssistantRuntimeMode
@@ -325,6 +336,11 @@ export interface AssistantDeleteMessageInput {
 }
 
 export interface AssistantCreateSessionInput {
+    /** Nonselecting creation preserves active work, voice and navigation. Defaults true for UI creation. */
+    select?: boolean
+    /** Immutable composer choices captured by the client at creation. */
+    composer?: { model: string; effort: AssistantReasoningEffort; runtimeMode: AssistantRuntimeMode }
+    workspace?: import('../../contracts/developer-workflow').ChatWorkspaceChoice
     title?: string
     projectPath?: string
     projectId?: string
@@ -400,8 +416,13 @@ export interface AssistantApprovalResponseInput {
 }
 
 export interface AssistantUserInputResponseInput {
+    cancelled?: boolean
+    /** The client durably queued an async answer before resolving its question. */
+    deferContinuation?: boolean
     requestId: string
     answers: Record<string, string | string[]>
+    contextText?: string
+    images?: AssistantPromptImageInput[]
 }
 
 export type AssistantVoiceTranscriptionStatus = 'ready' | 'signed-out' | 'unavailable'
@@ -415,6 +436,7 @@ export interface AssistantVoiceTranscriptionState {
 }
 
 export interface AssistantTranscribeVoiceInput {
+    requestId?: string
     audioBase64: string
     mimeType: 'audio/wav'
     sampleRateHz: 24_000

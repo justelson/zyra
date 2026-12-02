@@ -54,6 +54,13 @@ export const StreamingAssistantText = memo(function StreamingAssistantText({
     )
 })
 
+/** Keep artifact children mounted when narration settles; only text rendering changes. */
+export const AssistantMessageMarkdown = memo(function AssistantMessageMarkdown(props: StreamingAssistantMarkdownProps & { streaming: boolean; deferInitialRender?: boolean }) {
+    return <VisualizationMessage content={props.content} streaming={props.streaming} timestamp={props.timestamp} renderFooter={props.renderFooter} renderMarkdown={(content, key) => props.streaming
+        ? <StreamingAssistantMarkdownText {...props} content={content} cacheKey={key ? `${props.cacheKey}:${key}` : props.cacheKey}/>
+        : <CompletedAssistantMarkdownText {...props} content={content} cacheKey={key ? `${props.cacheKey}:${key}` : props.cacheKey}/>}/>
+})
+
 export const StreamingAssistantMarkdown = memo(function StreamingAssistantMarkdown(props: StreamingAssistantMarkdownProps) {
     return <VisualizationMessage content={props.content} streaming timestamp={props.timestamp} renderFooter={props.renderFooter} renderMarkdown={(content, key) => <StreamingAssistantMarkdownText {...props} content={content} cacheKey={key ? `${props.cacheKey}:${key}` : props.cacheKey} />} />
 })
@@ -114,7 +121,7 @@ const CompletedAssistantMarkdownText = memo(function CompletedAssistantMarkdownT
         let cancelled = false
         setRenderReady(false)
         const prepare = () => {
-            prepareMarkdownRender({ content, filePath, cacheKey, mediaMode })
+            prepareMarkdownRender({ content, filePath, cacheKey, mediaMode, deferCodeHighlighting: true })
             if (!cancelled) setRenderReady(true)
         }
         if (typeof window.requestIdleCallback === 'function') {
@@ -150,6 +157,7 @@ const CompletedAssistantMarkdownText = memo(function CompletedAssistantMarkdownT
             content={content}
             filePath={filePath}
             cacheKey={cacheKey}
+            deferCodeHighlighting
             onInternalLinkClick={onInternalLinkClick}
             onLinkNotice={onLinkNotice}
             className={className}
@@ -211,6 +219,7 @@ export const CollapsibleUserMessageBody = memo(function CollapsibleUserMessageBo
                 <div ref={renderedBodyRef}>
                     <MarkdownRenderer
                         content={content}
+                        skillReferenceChips
                         className="text-[13px] leading-6 text-sparkle-text [overflow-wrap:anywhere] [&_h1]:text-sparkle-text [&_h2]:text-sparkle-text [&_h3]:text-sparkle-text [&_li]:whitespace-pre-wrap [&_li]:leading-6 [&_li]:text-sparkle-text [&_p]:whitespace-pre-wrap [&_p]:leading-6 [&_p]:text-sparkle-text"
                     />
                 </div>

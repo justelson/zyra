@@ -22,7 +22,7 @@ export const AssistantPendingApprovalPanel = memo(function AssistantPendingAppro
 
     return (
         <div className="pointer-events-auto mx-auto w-full max-w-[760px]" data-assistant-composer-hitbox="true">
-            <section key={approval.requestId} aria-label="Action approval" aria-labelledby={headingId} aria-busy={props.responding}
+            <section data-zyra-part="permission.approval" data-zyra-state={props.responding ? 'responding' : 'pending'} key={approval.requestId} aria-label="Action approval" aria-labelledby={headingId} aria-busy={props.responding}
                 className="overflow-hidden rounded-xl border border-[var(--surface-divider)] bg-sparkle-card text-sparkle-text shadow-[0_8px_28px_rgba(0,0,0,0.22)]">
                 <header className="flex items-start gap-2.5 px-4 pb-3 pt-3.5">
                     <ShieldAlert size={17} className="mt-0.5 shrink-0 text-[var(--status-warning)]" aria-hidden="true" />

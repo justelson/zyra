@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { deriveAssistantComposerCapabilities } from '../src/renderer/src/pages/assistant/assistant-composer-capabilities'
 import { readFileSync } from 'node:fs'
 import type { AssistantThread, AssistantUserInputQuestion } from '../src/shared/assistant/contracts'
 import { toUserInputQuestions } from '../src/main/assistant/codex-runtime-session-utils'
@@ -26,6 +27,12 @@ import {
 const asRecord = (value: unknown) => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 const asString = (value: unknown) => typeof value === 'string' && value.trim() ? value.trim() : undefined
 
+const guidedCapabilities = { mode: 'guided' as const, disabled: false, isConnected: true, isSending: false, isThinking: false, allowEmptySubmit: false, hasContent: false }
+assert.equal(deriveAssistantComposerCapabilities(guidedCapabilities).voiceDisabled, false, 'Connected question answers allow dictation')
+for (const guard of [{ isConnected: false }, { isConnecting: true }, { isReviewStep: true }, { isResponding: true }, { disabled: true }]) {
+    assert.equal(deriveAssistantComposerCapabilities({ ...guidedCapabilities, ...guard }).voiceDisabled, true, 'Unavailable, reviewing and submitting questions cannot start recording')
+}
+
 const rawQuestions = [
     { id: 'text', header: 'Text', question: 'What should it say?', type: 'text', placeholder: 'Write an answer' },
     { id: 'single', header: 'Single', question: 'Choose one', type: 'single_select', allowOther: true, options: [{ label: 'A', recommended: true }] },
@@ -47,7 +54,8 @@ assert.equal(questions[2].minSelections, 2)
 const legacy = toUserInputQuestions([{ id: 'legacy', header: 'Legacy', question: 'Old question', options: [{ label: 'One', description: 'First' }] }], asRecord, asString)
 assert.equal(legacy[0].type, 'single_select', 'legacy option questions remain readable')
 assert.equal(legacy[0].required, true)
-assert.equal(legacy[0].allowOther, false)
+assert.equal(legacy[0].allowOther, true, 'choice questions always offer an editable alternative, including legacy prompts')
+assert.equal(toUserInputQuestions([{ id: 'escape', header: 'Choice', question: 'Choose or explain', type: 'single_select', allowOther: false, options: [{ label: 'A' }] }], asRecord, asString)[0].allowOther, true, 'an agent flag cannot remove the user custom-response escape hatch')
 const deduplicatedRankingQuestion = toUserInputQuestions([{
     id: 'deduplicated-ranking',
     header: 'Ranking',
@@ -179,6 +187,9 @@ assert.deepEqual(readAssistantPendingUserInputDraft('request:cache-test'), {
 }, 'guided-input answers and step survive panel unmounts while switching chats')
 clearAssistantPendingUserInputDraft('request:cache-test')
 assert.equal(readAssistantPendingUserInputDraft('request:cache-test'), null)
+writeAssistantPendingUserInputDraft('request:finishing-test', { answers: { first: 'Done' }, questionIndex: 1, customQuestionId: null, returnToReview: true, finishingQuestions: true })
+assert.equal(readAssistantPendingUserInputDraft('request:finishing-test')?.finishingQuestions, true, 'Finish-remaining navigation survives chat switches')
+clearAssistantPendingUserInputDraft('request:finishing-test')
 
 const optionalQuestion: AssistantUserInputQuestion = {
     id: 'optional', header: 'Optional', question: 'Anything else?', type: 'text', options: [], required: false, allowOther: false
@@ -246,6 +257,10 @@ const reconciledResponse = reconcileAssistantUserInputResponseMessageIds(
     }]
 )
 assert.equal(reconciledResponse[0]?.responseMessageId, 'pi-message:answer', 'canonical replay repairs the durable question-to-answer-message link')
+const evidenceMessage = { id: 'canonical-evidence', role: 'user' as const, text: `${continuationPrompt}\n\nSupporting files for these answers:\n\nAttached files (1):\n1. notes.txt [text]\ncontent:\nExact notes.`, streaming: false, createdAt: '2026-08-19T00:01:00.200Z', updatedAt: '2026-08-19T00:01:00.200Z' }
+const evidenceInput = { ...reconciledResponse[0], responseMessageId: null }
+assert.equal(reconcileAssistantUserInputResponseMessageIds([evidenceInput], [], [evidenceMessage])[0].responseMessageId, evidenceMessage.id, 'canonical replay links answers with supporting attachments even when the optimistic message is absent')
+assert.equal(reconcileAssistantUserInputResponseMessageIds([evidenceInput], [], [{ ...evidenceMessage, text: `${continuationPrompt}\n\nAn unrelated follow-up.` }])[0].responseMessageId, null, 'ordinary follow-ups are not mistaken for attached question responses')
 
 const turn = buildTurnParams(thread, 'hello', undefined, undefined, 'plan')
 const collaborationMode = turn.collaborationMode as { mode: string; settings: { developer_instructions: string } }
@@ -269,8 +284,8 @@ assert.match(questionFieldSource, /DndContext[\s\S]*SortableContext/, 'ranking a
 assert.match(questionFieldSource, /CSS\.Transform\.toString\(transform\)/, 'the complete ranking row follows the pointer')
 assert.match(pendingQuestionSource, /AssistantPendingUserInputStage/, 'the existing guided questionnaire remains the composer-owned input')
 assert.match(pendingQuestionSource, /data-assistant-composer-hitbox="true"/, 'questionnaire wheel and pointer input stay inside the composer surface')
-assert.match(pendingQuestionSource, /onRespond\(activePrompt\.requestId, resolvedAnswers\)/, 'finishing the composer questionnaire submits one linked answer set')
-assert.match(pendingQuestionSource, /responding \? 'Submitting' : isReviewStep \? 'Submit'/, 'the settled review step exposes a direct Submit action')
+assert.match(pendingQuestionSource, /onRespond\(\s*activePrompt\.requestId,\s*resolvedAnswers,\s*composerController\.contextFiles,?\s*\)/, 'finishing the questionnaire submits one linked answer set with its supporting files')
+assert.match(pendingQuestionSource, /isReviewStep\s*\?\s*answeredAllQuestions\s*\?\s*'Submit'\s*:\s*'Finish questions'/, 'review exposes Submit only when complete, otherwise Finish questions')
 assert.match(questionResponseSource, /Answered agent question/, 'the linked user bubble identifies question responses')
 assert.match(questionResponseSource, /aria-haspopup=\"dialog\"/, 'the compact response card opens all answers in the existing dialog')
 assert.match(questionResponseSource, /input\.questions\.map/, 'the dedicated modal presents every question and answer')

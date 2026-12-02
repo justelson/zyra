@@ -2,6 +2,7 @@ import { openDesktopLink } from '@/lib/desktop-links'
 import { desktopWebLink } from '@shared/desktop-link-policy'
 import { AssistantInspectorFrame, AssistantInspectorLoading } from './AssistantInspectorFrame'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { subscribeVisualizationContextRouting } from './visualization-context'
 import { useLocation } from 'react-router-dom'
 import type { AssistantActivity, AssistantChatScopeRoot, AssistantMessage, AssistantSession, AssistantTurnDetail, FleetSnapshot } from '@shared/assistant/contracts'
 import { reconcileAssistantMessageReplays } from '@shared/assistant/message-reconciliation'
@@ -30,6 +31,7 @@ import { useAssistantBrowserSurfaceRequests } from './useAssistantBrowserSurface
 import { useAssistantWorkspaceLayout } from './assistant-workspace-context'
 import { useAssistantReviewIndex } from './useAssistantReviewIndex'
 import { useAssistantChatRouting } from './useAssistantChatRouting'
+import { useAssistantCitationNavigation } from './useAssistantCitationNavigation'
 import { parseAssistantChatRoute, parseAssistantMessageSearchTarget } from './assistant-chat-route'
 import { parseAssistantFilesShellLaunchRequest } from '@shared/assistant/files-shell-launch-route'
 
@@ -82,6 +84,7 @@ function areAssistantDiffSourceSelectionsEqual(left: AssistantDiffSourceSelectio
 }
 
 export default function AssistantPage() {
+    useEffect(() => subscribeVisualizationContextRouting(), [])
     const { settings } = useSettings()
     const actions = useAssistantStoreActions()
     const preview = useFilePreview()
@@ -318,7 +321,8 @@ export default function AssistantPage() {
         () => effectiveDiffTarget ? resolveAssistantDiffTarget(effectiveDiffTarget, effectiveDiffActivity) : null,
         [effectiveDiffActivity, effectiveDiffTarget]
     )
-    const { toast, showToast } = useAssistantTransientToast()
+    const { toast, showToast, dismissToast } = useAssistantTransientToast()
+    useAssistantCitationNavigation(location, shell.selectedSessionId, shell.activeThreadId, showToast)
     const messageSearchRequestRef = useRef<string | null>(null)
     useEffect(() => {
         if (!messageSearchTarget) {
@@ -621,7 +625,7 @@ export default function AssistantPage() {
                 onConfirm={() => void handleDeleteUserMessage()}
                 onCancel={handleCancelPendingMessageDelete}
             />
-            <AssistantTransientToast toast={toast} />
+            <AssistantTransientToast toast={toast} onDismiss={dismissToast} />
             {preview.previewFile ? (
                 <Suspense fallback={null}>
                     <FilePreviewModal

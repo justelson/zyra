@@ -26,7 +26,6 @@ export function resolveAssistantInitialHistoryBackfill(
     const targetContentLength = viewportSize + ASSISTANT_INITIAL_HISTORY_CONTEXT_PX
     const shouldRequest = input.initialLayoutReady
         && input.selectionSettled
-        && !input.isWorking
         && input.hasOlder
         && !input.loadingOlder
         && !input.hasLoadError

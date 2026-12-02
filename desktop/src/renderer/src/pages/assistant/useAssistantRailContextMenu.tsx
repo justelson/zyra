@@ -16,7 +16,8 @@ export function useAssistantRailContextMenu() {
     const contextMenuPortal = contextMenu ? (
         <FileActionsMenu key={contextMenu.key} items={contextMenu.items} title={contextMenu.title}
             contextAnchor={{ x: contextMenu.x, y: contextMenu.y }} onDismiss={() => setContextMenu(null)}
-            density="compact" presentation="portal" containEscape revealSecondaryOnHover />
+            density="compact" presentation="portal" containEscape showTooltip={false} menuWidth={164}
+            menuClassName="[&_[role=menuitem]]:min-h-7 [&_[role=menuitem]]:py-1 [&_[role=menuitem]]:text-xs" />
     ) : null
     return { openContextMenu, contextMenuPortal }
 }

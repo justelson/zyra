@@ -45,6 +45,8 @@ import { BrowserDevscopeEventStream } from '../browser-devscope-event-stream'
 import { BrowserRealtimeVoiceEventStream } from '../browser-realtime-voice-event-stream'
 import type { AssistantService } from './service'
 
+import { VoiceTranscriptionJobs } from './voice-transcription-jobs'
+
 const MAX_REQUEST_BYTES = 32 * 1024 * 1024
 const EVENT_HEARTBEAT_MS = 15_000
 const MAX_EVENT_CLIENTS = 4
@@ -80,9 +82,9 @@ type BrowserAssistantBridgeDependencies = {
     persistClipboardImage: (input: AssistantPersistClipboardImageInput) => Promise<string>
     resolveClipboardAttachment: (reference: string) => Promise<string | null>
     getVoiceTranscriptionState: () => Promise<AssistantVoiceTranscriptionState>
-    transcribeVoice: (input: AssistantTranscribeVoiceInput) => Promise<string>
-    saveVoiceHistory: (input: import('../../shared/assistant/contracts').AssistantSaveVoiceHistoryInput) => Promise<void>
-    listVoiceHistory: () => Promise<import('../../shared/assistant/contracts').AssistantVoiceHistoryEntry[]>
+    transcribeVoice: (input: AssistantTranscribeVoiceInput, signal?: AbortSignal) => Promise<string>
+    saveVoiceHistory: (input: import('./voice-history').SaveVoiceHistoryInput) => Promise<void>
+    listVoiceHistory: (input: { page?: number }) => Promise<import('./voice-history').VoiceHistoryPage>
     getFailedVoiceRecording: (id: string) => Promise<string | null>
     deleteVoiceHistory: (id: string) => Promise<void>
     isOnboardingComplete?: () => boolean
@@ -101,7 +103,12 @@ export class BrowserAssistantBridge {
     private browserRealtimeVoiceOwnerClientId: string | null = null
     private browserRealtimeVoiceDisconnectTimer: NodeJS.Timeout | null = null
 
-    constructor(private readonly dependencies: BrowserAssistantBridgeDependencies) {}
+    private readonly voiceTranscriptionJobs: VoiceTranscriptionJobs
+
+    constructor(private readonly dependencies: BrowserAssistantBridgeDependencies) {
+        this.voiceTranscriptionJobs = new VoiceTranscriptionJobs((input, signal) => dependencies.transcribeVoice(input, signal),
+            (recording, error) => dependencies.saveVoiceHistory({ engine: 'codex', recording, error: error.message }))
+    }
 
     async start(): Promise<{ host: string; port: number }> {
         if (this.server) return this.address()
@@ -200,6 +207,7 @@ export class BrowserAssistantBridge {
     }
 
     async stop(): Promise<void> {
+        this.voiceTranscriptionJobs.cancelAll()
         const server = this.server
         this.server = null
         this.cleanupSubscriptions()
@@ -444,7 +452,10 @@ export class BrowserAssistantBridge {
             return
         }
 
+        const voiceInput = candidate.args[0] as Partial<AssistantTranscribeVoiceInput> | undefined
         const needsIdentity = BROWSER_VOICE_METHODS.has(candidate.method) || candidate.method === 'setThreadView'
+            || candidate.method === 'cancelVoiceTranscription'
+            || (candidate.method === 'transcribeVoice' && Boolean(voiceInput?.requestId))
         const clientId = needsIdentity
             ? this.readBrowserClientId(candidate.clientId)
             : null
@@ -538,6 +549,8 @@ export class BrowserAssistantBridge {
             }
             case 'hydrateHistoryBody': return service.hydrateHistoryBody(args[0] as any)
             case 'getReviewIndex': return service.getReviewIndex((args[0] as { threadId: string }).threadId)
+            case 'listVisualizations': return service.listVisualizations(args[0] as import('../../shared/visualization-resources').ListVisualizationsInput)
+            case 'getVisualization': return service.getVisualization(args[0] as import('../../shared/visualization-resources').GetVisualizationInput)
             case 'getTurnDetail': {
                 const input = args[0] as { threadId: string; turnId: string }
                 return service.getTurnDetail(input.threadId, input.turnId)
@@ -550,6 +563,7 @@ export class BrowserAssistantBridge {
             case 'renameSession': return service.renameSession(args[0] as string, args[1] as string)
             case 'regenerateSessionTitle': return service.regenerateSessionTitle(args[0] as string)
             case 'archiveSession': return service.archiveSession(args[0] as string, args[1] !== false)
+            case 'settleSession': return service.setSessionSettled(args[0] as string, args[1] as boolean, args[2] === true)
             case 'deleteSession': return service.deleteSession(args[0] as string)
             case 'deleteMessage': return service.deleteMessage(args[0] as any)
             case 'clearLogs': return service.clearLogs(args[0] as any)
@@ -627,13 +641,18 @@ export class BrowserAssistantBridge {
             }
             case 'transcribeVoice': return {
                 success: true,
-                text: await this.dependencies.transcribeVoice(args[0] as any)
+                text: await this.voiceTranscriptionJobs.run(`browser:${clientId || 'legacy'}`, args[0] as AssistantTranscribeVoiceInput)
+            }
+            case 'cancelVoiceTranscription': return {
+                success: true,
+                cancelled: this.voiceTranscriptionJobs.cancel(`browser:${this.requireVoiceClient(clientId)}`, String(args[0] || ''))
             }
             case 'saveVoiceHistory': {
+                if ((args[0] as { engine?: string } | undefined)?.engine !== 'browser') throw new Error('Invalid voice history engine.')
                 await this.dependencies.saveVoiceHistory(args[0] as any)
                 return { success: true }
             }
-            case 'listVoiceHistory': return { success: true, entries: await this.dependencies.listVoiceHistory() }
+            case 'listVoiceHistory': return { success: true, ...await this.dependencies.listVoiceHistory((args[0] || {}) as { page?: number }) }
             case 'getFailedVoiceRecording': return { success: true, audioBase64: await this.dependencies.getFailedVoiceRecording(String(args[0] || '')) }
             case 'deleteVoiceHistory': {
                 await this.dependencies.deleteVoiceHistory(String(args[0] || ''))

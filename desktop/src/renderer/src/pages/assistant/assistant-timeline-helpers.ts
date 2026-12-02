@@ -1,4 +1,6 @@
 import { stripSidebarBrowserContext } from '@shared/assistant/browser-context'
+import { isSupportingAgentMessage } from '@shared/assistant/thread-message'
+import { visibleSkillContextMessages } from '@shared/assistant/skill-context-presentation'
 import { buildRenderableFileChangePatch } from '@shared/assistant/contracts/file-change'
 import { parseAgentSurfaceDescriptor } from '@shared/assistant/contracts'
 import type { AssistantActivity, AssistantMessage, AssistantPendingUserInput, AssistantProposedPlan } from '@shared/assistant/contracts'
@@ -62,6 +64,7 @@ export type TimelineTurnWorkSummaryRow = {
 export type TimelineDisplayRow = TimelineRenderRow | TimelineTurnWorkSummaryRow
 
 export type ParsedUserAttachment = {
+    citation?: import('@shared/assistant/assistant-citations').AssistantCitation
     id: string
     name: string
     displayName: string
@@ -77,7 +80,8 @@ export type ParsedUserAttachment = {
 }
 
 export function shouldRenderActivity(activity: AssistantActivity): boolean {
-    if (activity.kind === 'thread-message') return true
+    if (activity.kind === 'model.ping') return true
+    if (activity.kind === 'thread-message') return !isSupportingAgentMessage(activity.payload)
     if (activity.payload?.approvalPending === true) return false
     if (isInternalAssistantActivity(activity)) return false
     if (activity.kind === 'user-input.resolved') return false
@@ -155,7 +159,8 @@ function isToolLikeActivity(activity: AssistantActivity): boolean {
 }
 
 export function isAssistantConnectionRecoveryActivity(activity: AssistantActivity): boolean {
-    return activity.kind === 'connection.recovery'
+    return activity.kind === 'model.ping'
+        || activity.kind === 'connection.recovery'
         || activity.kind === 'provider.recovery'
         || readActivityString(activity.payload?.category) === 'connection-recovery'
 }
@@ -637,6 +642,8 @@ export function areActivitiesEquivalent(left: AssistantActivity, right: Assistan
         && getActivityElapsed(left) === getActivityElapsed(right)
         && left.payload?.actionBatchIntent === right.payload?.actionBatchIntent
         && left.payload?.relatedCommandActivityId === right.payload?.relatedCommandActivityId
+        // Read rows also depend on media bytes, type/range metadata and lazy body references.
+        && (left.kind !== 'file-read' || left.payload === right.payload)
 }
 
 export function areActivityListsEqual(left: AssistantActivity[], right: AssistantActivity[]): boolean {
@@ -662,6 +669,7 @@ export function parseUserMessageAttachments(text: string): { body: string; attac
             preview: attachment.preview,
             note: attachment.note,
             origin: attachment.origin,
+            citation: attachment.citation,
             content: attachment.content,
             isClipboard: isSerializedClipboardAttachment(attachment)
         }))
@@ -794,7 +802,7 @@ export function getTimelineEntries(
     proposedPlans: AssistantProposedPlan[] = [],
     userInputs: AssistantPendingUserInput[] = []
 ): TimelineEntry[] {
-    const renderedMessages = messages.filter(shouldRenderMessage)
+    const renderedMessages = visibleSkillContextMessages(messages).filter(shouldRenderMessage)
     const renderedActivities = activities.filter(shouldRenderActivity)
     const chronologicalActivities = [...renderedActivities].reverse()
     const visibleMessageIds = new Set(renderedMessages.map((message) => message.id))

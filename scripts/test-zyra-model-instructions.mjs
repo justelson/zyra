@@ -1,0 +1,72 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { AssistantMessageEventStream, envApiKeyAuth } from '../src/runtime/providers/src/index.js';
+
+const root = mkdtempSync(path.join(os.tmpdir(), 'zyra-model-instructions-'));
+const project = path.join(root, 'project');
+const config = path.join(root, '.zyra', 'model-instructions.json');
+const savedRoot = process.env.ZYRA_DATA_ROOT;
+const savedInstallRoot = process.env.ZYRA_ROOT;
+process.env.ZYRA_DATA_ROOT = root;
+process.env.ZYRA_ROOT = fileURLToPath(new URL('../', import.meta.url));
+let runtime;
+try {
+  mkdirSync(project);
+  mkdirSync(path.dirname(config));
+  writeFileSync(path.join(project, 'AGENTS.md'), 'Workspace fixture instructions.');
+  // Project files cannot supply or replace machine-level model notes.
+  mkdirSync(path.join(project, '.zyra'));
+  writeFileSync(path.join(project, '.zyra', 'model-instructions.json'), JSON.stringify({ 'fixture/first': 'Untrusted project model note.' }));
+  const { createZyraSession, runZyraPrompt } = await import('../src/zyra-sdk.mjs');
+  runtime = await createZyraSession({ project, surface: 'desktop-ui', noSession: true, skipModelAvailability: true, skipMemoryStartup: true, enableFleet: false, memoryEnabled: false, profile: 'direct', persistStartupPreferences: false });
+  const modelRuntime = runtime.session._modelRuntime;
+  const models = ['first', 'second'].map(id => ({ id, provider: 'fixture', name: id, api: 'fixture', baseUrl: 'https://fixture.invalid', reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 32768, maxTokens: 1024 }));
+  const usage = { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+  const requests = [];
+  const provider = (model, context) => {
+    requests.push({ model: model.id, prompt: context.systemPrompt });
+    const stream = new AssistantMessageEventStream();
+    const message = { role: 'assistant', api: model.api, provider: model.provider, model: model.id, usage, timestamp: Date.now(), stopReason: 'stop', content: [{ type: 'text', text: 'Fixture reply.' }] };
+    queueMicrotask(() => { stream.push({ type: 'start', partial: message }); stream.push({ type: 'done', reason: 'stop', message }); stream.end(); });
+    return stream;
+  };
+  modelRuntime.registerNativeProvider({ id: 'fixture', auth: { apiKey: envApiKeyAuth('Fixture', []) }, getModels: () => models, stream: provider, streamSimple: provider });
+  await modelRuntime.setRuntimeApiKey('fixture', 'synthetic-key');
+  const send = async () => { await runZyraPrompt(runtime, 'Check the project.'); return requests.at(-1).prompt; };
+  const configure = entries => writeFileSync(config, JSON.stringify(entries));
+  await runtime.session.setModel(models[0]);
+  const baseline = await send();
+  assert.ok(baseline.includes('Before every tool batch'), 'a heading is required before every batch');
+  assert.ok(baseline.includes('Desktop may use that sentence as the work-step heading'), 'Desktop heading purpose is explicit');
+  assert.ok(baseline.includes('mention a previous result only'), 'routine recaps are optional');
+  assert.ok(baseline.includes('Active speaking style: direct'), 'the selected profile survives');
+  assert.ok(baseline.includes('Workspace fixture instructions'), 'workspace instructions survive');
+  assert.ok(!/Untrusted project model note|ZYRA_MODEL_INSTRUCTIONS/.test(baseline), 'project-local config does not load');
+  configure({ 'fixture/first': 'First-model note with $& intact.', 'other/second': 'Different provider.', 'fixture/sec': 'Partial match.' });
+  let prompt = await send();
+  assert.ok(prompt.includes('First-model note with $&amp; intact.'), 'matching note reaches the provider');
+  assert.equal(prompt.match(/<ZYRA_MODEL_INSTRUCTIONS>/g)?.length, 1);
+  assert.ok(prompt.replace(/\n\n<ZYRA_MODEL_INSTRUCTIONS>[\s\S]*?<\/ZYRA_MODEL_INSTRUCTIONS>/, '') === baseline, 'base instructions are unchanged');
+  assert.doesNotMatch(runtime.session.agent.state.systemPrompt, /First-model note/);
+  await runtime.session.setModel(models[1]);
+  assert.equal(await send(), baseline);
+  assert.equal(requests.at(-1).model, 'second');
+  configure({ 'fixture/second': 'Second-model note.' });
+  assert.match(await send(), /Second-model note/);
+  configure({ 'fixture/second': 'x'.repeat(2001) });
+  assert.equal(await send(), baseline);
+  writeFileSync(config, '{ broken');
+  assert.equal(await send(), baseline);
+  rmSync(config);
+  assert.equal(await send(), baseline);
+  assert.ok(requests.length >= 7);
+  console.log('PASS: Zyra model notes reach only the exact model, preserve the chat prompt, reload safely, and retain work headings.');
+} finally {
+  await runtime?.session.dispose();
+  if (savedRoot === undefined) delete process.env.ZYRA_DATA_ROOT; else process.env.ZYRA_DATA_ROOT = savedRoot;
+  if (savedInstallRoot === undefined) delete process.env.ZYRA_ROOT; else process.env.ZYRA_ROOT = savedInstallRoot;
+  rmSync(root, { recursive: true, force: true });
+}

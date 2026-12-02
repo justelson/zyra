@@ -90,6 +90,13 @@ This project is Zyra, a local CLI built on top of the Pi SDK.
 - Run syntax checks or the relevant smoke test before calling work done.
 - Commit meaningful checkpoints when asked, but do not include generated dependency folders, private local memory, sessions, or raw private exports.
 
+## Cross-surface behavior
+
+- Follow `docs/development/surface-parity.md` for shared host/model/chat/configuration changes. Preserve native interfaces while keeping canonical behavior consistent.
+- Trace host authority through protocol, adapter/store and rendered state. Do not let terminal-local catalogs override the selected host or confuse a catalog miss with authentication failure.
+- Keep Stable, Preview and source namespaces separate unless migration is explicitly requested. Host selection does not grant Desktop control or authorize runtime replacement.
+- Record source checks and installed/live acceptance separately; synthetic protocol clients do not prove Desktop, browser or mobile UI parity.
+
 ## Validation
 
 - Read `docs/development/fast-validation.md` before choosing broad checks. It is the canonical command map for quick, scoped, full, watch, and build validation.

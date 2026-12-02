@@ -7,6 +7,8 @@ export const MAX_AGENT_SERVER_REPLAY_EVENTS = 512;
 export const AGENT_SERVER_METHODS = Object.freeze([
   "server.status",
   "server.retire",
+  "server.prepareUpdate",
+  "server.cancelUpdate",
   "runtime.models",
   "runtime.prepare",
   "runtime.generateText",

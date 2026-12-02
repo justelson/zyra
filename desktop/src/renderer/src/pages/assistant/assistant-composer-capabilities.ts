@@ -189,9 +189,9 @@ export function deriveAssistantComposerCapabilities(
 
         return {
             inputDisabled: false,
-            attachDisabled: true,
+            attachDisabled: attachmentsLocked,
             controlsLocked: true,
-            voiceDisabled: true,
+            voiceDisabled: false,
             canSend,
             canStop: false,
             sendDisabled: !canSend,

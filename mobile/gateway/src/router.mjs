@@ -204,7 +204,9 @@ export class HostRouter {
       assert(typeof params.session === 'string', 'Choose a chat.');
       await this.assertChat(params.session);
       assert(params.title === undefined || (typeof params.title === 'string' && params.title.length <= 240), 'Title is too long.');
-      return this.client.request(method, pick(params, ['session', 'title', 'archived']));
+      assert(params.settled === undefined || typeof params.settled === 'boolean', 'Choose whether to settle this chat.');
+      assert(params.settlementIfAbsent === undefined || typeof params.settlementIfAbsent === 'boolean', 'Invalid settlement migration.');
+      return this.client.request(method, pick(params, ['session', 'title', 'archived', 'settled', 'settlementIfAbsent']));
     }
     if (method === 'session.detach') {
       assert(this.attached.has(params.sessionKey), 'Open this chat first.');
@@ -244,6 +246,11 @@ export class HostRouter {
         fileUploads = identifiers;
         payload = { ...rest, prompt: appendTextAttachments(rest.prompt, await this.uploads.files(this.owner, params.sessionKey, fileUploads)) };
       }
+      if (params.type === 'steer' && !payload.targetTurnId) {
+        const chat = await this.assertChat(params.sessionKey);
+        assert(chat.presence?.activeTurnId, 'The turn has ended. Send a new message instead.');
+        payload = { ...payload, targetTurnId: chat.presence.activeTurnId };
+      }
       if (params.type === 'configure') assert(Object.keys(payload).every(key => CONFIG.includes(key)), 'Unsupported configuration field.');
       if (params.type === 'preferences.get') assert(Object.keys(payload).length === 0, 'Chat preferences do not accept a scope override.');
       if (params.type === 'memory.configure') assert(Object.keys(payload).every(key => key === 'enabled') && typeof payload.enabled === 'boolean', 'Choose whether this chat can contribute to memory.');
@@ -263,7 +270,7 @@ export class HostRouter {
         catch (error) { if (result == null) throw error; }
       }
       if (liveFailure && result == null) throw liveFailure;
-      if (params.type === 'user_input.respond' && payload.cancelled !== true && result?.cancelled !== true && result?.continuation?.state !== 'completed') {
+      if (params.type === 'user_input.respond' && payload.cancelled !== true && result?.cancelled !== true && !['completed', 'steered', 'held'].includes(result?.continuation?.state)) {
         throw fault('HOST_UPDATE_REQUIRED', 'The answer was received, but this PC needs a Zyra runtime restart to continue it. Open the chat on the PC.');
       }
       for (const id of [...imageUploads, ...fileUploads]) await this.uploads.cancel(this.owner, params.sessionKey, id).catch(() => {});

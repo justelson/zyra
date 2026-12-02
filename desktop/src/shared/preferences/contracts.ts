@@ -7,6 +7,7 @@ export const SHARED_DEVICE_PREFERENCE_KEYS = [
     'appearanceThemeMode',
     'appearanceLightTheme',
     'appearanceDarkTheme',
+    'appearanceUiParts',
     'appearanceCustomTheme',
     'appearanceCustomThemeActive',
     'appearanceUiFont',
@@ -65,6 +66,7 @@ export const SHARED_DEVICE_PREFERENCE_KEYS = [
     'assistantDefaultFastMode',
     'assistantReasoningSummary',
     'assistantContextCompactionThresholdTokens',
+    'assistantModelCompactionOverrides',
     'assistantDefaultWebSearch',
     'assistantDefaultWebFetch',
     'assistantBusyMessageMode'
@@ -137,6 +139,7 @@ export type DevicePreferencesSnapshot = {
     revision: number
     surface: DevicePreferenceSurface
     settings: Record<string, unknown>
+    savedKeys?: string[]
     desktopLegacyMigrationComplete: boolean
     updatedAt: string
 }

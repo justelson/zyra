@@ -2,7 +2,8 @@ import { MobileAccessManager } from '../mobile-access'
 import { MOBILE_ACCESS_IPC } from '../../shared/mobile-access'
 import { getAssistantService } from '../assistant'
 import { readRuntimeActivation, subscribeRuntimeActivation } from '../assistant/runtime-activation'
-import { RUNTIME_ACTIVATION_GET, RUNTIME_ACTIVATION_CHANGED } from '../../shared/runtime-activation'
+import { UPDATE_PREFLIGHT_CHANNEL, UPDATE_DEFER_CHANNEL } from '../../shared/agent-update'
+import { RUNTIME_ACTIVATION_GET, RUNTIME_ACTIVATION_CHANGED, RUNTIME_ACTIVATION_REFRESH, RUNTIME_ACTIVATION_APPLY } from '../../shared/runtime-activation'
 /**
  * Zyra - IPC Handler Registry
  */
@@ -32,6 +33,7 @@ import { handleMemoryGetOverview, handleMemoryGetJobStatus, handleMemoryGetModel
 import {
     handleAssistantApprovePendingPlaygroundLabRequest,
     handleAssistantArchiveSession,
+    handleAssistantSettleSession,
     handleAssistantAssociateProjectFolder,
     handleAssistantAttachSessionToPlaygroundLab,
     handleAssistantAgentAction,
@@ -58,6 +60,8 @@ import {
     handleAssistantGetSkillSourceOverview,
     handleAssistantHydrateHistoryBody,
     handleAssistantGetReviewIndex,
+    handleAssistantListVisualizations,
+    handleAssistantGetVisualization,
     handleAssistantGetUsageSummary,
     handleAssistantGetSessionTurnUsage,
     handleAssistantGetThreadDetailBootstrap,
@@ -70,6 +74,7 @@ import {
     handleAssistantGetSnapshot,
     handleAssistantGetStatus,
     handleAssistantInterruptTurn,
+    handleAssistantPingModel,
     handleAssistantListBackgroundProcesses,
     handleAssistantStopBackgroundProcesses,
     handleAssistantIngestRealtimeVoiceEvent,
@@ -103,6 +108,7 @@ import {
     handleAssistantStopRealtimeVoice,
     handleAssistantSubscribeRealtimeVoice,
     handleAssistantTranscribeVoice,
+    handleAssistantCancelVoiceTranscription,
     handleAssistantUnsubscribeRealtimeVoice,
     handleAssistantUpdateProject,
     handleAssistantUpdateSkillSourceSettings,
@@ -123,6 +129,8 @@ import {
 import { ASSISTANT_IPC } from '../../shared/assistant/contracts'
 import { resolveZyraWindowChromePolicy, type ZyraDesktopPlatform } from '../../shared/platform-window-chrome'
 import { peekAssistantService } from '../assistant'
+import { handleSearchProjectContents } from './handlers/project-content-search-handlers'
+import { registerDeveloperWorkflowHandlers } from './handlers/developer-workflow-handlers'
 import {
     handleCopyToClipboard,
     handleDiscoverLocalGitHubProjects,
@@ -228,6 +236,9 @@ import {
     handleCheckForUpdates,
     handleDownloadUpdate,
     handleGetUpdateState,
+    handlePreflightUpdate,
+    handleDeferUpdate,
+    handleResumePreviousAgent,
     handleInstallUpdate
 } from './handlers/update-handlers'
 import {
@@ -398,6 +409,9 @@ export function registerIpcHandlers(mainWindow: BrowserWindow, setupServices: De
     ipcMain.handle(UPDATE_GET_STATE_CHANNEL, requireCompletedSetup(handleGetUpdateState))
     ipcMain.handle(UPDATE_CHECK_CHANNEL, requireCompletedSetup(handleCheckForUpdates))
     ipcMain.handle(UPDATE_DOWNLOAD_CHANNEL, requireCompletedSetup(handleDownloadUpdate))
+    ipcMain.handle(UPDATE_PREFLIGHT_CHANNEL, requireCompletedSetup(handlePreflightUpdate))
+    ipcMain.handle(UPDATE_DEFER_CHANNEL, requireCompletedSetup(handleDeferUpdate))
+    ipcMain.handle('devscope:updates:resumePreviousAgent', requireCompletedSetup(handleResumePreviousAgent))
     ipcMain.handle(UPDATE_INSTALL_CHANNEL, requireCompletedSetup(handleInstallUpdate))
 
     ipcMain.handle('devscope:setStartupSettings', handleSetStartupSettings)
@@ -419,6 +433,18 @@ export function registerIpcHandlers(mainWindow: BrowserWindow, setupServices: De
     ipcMain.handle('zyra:memory:getModelPreference', handleMemoryGetModelPreference)
     ipcMain.handle('zyra:memory:setModelPreference', (_event, preference) => handleMemorySetModelPreference(preference))
     ipcMain.handle(RUNTIME_ACTIVATION_GET, () => readRuntimeActivation())
+    ipcMain.handle(RUNTIME_ACTIVATION_REFRESH, requireCompletedSetup(async () => {
+        const assistant = getAssistantService()
+        if (!assistant) throw new Error('The agent connection is not ready.')
+        await assistant.refreshRuntimeStatus()
+        return readRuntimeActivation()
+    }))
+    ipcMain.handle(RUNTIME_ACTIVATION_APPLY, requireCompletedSetup(async (_event, options?: { expectedInstanceId: string; stopBlockers: boolean }) => {
+        const assistant = getAssistantService()
+        if (!assistant) throw new Error('The agent connection is not ready.')
+        await assistant.activateRuntimeUpdate(options)
+        return readRuntimeActivation()
+    }))
     subscribeRuntimeActivation(state => {
         for (const window of BrowserWindow.getAllWindows()) if (!window.isDestroyed()) window.webContents.send(RUNTIME_ACTIVATION_CHANGED, state)
     })
@@ -473,12 +499,15 @@ export function registerIpcHandlers(mainWindow: BrowserWindow, setupServices: De
     ipcMain.handle(ASSISTANT_IPC.getHistoryAroundMessage, requireCompletedSetup(handleAssistantGetHistoryAroundMessage))
     ipcMain.handle(ASSISTANT_IPC.hydrateHistoryBody, requireCompletedSetup(handleAssistantHydrateHistoryBody))
     ipcMain.handle(ASSISTANT_IPC.getReviewIndex, requireCompletedSetup(handleAssistantGetReviewIndex))
+    ipcMain.handle(ASSISTANT_IPC.listVisualizations, requireCompletedSetup(handleAssistantListVisualizations))
+    ipcMain.handle(ASSISTANT_IPC.getVisualization, requireCompletedSetup(handleAssistantGetVisualization))
     ipcMain.handle(ASSISTANT_IPC.getTurnDetail, requireCompletedSetup(handleAssistantGetTurnDetail))
     ipcMain.handle(ASSISTANT_IPC.searchChats, requireCompletedSetup(handleAssistantSearchChats))
     ipcMain.handle(ASSISTANT_IPC.searchTurns, requireCompletedSetup(handleAssistantSearchTurns))
     ipcMain.handle(ASSISTANT_IPC.renameSession, requireCompletedSetup(handleAssistantRenameSession))
     ipcMain.handle(ASSISTANT_IPC.regenerateSessionTitle, requireCompletedSetup(handleAssistantRegenerateSessionTitle))
     ipcMain.handle(ASSISTANT_IPC.archiveSession, requireCompletedSetup(handleAssistantArchiveSession))
+    ipcMain.handle(ASSISTANT_IPC.settleSession, requireCompletedSetup(handleAssistantSettleSession))
     ipcMain.handle(ASSISTANT_IPC.deleteSession, requireCompletedSetup(handleAssistantDeleteSession))
     ipcMain.handle(ASSISTANT_IPC.deleteMessage, requireCompletedSetup(handleAssistantDeleteMessage))
     ipcMain.handle(ASSISTANT_IPC.clearLogs, requireCompletedSetup(handleAssistantClearLogs))
@@ -495,6 +524,7 @@ export function registerIpcHandlers(mainWindow: BrowserWindow, setupServices: De
     ipcMain.handle(ASSISTANT_IPC.resolveClipboardAttachment, requireCompletedSetup(handleAssistantResolveClipboardAttachment))
     ipcMain.handle(ASSISTANT_IPC.newThread, requireCompletedSetup(handleAssistantNewThread))
     ipcMain.handle(ASSISTANT_IPC.sendPrompt, requireCompletedSetup(handleAssistantSendPrompt))
+    ipcMain.handle(ASSISTANT_IPC.pingModel, requireCompletedSetup(handleAssistantPingModel))
     ipcMain.handle(ASSISTANT_IPC.interruptTurn, requireCompletedSetup(handleAssistantInterruptTurn))
     ipcMain.handle(ASSISTANT_IPC.listBackgroundProcesses, requireCompletedSetup(handleAssistantListBackgroundProcesses))
     ipcMain.handle(ASSISTANT_IPC.stopBackgroundProcesses, requireCompletedSetup(handleAssistantStopBackgroundProcesses))
@@ -508,6 +538,7 @@ export function registerIpcHandlers(mainWindow: BrowserWindow, setupServices: De
     ipcMain.handle(ASSISTANT_IPC.stopRealtimeVoice, requireCompletedSetup(handleAssistantStopRealtimeVoice))
     ipcMain.handle(ASSISTANT_IPC.getVoiceTranscriptionState, requireCompletedSetup(handleAssistantGetVoiceTranscriptionState))
     ipcMain.handle(ASSISTANT_IPC.transcribeVoice, requireCompletedSetup(handleAssistantTranscribeVoice))
+    ipcMain.handle(ASSISTANT_IPC.cancelVoiceTranscription, requireCompletedSetup(handleAssistantCancelVoiceTranscription))
     ipcMain.handle(ASSISTANT_IPC.saveVoiceHistory, requireCompletedSetup(handleAssistantSaveVoiceHistory))
     ipcMain.handle(ASSISTANT_IPC.listVoiceHistory, requireCompletedSetup(handleAssistantListVoiceHistory))
     ipcMain.handle(ASSISTANT_IPC.getFailedVoiceRecording, requireCompletedSetup(handleAssistantGetFailedVoiceRecording))
@@ -521,6 +552,8 @@ export function registerIpcHandlers(mainWindow: BrowserWindow, setupServices: De
     ipcMain.handle('devscope:discoverLocalGitHubProjects', handleDiscoverLocalGitHubProjects)
     ipcMain.handle('devscope:indexAllFolders', handleIndexAllFolders)
     ipcMain.handle('devscope:searchIndexedPaths', handleSearchIndexedPaths)
+    ipcMain.handle('devscope:searchProjectContents', handleSearchProjectContents)
+    registerDeveloperWorkflowHandlers()
     ipcMain.handle('devscope:openInExplorer', handleOpenInExplorer)
     ipcMain.handle('devscope:openInTerminal', handleOpenInTerminal)
     ipcMain.handle('devscope:listInstalledIdes', handleListInstalledIdes)

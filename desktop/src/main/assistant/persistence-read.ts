@@ -1,4 +1,5 @@
 import { decodeApprovalScope } from './approval-persistence'
+import { readChatWorkContext } from '../../shared/assistant/work-context'
 import type { Database as SqlDatabase, SqlValue } from 'sql.js/dist/sql-asm.js'
 import type {
     AssistantActivity,
@@ -222,8 +223,9 @@ function readThreadDetails(db: SqlDatabase, threadId: string): AssistantHydrated
 
 function readAssistantPendingUserInputs(db: SqlDatabase, threadId: string): AssistantPendingUserInput[] {
     return readThreadRows<AssistantPendingUserInput>(db, 'assistant_pending_user_inputs', threadId, [
-        'id', 'request_id', 'questions_json', 'status', 'answers_json', 'response_message_id', 'turn_id', 'created_at', 'resolved_at'
+        'id', 'request_id', 'questions_json', 'status', 'answers_json', 'response_message_id', 'turn_id', 'created_at', 'resolved_at', 'input_mode'
     ], (row) => ({
+        mode: row[9] === 'async' ? 'async' : 'blocking',
         id: String(row[0] || ''),
         requestId: String(row[1] || ''),
         questions: parseJson(row[2], []),
@@ -297,6 +299,26 @@ function readAssistantMeta(db: SqlDatabase): AssistantMetaRow {
 function readAssistantSessionSummaries(db: SqlDatabase, playground: AssistantSnapshot['playground']): AssistantSession[] {
     const sessions = new Map<string, AssistantSession>()
     const chatScopes = readAssistantChatScopes(db)
+    const workContexts = new Map<string, NonNullable<AssistantSession['workContext']>>()
+    for (const row of db.exec("SELECT key, value FROM assistant_meta WHERE key LIKE 'workContext:%'")[0]?.values || []) {
+        const value = readChatWorkContext(parseJson<unknown>(row[1], null))
+        if (value) workContexts.set(String(row[0]).slice('workContext:'.length), value)
+    }
+    const manualTitles = new Map<string, boolean>()
+    for (const row of db.exec("SELECT key, value FROM assistant_meta WHERE key LIKE 'manualTitle:%'")[0]?.values || []) {
+        const value = parseJson<unknown>(row[1], null)
+        if (typeof value === 'boolean') manualTitles.set(String(row[0]).slice('manualTitle:'.length), value)
+    }
+    const forkOrigins = new Map<string, AssistantSession['forkOrigin']>()
+    for (const row of db.exec("SELECT key, value FROM assistant_meta WHERE key LIKE 'forkOrigin:%'")[0]?.values || []) {
+        const value = parseJson<AssistantSession['forkOrigin']>(row[1], null)
+        if (value && typeof value.canonicalChatId === 'string' && typeof value.entryId === 'string' && typeof value.createdAt === 'string') forkOrigins.set(String(row[0]).slice('forkOrigin:'.length), value)
+    }
+    const canonicalSettlement = new Map<string, Pick<AssistantSession, 'settled' | 'settlementManual'>>()
+    for (const row of db.exec("SELECT key, value FROM assistant_meta WHERE key LIKE 'canonicalSettlement:%'")[0]?.values || []) {
+        const cached = parseJson<Record<string, unknown> | null>(row[1], null)
+        if (cached && typeof cached.settled === 'boolean') canonicalSettlement.set(String(row[0]).slice('canonicalSettlement:'.length), { settled: cached.settled, settlementManual: cached.settlementManual === true })
+    }
     const sessionRoutePatches: Array<{
         sessionId: string
         mode: AssistantSession['mode']
@@ -317,7 +339,11 @@ function readAssistantSessionSummaries(db: SqlDatabase, playground: AssistantSna
         const chatScope = chatScopes.get(sessionId) || null
         const session: AssistantSession = {
             id: sessionId,
+            ...canonicalSettlement.get(sessionId),
             title: String(row[1] || 'New Session'),
+            titleManuallySet: manualTitles.get(sessionId),
+            workContext: workContexts.get(sessionId),
+            forkOrigin: forkOrigins.get(sessionId),
             mode: String(row[2] || 'work') === 'playground' ? 'playground' : 'work',
             projectPath: toNullableString(row[3]),
             projectId: chatScope?.projectId || null,
@@ -365,7 +391,7 @@ function readAssistantSessionSummaries(db: SqlDatabase, playground: AssistantSna
     const activityCountByThreadId = readCountMap('assistant_activities')
     const proposedPlanCountByThreadId = readCountMap('assistant_proposed_plans')
     const pendingApprovalCountByThreadId = readCountMap('assistant_pending_approvals', ` WHERE status = 'pending'`)
-    const pendingUserInputCountByThreadId = readCountMap('assistant_pending_user_inputs', ` WHERE status = 'pending'`)
+    const pendingUserInputCountByThreadId = readCountMap('assistant_pending_user_inputs', ` WHERE status = 'pending' AND COALESCE(input_mode, 'blocking') != 'async'`)
 
     const threadRows = db.exec(`
         SELECT

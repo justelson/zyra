@@ -1,10 +1,12 @@
 import { appShortcut } from './lib/keybindings'
 import { AppMenuCommandHost } from './components/layout/AppMenuCommandHost'
 import { ShortcutHints } from './components/layout/ShortcutHints'
+import { AgentAppOperations } from './components/layout/AgentAppOperations'
 import { isBrowserExtension } from './lib/browser-extension'
 import { ExtensionSidebarHeader } from './components/layout/ExtensionSidebarHeader'
 import { RuntimeActivationNotice } from './components/updates/RuntimeActivationNotice'
 import { AssistantBrowserRecordingHost } from './pages/assistant/AssistantBrowserRecordingHost'
+import { AssistantVoiceProvider } from './pages/assistant/useAppVoiceSession'
 import { createContext, lazy, Suspense, useContext, useEffect, useState, type ReactNode } from 'react'
 import { HashRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { migrateLegacyExplorerShellLaunchRoute } from '@shared/assistant/files-shell-launch-route'
@@ -12,10 +14,13 @@ import { isQuickPreviewRoute } from '@shared/file-preview-route'
 import QuickOpenWindow from './pages/QuickOpenWindow'
 import TitleBar from './components/layout/TitleBar'
 import { AppBootSkeleton, AppRouteSkeleton } from './components/ui/AppRouteSkeleton'
+import { getUiScreen } from '@shared/ui-screens'
+import { UiPartsInspector } from './components/ui-parts/UiPartsInspector'
 import { SettingsProvider, useSettings } from './lib/settings'
 import { ZYRA_THEME_CHANGED_EVENT } from './lib/theme-events'
 import { CommandPaletteProvider } from './lib/commandPalette'
 import CommandPalette from './components/CommandPalette'
+import QuickOpenDialog from './components/QuickOpenDialog'
 import LinkHoverStatus from './components/ui/LinkHoverStatus'
 import { DesktopLinkHost } from './components/ui/DesktopLinkHost'
 import { UpdatePromptCenter } from './components/updates/UpdatePromptCenter'
@@ -54,6 +59,7 @@ import { SettingsCategoryRedirect, SettingsRedirect } from './pages/settings/Set
 const loadAssistantRoute = () => import('./pages/Assistant')
 const Assistant = lazy(loadAssistantRoute)
 const InstructorVoiceLab = lazy(() => import('./pages/assistant/InstructorVoiceLab'))
+const AssistantVoiceWidget = lazy(() => import('./pages/assistant/AssistantVoiceWidget').then(module => ({ default: module.AssistantVoiceWidget })))
 const PluginWorkspace = lazy(() => import('./pages/plugins/PluginWorkspace'))
 const AccessoryWindowPage = lazy(() => import('./pages/accessories/AccessoryWindowPage'))
 const SettingsShell = lazy(loadSettingsShell)
@@ -130,6 +136,7 @@ function RetiredExplorerRedirect() {
 }
 
 function MainContent() {
+    const screen = getUiScreen(useLocation().pathname)
     useEffect(() => {
         const preload = () => {
             void loadAssistantRoute().catch(() => undefined)
@@ -143,7 +150,7 @@ function MainContent() {
     }, [])
 
     return (
-        <main
+        <main data-zyra-part={screen ?? 'workspace'} data-zyra-screen-boundary="true"
             className="flex-1 min-h-0 overflow-hidden overflow-x-hidden p-0 theme-adaptive focus:outline-none"
             tabIndex={0}
         >
@@ -336,8 +343,11 @@ function NormalDesktopApp() {
                             <ProjectCreationProvider>
                                 <AppMenuCommandHost />
                                 <ShortcutHints />
+                                <AgentAppOperations />
                                 <AppContent />
+                                <UiPartsInspector />
                                 <CommandPalette />
+                                <QuickOpenDialog />
                                 <UpdatePromptCenter />
             <RuntimeActivationNotice />
                             </ProjectCreationProvider>
@@ -350,6 +360,9 @@ function NormalDesktopApp() {
 }
 
 function AppSurface() {
+    if (/^#\/voice-widget(?:[/?]|$)/.test(window.location.hash)) {
+        return <Suspense fallback={null}><AssistantVoiceWidget /></Suspense>
+    }
     if (/^#\/accessories(?:[/?]|$)/.test(window.location.hash)) {
         return <SettingsProvider><TerminalContextProvider><HashRouter><Suspense fallback={<div className="flex h-screen items-center justify-center bg-sparkle-bg text-sm text-sparkle-text-secondary">Opening Accessories…</div>}><AccessoryWindowPage /></Suspense></HashRouter></TerminalContextProvider></SettingsProvider>
     }
@@ -378,7 +391,7 @@ function AppSurface() {
         <SettingsProvider>
             <OnboardingProvider>
                 <OnboardingGate loadingFallback={<AppBootSkeleton />}>
-                    <NormalDesktopApp />
+                    <AssistantVoiceProvider><NormalDesktopApp /></AssistantVoiceProvider>
                 </OnboardingGate>
             </OnboardingProvider>
         </SettingsProvider>

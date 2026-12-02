@@ -75,7 +75,7 @@ export type AssistantUtilityResourcesStateCapsule = {
     version: 1
     workspace: 'resources'
     query?: string
-    kindFilter?: 'all' | 'images' | 'links'
+    kindFilter?: 'all' | 'images' | 'links' | 'visualizations'
     sourceFilter?: 'all' | 'attached' | 'generated' | 'changed' | 'mentioned'
     turnFilter?: string
     selectedResourceId?: string
@@ -94,6 +94,8 @@ export type AssistantUtilityAgentsStateCapsule = {
     workspace: 'agents'
     section?: 'agents' | 'workflows'
     agentPage?: number
+    agentQuery?: string
+    agentFilter?: 'all' | 'active' | 'attention' | 'finished'
     workflowPage?: number
     selectedAgentRunId?: string
     selectedWorkflowRunId?: string
@@ -338,7 +340,7 @@ export function sanitizeAssistantUtilityStateCapsule(
     }
 
     if (workspace === 'resources') {
-        const kindFilter = ['all', 'images', 'links'].includes(String(input['kindFilter']))
+        const kindFilter = ['all', 'images', 'links', 'visualizations'].includes(String(input['kindFilter']))
             ? input['kindFilter'] as AssistantUtilityResourcesStateCapsule['kindFilter']
             : undefined
         const sourceFilter = ['all', 'attached', 'generated', 'changed', 'mentioned'].includes(String(input['sourceFilter']))
@@ -369,6 +371,9 @@ export function sanitizeAssistantUtilityStateCapsule(
             workspace,
             section: input['section'] === 'workflows' ? 'workflows' : input['section'] === 'agents' ? 'agents' : undefined,
             agentPage: boundedInteger(input['agentPage'], 10_000),
+            agentQuery: boundedString(input['agentQuery'], CAPSULE_QUERY_LIMIT),
+            agentFilter: ['all', 'active', 'attention', 'finished'].includes(String(input['agentFilter']))
+                ? input['agentFilter'] as AssistantUtilityAgentsStateCapsule['agentFilter'] : undefined,
             workflowPage: boundedInteger(input['workflowPage'], 10_000),
             selectedAgentRunId: boundedString(input['selectedAgentRunId'], CAPSULE_ID_LIMIT),
             selectedWorkflowRunId: boundedString(input['selectedWorkflowRunId'], CAPSULE_ID_LIMIT),

@@ -34,6 +34,7 @@ interface FileActionsMenuProps {
     openButtonClassName?: string
     menuClassName?: string
     title?: string
+    showTooltip?: boolean
     disabled?: boolean
     triggerIcon?: React.ReactNode
     presentation?: 'portal' | 'inline'
@@ -63,6 +64,7 @@ export function FileActionsMenu({
     openButtonClassName,
     menuClassName,
     title = 'Actions',
+    showTooltip = true,
     disabled = false,
     triggerIcon,
     presentation = 'portal',
@@ -468,7 +470,7 @@ export function FileActionsMenu({
                     buttonClassName,
                     open && (openButtonClassName || 'border-0 bg-white/10 text-white opacity-100')
                 )}
-                title={title}
+                title={showTooltip ? title : undefined}
                 aria-label={title}
                 data-state={open ? 'open' : 'closed'}
                 aria-haspopup="menu"

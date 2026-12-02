@@ -3,17 +3,19 @@ import { EventEmitter } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ZyraAgentServer } from '../src/agent-server/server.mjs';
-import { ZyraAgentServerClient } from '../src/agent-server/client.mjs';
-import { createZyraTuiClientRuntime } from '../src/agent-server/tui-runtime.mjs';
+import { isolateBridgeEnvironment } from './fixtures/agent-server-bridge-env.mjs';
 
 const dir = mkdtempSync(path.join(os.tmpdir(), 'zyra-tui-config-'));
+const isolation = isolateBridgeEnvironment(dir);
+const { ZyraAgentServer } = await import('../src/agent-server/server.mjs');
+const { ZyraAgentServerClient } = await import('../src/agent-server/client.mjs');
+const { createZyraTuiClientRuntime } = await import('../src/agent-server/tui-runtime.mjs');
 const canonical = 'chat:tui-config';
 const chat = { canonicalChatId: canonical, project: dir, cwd: dir, title: 'Synthetic settings sync' };
 const catalog = { registerProject: () => dir, find: async () => chat, resolveAlias: v => v || '', recordAttachment() {},
   updateChat: async () => chat, list: async () => [chat], snapshot: () => ({ projects: [{ path: dir }] }) };
 class Worker extends EventEmitter {
-  config = { model: 'openai-codex/gpt-5.6-sol', thinking: 'high', runtimeMode: 'approval-required', profile: 'default', webSearch: false, webFetch: false };
+  config = { model: 'openai-codex/gpt-5.6-sol', thinking: 'high', codexServiceTier: 'default', runtimeMode: 'approval-required', profile: 'default', webSearch: false, webFetch: false };
   calls = []; alive = true; rejectNext = false; holdNext = false; rejectHeld = null;
   isAlive() { return this.alive; }
   publish(patch) { Object.assign(this.config, patch); this.emit('event', { type: 'session_config', ...this.config }); }
@@ -31,7 +33,7 @@ class Worker extends EventEmitter {
   sendControlResponse() {}
 }
 const worker = new Worker();
-const server = new ZyraAgentServer({ stateDirectory: dir, root: process.cwd(), endpoint: 0, catalog, createWorker: () => worker });
+const server = new ZyraAgentServer({ stateDirectory: dir, root: process.cwd(), catalog, createWorker: () => worker });
 async function until(predicate) {
   for (let i = 0; i < 200; i++) { if (predicate()) return; await new Promise(resolve => setTimeout(resolve, 10)); }
   assert.ok(predicate(), 'Canonical configuration did not propagate');
@@ -112,8 +114,23 @@ try {
   assert.equal(tui.permissionMode, 'auto-review', 'Late rejection cannot roll back a newer local choice');
   worker.rejectHeld(new Error('Latest local choice rejected'));
   await until(() => tui.permissionMode === 'edits-only');
-  console.log('TUI canonical permissions/model/thinking propagation and stale-field isolation: passed');
+  worker.rejectNext = true;
+  tui.codexServiceTier = 'priority';
+  await until(() => worker.rejectNext === false);
+  await until(() => tui.codexServiceTier === 'default');
+  worker.rejectHeld = null;
+  worker.holdNext = true;
+  tui.codexServiceTier = 'priority';
+  await until(() => worker.rejectHeld !== null);
+  worker.publish({ codexServiceTier: 'flex' });
+  await until(() => tui.codexServiceTier === 'flex');
+  worker.rejectHeld(new Error('Older rejected tier update'));
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(tui.codexServiceTierState.value, 'flex');
+  isolation.assertOffline();
+  console.log('TUI canonical permissions/model/thinking/tier propagation and stale-field isolation: passed');
 } finally {
   tui?.session.dispose(); phone?.close(); desktop?.close(); await server.stop();
+  isolation.restore();
   rmSync(dir, { recursive: true, force: true });
 }

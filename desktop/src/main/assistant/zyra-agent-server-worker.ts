@@ -1,6 +1,7 @@
+import { readStoppedInstallHandoff, renewStoppedInstallHandoff, restoreStoppedInstallHandoff, type InstallGuardPaths, type StoppedInstallHandoff } from '../../../../src/agent-server/install-guard.mjs'
 import { recoverAttachmentReplay } from './agent-server-attachment-recovery'
 import { selectDesktopControlWorker } from './external-tool-routing'
-import { resolveDesktopAgentServerNamespace } from './agent-server-namespace'
+import { resolveDesktopAgentServerNamespace, runtimeNamespaceId } from './agent-server-namespace'
 export { resolveDesktopAgentServerNamespace } from './agent-server-namespace'
 import { publishRuntimeActivation } from './runtime-activation'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
@@ -24,12 +25,14 @@ export type ZyraWorkerEventMetadata = {
     replay?: boolean
 }
 
+export type ZyraWorkerRequestOptions = { beforeDispatch?: () => void }
+
 export type ZyraWorkerLike = {
     readonly serverOwnedLifecycle?: boolean
     onEvent(listener: (event: unknown, metadata?: ZyraWorkerEventMetadata) => void): () => void
     setControlRequestHandler(handler: (operation: unknown, signal: AbortSignal, principal?: unknown) => Promise<Record<string, unknown>>): void
     isAlive(): boolean
-    request(type: string, payload?: Record<string, unknown>): Promise<Record<string, unknown>>
+    request(type: string, payload?: Record<string, unknown>, options?: ZyraWorkerRequestOptions): Promise<Record<string, unknown>>
     readPresence?(): Promise<CanonicalAgentChatPresence | null>
     flushReplay(): void
     dispose(): void
@@ -38,10 +41,17 @@ export type ZyraWorkerLike = {
 type AgentServerClient = EventEmitter & {
     serverMethods?: string[]
     connect(): Promise<void>
+    refreshRuntimeStatus(): Promise<unknown>
+    activateRuntimeUpdate(options?: { expectedInstanceId: string; stopBlockers: boolean; onPrepared?: () => Promise<void> }): Promise<unknown>
+    prepareRuntimeInstallation(input: import('../../shared/agent-update').RuntimeInstallInput, options?: { onPrepared?: () => Promise<void> }): Promise<void>
+    cancelRuntimeInstallation(): Promise<void>
+    inspectInstallRecovery(): Promise<{ targetVersion: string; leaseId: string } | null>
+    recoverInstallHandoff(): Promise<string>
     attach(params: Record<string, unknown>): Promise<Record<string, unknown>>
     detach(sessionKey: string): Promise<Record<string, unknown>>
-    request(method: string, params?: Record<string, unknown>, options?: { timeoutMs?: number }): Promise<Record<string, unknown>>
+    request(method: string, params?: Record<string, unknown>, options?: { timeoutMs?: number; beforeDispatch?: () => void }): Promise<Record<string, unknown>>
     setControlHandler(handler: (operation: unknown, message: Record<string, unknown>) => Promise<Record<string, unknown>>): void
+    setAppOperationHandler(handler: (request: Record<string, unknown>) => Promise<Record<string, unknown>>): void
     setDesktopWorkspaceHandler(handler: (request: Record<string, unknown>, message: Record<string, unknown>) => Promise<Record<string, unknown>>): void
     setDesktopWorkspaceCancelHandler(handler: (requestId: string) => void): void
     setDesktopWorkspaceTurnHandler(handler: (canonicalChatId: string, turnId: string) => void): void
@@ -57,6 +67,7 @@ type ReplayEntry = {
 }
 
 export type CanonicalAgentChatPresence = {
+    modelRequestProgress?: import('../../shared/assistant/model-progress').AssistantModelRequestProgress | null
     state: 'detached' | 'ready' | 'running' | 'background'
     activeTurnId: string | null
     clients: Array<{ clientId: string; surface: string; displayName?: string }>
@@ -75,6 +86,11 @@ export type CanonicalAgentChatPresence = {
 }
 
 export type CanonicalAgentChat = {
+    workContext?: import('../../shared/assistant/work-context').ChatWorkContext | null
+    forkPending?: boolean
+    forkOrigin?: { canonicalChatId: string; entryId: string; messageId?: string; createdAt: string; namespaceId?: string | null; worktree?: 'shared' | 'isolated' } | null
+    settled?: boolean
+    settlementManual?: boolean
     agentConversationKind?: 'thread' | 'subagent' | null
     agentCreatedBy?: string | null
     agentLabel?: string | null
@@ -85,6 +101,7 @@ export type CanonicalAgentChat = {
     project: string
     cwd: string
     title: string
+    titleSource?: 'initial' | 'provisional' | 'model' | 'manual' | 'refresh' | null
     archived: boolean
     archivedAt?: string | null
     deleted?: boolean
@@ -124,6 +141,7 @@ type DesktopAgentServerConnectionOptions = {
     channel?: string
     autoStart?: boolean
     authorityProof?: string
+    handleAppOperation?: (request: Record<string, unknown>) => Promise<Record<string, unknown>>
     openDesktopWorkspace?: (request: Record<string, unknown>) => Promise<Record<string, unknown>>
     cancelDesktopWorkspace?: (requestId: string) => void
     handleDesktopWorkspaceTurn?: (canonicalChatId: string, turnId: string) => void
@@ -139,6 +157,10 @@ export class DesktopAgentServerConnection {
     private readonly pendingEvents = new Map<string, ReplayEntry[]>()
     private readonly catalogChangedListeners = new Set<(change: Record<string, unknown> | null) => void>()
     private disposed = false
+    private installationPending = false
+    private activationPending = false
+    private updateClient: AgentServerClient | null = null
+    private repairRollback: { paths: InstallGuardPaths; prior: StoppedInstallHandoff; nonce: string } | null = null
 
     constructor(
         private readonly root: string,
@@ -183,6 +205,59 @@ export class DesktopAgentServerConnection {
         const client = await this.getClient()
         if (!client.serverMethods?.includes('session.view')) throw new Error('Restart the updated agent server to synchronize chat viewing state.')
         await client.request('session.view', { session, ...input })
+    }
+
+    async refreshRuntimeStatus(): Promise<void> {
+        const client = await this.getClient()
+        await client.refreshRuntimeStatus()
+    }
+
+    async activateRuntimeUpdate(options?: { expectedInstanceId: string; stopBlockers: boolean; onPrepared?: () => Promise<void> }): Promise<void> {
+        const client = await this.getClient()
+        this.activationPending = true
+        try { await client.activateRuntimeUpdate(options) }
+        finally { this.activationPending = false }
+    }
+
+    private async updatePaths(): Promise<InstallGuardPaths> {
+        const userDataPath = this.options.stateDirectory ? '' : (await import('electron')).app.getPath('userData')
+        const namespace = resolveDesktopAgentServerNamespace(userDataPath, this.options)
+        return { ...namespace, namespaceId: runtimeNamespaceId(namespace) }
+    }
+
+    async inspectRuntimeInstallation(): Promise<import('../update/install-preflight').InstallRuntimeObservation> {
+        try {
+            const client = await this.createClient(true)
+            try { return await client.request('server.status', { identityOnly: true }) as unknown as import('../update/install-preflight').InstallRuntimeObservation }
+            finally { client.close() }
+        } catch (error) {
+            const proof = readStoppedInstallHandoff(await this.updatePaths(), this.root)
+            if (!proof) throw error
+            return { instance: { instanceId: proof.instanceId, namespaceId: proof.namespaceId }, retired: true,
+                methods: ['server.prepareUpdate'], activity: { activeTurns: 0, backgroundChats: 0, attention: 0, requests: 0, workspaceRequests: 0, externalTools: 0 } }
+        }
+    }
+
+    async prepareRuntimeInstallation(input: import('../../shared/agent-update').RuntimeInstallInput, onPrepared?: () => Promise<void>): Promise<void> {
+        this.installationPending = true
+        try {
+            if (input.repair) {
+                const paths = await this.updatePaths()
+                const prior = renewStoppedInstallHandoff(paths, this.root, input)
+                this.repairRollback = { paths, prior, nonce: input.operationId! }
+                await onPrepared?.()
+                return
+            }
+            this.updateClient = await this.createClient(true)
+            await this.updateClient.prepareRuntimeInstallation(input, { onPrepared })
+        } catch (error) { await this.cancelRuntimeInstallation(); throw error }
+    }
+
+    async cancelRuntimeInstallation(): Promise<void> {
+        try {
+            if (this.repairRollback) restoreStoppedInstallHandoff(this.repairRollback.paths, this.repairRollback.prior, this.repairRollback.nonce)
+            await this.updateClient?.cancelRuntimeInstallation()
+        } finally { this.repairRollback = null; this.updateClient?.close(); this.updateClient = null; this.installationPending = false }
     }
 
     async prepareRuntime(model: string | null): Promise<void> {
@@ -264,7 +339,7 @@ export class DesktopAgentServerConnection {
 
     async updateCanonicalChat(
         session: string,
-        patch: { title?: string; project?: string; cwd?: string; archived?: boolean; deleted?: boolean }
+        patch: { title?: string; expectedTitle?: string; titleSource?: 'refresh'; project?: string; cwd?: string; archived?: boolean; deleted?: boolean; settled?: boolean; settlementIfAbsent?: boolean }
     ): Promise<CanonicalAgentChat | null> {
         const client = await this.getClient()
         const result = await client.request('catalog.update', { session, ...patch }, { timeoutMs: 5_000 })
@@ -323,7 +398,7 @@ export class DesktopAgentServerConnection {
         }
     }
 
-    async request(worker: ZyraAgentServerWorker, type: string, payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+    async request(worker: ZyraAgentServerWorker, type: string, payload: Record<string, unknown>, options?: ZyraWorkerRequestOptions): Promise<Record<string, unknown>> {
         await this.ensureAttached(worker)
         const client = await this.getClient()
         const request = () => client.request('session.request', {
@@ -336,7 +411,7 @@ export class DesktopAgentServerConnection {
                     localThreadId: worker.localThreadId
                 }
             } : {})
-        })
+        }, options)
         try {
             return await request()
         } catch (error: any) {
@@ -402,6 +477,7 @@ export class DesktopAgentServerConnection {
 
     private async getClient(): Promise<AgentServerClient> {
         if (this.disposed) throw new Error('Zyra agent-server connection is closed.')
+        if (this.installationPending || this.activationPending) throw Object.assign(new Error('An agent update is in progress.'), { code: 'AGENT_SERVER_INSTALL_PENDING' })
         if (!this.clientPromise) {
             const pending = this.createClient()
             const tracked = pending.catch((error) => {
@@ -413,7 +489,25 @@ export class DesktopAgentServerConnection {
         return this.clientPromise
     }
 
-    private async createClient(): Promise<AgentServerClient> {
+    setAppOperationHandler(handler: (request: Record<string, unknown>) => Promise<Record<string, unknown>>): void {
+        this.options.handleAppOperation = handler
+        // The installed wrapper reads current options and retains live validation.
+    }
+
+    async inspectInstallRecovery() {
+        const client = await this.createClient(true, false)
+        return client.inspectInstallRecovery()
+    }
+
+    async recoverInstallHandoff() {
+        const client = await this.createClient(true, false)
+        const version = await client.recoverInstallHandoff()
+        this.installationPending = false
+        await this.refreshRuntimeStatus()
+        return version
+    }
+
+    private async createClient(passive = false, connect = true): Promise<AgentServerClient> {
         const moduleUrl = pathToFileURL(join(this.root, 'src', 'agent-server', 'client.mjs')).href
         const module = await import(/* @vite-ignore */ moduleUrl) as {
             ZyraAgentServerClient: new (options: Record<string, unknown>) => AgentServerClient
@@ -428,9 +522,17 @@ export class DesktopAgentServerConnection {
             root: this.root,
             clientId: `desktop:${process.pid}:${randomUUID()}`,
             surface: 'desktop',
-            authorities: ['desktop-control', 'desktop-workspace'],
+            authorities: ['desktop-control', 'desktop-workspace', ...(this.options.handleAppOperation ? ['desktop-app'] : [])],
             authorityProof,
-            ...clientOptions
+            ...clientOptions,
+            ...(passive ? { autoStart: false, verifyRuntimeRevision: false, heartbeat: false, requiredMethods: ['server.status'] } : {})
+        })
+        client.setAppOperationHandler(async request => {
+            if (!this.options.handleAppOperation) throw new Error('Desktop app operations are unavailable.')
+            return this.options.handleAppOperation({ ...request, assertCurrent: async () => {
+                const state = await client.request('desktop.app.validate', { operationId: request['operationId'], requestId: request['ownerRequestId'] }, { timeoutMs: 5_000 })
+                if (state['valid'] !== true) throw new Error('The app operation expired, its owner disconnected, or its originating turn was stopped.')
+            } })
         })
         client.setDesktopWorkspaceHandler(async (request, message) => {
             request = { ...request, _requestId: String(message['requestId'] || '') }
@@ -475,15 +577,15 @@ export class DesktopAgentServerConnection {
             this.controlWorkers.get(requestId)?.cancelControlRequest(requestId)
             this.detachedControlAbortControllers.get(requestId)?.abort(new Error('Detached Browser control was cancelled.'))
         })
-        client.on('runtime-status', publishRuntimeActivation)
+        if (!passive) client.on('runtime-status', publishRuntimeActivation)
         client.on('chat-attention', (notice: import('./chat-notifications').ChatAttentionNotice) => this.options.onChatAttention?.(notice))
         client.on('session-event', (message: Record<string, unknown>) => this.handleSessionEvent(message))
-        client.on('disconnect', () => this.handleClientDisconnect())
+        if (!passive) client.on('disconnect', () => this.handleClientDisconnect())
         client.on('catalog-changed', (message: Record<string, unknown>) => {
             const change = asRecord(message['change'])
             for (const listener of this.catalogChangedListeners) listener(change)
         })
-        await client.connect()
+        if (connect) await client.connect()
         return client
     }
 
@@ -546,10 +648,10 @@ export class ZyraAgentServerWorker implements ZyraWorkerLike {
         return !this.disposed && Boolean(this.sessionKey)
     }
 
-    async request(type: string, payload: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+    async request(type: string, payload: Record<string, unknown> = {}, options?: ZyraWorkerRequestOptions): Promise<Record<string, unknown>> {
         if (this.disposed) throw new Error('Zyra agent-server worker is detached.')
         if (type === 'connect') return this.connection.attach(this, payload)
-        return this.connection.request(this, type, payload)
+        return this.connection.request(this, type, payload, options)
     }
 
     async readPresence(): Promise<CanonicalAgentChatPresence | null> {

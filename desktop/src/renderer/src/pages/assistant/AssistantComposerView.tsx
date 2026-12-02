@@ -1,26 +1,26 @@
 // @refresh reset
-import { ASSISTANT_COMPOSER_FOCUS_CLASS_NAME, subscribeAssistantComposerFocus } from './assistant-composer-focus'
+import { useComposerDrawerMotion } from './useComposerDrawerMotion'
+import { ComposerTextInput } from './ComposerTextInput'
+import { AssistantComposerQueue, useAssistantComposerQueueState } from './AssistantComposerQueue'
+import { NewChatGitDrawer } from './NewChatGitDrawer'
+import { ASSISTANT_COMPOSER_FOCUS_CLASS_NAME } from './assistant-composer-focus'
+import { useAssistantComposerFocus } from './useAssistantComposerFocus'
 import { useNonPassiveWheel } from '@/lib/useNonPassiveWheel'
 import { AnchoredNativeOverlay } from '@/components/ui/AnchoredNativeOverlay'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useSettings } from '@/lib/settings'
+import { AssistantModelInactivityPanel, type AssistantModelInactivityPanelProps } from './AssistantModelInactivityPanel'
 import { readAssistantSkillSourceRevision } from '@/lib/assistant/assistant-skill-source-revision'
 import { cn } from '@/lib/utils'
 import { AnimatedHeight } from '@/components/ui/AnimatedHeight'
 import { FileEntryIcon } from '@/components/ui/FileEntryIcon'
 import {
-    ChevronDown,
-    ChevronUp,
-    Zap,
     FileCode2,
     FileImage,
     FileText,
-    GripVertical,
-    Pencil,
     Plus,
     SendHorizontal,
-    Trash2,
     X
 } from 'lucide-react'
 import AssistantAttachmentPreviewModal from './AssistantAttachmentPreviewModal'
@@ -63,6 +63,8 @@ import {
     type AssistantComposerFileSearchItem
 } from './assistant-composer-file-search'
 import { useAssistantComposerFileSearch } from './useAssistantComposerFileSearch'
+import { ComposerMenuContext } from './AssistantComposerMenuSurface'
+import { addOverlayEventListener, isOverlayEventInside } from '@/components/ui/native-overlay-portal'
 
 const PROMPT_RESOURCE_CACHE_TTL_MS = 30_000
 const PROMPT_RESOURCE_CACHE_MAX_PROJECTS = 24
@@ -117,11 +119,13 @@ async function loadPromptResources(projectPath?: string | null): Promise<Assista
 
 export function AssistantComposerView({
     controller,
+    modelInactivity,
     realtimeVoiceDisabled = true,
     onPrepareRealtimeVoice,
     onStartRealtimeVoice
 }: {
     controller: AssistantComposerController
+    modelInactivity?: AssistantModelInactivityPanelProps
     realtimeVoiceDisabled?: boolean
     onPrepareRealtimeVoice?: () => void
     onStartRealtimeVoice?: (configuration: AssistantVoiceExecutionConfiguration) => void
@@ -134,7 +138,7 @@ export function AssistantComposerView({
     const canSend = capabilities.canSend
     const showBusySendActions = capabilities.showBusySendActions
     const [textareaScrollTop, setTextareaScrollTop] = useState(0)
-    const [draggedQueuedMessageId, setDraggedQueuedMessageId] = useState<string | null>(null)
+    const queueState = useAssistantComposerQueueState(controller.loadedSessionId)
     const [promptResources, setPromptResources] = useState<AssistantPromptResourcesPayload | null>(() =>
         readCachedPromptResources(controller.projectPath)
     )
@@ -143,12 +147,11 @@ export function AssistantComposerView({
     const [activeCommandIndex, setActiveCommandIndex] = useState(0)
     const [menuScrollBehavior, setMenuScrollBehavior] = useState<ScrollBehavior>('smooth')
     const [slashMenuDismissed, setSlashMenuDismissed] = useState(false)
-    const [slashMenuPresent, setSlashMenuPresent] = useState(false)
-    const [slashMenuAnimatedOpen, setSlashMenuAnimatedOpen] = useState(false)
-    const slashMenuPortalReadyRef = useRef(false)
+    const slashMenuPortalReadyRef = useRef(true)
+    const drawerRef = useRef<HTMLDivElement | null>(null)
     const attachmentShelfRef = useRef<HTMLDivElement | null>(null)
     const commandActivationPendingRef = useRef(false)
-    const hasFloatingShelf = controller.queuedMessages.length > 0 || controller.contextFiles.length > 0
+    const hasFloatingShelf = controller.queuedMessages.length > 0 || (controller.placement !== 'center' && controller.contextFiles.length > 0)
     const hasInlineMentionOverlay = controller.text.length > 0 && controller.inlineMentionTags.length > 0
     const {
         iconTheme,
@@ -159,7 +162,7 @@ export function AssistantComposerView({
         settings
     })
     const composerPlaceholder = capabilities.placeholder
-    const sendActionDisabled = capabilities.sendDisabled || (voiceBusy && !capabilities.canStop)
+    const sendActionDisabled = capabilities.sendDisabled || Boolean(controller.selectionUnavailableReason) || (voiceBusy && !capabilities.canStop)
     const currentSubmitLabel = controller.isDirty && controller.dirtySubmitLabel
         ? controller.dirtySubmitLabel
         : controller.submitLabel
@@ -178,16 +181,13 @@ export function AssistantComposerView({
         && settings.assistantTranscriptionEngine === 'codex'
         && (controller.voiceInput.isRecording || controller.voiceInput.isTranscribing)
     const recorderInputRef = useRef<HTMLDivElement | null>(null)
-    useEffect(() => subscribeAssistantComposerFocus(() => {
-        if (showCodexRecorder && !controller.voiceInput.isTranscribing && !capabilities.voiceDisabled) {
-            recorderInputRef.current?.focus({ preventScroll: true })
-            return document.activeElement === recorderInputRef.current
-        }
-        const textarea = controller.textareaRef.current
-        if (!textarea || capabilities.inputDisabled || (voiceBusy && settings.assistantTranscriptionEngine !== 'browser') || showCodexRecorder || !textarea.getClientRects().length) return false
-        textarea.focus()
-        return textarea.ownerDocument.activeElement === textarea
-    }), [controller.textareaRef, controller.voiceInput.isTranscribing, capabilities.voiceDisabled, capabilities.inputDisabled, voiceBusy, showCodexRecorder, settings.assistantTranscriptionEngine])
+    useAssistantComposerFocus({
+        sessionId: controller.loadedSessionId,
+        inputRef: controller.textareaRef,
+        inputDisabled: Boolean(capabilities.inputDisabled || (voiceBusy && settings.assistantTranscriptionEngine !== 'browser') || showCodexRecorder),
+        recorderRef: recorderInputRef,
+        recorderActive: showCodexRecorder && !controller.voiceInput.isTranscribing && !capabilities.voiceDisabled
+    })
     const speechError = controller.voiceInput.speechError?.trim() || ''
     const speechErrorNeedsReconnect = settings.assistantTranscriptionEngine === 'codex'
         && /ChatGPT.*(?:login|account)|Reconnect ChatGPT/i.test(speechError)
@@ -230,6 +230,7 @@ export function AssistantComposerView({
         && !showCodexRecorder
         && !capabilities.inputDisabled
     )
+    const { present: slashMenuPresent, open: slashMenuAnimatedOpen } = useComposerDrawerMotion(showSlashMenu)
     const showTopShelf = slashMenuPresent || hasFloatingShelf
 
     useEffect(() => {
@@ -257,6 +258,16 @@ export function AssistantComposerView({
     }, [controller.text])
 
     useEffect(() => {
+        if (!showSlashMenu) return
+        const dismiss = () => setSlashMenuDismissed(true)
+        const pointer = addOverlayEventListener('pointerdown', (event: PointerEvent) => {
+            if (!isOverlayEventInside(event, drawerRef.current) && !isOverlayEventInside(event, controller.composerRootRef.current)) dismiss()
+        })
+        const keyboard = addOverlayEventListener('keydown', (event: KeyboardEvent) => { if (event.key === 'Escape') dismiss() })
+        return () => { pointer(); keyboard() }
+    }, [showSlashMenu, controller.composerRootRef])
+
+    useEffect(() => {
         commandActivationPendingRef.current = false
         setActiveCommandIndex(0)
     }, [fileMenuActive, includeToken?.query, slashToken?.query])
@@ -268,19 +279,6 @@ export function AssistantComposerView({
         }
         setActiveCommandIndex((current) => Math.min(current, activeMenuItemCount - 1))
     }, [activeMenuItemCount])
-
-    useEffect(() => {
-        if (showSlashMenu) {
-            setSlashMenuPresent(true)
-            if (!slashMenuPortalReadyRef.current) return
-            const frameId = window.requestAnimationFrame(() => setSlashMenuAnimatedOpen(true))
-            return () => window.cancelAnimationFrame(frameId)
-        }
-        setSlashMenuAnimatedOpen(false)
-        const timerId = window.setTimeout(() => { slashMenuPortalReadyRef.current = false; setSlashMenuPresent(false) }, 300)
-        return () => window.clearTimeout(timerId)
-    }, [showSlashMenu])
-
 
     useLayoutEffect(() => {
         const host = attachmentShelfRef.current
@@ -336,7 +334,8 @@ export function AssistantComposerView({
         controller.contextFiles.length,
         controller.onAttachmentShelfBoundsChange,
         controller.placement,
-        controller.queuedMessages.length
+        controller.queuedMessages.length,
+        slashMenuPresent
     ])
 
     const syncTextareaScroll = useCallback((element: HTMLTextAreaElement | null) => {
@@ -402,7 +401,7 @@ export function AssistantComposerView({
         commandActivationPendingRef.current = true
         try {
             const next = applyAssistantComposerCommandItem(controller.text, slashToken, item)
-            controller.setInlineMentionTags((current) => reconcileInlineMentionTags(controller.text, next.text, current))
+            controller.setInlineMentionTags((current) => [...reconcileInlineMentionTags(controller.text, next.text, current), { id: `${item.id}:${slashToken.start}`, path: item.value, relativePath: item.value, label: item.label.replace(/^\/skill:/, '').replace(/^\//, ''), kind: item.kind, start: slashToken.start, end: slashToken.start + item.value.length }])
             controller.setText(next.text)
             controller.setComposerCursor(next.cursor)
             if (controller.historyCursor != null) controller.setHistoryCursor(null)
@@ -418,7 +417,7 @@ export function AssistantComposerView({
     }, [controller, slashToken])
 
     const selectFileItem = useCallback((item: AssistantComposerFileSearchItem) => {
-        if (!includeToken || commandActivationPendingRef.current) return
+        if (!includeToken || fileSearch.loading || fileSearch.error || commandActivationPendingRef.current) return
         commandActivationPendingRef.current = true
         const meta = getContextFileMeta({ path: item.path, name: item.name })
         controller.upsertAttachment({
@@ -439,7 +438,7 @@ export function AssistantComposerView({
             textarea?.focus()
             textarea?.setSelectionRange(next.cursor, next.cursor)
         })
-    }, [controller, includeToken])
+    }, [controller, includeToken, fileSearch.loading, fileSearch.error])
 
     const handleMenuPointerActiveIndex = useCallback((index: number) => {
         setMenuScrollBehavior('smooth')
@@ -489,26 +488,39 @@ export function AssistantComposerView({
 
     return (
         <>
-            <div className="relative flex pointer-events-none flex-col gap-0">
+            {controller.placement === 'center' ? (
+                <div ref={attachmentShelfRef} data-new-chat-attachments="true" className="px-1">
+                    <ComposerAttachmentsShelf
+                        contextFiles={controller.contextFiles}
+                        compact={controller.compact}
+                        presentation="pills"
+                        removingAttachmentIds={controller.removingAttachmentIds}
+                        onPreview={controller.setPreviewAttachment}
+                        onRemove={controller.removeAttachment}
+                        onUpdate={controller.updateAttachment}
+                    />
+                </div>
+            ) : null}
+            <ComposerMenuContext.Provider value={{ below: controller.placement === 'center', close: () => { setSlashMenuDismissed(true); controller.setShowMentionMenu(false) } }}><div ref={controller.mentionMenuRef} className="relative isolate flex pointer-events-none flex-col gap-0">
                 {showTopShelf ? (
-                    <AnchoredNativeOverlay enabled={slashMenuPresent} autoFocus={false} onReady={container => { container.getBoundingClientRect(); slashMenuPortalReadyRef.current = true; if (showSlashMenu) setSlashMenuAnimatedOpen(true) }}><div
-                        ref={attachmentShelfRef}
+                    <div
+                        ref={slashMenuPresent ? drawerRef : controller.placement === 'center' ? undefined : attachmentShelfRef}
                         className={cn(
-                            'pointer-events-none absolute inset-x-0 bottom-full',
-                            slashMenuPresent ? 'z-30 mb-[-13px]' : 'z-50 mb-[-2px]'
+                            'pointer-events-none absolute inset-x-0',
+                            slashMenuPresent && controller.placement === 'center' ? 'top-full z-30 -mt-[17px]' : 'bottom-full',
+                            slashMenuPresent ? 'z-30 -mb-[17px]' : 'z-50 mb-[-2px]'
                         )}
                     >
                         <div className="flex flex-col gap-1" ref={shelfWheelRef}>
                             {slashMenuPresent ? (
                                 <AnimatedHeight
                                     isOpen={slashMenuAnimatedOpen}
-                                    duration={300}
-                                    unmountOnExit
+                                    duration={220}
                                     contentClassName={cn(
-                                        'origin-bottom transition-[transform,opacity,filter] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none',
+                                        'transition-[transform,opacity] duration-[220ms] ease-[cubic-bezier(.2,.8,.2,1)] motion-reduce:transition-none',
                                         slashMenuAnimatedOpen
                                             ? 'translate-y-0 opacity-100 blur-0'
-                                            : 'translate-y-4 opacity-0 blur-[1px]'
+                                            : controller.placement === 'center' ? '-translate-y-3 opacity-0' : 'translate-y-3 opacity-0'
                                     )}
                                 >
                                     {fileMenuActive ? (
@@ -540,169 +552,42 @@ export function AssistantComposerView({
                             ) : (
                                 <>
                             <AnimatedHeight isOpen={controller.queuedMessages.length > 0} duration={220}>
-                                <div
-                                    data-composer-attachment-item="true"
-                                    className="pointer-events-auto mx-auto w-[calc(100%-1rem)] overflow-hidden rounded-[20px] rounded-b-[4px] border border-white/[0.06] bg-sparkle-card/95 shadow-[0_8px_18px_rgba(0,0,0,0.10)] backdrop-blur-xl sm:w-[calc(100%-2.25rem)]"
-                                >
-                                    <div className="flex items-center justify-between border-b border-white/[0.06] px-3.5 py-1.5">
-                                        <span className="text-[10px] font-semibold uppercase tracking-[0.16em] text-white/42">
-                                            Queued {controller.queuedMessages.length}
-                                        </span>
-                                    </div>
-                                    <div className={cn(
-                                        'custom-scrollbar overflow-y-auto',
-                                        controller.queuedMessages.length >= 3 && 'max-h-[9.75rem]'
-                                    )}>
-                                        {controller.queuedMessages.map((queuedMessage, index) => {
-                                            const isForce = queuedMessage.dispatchMode === 'force'
-                                            const isPaused = queuedMessage.status === 'paused'
-                                            const waitingForCompaction = queuedMessage.status === 'compacting'
-                                            const queuePromptLabel = queuedMessage.prompt.trim() || 'Attachment-only message'
-                                            const queuedFileCount = queuedMessage.contextFiles.length
-                                            const canForceQueuedMessage = !waitingForCompaction && Boolean(controller.onForceQueuedMessage) && (!isForce || isPaused)
-                                            const canEditQueuedMessage = Boolean(controller.onDeleteQueuedMessage)
-                                            const editQueuedMessage = () => {
-                                                if (!canEditQueuedMessage) return
-                                                controller.restoreQueuedMessageToDraft(queuedMessage)
-                                                void controller.onDeleteQueuedMessage?.(queuedMessage.id)
-                                            }
-                                            return (
-                                                <div
-                                                    key={queuedMessage.id}
-                                                    onDragOver={(event) => {
-                                                        if (!controller.onMoveQueuedMessage || !draggedQueuedMessageId || draggedQueuedMessageId === queuedMessage.id) return
-                                                        event.preventDefault()
-                                                        event.dataTransfer.dropEffect = 'move'
-                                                    }}
-                                                    onDrop={(event) => {
-                                                        if (!controller.onMoveQueuedMessage || !draggedQueuedMessageId || draggedQueuedMessageId === queuedMessage.id) return
-                                                        event.preventDefault()
-                                                        void controller.onMoveQueuedMessage(draggedQueuedMessageId, queuedMessage.id)
-                                                        setDraggedQueuedMessageId(null)
-                                                    }}
-                                                    className={cn(
-                                                        'relative flex items-start gap-2.5 px-3.5 py-2',
-                                                        index > 0 && 'border-t border-white/[0.06]',
-                                                        isForce && 'bg-amber-500/10',
-                                                        isPaused && 'bg-rose-500/10',
-                                                        draggedQueuedMessageId === queuedMessage.id && 'opacity-45'
-                                                    )}
-                                                >
-                                                    <div className={cn(
-                                                        'mt-1 shrink-0',
-                                                        controller.onMoveQueuedMessage ? 'cursor-grab active:cursor-grabbing' : 'cursor-default',
-                                                        isForce
-                                                            ? 'text-amber-100/45'
-                                                            : isPaused
-                                                                ? 'text-rose-100/45'
-                                                                : 'text-white/20'
-                                                    )}
-                                                        draggable={Boolean(controller.onMoveQueuedMessage)}
-                                                        onDragStart={(event) => {
-                                                            if (!controller.onMoveQueuedMessage) return
-                                                            setDraggedQueuedMessageId(queuedMessage.id)
-                                                            event.dataTransfer.effectAllowed = 'move'
-                                                            event.dataTransfer.setData('text/plain', queuedMessage.id)
-                                                        }}
-                                                        onDragEnd={() => setDraggedQueuedMessageId(null)}
-                                                        title="Drag to reorder queued messages"
-                                                    >
-                                                        <GripVertical size={14} />
-                                                    </div>
-                                                    <div className="min-w-0 flex-1">
-                                                        {isPaused || waitingForCompaction || queuedFileCount > 0 ? (
-                                                            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                                                                {waitingForCompaction ? <span className="text-[11px] text-sparkle-text-muted" role="status">Letting compaction finish</span> : null}
-                                                                {isPaused ? (
-                                                                    <span className="rounded-full bg-rose-500/12 px-2 py-0.5 text-[9px] font-semibold uppercase tracking-[0.12em] text-rose-100/85">
-                                                                        Retry needed
-                                                                    </span>
-                                                                ) : null}
-                                                                {queuedFileCount > 0 ? (
-                                                                    <span className="text-[10px] uppercase tracking-[0.14em] text-white/28">
-                                                                        {queuedFileCount} file{queuedFileCount === 1 ? '' : 's'}
-                                                                    </span>
-                                                                ) : null}
-                                                            </div>
-                                                        ) : null}
-                                                        <button
-                                                            type="button"
-                                                            onClick={editQueuedMessage}
-                                                            disabled={!canEditQueuedMessage}
-                                                            className="mt-0.5 block w-full cursor-text whitespace-pre-wrap break-words text-left text-[12.5px] leading-5 text-sparkle-text transition-colors hover:text-white disabled:cursor-default disabled:text-sparkle-text"
-                                                            title={queuePromptLabel}
-                                                            style={{
-                                                                display: '-webkit-box',
-                                                                WebkitBoxOrient: 'vertical',
-                                                                WebkitLineClamp: 2,
-                                                                overflow: 'hidden'
-                                                            }}
-                                                        >
-                                                            {queuePromptLabel}
-                                                        </button>
-                                                    </div>
-                                                    <div className="ml-2 flex shrink-0 items-center justify-end gap-1 self-center">
-                                                        {controller.onMoveQueuedMessage && controller.queuedMessages.length > 1 ? <span className="flex flex-col">
-                                                            <button type="button" disabled={index === 0} onClick={() => void controller.onMoveQueuedMessage?.(queuedMessage.id, controller.queuedMessages[index - 1].id)} aria-label={`Move queued message ${index + 1} up`} title="Move up" className="inline-flex size-4 items-center justify-center rounded text-white/45 hover:bg-white/[0.08] focus-visible:text-white disabled:opacity-25"><ChevronUp size={12} /></button>
-                                                            <button type="button" disabled={index === controller.queuedMessages.length - 1} onClick={() => void controller.onMoveQueuedMessage?.(queuedMessage.id, controller.queuedMessages[index + 1].id)} aria-label={`Move queued message ${index + 1} down`} title="Move down" className="inline-flex size-4 items-center justify-center rounded text-white/45 hover:bg-white/[0.08] focus-visible:text-white disabled:opacity-25"><ChevronDown size={12} /></button>
-                                                        </span> : null}
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => void controller.onDeleteQueuedMessage?.(queuedMessage.id)}
-                                                            disabled={!controller.onDeleteQueuedMessage}
-                                                            className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-transparent bg-white/[0.02] text-white/38 transition-colors hover:bg-rose-500/12 hover:text-rose-100 disabled:cursor-not-allowed disabled:opacity-35"
-                                                            title="Delete queued message"
-                                                        >
-                                                            <Trash2 size={13} />
-                                                        </button>
-                                                        <button
-                                                        type="button"
-                                                        onClick={editQueuedMessage}
-                                                            disabled={!canEditQueuedMessage}
-                                                            className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-transparent bg-white/[0.02] text-white/38 transition-colors hover:bg-white/[0.08] hover:text-white disabled:cursor-not-allowed disabled:opacity-35"
-                                                            title="Edit queued message"
-                                                        >
-                                                            <Pencil size={13} />
-                                                        </button>
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => void controller.onForceQueuedMessage?.(queuedMessage.id)}
-                                                            disabled={!canForceQueuedMessage}
-                                                            className={cn(
-                                                                'inline-flex h-8 items-center justify-center gap-1.5 rounded-full px-3 text-[11px] font-semibold transition-colors',
-                                                                canForceQueuedMessage
-                                                                    ? 'bg-amber-500/12 text-amber-100 hover:bg-amber-500/18'
-                                                                    : 'bg-white/[0.05] text-white/35'
-                                                            )}
-                                                            title={canForceQueuedMessage
-                                                                ? 'Interrupt the current turn and send this queued message next'
-                                                                : isForce
-                                                                    ? 'This queued message is already forced'
-                                                                    : 'Force send is unavailable right now'}
-                                                        >
-                                                            <Zap size={11} />
-                                                            <span>{canForceQueuedMessage ? 'Force' : 'Forced'}</span>
-                                                        </button>
-                                                    </div>
-                                                </div>
-                                            )
-                                        })}
-                                    </div>
-                                </div>
+                                <AssistantComposerQueue controller={controller} state={queueState} />
                             </AnimatedHeight>
-                            <ComposerAttachmentsShelf
+                            {controller.placement !== 'center' ? <ComposerAttachmentsShelf
                                 contextFiles={controller.contextFiles}
                                 compact={controller.compact}
                                 removingAttachmentIds={controller.removingAttachmentIds}
                                 onOpenAttachmentPreview={controller.onOpenAttachmentPreview}
                                 onPreview={controller.setPreviewAttachment}
                                 onRemove={controller.removeAttachment}
-                            />
+                                onUpdate={controller.updateAttachment}
+                            /> : null}
                                 </>
                             )}
                         </div>
-                    </div></AnchoredNativeOverlay>
+                    </div>
                 ) : null}
+                {controller.placement === 'bottom' && modelInactivity ? (
+                    <AssistantModelInactivityPanel
+                        key={`${controller.loadedSessionId}:${modelInactivity.turnId}`}
+                        {...modelInactivity}
+                        suppressed={slashMenuPresent || controller.showMentionMenu || hasFloatingShelf}
+                    />
+                ) : null}
+                                            <ComposerMentionMenu
+                                isOpen={controller.showMentionMenu}
+                                mentionCanScrollUp={controller.mentionCanScrollUp}
+                                mentionCanScrollDown={controller.mentionCanScrollDown}
+                                mentionLoading={controller.mentionLoading}
+                                mentionCandidates={controller.mentionCandidates}
+                                activeMentionIndex={controller.activeMentionIndex}
+                                mentionListRef={controller.mentionListRef}
+                                iconTheme={iconTheme}
+                                onScroll={(element) => controller.syncScrollAffordance(element, controller.setMentionCanScrollUp, controller.setMentionCanScrollDown)}
+                                onApplyMention={controller.applyMentionCandidate}
+                            />
+                {controller.placement === 'center' && controller.isGitRepo && !slashMenuPresent && !controller.showMentionMenu && <NewChatGitDrawer branch={controller.branches.find(branch => branch.current)?.name || ''} selected={controller.startInNewWorktree} onChange={controller.setStartInNewWorktree} />}
                 <div ref={controller.composerRootRef} className="pointer-events-auto relative z-40">
                     {controller.placement === 'center' && controller.onSelectProject && controller.onCreateProject ? (
                         <AssistantNewChatProjectChip
@@ -765,19 +650,8 @@ export function AssistantComposerView({
                                 showCodexRecorder ? 'translate-y-1 opacity-0' : 'translate-y-0 opacity-100'
                             )}
                         >
-                            <div ref={controller.mentionMenuRef} className="relative px-3 pb-1.5 pt-2.5 sm:px-3.5 sm:pt-3">
-                            <ComposerMentionMenu
-                                isOpen={controller.showMentionMenu}
-                                mentionCanScrollUp={controller.mentionCanScrollUp}
-                                mentionCanScrollDown={controller.mentionCanScrollDown}
-                                mentionLoading={controller.mentionLoading}
-                                mentionCandidates={controller.mentionCandidates}
-                                activeMentionIndex={controller.activeMentionIndex}
-                                mentionListRef={controller.mentionListRef}
-                                iconTheme={iconTheme}
-                                onScroll={(element) => controller.syncScrollAffordance(element, controller.setMentionCanScrollUp, controller.setMentionCanScrollDown)}
-                                onApplyMention={controller.applyMentionCandidate}
-                            />
+                            <div className="relative px-3 pb-1.5 pt-2.5 sm:px-3.5 sm:pt-3">
+
 
                             <div className="flex min-h-[50px] items-start gap-2">
                                 <button
@@ -792,30 +666,17 @@ export function AssistantComposerView({
                                     <Plus size={15} />
                                 </button>
                                 <div className="relative min-w-0 flex-1">
-                                    {hasInlineMentionOverlay ? (
-                                        <div
-                                            aria-hidden="true"
-                                            className="pointer-events-none absolute inset-0 overflow-hidden"
-                                        >
-                                            <div
-                                                className={cn(
-                                                    'whitespace-pre-wrap break-words pl-[3px] pr-2 text-sparkle-text',
-                                                    controller.compact ? 'min-h-[44px] text-[13.5px] leading-[1.35rem]' : 'min-h-[50px] text-[14.5px] leading-[1.4rem]'
-                                                )}
-                                                style={{ transform: `translateY(-${textareaScrollTop}px)` }}
-                                            >
-                                                {renderInlineMentionOverlay(controller.text, controller.inlineMentionTags, (tag, rawToken) => (
-                                                    <span
-                                                        key={tag.id}
-                                                        className="rounded-md bg-[var(--accent-primary)]/12 px-1 py-0.5 text-[var(--accent-primary)] shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--accent-primary)_18%,transparent)] [box-decoration-break:clone]"
-                                                    >
-                                                        {rawToken}
-                                                    </span>
-                                                ))}
-                                            </div>
-                                        </div>
-                                    ) : null}
-                                    <textarea
+                                    <ComposerTextInput
+                                        tags={controller.inlineMentionTags}
+                                        theme={iconTheme}
+                                        onTagsChange={controller.setInlineMentionTags}
+                                        onRemoveTag={tag => {
+                                            const nextText = controller.text.slice(0, tag.start) + controller.text.slice(tag.end)
+                                            controller.setInlineMentionTags(current => reconcileInlineMentionTags(controller.text, nextText, current.filter(item => item.id !== tag.id)))
+                                            controller.setText(nextText)
+                                            controller.setComposerCursor(tag.start)
+                                            requestAnimationFrame(() => { controller.textareaRef.current?.focus(); controller.textareaRef.current?.setSelectionRange(tag.start, tag.start) })
+                                        }}
                                         ref={textareaWheelRef}
                                         rows={3}
                                         value={controller.text}
@@ -855,9 +716,9 @@ export function AssistantComposerView({
                                             : undefined}
                                         spellCheck={!hasInlineMentionOverlay}
                                         className={cn(
-                                            'relative max-h-[120px] w-full resize-none overflow-y-auto bg-transparent pl-[3px] pr-2 font-normal tracking-normal [letter-spacing:0] caret-sparkle-text outline-none placeholder:font-normal placeholder:tracking-normal placeholder:[letter-spacing:0] placeholder:text-sparkle-text-muted/70 selection:bg-sparkle-card-hover',
+                                            'relative max-h-[120px] w-full resize-none overflow-y-auto bg-transparent pl-[3px] pr-2 font-normal tracking-normal [letter-spacing:0] caret-sparkle-text outline-none placeholder:font-normal placeholder:tracking-normal placeholder:[letter-spacing:0] placeholder:text-sparkle-text-muted placeholder:opacity-80 selection:bg-sparkle-card-hover',
                                             controller.compact ? 'min-h-[44px] text-[13.5px] leading-[1.35rem]' : 'min-h-[50px] text-[14.5px] leading-[1.4rem]',
-                                            hasInlineMentionOverlay ? 'text-transparent' : 'text-sparkle-text'
+                                            'text-sparkle-text'
                                         )}
                                         placeholder={composerPlaceholder}
                                         disabled={capabilities.inputDisabled || (voiceBusy && settings.assistantTranscriptionEngine !== 'browser')}
@@ -947,6 +808,7 @@ export function AssistantComposerView({
                                 <AssistantComposerContextIndicator
                                     usage={controller.latestTurnUsage}
                                     modelContextWindow={controller.selectedModelContextWindow}
+                                    model={controller.selectedModelMetadata}
                                 />
                                 {controller.showCancelWhenDirty && controller.isDirty ? (
                                     <button
@@ -970,7 +832,6 @@ export function AssistantComposerView({
                                             defaultMode={controller.busyMessageMode}
                                             disabled={sendActionDisabled}
                                             queuedCount={controller.queuedMessageCount}
-                                            onModeUsed={(assistantBusyMessageMode) => updateSettings({ assistantBusyMessageMode })}
                                             onQueue={controller.handleQueueSend}
                                             onForce={controller.handleForceSend}
                                         />
@@ -978,6 +839,7 @@ export function AssistantComposerView({
                                             disabled={sendActionDisabled}
                                             isConnected={controller.isConnected}
                                             isThinking={true}
+                                            isStopping={controller.isStopping}
                                             canSend={false}
                                             label={currentSubmitLabel}
                                             reconnectPending={controller.reconnectPending}
@@ -1002,6 +864,7 @@ export function AssistantComposerView({
                                         disabled={sendActionDisabled}
                                         isConnected={controller.isConnected}
                                         isThinking={controller.isThinking}
+                                        isStopping={controller.isStopping}
                                         canSend={canSend}
                                         label={currentSubmitLabel}
                                         reconnectPending={controller.reconnectPending}
@@ -1015,6 +878,7 @@ export function AssistantComposerView({
                             )}
                         </div>
                     </div>
+                    {controller.selectionUnavailableReason ? <p role="status" className="mt-1 px-2 text-xs text-amber-200">{controller.selectionUnavailableReason}</p> : null}
                     {speechError ? (
                         <div role="alert" className="mt-1.5 flex min-h-7 flex-wrap items-center gap-x-3 gap-y-1 px-2 text-[10px] leading-4 text-amber-200/80">
                             <span className="min-w-0 flex-1">{speechError}</span>
@@ -1043,7 +907,7 @@ export function AssistantComposerView({
                     onUpdatePastedText={controller.updateContextFileText}
                     onClose={() => controller.setPreviewAttachment(null)}
                 />
-            </div>
+            </div></ComposerMenuContext.Provider>
 
         </>
     )

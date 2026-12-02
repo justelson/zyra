@@ -21,14 +21,16 @@ export type AssistantComposerHandlersArgs = {
     isSending: boolean
     isThinking: boolean
     busyMessageMode: AssistantBusyMessageMode
+    startInNewWorktree?: boolean
     onStop?: () => Promise<void> | void
     onSend: (prompt: string, contextFiles: ComposerContextFile[], options: {
+        startInNewWorktree?: boolean
         model?: string
         runtimeMode: AssistantRuntimeMode
         interactionMode: AssistantInteractionMode
         effort: AssistantComposerPreferenceEffort
         serviceTier?: 'fast'
-        dispatchMode?: 'immediate' | 'queue' | 'force'
+        dispatchMode?: 'immediate' | 'queue' | 'steer' | 'force'
     }) => Promise<boolean>
     text: string
     setText: SetStringState
@@ -71,8 +73,13 @@ export type AssistantComposerHandlersArgs = {
     removingAttachmentIds: string[]
     setRemovingAttachmentIds: SetStringArrayState
     textareaRef: RefObject<HTMLTextAreaElement | null>
+    /** Async file reads may finish after navigation or question replacement. */
+    isAttachmentOwnerCurrent?: () => boolean
+    pendingAttachmentOperations?: Set<symbol>
     onBlockedSend?: (message: string) => void
+    sendBlockedReason?: string | null
     onOptimisticSendClear?: () => void
+    canClearAcceptedDraft?: (submittedText: string, submittedFiles: ComposerContextFile[]) => boolean
     shouldRestoreAfterFailedSend?: () => boolean
     onRestoreFailedSendDraft?: (draft: string) => void
 }

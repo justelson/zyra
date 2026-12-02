@@ -14,6 +14,7 @@ Status words used below:
 - [Repository map](repository-map.md) — **Current.** Ownership and cleanup policy for every top-level Zyra surface.
 - [Subagents and workflows](guides/subagents-workflows.md) — **Current.** User/developer guide for fleet and workflow behavior.
 - [Model support](guides/model-support.md) — **Current.** Supported providers/models and deferred compatibility work.
+- [Model-specific instructions](guides/model-instructions.md) — **Current.** Optional local model notes alongside speaking styles and workspace instructions.
 - [Agent-control security and operations](security/agent-control.md) — **Current.** Authority, approval, transport, and incident boundaries.
 - [Product analytics setup](guides/product-analytics-setup.md) — **Current.** Opt-in PostHog credentials, endpoint validation, and local status.
 - [Product analytics security and privacy](security/product-analytics.md) — **Current.** Data prohibition, process boundaries, and incident response.
@@ -26,6 +27,8 @@ Status words used below:
 - [Public roadmap](roadmap.md) — **Draft targets, maintained backlog.** Upcoming stabilization fixes, update-process improvements, issue intake, and verification criteria. Planned work is not an implemented contract.
 
 ## Architecture
+
+- [Personal tools and build previews](architecture/personal-tools-and-build-preview.md) — **Draft / Coming soon.** Lightweight developer previews and a future everyday-user edition with most developer surfaces removed, saved local personal tools, and optional publishing to the user's own Cloudflare account. Consumer implementation has not started.
 
 - [Agent server](architecture/agent-server.md) — **Current.** Shared server authority, persistence, and client flow.
 - [Canonical chat integrity](architecture/canonical-chat-integrity.md) — **Current.** Cross-client identity, indexed history, metadata, recovery, and migration safety.

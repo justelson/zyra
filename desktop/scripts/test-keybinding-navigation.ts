@@ -61,6 +61,13 @@ try {
     dispatchAppNavigation('app.findInChat', navigate)
     assert.equal(findRequests, 1)
     stopFind()
+    for (const [command, binding] of [['app.searchFiles', 'Ctrl+p'], ['app.searchProjectContents', 'Ctrl+Shift+f']] as const) {
+        const before = routes.length
+        dispatchAppNavigation(command, navigate, activeThreadRoute)
+        assert.equal(events.at(-1), 'zyra:quick-open')
+        assert.equal(routes.length, before, 'search overlays preserve the current chat route')
+        assert.deepEqual(effectiveBindings(command, 'win32', {}), [binding])
+    }
     let saveRequests = 0
     const stopSave = subscribeAssistantFileSave(() => { saveRequests++; return true })
     dispatchAppNavigation('app.saveFile', navigate)
@@ -96,8 +103,9 @@ try {
     assert.match(inspectorSidebar, /tabs\.length === 0[\s\S]*addTabItems\.map[\s\S]*void item\.onSelect\(\)/, 'the empty Inspector offers the same live actions as the add-tab menu')
     assert.match(inspectorSidebar, /flex-wrap justify-center[\s\S]*flexBasis: 'calc\(\(100% - 1\.5rem\) \/ 3\)'/, 'empty-state actions form a centered three-column grid')
     assert.match(inspectorSidebar, /shortcutLabel\(commandId\)\.split\(' \/ '\)\[0\]/, 'each empty-state action shows its configured keyboard shortcut')
-    assert.match(inspectorSidebar, /rounded-\[4px\][\s\S]*?<kbd className="[^"]*rounded-\[3px\][\s\S]*?\{shortcut \|\| 'No shortcut'\}[\s\S]*?<\/kbd>[\s\S]*?<\/button>/, 'sharp-cornered tiles contain their shortcut keycaps')
-    assert.match(source('renderer/src/pages/assistant/AssistantComposerView.tsx'), /subscribeAssistantComposerFocus[\s\S]*textarea\.focus\(\)/)
+    assert.match(inspectorSidebar, /rounded-\[4px\][\s\S]*?<ShortcutKeycaps id=\{commandId\} platform=\{shortcutPlatform\(\)\} overrides=\{settings.keyboardShortcuts\}[\s\S]*?<\/button>/, 'sharp-cornered tiles use shared per-key caps with effective platform overrides')
+    assert.match(source('renderer/src/pages/assistant/AssistantComposerView.tsx'), /useAssistantComposerFocus\([\s\S]*sessionId: controller\.loadedSessionId/)
+    assert.match(source('renderer/src/pages/assistant/useAssistantComposerFocus.ts'), /subscribeAssistantComposerFocus[\s\S]*textarea\.focus\(\)/)
     assert.match(source('main/native-overlay-manager.ts'), /prepareAppShortcutInput\(contents, input, owner\.contents\)/)
     console.log('Navigation dispatch, deferred workspace/composer intent and capture wiring: ok')
 } finally {

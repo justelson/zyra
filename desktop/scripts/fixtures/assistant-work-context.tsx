@@ -56,7 +56,7 @@ Object.assign(window, { sidebarContinuityCheck: (async () => {
         check(parseFloat(getComputedStyle(titleText).fontSize) > parseFloat(getComputedStyle(label).fontSize), 'chat title has stronger hierarchy than its quiet work context')
         check(getComputedStyle(titleText).color !== getComputedStyle(label).color, 'primary chat title has distinct contrast from context')
         check(Math.abs(subtitle.getBoundingClientRect().left - heading.getBoundingClientRect().left) < 1 && Math.abs(subtitle.getBoundingClientRect().width - heading.getBoundingClientRect().width) < 1, 'primary title uses the full row width without icon indentation')
-        check(metadata.textContent?.includes('gpt-6.1-sol') && metadata.querySelector('[aria-label="openai model provider"]'), 'actual thread model and provider icon are visible in the third row')
+        check(metadata.textContent?.includes('gpt-6.1-sol') && metadata.querySelector('[role="img"][aria-label="OpenAI API"] svg'), 'actual thread model and provider icon are visible in the third row')
         check(subtitle.getBoundingClientRect().top >= heading.getBoundingClientRect().bottom && metadata.getBoundingClientRect().top >= subtitle.getBoundingClientRect().bottom, 'context, title and metadata form three distinct rows')
         check(card.getBoundingClientRect().height === 80, `ordinary three-row card has breathing room at ${width}px`)
     }

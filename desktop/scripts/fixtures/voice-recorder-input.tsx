@@ -128,7 +128,8 @@ export async function checkVoiceRecorderInput(root: Root): Promise<string[]> {
     await wait(() => getComputedStyle(frame).boxShadow !== unfocusedShadow, `Focused recording shows the composer focus ring (baseline: ${unfocusedShadow}; classes: ${frame.className})`)
     input.blur(); await focusStyle(false); await sleep()
     check(document.activeElement !== input, 'Recording input releases DOM focus')
-    action('Stop and transcribe voice note').click()
+    const keepVoiceDraft = () => document.querySelector<HTMLElement>('[aria-label="Voice note recorder"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true }))
+    keepVoiceDraft()
     await wait(() => !voice.isRecording && !voice.isTranscribing, 'Stop finishes transcription')
     check(draft === 'typed draft spoken words' && sent.length === 0, `Stop leaves the transcript in the draft without sending: ${JSON.stringify({ draft, sent: sent.length, apiCalls, payloads: payloads.length, error: voice.speechError, starting: voice.isStarting, recording: voice.isRecording, transcribing: voice.isTranscribing, loadedSessionId: controller.loadedSessionId, stored: readAssistantComposerSessionState(scope), model: controller.selectedModel })}`)
 
@@ -138,7 +139,7 @@ export async function checkVoiceRecorderInput(root: Root): Promise<string[]> {
     clockOffset = 130_000
     await new Promise(resolve => setTimeout(resolve, 180))
     check(voice.isRecording && !voice.isTranscribing && voice.durationMs > 120_000, 'Recording continues beyond the old two-minute auto-stop')
-    action('Stop and transcribe voice note').click()
+    keepVoiceDraft()
     await wait(() => !voice.isRecording && !voice.isTranscribing, 'Long recording finishes normally')
     check(payloads.at(-1).durationMs > 130_000 && payloads.at(-1).durationMs < 480_000, 'The complete long PCM recording reaches transcription, without truncation at two minutes')
     check(draft === 'long draft spoken words' && sent.length === 0, 'A long Stop result remains a draft, not an automatic send')
@@ -213,7 +214,7 @@ export async function checkVoiceRecorderInput(root: Root): Promise<string[]> {
 
     release = undefined as any
     await start('pending edit')
-    action('Stop and transcribe voice note').click()
+    keepVoiceDraft()
     await wait(() => Boolean(release), 'Delayed draft transcription starts')
     scope = 'voice-fixture:other'; render(); await sleep()
     scope = originalScope; render(); await sleep()
@@ -224,7 +225,7 @@ export async function checkVoiceRecorderInput(root: Root): Promise<string[]> {
 
     release = undefined as any
     await start('unmounted pending draft')
-    action('Stop and transcribe voice note').click()
+    keepVoiceDraft()
     await wait(() => Boolean(release), 'Pending-unmount transcription starts')
     mounted = false; render()
     const otherPage = document.querySelector<HTMLButtonElement>('[data-navigation-target]')!

@@ -557,7 +557,8 @@ const paste = () => {
     }
     await record()
     check(button('Continue')?.disabled !== false, 'Continue cannot advance during recording')
-    button('Stop and transcribe voice note').click()
+    const keepVoiceDraft = () => document.querySelector<HTMLElement>('[aria-label="Voice note recorder"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true }))
+    keepVoiceDraft()
     await wait(() => input()?.value === 'Typed draft dictated detail', 'Dictation appends to the question answer, not an unrelated composer draft')
     check(responses.length === initialVoiceResponses && microphoneStops > 0, 'Stop releases the microphone and leaves the answer editable without submitting')
     await record()
@@ -571,7 +572,7 @@ const paste = () => {
     questionId = 'voice-cancelled-request'; render(); await sleep(); await sleep()
     deferVoice = true
     await record()
-    button('Stop and transcribe voice note').click()
+    keepVoiceDraft()
     await wait(() => Boolean(releaseVoice), 'Deferred question transcription starts')
     questionId = 'voice-next-request'; render(); await sleep(); await sleep()
     releaseVoice!({ success: true, text: 'discard stale recording' }); await sleep(); await sleep()
@@ -583,7 +584,7 @@ const paste = () => {
     typeAnswer('A note'); await sleep(); button('Continue').click()
     await wait(() => Boolean(document.querySelector('input[type="number"]')), 'Numeric question opens')
     voiceTranscript = '7'
-    await record(); button('Stop and transcribe voice note').click()
+    await record(); keepVoiceDraft()
     await wait(() => document.querySelector<HTMLInputElement>('input[type="number"]')?.value === '7' && document.querySelector<HTMLInputElement>('input[type="range"]')?.value === '7', 'Scalar questions support dictation without a duplicate text composer')
     check(!input(), 'Numeric questions have no duplicate message input below the control')
     check(!button('Continue').disabled, 'Dictated numeric answer obeys normal validation')
@@ -627,13 +628,13 @@ const paste = () => {
     await wait(() => Boolean(document.querySelector('[data-question-date-picker]')), 'Custom date question opens')
     check(!input() && !document.querySelector('input[type="date"]') && button('Continue').disabled, 'Required date questions show only the custom picker and remain unanswered initially')
     voiceTranscript = '2026-10-22'
-    await record(); button('Stop and transcribe voice note').click()
+    await record(); keepVoiceDraft()
     await wait(() => document.querySelector('[data-question-date-picker]')?.getAttribute('data-date-value') === '2026-10-22', 'Date dictation updates the custom picker without a textarea')
     check(!button('Continue').disabled, 'A dictated ISO date passes normal validation')
     ;(document.querySelector('[data-question-date-picker]') as HTMLButtonElement).click(); await sleep(); button('Clear date').click(); await sleep()
     check(button('Continue').disabled, 'Clearing a required custom date prevents advancing')
     voiceTranscript = '2026-02-31'
-    await record(); button('Stop and transcribe voice note').click()
+    await record(); keepVoiceDraft()
     await wait(() => document.querySelector('[data-question-date-picker]')?.getAttribute('aria-invalid') === 'true', 'Impossible dictated dates are marked invalid')
     check(button('Continue').disabled, 'Invalid calendar dates cannot be submitted')
     ;(document.querySelector('[data-question-date-picker]') as HTMLButtonElement).click(); await sleep(); button('Today').click(); await sleep()

@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState, type RefObject } from 'react'
-import { ArrowUp, Loader2, Square, X } from 'lucide-react'
+import { ArrowUp, Loader2, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 const BAR_WIDTH_PX = 2
@@ -104,9 +104,12 @@ export const AssistantVoiceRecorderBar = memo(function AssistantVoiceRecorderBar
                     onCancel()
                     return
                 }
-                if (event.key !== 'Enter' || event.shiftKey || event.target !== event.currentTarget) return
+                if (event.key !== 'Enter' || event.target !== event.currentTarget) return
                 event.preventDefault()
-                if (!disabled && !isTranscribing && !event.repeat) onSend()
+                if (!disabled && !isTranscribing && !event.repeat) {
+                    if (event.shiftKey) onSubmit()
+                    else onSend()
+                }
             }}
             aria-label={isTranscribing ? 'Voice note transcription' : 'Voice note recorder'}
             aria-description={isTranscribing ? undefined : durationLabel}
@@ -156,23 +159,8 @@ export const AssistantVoiceRecorderBar = memo(function AssistantVoiceRecorderBar
 
             <div className={cn(
                 'flex shrink-0 items-center gap-1 transition-[width,margin,opacity,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transform-none motion-reduce:transition-none',
-                isTranscribing ? '-ml-2 w-0 scale-75 opacity-0' : 'ml-0 w-[4.25rem] scale-100 opacity-100'
+                isTranscribing ? '-ml-2 w-0 scale-75 opacity-0' : 'ml-0 w-8 scale-100 opacity-100'
             )}>
-                <button
-                    type="button"
-                    onClick={onSubmit}
-                    disabled={disabled || isTranscribing}
-                    tabIndex={isTranscribing ? -1 : 0}
-                    aria-hidden={isTranscribing}
-                    className={cn(
-                        'inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/[0.10] bg-white/[0.05] text-sparkle-text-secondary transition-colors duration-200',
-                        'hover:bg-white/[0.10] hover:text-sparkle-text disabled:cursor-not-allowed disabled:opacity-45 motion-reduce:transition-none'
-                    )}
-                    title="Stop and transcribe voice note"
-                    aria-label="Stop and transcribe voice note"
-                >
-                    <Square size={10} fill="currentColor" strokeWidth={1.8} />
-                </button>
                 <button
                     type="button"
                     onClick={onSend}
@@ -180,7 +168,7 @@ export const AssistantVoiceRecorderBar = memo(function AssistantVoiceRecorderBar
                     tabIndex={isTranscribing ? -1 : 0}
                     aria-hidden={isTranscribing}
                     className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--accent-primary)] text-[var(--accent-contrast)] transition-colors hover:bg-[color-mix(in_srgb,var(--accent-primary)_88%,var(--color-text))] disabled:cursor-not-allowed disabled:opacity-45 motion-reduce:transition-none"
-                    title="Transcribe and send voice note"
+                    title="Transcribe and send voice note (Shift+Enter to keep as draft)"
                     aria-label="Transcribe and send voice note"
                 >
                     <ArrowUp size={18} strokeWidth={2.25} />

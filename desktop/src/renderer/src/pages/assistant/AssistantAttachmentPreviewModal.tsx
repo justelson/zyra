@@ -220,7 +220,7 @@ export default function AssistantAttachmentPreviewModal({
                         <Suspense fallback="Loading document…"><OfficePreviewContent filePath={originalPath!} fileName={meta.name} type={meta.ext} /></Suspense>
                     ) : isImagePreview ? (
                         <div className="flex h-full flex-col">
-                            <div className="min-h-0 flex-1"><ImagePreviewContent filePath={file.previewDataUrl || originalPath || ''} fileName={meta.name} isExpanded /></div>
+                            <div className="min-h-0 flex-1"><ImagePreviewContent filePath={(file.path.startsWith('clipboard://') && originalPath) || file.previewDataUrl || originalPath || ''} fileName={meta.name} isExpanded /></div>
                             {annotation?.comment && <p className="max-h-32 overflow-auto px-4 py-3 text-sm text-sparkle-text">{annotation.comment}</p>}
                         </div>
                     ) : isVideoPreview ? (

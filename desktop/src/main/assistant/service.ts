@@ -591,6 +591,7 @@ export class AssistantService {
                 const session = getSelectedSession(this.state.snapshot)
                 const thread = getActiveThread(session)
                 if (!session || !thread?.providerThreadId || (canonicalChatId && thread.providerThreadId !== canonicalChatId)) return
+                if (![...this.threadViews.values()].some(view => view.threadId === thread.id && view.expiresAt > Date.now())) return
                 // An external writer may commit without delivering a worker event.
                 // Reuse the bounded, generation-tracked read used on navigation.
                 if (this.canonicalHistoryRefresh.current(thread.providerThreadId)) return this.ensureCanonicalHistoryLoaded(session, thread)

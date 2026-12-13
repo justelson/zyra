@@ -7,6 +7,7 @@ import vm from 'node:vm';
 import { loadSkillsFromDir, formatSkillsForPrompt } from '../src/runtime/engine/src/core/skills.js';
 import { resolveZyraSkillSources } from '../src/zyra-prompt-resources.mjs';
 import { createZyraPermissionGateExtension } from '../src/zyra-permission-gate.mjs';
+import { createMediaAwareRead } from '../src/media-read.mjs';
 import { HarnessConversation } from '../src/harness-conversation.mjs';
 import { createThreadTool } from '../src/threads/tool.mjs';
 import { createVisualizationTool } from '../src/visualizations/tool.mjs';
@@ -70,6 +71,7 @@ function createStartupProbe(fixture) {
   };
   const emptyTool = () => ({ name: 'offline-unused' });
   const context = vm.createContext({
+    createMediaAwareRead,
     path,
     HarnessConversation,
     createThreadTool,

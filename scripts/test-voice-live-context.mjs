@@ -273,11 +273,11 @@ try {
 
   // Conversation-owned task outcomes accompany the next typed turn as hidden data, not a second answer.
   {
-    const { hiddenTurnContext, skillTurnContext } = await load('src/turn-context.mjs');
+    const { hiddenTurnContext, skillTurnContext, runtimeTurnContext } = await load('src/turn-context.mjs');
     const sdkSource = await readFile(path.join(root, 'src/zyra-sdk.mjs'), 'utf8');
     const contextStart = sdkSource.indexOf('function prepareZyraTurnContext(');
     const contextEnd = sdkSource.indexOf('\nexport async function runZyraPrompt(', contextStart);
-    const prepare = vm.runInNewContext(`(${sdkSource.slice(contextStart, contextEnd)})`, { hiddenTurnContext, skillTurnContext, injectLayeredMemory: () => '', defaults: { dataRoot: temporaryDirectory } });
+    const prepare = vm.runInNewContext(`(${sdkSource.slice(contextStart, contextEnd)})`, { hiddenTurnContext, skillTurnContext, runtimeTurnContext, injectLayeredMemory: () => '', defaults: { dataRoot: temporaryDirectory } });
     const f = await fixture('private-outcome-turn-context');
     const runtime = { session: f.session, memoryEnabled: false };
     const prompt = 'What happened to the task started in Voice?';

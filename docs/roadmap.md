@@ -1,5 +1,7 @@
 # Zyra roadmap
 
+ChatGPT model discovery now checks the stable Codex client version on catalog refresh. Older client versions could omit new models from the same subscription. A validated manifest records the working version per account; offline startup and failed refreshes preserve cached availability. Target: next Windows Preview. Checks: `test:openai-model-catalog`, `test:bridge-startup-catalog`, Desktop `test:model-catalog-refresh`.
+
 Chat image-preview navigation and mid-turn recovery are fixed locally, with release target unassigned. Image resources follow loaded transcript messages independently of Review, retain progress-message images and the opened image, and deduplicate repeated path/URL references. Single-image navigation starts collapsed and remains available. Unknown model failures receive one bounded continuation attempt; known transient failures retain the configured retry budget, while Stop, permanent request/account errors and explicitly unsafe resubmissions remain excluded. Desktop keeps the same working turn and displays an error row followed by retry/reconnect progress, updating it in place on success. Focused runtime/projector/resource tests and hidden actual-modal/recovery rendering pass; packaged/provider acceptance remains separate. Owning check: Desktop `test:chat-resource-recovery`.
 
 

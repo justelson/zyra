@@ -24,7 +24,11 @@ rejects external Pi dependencies and imports, and exercises the local exports.
 Terminal native source and platform prebuilds live in `terminal/native/`.
 
 OpenAI discovery is owned by `../openai-model-catalog.mjs`: account-visible
-endpoint results replace the provider catalog, including removed models. Other
+endpoint results replace the provider catalog, including removed models. ChatGPT
+refresh checks the stable `@openai/codex` version from the public npm registry
+without account headers, redirects, or installing code. Only the version number
+is used for the ChatGPT manifest query. The account-scoped cache retains the last
+compatible version; offline and cache-only reads never perform a release lookup. Other
 providers retain local baseline metadata and their direct transport discovery.
 An optional catalog overlay requires an explicitly configured
 `ZYRA_MODEL_CATALOG_URL`; no upstream Pi catalog service is contacted.

@@ -38,6 +38,59 @@ const fetchImpl = async (url, init) => {
 };
 const options = { stateDirectory, authStorage, fetchImpl };
 try {
+  // A new stable client unlocks a model for the same account, without a Zyra change.
+  const versionDirectory = join(stateDirectory, 'versioned');
+  const versions = [];
+  let latest = '0.199.0';
+  let probes = 0;
+  const versionOptions = {
+    ...options, catalogDirectory: versionDirectory,
+    pricingFetchImpl: async () => ({ ok: false }),
+    fetchImpl: async (url, init) => {
+      if (url.startsWith('https://registry.npmjs.org/')) {
+        probes++;
+        assert.equal(init.credentials, 'omit');
+        assert.equal(init.redirect, 'error');
+        assert.equal(init.headers?.Authorization, undefined);
+        assert.equal(init.headers?.['ChatGPT-Account-Id'], undefined);
+        if (!latest) throw Error('offline');
+        return { ok: true, json: async () => ({ name: '@openai/codex', version: latest }) };
+      }
+      const version = new URL(url).searchParams.get('client_version');
+      versions.push(version);
+      assert.equal(init.headers['ChatGPT-Account-Id'], 'account-one');
+      if (version === '0.200.0') return { ok: false, status: 400 };
+      if (version === '0.200.1') return { ok: true, json: async () => ({ incompatible: true }) };
+      if (version === '0.200.2') return { ok: false, status: 429 };
+      return { ok: true, json: async () => ({ models: [{ slug: version === '0.199.0' ? 'new-astra' : 'legacy' }] }) };
+    },
+  };
+  const discover = async extra => (await syncOpenAIModelCatalog({ ...versionOptions, ...extra })).get('openai-codex')[0].id;
+  assert.equal(await discover(), 'new-astra');
+  assert.equal(await discover(), 'new-astra');
+  assert.equal(await discover({ cacheOnly: true, forceRefresh: true }), 'new-astra');
+  assert.equal(await discover({ env: { ZYRA_OFFLINE: '1' }, forceRefresh: true }), 'new-astra');
+  assert.equal(probes, 1);
+  assert.deepEqual(versions, ['0.199.0']);
+  for (latest of ['0.200.0', null, '0.201.0-alpha.1', '0.100.0', '0.202.0&other=1']) {
+    assert.equal(await discover({ forceRefresh: true }), 'new-astra');
+  }
+  assert.deepEqual(versions, ['0.199.0', '0.200.0', ...Array(5).fill('0.199.0')]);
+  assert.equal(probes, 6);
+  latest = '0.200.1';
+  assert.equal(await discover({ forceRefresh: true }), 'new-astra');
+  assert.deepEqual(versions.slice(-2), ['0.200.1', '0.199.0']);
+  latest = '0.200.2';
+  await assert.rejects(discover({ forceRefresh: true }), /HTTP 429/);
+  assert.equal(versions.at(-1), '0.200.2', 'do not retry rate limits');
+  assert.equal(await discover({ cacheOnly: true }), 'new-astra');
+  latest = '0.201.0';
+  assert.equal(await discover({ forceRefresh: true }), 'legacy', 'valid replacement catalogs are authoritative');
+  assert.equal(versions.at(-1), latest);
+  account = 'account-two';
+  assert.deepEqual((await syncOpenAIModelCatalog({ ...versionOptions, cacheOnly: true })).get('openai-codex'), []);
+  account = 'account-one';
+
   let catalog = await syncOpenAIModelCatalog({ ...options, forceRefresh: true });
   assert.deepEqual(catalog.get('openai-codex').map(m => m.id), ['future-new-model'], 'Provider discovery must add models absent from Pi.');
   assert.deepEqual(catalog.get('openai-codex')[0].supportedEfforts, ['high', 'max']);

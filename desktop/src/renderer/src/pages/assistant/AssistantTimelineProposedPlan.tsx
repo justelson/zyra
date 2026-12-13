@@ -109,15 +109,15 @@ export const TimelineProposedPlan = memo(({
         }
     }, [expanded, scrollContainerRef])
 
-    const floatingCollapseButton = overlayContainerRef?.current ? createPortal(
-        <div className={cn('pointer-events-none absolute inset-0 z-30 transition-all duration-200', expanded && showFloatingCollapse ? 'translate-y-0 opacity-100' : 'translate-y-2 opacity-0')}>
+    const floatingCollapseButton = expanded && showFloatingCollapse && overlayContainerRef?.current ? createPortal(
+        <div className="pointer-events-none absolute inset-0 z-30">
             <div className="mx-auto flex h-full w-full max-w-3xl items-end justify-end px-4 pb-6">
                 <button
                     type="button"
                     onClick={() => setExpanded(false)}
                     className={cn(
                         'inline-flex h-9 items-center gap-1.5 rounded-full border border-white/10 bg-sparkle-card/95 px-3 text-[11px] font-medium text-sparkle-text-secondary shadow-[0_16px_40px_rgba(0,0,0,0.28)] backdrop-blur-xl transition-colors hover:border-white/20 hover:bg-white/[0.05] hover:text-sparkle-text',
-                        expanded && showFloatingCollapse ? 'pointer-events-auto' : 'pointer-events-none'
+                        'pointer-events-auto'
                     )}
                 >
                     <span>Show less</span>
@@ -129,10 +129,10 @@ export const TimelineProposedPlan = memo(({
     ) : null
 
     return (
-        <div className="max-w-4xl py-1">
+        <div className="min-w-0 max-w-4xl py-1">
             <section ref={planRef} className="overflow-hidden rounded-2xl border border-white/10 bg-sparkle-card">
-                <div className="flex items-start justify-between gap-3 border-b border-white/5 px-4 py-3">
-                    <div className="min-w-0">
+                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/5 px-4 py-3">
+                    <div className="min-w-0 flex-[1_1_12rem]">
                         <div className="flex items-center gap-2">
                             <span className="rounded-full border border-violet-400/20 bg-violet-500/[0.10] px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-violet-200">Plan</span>
                             <span className="text-[11px] text-sparkle-text-muted">{formatAssistantDateTime(plan.updatedAt)}</span>
@@ -154,7 +154,7 @@ export const TimelineProposedPlan = memo(({
                                 className={cn('inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-[11px] font-medium transition-colors', implementing ? 'cursor-not-allowed border-white/8 bg-white/[0.03] text-sparkle-text-muted' : 'border-emerald-400/20 bg-emerald-500/[0.08] text-emerald-200 hover:border-emerald-300/35 hover:bg-emerald-500/[0.12]')}
                                 title="Start implementing this reviewed plan"
                             >
-                                {implementing ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />}
+                                {implementing ? <Loader2 size={12} className="animate-spin" /> : <Play size={14} fill="currentColor" strokeWidth={2.5} strokeLinejoin="round" aria-hidden="true" />}
                                 <span>{implementing ? 'Implementing...' : 'Implement'}</span>
                             </button>
                         ) : null}

@@ -42,6 +42,8 @@ export const AssistantConversationComposerPane = memo(function AssistantConversa
     userInputResponding: boolean
     commandPending: boolean
     composerDisabled?: boolean
+    creatingChat?: boolean
+    acceptNewChatDraft?: boolean
     sending: boolean
     thinking: boolean
     queuedMessageCount: number
@@ -120,7 +122,9 @@ export const AssistantConversationComposerPane = memo(function AssistantConversa
     declinePendingPlaygroundLabRequest: () => Promise<void>
 }) {
     const placement = props.placement || 'bottom'
-    useAssistantComposerPlacementMotion(props.paneRef, placement)
+    const animatePlacement = useAssistantComposerPlacementMotion(
+        props.paneRef, placement, `${props.selectedSessionId || ''}:${props.configurationThreadId || ''}`
+    )
     const queueState = useAssistantComposerQueueState(props.selectedSessionId)
     const dockRef = useRef<HTMLDivElement | null>(null)
     const shelfBoundsRef = useRef<AssistantElementBounds | null>(null)
@@ -155,7 +159,7 @@ export const AssistantConversationComposerPane = memo(function AssistantConversa
     const showMessageDock = isWaitingForControlApproval || isWaitingForApproval || (!hasPendingQuestions && !hasPendingPlaygroundLabRequest && !pendingTerminalAccessRequest)
     const isConnecting = props.isConnecting ?? (props.commandPending && !props.assistantConnected)
     const reconnectPending = props.reconnectPending ?? (props.commandPending && !props.assistantConnected)
-    const composerDisabledReason = deriveAssistantComposerDisabledReason({
+    const composerDisabledReason = props.creatingChat ? null : deriveAssistantComposerDisabledReason({
         sessionId: props.selectedSessionId,
         sessionMode: props.selectedSessionMode,
         projectPath: props.selectedProjectPath
@@ -234,7 +238,8 @@ export const AssistantConversationComposerPane = memo(function AssistantConversa
                 <div
                     ref={setDockRef}
                     className={cn(
-                        'relative isolate mx-auto w-full transition-[max-width] duration-[460ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none',
+                        'relative isolate mx-auto w-full',
+                        animatePlacement ? 'transition-[max-width] duration-[460ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none' : 'transition-none',
                         placement === 'center' ? 'max-w-2xl' : 'max-w-[760px]'
                     )}
                     data-assistant-composer-hitbox="true"
@@ -270,6 +275,8 @@ export const AssistantConversationComposerPane = memo(function AssistantConversa
                     {!answeringAsync ? <AssistantComposer
                         queueState={queueState}
                         sessionId={props.selectedSessionId}
+                        creatingChat={props.creatingChat}
+                        acceptNewChatDraft={props.acceptNewChatDraft}
                         modelInactivity={props.assistantConnected && !isWaitingForApproval && !isWaitingForControlApproval && props.onPingModel && props.onStop ? {
                             progress: props.modelRequestProgress || null,
                             turnId: props.modelProgressTurnId || null,

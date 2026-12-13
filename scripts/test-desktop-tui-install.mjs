@@ -33,7 +33,8 @@ try {
     const first = await installDesktopTui({ ...f.options, directory: f.directory, version: '0.7.1-dev.1' });
     assert(first.installed);
     assert.equal(first.namespace.channel, 'desktop');
-    assert.equal(first.namespace.stateDirectory, path.join(f.paths.appData, 'Zyra-dev', 'assistant', 'agent-server'));
+    assert.equal(first.namespace.stateDirectory, path.join(f.paths.appData, 'Zyra Preview', 'assistant', 'agent-server'));
+    assert.equal(first.sourceNamespace, false);
     assert.equal(await readFile(stable, 'utf8'), 'untouched stable command');
     const source = f.paths.command.replace(/(?:\.cmd)?$/, platform === 'win32' ? '-source.cmd' : '-source');
     assert.equal(await readFile(source, 'utf8'), legacy, 'source command remains explicitly usable');
@@ -42,11 +43,19 @@ try {
     assert(launcher.includes(platform === 'win32' ? 'if defined ZYRA_STATE_DIR' : 'if [ -z "${ZYRA_STATE_DIR:-}" ]'), 'explicit namespace overrides remain honored');
     if (platform === 'win32') { assert(launcher.includes('%~dp0')); assert(!launcher.includes('Ω')); }
     assert.equal((await installDesktopTui({ ...f.options, directory: f.directory })).executable, first.executable);
+    // Earlier builds remembered a source launcher even after Desktop took ownership.
+    const registrationFile = path.join(f.paths.cache, 'installed.json');
+    const registration = JSON.parse(await readFile(registrationFile, 'utf8'));
+    registration.sourceNamespace = true;
+    registration.namespace.stateDirectory = path.join(f.paths.appData, 'Zyra-dev', 'assistant', 'agent-server');
+    await writeFile(registrationFile, JSON.stringify(registration));
     await f.pack('0.7.1-dev.2');
     const next = await installDesktopTui({ ...f.options, directory: f.directory });
     assert.notEqual(next.executable, first.executable);
     await assert.rejects(lstat(first.executable), { code: 'ENOENT' });
     assert.deepEqual(next.namespace, first.namespace);
+    assert.equal(next.sourceNamespace, false);
+    assert.match(await readFile(f.paths.command, 'utf8'), /Zyra Preview/);
     assert.deepEqual(await removeDesktopTui({ ...f.options, version: '0.7.1-dev.1' }), { removed: false });
     assert((await removeDesktopTui({ ...f.options, version: '0.7.1-dev.2' })).removed);
     assert.equal(await readFile(f.paths.command, 'utf8'), legacy);

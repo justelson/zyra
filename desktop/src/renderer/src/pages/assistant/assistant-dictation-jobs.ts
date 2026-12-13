@@ -45,7 +45,18 @@ export function createAssistantDictationJob(input: {
     let correctedThrough = ''
     const afterCorrection = (spoken: string, prefix: string) => {
         const text = spoken.trim()
-        return text.startsWith(prefix) ? text.slice(prefix.length).trim() : ''
+        if (text.startsWith(prefix)) return text.slice(prefix.length).trim()
+        // Final transcripts can repunctuate a preview. Match only the original
+        // words, and never replace the corresponding user-edited segment.
+        const words = /[\p{L}\p{M}\p{N}]+/gu
+        const expected = prefix.match(words)
+        if (!expected) return ''
+        const actual = text.matchAll(words)
+        for (const word of expected) {
+            if (actual.next().value?.[0].toLowerCase() !== word.toLowerCase()) return ''
+        }
+        const start = actual.next().value?.index
+        return start === undefined ? '' : text.slice(start)
     }
     let dispatched = false
     const read = () => owners.get(input.ownerKey)?.read()

@@ -1,4 +1,5 @@
 import { app } from 'electron'
+import { canonicalServiceTier, canonicalSpeedPatch, isExternalUserMessage } from './canonical-live-sync'
 import { PrivateVoiceTaskContext } from './voice/private-voice-task-context'
 import { readModelRequestProgress } from '../../shared/assistant/model-progress'
 import { canonicalImageAttachmentSection } from './canonical-media-cache'
@@ -177,6 +178,7 @@ type ZyraSessionContext = {
     mcpPoolPromise: Promise<PluginMcpPool> | null
     model: string
     thinking: AssistantReasoningEffort
+    codexServiceTier?: ReturnType<typeof canonicalServiceTier>
     runtimeMode: AssistantRuntimeMode
     interactionMode: AssistantInteractionMode
     profile: string
@@ -1243,6 +1245,14 @@ function normalizeModelInfo(value: unknown): AssistantModelInfo | null {
     return model
 }
 
+function selectedModelMetadata(source: Record<string, unknown>, model: string) {
+    const info = asRecord(source['modelInfo'])
+    const available = Array.isArray(source['availableModels']) ? source['availableModels'] : []
+    const selected = info?.id === model ? info : available.find(entry => asRecord(entry)?.id === model)
+    const modelInfo = selected ? normalizeModelInfo(selected) : null
+    return modelInfo ? { modelInfo } : {}
+}
+
 function resolveBridgePath(root = resolveZyraRoot()): string {
     return join(root, 'src', 'zyra-ui-bridge.mjs')
 }
@@ -2157,6 +2167,7 @@ export class ZyraRuntime extends EventEmitter {
         threadId: string,
         configuration: {
             model?: string
+            codexServiceTier?: 'default' | 'priority' | 'ultrafast'
             effort?: AssistantReasoningEffort
             runtimeMode?: AssistantRuntimeMode
             interactionMode?: AssistantInteractionMode
@@ -2171,6 +2182,7 @@ export class ZyraRuntime extends EventEmitter {
         const result = await context.worker.request('configure', {
             ...(model ? { model } : {}),
             ...(configuration.effort !== undefined ? { thinking: configuration.effort } : {}),
+            ...(configuration.codexServiceTier ? { codexServiceTier: configuration.codexServiceTier } : {}),
             ...(configuration.runtimeMode !== undefined ? { runtimeMode: configuration.runtimeMode } : {}),
             ...(configuration.interactionMode !== undefined ? { interactionMode: 'default' } : {}),
             ...(profile !== undefined ? { profile } : {})
@@ -3223,6 +3235,7 @@ export class ZyraRuntime extends EventEmitter {
             context.runtimeMode = runtimeMode
             context.webSearch = webSearch
             context.webFetch = webFetch
+            context.codexServiceTier = canonicalServiceTier(result['codexServiceTier'])
             context.sessionUsage = readSessionUsage(
                 result['usage'],
                 result['contextUsage'],
@@ -3266,6 +3279,8 @@ export class ZyraRuntime extends EventEmitter {
                 threadId: context.localThreadId,
                 providerThreadId,
                 payload: {
+                    ...selectedModelMetadata(result, model),
+                    ...canonicalSpeedPatch(context.codexServiceTier),
                     model,
                     thinking,
                     profile,
@@ -3440,13 +3455,18 @@ export class ZyraRuntime extends EventEmitter {
             context.runtimeMode = runtimeMode
             context.webSearch = webSearch
             context.webFetch = webFetch
+            context.codexServiceTier = canonicalServiceTier(event['codexServiceTier']) ?? context.codexServiceTier
             this.emitRuntime({
                 eventId: randomUUID(),
                 type: 'session.config.updated',
-                createdAt: nowIso(),
+                rawMethod: 'session_config',
+                sourceSequence: metadata?.sequence,
+                createdAt: metadata?.occurredAt || nowIso(),
                 threadId: context.localThreadId,
                 providerThreadId: context.providerThreadId,
                 payload: {
+                    ...selectedModelMetadata(event, model),
+                    ...canonicalSpeedPatch(context.codexServiceTier),
                     model,
                     thinking,
                     profile,
@@ -3497,6 +3517,8 @@ export class ZyraRuntime extends EventEmitter {
                 turnId: observedTurnId,
                 payload: {
                     model: context.model,
+                    effort: context.thinking,
+                    serviceTier: canonicalSpeedPatch(context.codexServiceTier).serviceTier ?? undefined,
                     interactionMode: context.interactionMode,
                     profile: context.profile
                 }
@@ -3704,11 +3726,8 @@ export class ZyraRuntime extends EventEmitter {
             }
             const role = asString(message?.['role'])
             if (role === 'user') {
-                const originatedOutsideThisDesktopThread = Boolean(
-                    metadata?.localThreadId
-                    && metadata.localThreadId !== context.localThreadId
-                )
-                if (!turnId || !originatedOutsideThisDesktopThread) return
+                if (!turnId || (!metadata?.localThreadId && (!observedTurnId || (metadata?.replay && turnId !== context.activeTurnId)))
+                    || !isExternalUserMessage(context.localThreadId, metadata?.localThreadId, turnId, pendingPrompt?.turnId)) return
                 const content = extractAssistantEventContentParts(event, emptyAssistantContentParts(), type)
                 const sourceMessageId = asString(message?.['id'])
                 const messageId = type === 'zyra_server_prompt_accepted'

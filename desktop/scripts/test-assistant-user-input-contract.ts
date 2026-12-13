@@ -126,7 +126,8 @@ const handedOffRows = groupTimelineRowsIntoWorkSummaries({
     isWorking: false
 })
 assert.deepEqual(handedOffRows.map((row) => row.kind), ['message', 'turn-work-summary', 'message', 'user-input'], 'the final pre-question narration remains visible as the assistant handoff after Work')
-assert.equal(handedOffRows[1]?.kind === 'turn-work-summary' ? handedOffRows[1].rows[0]?.id : null, 'handoff-action')
+const handoff = handedOffRows[1]?.kind === 'turn-work-summary' ? handedOffRows[1].rows[0] : null
+assert.equal(handoff && 'activities' in handoff ? handoff.activities[0]?.id : handoff?.id, 'handoff-action')
 assert.equal(handedOffRows[2]?.kind === 'message' ? handedOffRows[2].message.id : null, 'handoff-purpose')
 const narrationBeforeActionRows = groupTimelineRowsIntoWorkSummaries({
     rows: buildTimelineRows(getTimelineEntries([

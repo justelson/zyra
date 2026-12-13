@@ -1,4 +1,5 @@
 import { createTuiModelCatalog, createTuiModelRefresher, resolveTuiModel } from './tui-model-catalog.mjs';
+import { newChatDefaults, writeComposerDefaults } from './composer-defaults.mjs';
 import { normalizeCodexServiceTierPreference } from '../codex-service-tier-preference.mjs';
 import { tuiHistoryCoverage, isCoveredTuiEvent, normalizeTuiQueue, tuiSnapshotEvents } from './tui-recovery.mjs';
 import { TuiApprovals } from './tui-approvals.mjs';
@@ -61,6 +62,8 @@ export async function createZyraTuiClientRuntime(options = {}) {
     const recent = await client.request("catalog.list", { project, limit: 1 });
     sessionSelector = recent.chats?.[0]?.sessionPath || recent.chats?.[0]?.canonicalChatId;
   }
+  const sharedRoot = client.paths.channel === 'desktop' ? client.paths.stateDirectory : null;
+  const saved = sharedRoot && !sessionSelector && !options.noSession ? newChatDefaults(sharedRoot) : {};
   const localThreadId = `tui-thread:${randomUUID()}`;
   const attached = await client.attach({
     project,
@@ -68,9 +71,10 @@ export async function createZyraTuiClientRuntime(options = {}) {
     session: sessionSelector,
     localThreadId,
     noSession: Boolean(options.noSession),
-    model: preferences.model,
-    thinking: preferences.thinking,
-    codexServiceTier: preferences.codexServiceTier,
+    model: options.model || saved.model || preferences.model,
+    thinking: options.thinking || saved.thinking || preferences.thinking,
+    codexServiceTier: requestedChatConfig.codexServiceTier || saved.codexServiceTier || preferences.codexServiceTier,
+    ...(saved.runtimeMode && !options.profile ? { runtimeMode: saved.runtimeMode } : {}),
     profile: preferences.profile || "default",
     ...requestedPermissionFields,
     webSearch: preferences.webSearch,
@@ -632,7 +636,21 @@ export async function createZyraTuiClientRuntime(options = {}) {
     appendCustomEntry: () => undefined
   };
 
-  const syncRemoteChatConfig = (patch) => request("configure", patch);
+  const syncRemoteChatConfig = async (patch, remember = true) => {
+    const result = await request('configure', patch);
+    if (sharedRoot && remember && !options.noSession) {
+      try {
+        writeComposerDefaults(sharedRoot, {
+          assistantDefaultModel: patch.model,
+          assistantDefaultEffort: patch.thinking,
+          assistantDefaultRuntimeMode: patch.runtimeMode,
+          assistantDefaultFastMode: patch.codexServiceTier === 'ultrafast' ? 'ultrafast'
+            : patch.codexServiceTier === 'priority' ? true : patch.codexServiceTier === 'default' ? false : undefined,
+        });
+      } catch { dispatch({ type: 'history_error', historical: false, errorMessage: 'Could not remember this choice for new chats.' }); }
+    }
+    return result;
+  };
   let pendingChatConfig = {};
   const queueRemoteChatConfigSync = (patch) => {
     if (disposed) return;
@@ -669,7 +687,7 @@ export async function createZyraTuiClientRuntime(options = {}) {
       ...(requestedChatConfig.thinking ? { thinking: requestedChatConfig.thinking } : {}),
       ...(requestedChatConfig.codexServiceTier ? { codexServiceTier: requestedChatConfig.codexServiceTier } : {}),
       ...(requestedChatConfig.runtimeMode ? { runtimeMode: requestedChatConfig.runtimeMode } : {}),
-    });
+    }, false);
   }
 
   const displayedQueue = kind => {

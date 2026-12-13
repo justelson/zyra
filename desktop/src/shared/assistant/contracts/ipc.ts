@@ -308,6 +308,7 @@ export interface AssistantUpdateSessionConfigurationInput {
     model?: string
     runtimeMode?: AssistantRuntimeMode
     effort?: AssistantReasoningEffort
+    codexServiceTier?: 'priority' | 'default' | 'ultrafast'
 }
 
 export interface AssistantSendPromptOptions {

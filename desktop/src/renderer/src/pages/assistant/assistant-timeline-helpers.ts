@@ -46,6 +46,13 @@ export type TimelineRenderRow =
     | { kind: 'user-input'; id: string; createdAt: string; input: AssistantPendingUserInput }
     | { kind: 'working'; id: string; createdAt: string | null }
 
+export type TimelineWorkInterruption = {
+    label: string
+    reason?: string
+    at: string
+    resumedAt?: string
+}
+
 export type TimelineTurnWorkSummaryRow = {
     kind: 'turn-work-summary'
     id: string
@@ -58,7 +65,8 @@ export type TimelineTurnWorkSummaryRow = {
     outcome: 'completed' | 'interrupted' | 'failed' | 'no-response' | null
     rows: TimelineRenderRow[]
     liveNarrationRow: TimelineRenderRow | null
-    interruptionLabel?: string
+    /** Single legacy label or the ordered history for a resumed task. */
+    interruptionLabel?: string | readonly TimelineWorkInterruption[]
 }
 
 export type TimelineDisplayRow = TimelineRenderRow | TimelineTurnWorkSummaryRow

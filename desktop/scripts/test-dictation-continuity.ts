@@ -136,8 +136,9 @@ original = { draft: 'typed pick the blue' }
 correction.transcript('pick the red picture', true)
 assert.equal(original.draft, 'typed pick the blue picture')
 const sendCorrected = correction.captureSubmission()
-correction.transcript('pick the red picture please.')
-await sendCorrected!('pick the red picture please.')
+correction.transcript('Pick the red, picture please.')
+assert.equal(original.draft, 'typed pick the blue picture please.')
+await sendCorrected!('Pick the red, picture please.')
 assert.equal(correctedSend, 'typed pick the blue picture please.')
 assert.equal(createAssistantDictationJob({ ownerKey: 'one', initialState: original, canSubmit: () => false }).captureSubmission(), undefined)
 

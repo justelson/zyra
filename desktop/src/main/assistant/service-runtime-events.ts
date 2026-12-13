@@ -1,3 +1,4 @@
+import { canonicalSpeedPatch } from './canonical-live-sync'
 import { findInactiveRuntimeCompactions, reconcileRuntimeCompaction } from './compaction-reconciliation'
 import { reconcileAssistantUserInputResponseMessageIds } from '../../shared/assistant/user-input-continuation'
 import { remoteAssistantPromptMessageId } from './canonical-message-identity'
@@ -765,11 +766,12 @@ export function handleAssistantRuntimeEvent(event: AssistantRuntimeEvent, deps: 
             threadId: eventThreadId,
             patch: {
                 model: event.payload.model || existingThread.model,
+                ...canonicalSpeedPatch(readRuntimePayloadRecord(event.payload)?.codexServiceTier),
                 thinking: event.payload.thinking,
                 profile: event.payload.profile,
                 // A warm connection can report its initial configuration after
                 // the first prompt has already selected a different mode.
-                runtimeMode: existingThread.state === 'starting' && existingThread.messages.some(message => message.role === 'user')
+                runtimeMode: event.rawMethod !== 'session_config' && existingThread.state === 'starting' && existingThread.messages.some(message => message.role === 'user')
                     ? existingThread.runtimeMode
                     : event.payload.runtimeMode,
                 webSearch: typeof event.payload.webSearch === 'boolean' ? event.payload.webSearch : existingThread.webSearch,

@@ -1,4 +1,5 @@
 import { sanitizeShortcutOverrides, type ShortcutOverrides } from '../../shared/keybindings'
+import { readComposerDefaults, watchComposerDefaults, writeComposerDefaults } from '../../../../src/agent-server/composer-defaults.mjs'
 import { readFile, rename } from 'node:fs/promises'
 import { isAssistantReasoningEffort } from '../../shared/assistant/reasoning-efforts'
 import { basename, dirname, join } from 'node:path'
@@ -213,6 +214,7 @@ export function sanitizeDevicePreferenceValue(key: string, value: unknown): unkn
     if (key === 'assistantModelCompactionOverrides') return isRecord(value) ? normalizeModelCompactionOverrides(value) : undefined
     if (key === 'appearanceLightTheme') return isLightThemeId(value) ? value : undefined
     if (key === 'appearanceDarkTheme') return value === 'dark' ? 'vercel' : isDarkThemeId(value) ? value : undefined
+    if (key === 'assistantDefaultFastMode' && value === 'ultrafast') return value
     if (BOOLEAN_KEYS.has(key)) return typeof value === 'boolean' ? value : undefined
     if (Object.prototype.hasOwnProperty.call(STRING_LIMITS, key)) {
         return sanitizeString(value, STRING_LIMITS[key]!, key === 'assistantDefaultPromptTemplate')
@@ -298,6 +300,33 @@ export class DevicePreferencesService {
         private readonly now: () => Date = () => new Date(),
         private readonly defaultProjectsFolder: string | null = null
     ) {}
+
+    /** Serialize remote changes with all other preference transactions. */
+    shareComposerDefaults(root: string): () => void {
+        const keys = ['assistantDefaultModel', 'assistantDefaultRuntimeMode', 'assistantDefaultEffort', 'assistantDefaultFastMode']
+        const sync = () => this.enqueue(async () => {
+            const record = await this.requireReadyRecord()
+            const saved = readComposerDefaults(root)
+            const missing = keys.filter(key => !(key in saved) && key in record.shared)
+            if (missing.length) writeComposerDefaults(root, Object.fromEntries(missing.map(key => [key, record.shared[key]])))
+            const patch = Object.fromEntries(Object.entries(saved).filter(([key, value]) => record.shared[key] !== value))
+            const { shared, changedKeys } = partitionDevicePreferencePatch(patch, 'desktop')
+            if (!changedKeys.length) return
+            const next = this.withPatch(record, 'desktop', shared, {})
+            await this.persist(next)
+            this.emit({ schemaVersion: DEVICE_PREFERENCES_SCHEMA_VERSION, revision: next.revision, changedKeys, sourceSurface: 'main' })
+        }).catch(() => console.warn('Could not synchronize new chat preferences.'))
+        const unsubscribe = this.subscribe(event => {
+            const record = this.hydrated?.kind === 'ready' ? this.hydrated.record : null
+            if (!record || !event.changedKeys.some(key => keys.includes(key))) return
+            const saved = readComposerDefaults(root)
+            const changed = event.changedKeys.filter(key => keys.includes(key) && saved[key] !== record.shared[key])
+            if (changed.length) writeComposerDefaults(root, Object.fromEntries(changed.map(key => [key, record.shared[key]])))
+        })
+        const close = watchComposerDefaults(root, sync)
+        void sync()
+        return () => { close(); unsubscribe() }
+    }
 
     subscribe(listener: (event: DevicePreferencesChangedEvent) => void): () => void {
         this.listeners.add(listener)

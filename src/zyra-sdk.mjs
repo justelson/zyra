@@ -232,9 +232,7 @@ export function resolveZyraStartupPreferences(project = defaults.project, option
   };
 }
 
-function resolveProjectDataDir(project) {
-  return getProjectDataDir(project);
-}
+
 
 let runtimeEnginePromise;
 let estimateTokensImpl;
@@ -2842,22 +2840,9 @@ export function calculateSessionUsage(sessionManager, completedMessage) {
   });
 }
 
-function numberValue(value) {
-  return typeof value === "number" && Number.isFinite(value) ? value : 0;
-}
 
-function extractReasoningTokens(usage) {
-  return (
-    numberValue(usage.reasoning) ||
-    numberValue(usage.reasoningTokens) ||
-    numberValue(usage.outputReasoning) ||
-    numberValue(usage.outputReasoningTokens) ||
-    numberValue(usage.outputDetails?.reasoning) ||
-    numberValue(usage.outputDetails?.reasoningTokens) ||
-    numberValue(usage.completionTokensDetails?.reasoningTokens) ||
-    numberValue(usage.completion_tokens_details?.reasoning_tokens)
-  );
-}
+
+
 
 export function getZyraAvailableThinkingLevels(runtime) {
   const session = runtime?.session;

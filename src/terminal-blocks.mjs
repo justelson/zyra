@@ -240,17 +240,7 @@ function formatHomePath(value) {
   return text;
 }
 
-function renderContextLine(status = {}, theme = fallbackTheme) {
-  const usage = status.usage ?? {};
-  const context = status.contextUsage ?? {};
-  const percent = typeof context.percent === "number" && Number.isFinite(context.percent) ? clamp(context.percent, 0, 100) : undefined;
-  const used = percent ?? (usage.total ? 0 : 0);
-  const left = percent === undefined ? undefined : Math.max(0, 100 - used);
-  const label = percent === undefined
-    ? "context use unknown"
-    : `${formatPercent(used)} used / ${formatPercent(left)} left`;
-  return `${theme.accent}${"context ".padEnd(8)}${reset} ${contextBar(used, theme)} ${label}  tokens ${formatNumber(usage.total)}`;
-}
+
 
 function contextBar(percent, theme = fallbackTheme) {
   const width = 26;
@@ -291,37 +281,7 @@ function wrapStatusRow(text, width) {
   return [lines[0], ...lines.slice(1).map((line) => `${indent}${line}`)];
 }
 
-function wrapPlain(text, width) {
-  const maxWidth = Math.max(1, width);
-  const words = String(text).replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
-  if (!words.length) return [""];
 
-  const lines = [];
-  let current = "";
-  for (const word of words) {
-    if (stripAnsi(word).length > maxWidth) {
-      if (current) {
-        lines.push(current);
-        current = "";
-      }
-      for (let index = 0; index < word.length; index += maxWidth) {
-        lines.push(word.slice(index, index + maxWidth));
-      }
-      continue;
-    }
-
-    const next = current ? `${current} ${word}` : word;
-    if (stripAnsi(next).length > maxWidth && current) {
-      lines.push(current);
-      current = word;
-    } else {
-      current = next;
-    }
-  }
-
-  if (current) lines.push(current);
-  return lines;
-}
 
 function truncateVisible(text, max) {
   const value = String(text ?? "");

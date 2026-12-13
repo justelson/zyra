@@ -86,13 +86,15 @@ export async function desktopTuiNeedsUpdate(directory, options) {
   } catch { return true; }
 }
 function initialNamespace(paths, kind, contents) {
-  if (kind === 'source') return { stateDirectory: path.join(paths.appData, 'Zyra-dev', 'assistant', 'agent-server'), channel: 'desktop' };
+  // Managed Dev always follows the installed Preview. The source command and
+  // its data remain available independently, including after a legacy upgrade.
+  if (paths.channel === 'preview') return { stateDirectory: path.join(paths.appData, 'Zyra Preview', 'assistant', 'agent-server'), channel: 'desktop' };
   if (kind === 'standalone') return { stateDirectory: path.join(paths.home, '.zyra'), channel: 'default' };
   // Preserve an explicit namespace in an older Desktop-owned Windows launcher.
   const oldChannel = contents?.match(/^set "ZYRA_AGENT_SERVER_CHANNEL=([^"\r\n]+)"\r?$/m)?.[1];
   const oldState = contents?.match(/^set "ZYRA_STATE_DIR=([^"\r\n]+)"\r?$/m)?.[1];
   const expand = value => value.replace(/%USERPROFILE%/gi, paths.home).replace(/%APPDATA%/gi, paths.appData).replace(/%%/g, '%');
-  return { stateDirectory: oldState ? expand(oldState) : path.join(paths.appData, paths.channel === 'preview' ? 'Zyra Preview' : 'Zyra', 'assistant', 'agent-server'), channel: oldChannel || 'desktop' };
+  return { stateDirectory: oldState ? expand(oldState) : path.join(paths.appData, 'Zyra', 'assistant', 'agent-server'), channel: oldChannel || 'desktop' };
 }
 export function desktopTuiLauncher(paths, registration) {
   const executable = registration.executable;
@@ -119,8 +121,10 @@ export async function installDesktopTui({ directory, publishCommand = true, name
   let previous;
   try { previous = JSON.parse(await readFile(registrationFile, 'utf8')); } catch {}
   if (kind === 'current' && (!previous || previous.channel !== paths.channel || !previous.namespace)) throw new Error('Terminal registration needs repair; its data namespace was preserved.');
-  const namespace = (kind === 'source' || kind === 'standalone' ? initialNamespace(paths, kind, current) : null) || (kind === 'current' && previous?.channel === paths.channel && typeof previous.namespace?.stateDirectory === 'string'
-    ? previous.namespace : explicitNamespace || initialNamespace(paths, kind, current));
+  const namespace = paths.channel === 'preview' ? explicitNamespace || initialNamespace(paths, kind, current)
+    : kind === 'current' ? previous.namespace
+    : kind === 'standalone' ? initialNamespace(paths, kind, current)
+    : explicitNamespace || initialNamespace(paths, kind, current);
   if (!path.isAbsolute(namespace.stateDirectory) || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(namespace.channel)) throw new Error('Invalid terminal namespace.');
   const versionName = `${verified.manifest.version}-${verified.entry.sha256.slice(0, 12)}`;
   const payload = path.join(paths.cache, 'versions', versionName);
@@ -139,7 +143,7 @@ export async function installDesktopTui({ directory, publishCommand = true, name
     finally { await rm(temporary, { force: true }); }
   }
   const registration = { schemaVersion: 1, channel: paths.channel, version: verified.manifest.version, sha256: verified.entry.sha256, executable, namespace,
-    ownerDirectory: path.resolve(directory), sourceNamespace: kind === 'source' || kind === 'current' && previous.sourceNamespace === true };
+    ownerDirectory: path.resolve(directory), sourceNamespace: false };
   if (!publishCommand) return { installed: true, path: paths.command, ...registration };
   if (kind === 'source') {
     const source = paths.command.replace(/(?:\.cmd)?$/, paths.platform === 'win32' ? '-source.cmd' : '-source');

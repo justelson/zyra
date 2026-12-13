@@ -99,7 +99,7 @@ assert.match(
 )
 assert.match(
     conversationPaneSource,
-    /onDraftStarted=\{actions\.warmSelectedSessionConnection\}/u,
+    /onDraftStarted=\{newChatHandoffActive \? undefined : actions\.warmSelectedSessionConnection\}/u,
     'the composer draft warmup must reach the canonical assistant store'
 )
 assert.match(

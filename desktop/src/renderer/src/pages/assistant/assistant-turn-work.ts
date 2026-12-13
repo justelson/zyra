@@ -244,7 +244,7 @@ function combineInterruptedWork(display: TimelineDisplayRow[], histories: Map<st
     let original = ''
     for (let index = 0; index < display.length; index++) {
         const prompt = display[index]
-        if (prompt.kind !== 'message' || prompt.message.role !== 'user' || prompt.threadMessage || isVoiceConversationMessage(prompt.message)) {
+        if (prompt.kind !== 'message' || prompt.message.role !== 'user' || isVoiceConversationMessage(prompt.message)) {
             result.push(prompt)
             pending = null
             continue
@@ -282,7 +282,7 @@ function combineInterruptedWork(display: TimelineDisplayRow[], histories: Map<st
         summary.interruptionLabel = interrupted && events.length === 1 && !events[0]!.reason ? events[0]!.label : events
         index++
         const following = display[index + 1]
-        if (interrupted && following?.kind === 'message' && following.message.role === 'user' && !following.threadMessage
+        if (interrupted && !prompt.threadMessage && !prompt.workBoundaryOnly && following?.kind === 'message' && following.message.role === 'user' && !following.threadMessage
             && !isVoiceConversationMessage(following.message) && resumesInterruptedTask(following.message, original)) {
             const attempt = display[index + 2]
             if ((attempt?.kind === 'turn-work-summary' && (attempt.running || attempt.outcome === 'interrupted' || attempt.outcome === 'completed'))
@@ -348,6 +348,7 @@ export function groupTimelineRowsIntoWorkSummaries(input: {
     let activeCompaction = false
     const histories = new Map<string, TimelineWorkInterruption[]>()
     const lastInterruptionIndex = new Map<number, number>()
+    const legacyInterruption = new Map<string, AssistantActivity>()
     for (let index = 0; index < rows.length; index += 1) {
         previousUserIndexByRow[index] = previousUserIndex
         const row = rows[index]
@@ -378,6 +379,10 @@ export function groupTimelineRowsIntoWorkSummaries(input: {
                     events.push(interruptionEvent(activity))
                     histories.set(id, events)
                     lastInterruptionIndex.set(previousUserIndex, index)
+                } else if (activity.payload?.interruption && previousUserIndex >= 0) {
+                    // Older projections can supply the reason separately from the terminal marker.
+                    const id = `turn-work-summary-${rows[previousUserIndex].id}`
+                    if (!legacyInterruption.has(id)) legacyInterruption.set(id, activity)
                 }
                 if (!isContextCompactionActivity(activity)) continue
                 const status = getContextCompactionStatus(activity)
@@ -705,7 +710,11 @@ export function groupTimelineRowsIntoWorkSummaries(input: {
     }
     let interrupted = false
     const settled = displayRows.filter(row => !(row.kind === 'working' && terminalResponseVisible && !postResponseCompactionRunning)).map((row): TimelineDisplayRow => {
-        if (row.kind === 'turn-work-summary' && row.outcome === 'interrupted') interrupted = true
+        if (row.kind === 'turn-work-summary' && row.outcome === 'interrupted') {
+            interrupted = true
+            const legacy = legacyInterruption.get(row.id)
+            if (legacy && !histories.has(row.id)) histories.set(row.id, [interruptionEvent(legacy)])
+        }
         if (row.kind !== 'turn-work-summary' || row.running || !row.completedAt) return row
         const settle = (activity: AssistantActivity) => settleActivityAtTurnEnd(activity, row.completedAt!, row.outcome || 'interrupted')
         return { ...row, rows: row.rows.map(nested => nested.kind === 'activity'
@@ -713,7 +722,5 @@ export function groupTimelineRowsIntoWorkSummaries(input: {
             : 'activities' in nested ? { ...nested, activities: nested.activities.map(settle) } : nested) }
     })
     const combined = interrupted || histories.size ? combineInterruptedWork(settled, histories) : settled
-    return rows[0]?.kind === 'message' && rows[0].workBoundaryOnly
-        ? combined.filter(row => !(row.kind === 'message' && row.workBoundaryOnly))
-        : combined
+    return combined.filter(row => !(row.kind === 'message' && row.workBoundaryOnly))
 }

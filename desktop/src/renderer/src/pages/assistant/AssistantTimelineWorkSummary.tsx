@@ -41,7 +41,7 @@ function InterruptionHistory({ events }: { events: readonly TimelineWorkInterrup
                 <li key={`${event.at}:${index}`}>
                     <div className="whitespace-pre-wrap break-words">{event.reason || event.label}</div>
                     <div className="text-[11px] text-sparkle-text-muted">
-                        {time(event.at)} · {event.reason ? event.label : 'Interruption'} {index + 1}
+                        {time(event.at)} · Interruption {index + 1}{event.reason && event.label !== 'Interrupted' ? ` · ${event.label}` : null}
                         {event.resumedAt ? ` · Resumed ${time(event.resumedAt) || ''}` : null}
                     </div>
                 </li>
@@ -130,7 +130,7 @@ export const TimelineTurnWorkSummary = memo(function TimelineTurnWorkSummary({
     const preference = useRef<boolean | null>(null)
     const events = typeof interruptionLabel === 'string' ? undefined : interruptionLabel
     const label = typeof interruptionLabel === 'string' ? interruptionLabel : interruptionLabel.at(-1)?.label || 'Interrupted'
-    const initialExpanded = working || outcome === 'failed'
+    const initialExpanded = activeCollapseLocked || (working && !events?.length) || outcome === 'failed'
     const [expanded, setExpanded] = useState(initialExpanded)
     const [contentMounted, setContentMounted] = useState(initialExpanded)
     // Restoring existing work is not a disclosure action. Its first layout
@@ -157,7 +157,7 @@ export const TimelineTurnWorkSummary = memo(function TimelineTurnWorkSummary({
         setExpanded(restored)
         setContentVisible(restored)
         setContentMounted(restored)
-    }, [threadId, startedAt, hasWork])
+    }, [threadId, startedAt, hasWork, Boolean(events?.length)])
     const statusText = statusLabel || formatWorkSummaryStatus(startedAt, completedAt, running, visibleActionCount, outcome === 'interrupted' ? label : null, events)
     useEffect(() => {
         const updateStatusText = () => {
@@ -246,7 +246,7 @@ export const TimelineTurnWorkSummary = memo(function TimelineTurnWorkSummary({
         // deltas must not close work the reader has since reopened.
         if (previousWorkingRef.current === working) return
         previousWorkingRef.current = working
-        const restoreExpanded = activeCollapseLocked || (preference.current ?? (working || outcome === 'failed'))
+        const restoreExpanded = activeCollapseLocked || (preference.current ?? initialExpanded)
         if (restoreExpanded === expanded) return
         if (restoreExpanded) {
             setWorkExpanded(true, triggerRef.current)

@@ -148,7 +148,9 @@ export const TimelineTurnWorkSummary = memo(function TimelineTurnWorkSummary({
     // The timeline container carries the original prompt's key across retries,
     // turn reconciliation and compaction. Detached agent transcripts lack it.
     useLayoutEffect(() => {
-        const id = triggerRef.current?.closest<HTMLElement>('[data-assistant-timeline-row-id]')?.dataset.assistantTimelineRowId || startedAt
+        const id = triggerRef.current?.closest<HTMLElement>('[data-assistant-timeline-row-id]')?.dataset.assistantTimelineRowId
+        // Detached transcripts can share a timestamp. Never persist without a stable row.
+        if (!id) return
         const key = WORK_SUMMARY_EXPANDED_PREFERENCE_KEY + JSON.stringify([threadId, id])
         if (key === preferenceKey.current) return
         preferenceKey.current = key
@@ -301,7 +303,9 @@ export const TimelineTurnWorkSummary = memo(function TimelineTurnWorkSummary({
                     type="button"
                     onClick={() => {
                         preference.current = !expanded
-                        try { localStorage.setItem(preferenceKey.current, String(!expanded)) } catch {}
+                        if (preferenceKey.current) {
+                            try { localStorage.setItem(preferenceKey.current, String(!expanded)) } catch {}
+                        }
                         setWorkExpanded(!expanded, triggerRef.current)
                     }}
                     data-assistant-turn-interruption={outcome === 'interrupted' ? 'true' : undefined}

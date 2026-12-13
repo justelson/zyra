@@ -193,7 +193,7 @@
         "test:voice-chat-rail": "bun scripts/test-voice-chat-rail.ts",
         "test:assistant-realtime-voice": "bun run test:voice-chat-rail && bun scripts/test-voice-dual-stream.ts && bun scripts/test-voice-transcript-interleaving.ts && bun scripts/test-assistant-realtime-voice.ts && bun run test:voice-continuity",
         "test:assistant-voice-core": "bun scripts/test-assistant-voice-core.ts",
-        "test:assistant-voice-transcription": "bun scripts/test-voice-transcription-jobs.ts && bun scripts/test-voice-transcription-recovery.ts && bun scripts/test-dictation-continuity.ts && bun scripts/test-assistant-voice-transcription.ts && bun run test:assistant-voice-recorder-input",
+        "test:assistant-voice-transcription": "bun scripts/test-live-dictation.ts && bun scripts/test-voice-transcription-jobs.ts && bun scripts/test-voice-transcription-recovery.ts && bun scripts/test-dictation-continuity.ts && bun scripts/test-assistant-voice-transcription.ts && bun run test:assistant-voice-recorder-input",
         "test:markdown-file-references": "bun scripts/test-markdown-file-reference-policy.ts",
         "test:markdown-links": "bun scripts/test-markdown-file-reference-policy.ts && bun scripts/test-markdown-link-contract.ts",
         "test:assistant-long-chat-replay": "node scripts/replay-assistant-long-chat.mjs",

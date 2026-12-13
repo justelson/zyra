@@ -13,7 +13,7 @@ let attachments: ComposerContextFile[] = []
 const errors: string[] = []
 Object.assign(globalThis, { window: { devscope: { assistant: {
     getPathForFile: () => '',
-    persistClipboardImage: async (input: any) => { saved.push(input); return { success: true, path: 'C:\\fixture\\assistant\\attachments\\clipboard\\saved-clip.mp4' } }
+    persistClipboardImage: async (input: any) => { saved.push(input); return { success: true, path: 'C:\\fixture\\assistant\\attachments\\clipboard\\saved-' + input.fileName } }
 } }, requestAnimationFrame: () => 0 } })
 Object.assign(globalThis, { FileReader: class {
     result = ''; onload?: () => void; onerror?: () => void
@@ -69,6 +69,26 @@ const history = parseSerializedAssistantMessage(buildPromptWithContextFiles('Ins
 assert.equal(history.attachments[0].type, 'VIDEO')
 assert.equal(history.attachments[0].path, restored.path)
 assert.equal(history.attachments[0].content, null, 'sent history stores a file reference, not decoded video text')
+for (const [name, type, tag] of [['voice.wav', 'audio/wav', 'AUDIO'], ['notes.pdf', 'application/pdf', 'FILE'], ['report.docx', '', 'FILE']]) {
+    attachments = []; saved.length = 0
+    const binary = new File([bytes], name, { type })
+    binary.text = async () => { throw new Error('Never decode binary attachments as text') }
+    const bridge = window.devscope.assistant
+    const previous = bridge.getPathForFile
+    bridge.getPathForFile = () => `C:/temp/${name}`
+    try { await handlers.attachFile(binary, 'paste') } finally { bridge.getPathForFile = previous }
+    assert.equal(saved.length, 1, 'paste copies temporary paths')
+    assert.deepEqual(Buffer.from(saved[0].dataUrl.split(',')[1], 'base64'), Buffer.from(bytes))
+    assert.equal(getContentTypeTag(attachments[0]), tag)
+    writeAssistantComposerSessionState(name, { contextFiles: attachments }, { strict: true })
+    const restoredBinary = readAssistantComposerSessionState(name).contextFiles![0]
+    assert.equal(restoredBinary.name, name)
+    const sent = parseSerializedAssistantMessage(buildPromptWithContextFiles('Review', [restoredBinary])).attachments[0]
+    assert.equal(sent.type, tag)
+    assert.equal(sent.path, restoredBinary.path)
+    assert.equal(sent.content, null)
+    if (tag === 'FILE') assert.equal(getContextFileMeta({ name: sent.name, path: sent.path! }).ext, name.split('.').pop(), 'generic clipboard names retain document viewer')
+}
 const another = new File([bytes], 'second.webm', { type: 'video/webm' })
 assert.deepEqual(getAssistantClipboardFiles({ items: [{ kind: 'file', getAsFile: () => null }] as any, files: [another] as any }), [another])
 assert.deepEqual(getAssistantClipboardFiles({ items: [{ kind: 'file', getAsFile: () => another }] as any, files: [another, new File([bytes], 'third.mp4', { type: 'video/mp4' })] as any }).map(file => file.name), ['second.webm', 'third.mp4'], 'an incomplete item list cannot hide another file')

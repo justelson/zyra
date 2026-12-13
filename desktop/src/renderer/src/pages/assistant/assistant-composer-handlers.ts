@@ -18,6 +18,8 @@ import {
     isLargeTextPaste,
     MAX_ATTACHMENT_CONTENT_CHARS,
     parseAssistantDesktopSlashCommand,
+    isAudioAttachment,
+    isOfficeAttachment,
     readFileAsDataUrl,
     resolveAssistantDesktopSlashCommandAction,
     summarizeTextPreview
@@ -184,6 +186,22 @@ export function createAssistantComposerHandlers(args: AssistantComposerHandlersA
         const electronPath = getReadableFilePath(file)
         const metaPath = electronPath || buildAttachmentPath(source, name)
         const mimeType = declaredMimeType || 'application/octet-stream'
+        // Preserve binary files as references. Decoding them as text corrupts previews and prompt context.
+        if (isAudioAttachment({ name, mimeType }) || isOfficeAttachment({ name })) {
+            try {
+                const copy = source === 'paste' || !electronPath
+                if (copy && (!Number.isSafeInteger(file.size) || file.size <= 0 || file.size > MAX_CLIPBOARD_VIDEO_BYTES)) {
+                    throw new Error('Copied attachments must be between 1 byte and 64 MB.')
+                }
+                const path = copy ? await persistAttachmentFile(file, name, source, mimeType) : electronPath
+                upsertAttachment({ id: createAttachmentId(), path, name, mimeType, sizeBytes: file.size, kind: 'file', source, animateIn: true })
+            } catch (error) {
+                if (!args.isAttachmentOwnerCurrent || args.isAttachmentOwnerCurrent()) {
+                    onBlockedSend?.(error instanceof Error ? error.message : 'Could not attach this file.')
+                }
+            }
+            return
+        }
         const videoMimeType = getAssistantVideoMimeType(name, declaredMimeType)
         if (videoMimeType) {
             // Binary video must never pass through File.text(), previews or the
@@ -554,7 +572,7 @@ export function createAssistantComposerHandlers(args: AssistantComposerHandlersA
         }
     }
 
-    const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const handlePaste = (event: ClipboardEvent<HTMLElement>) => {
         const clipboard = event.clipboardData
         if (!clipboard) return
         const files = getAssistantClipboardFiles(clipboard)

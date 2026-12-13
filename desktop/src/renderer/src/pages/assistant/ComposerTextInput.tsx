@@ -12,11 +12,12 @@ const geometry = `${INLINE_REFERENCE_CHIP_GEOMETRY} select-none`
 const iconClass = 'block size-[1.17em] shrink-0 self-center opacity-85 [&>svg]:block'
 
 type Props = TextareaHTMLAttributes<HTMLTextAreaElement> & {
+    liveDictation?: boolean
     tags: InlineMentionTag[]; theme: 'light' | 'dark'; onRemoveTag: (tag: InlineMentionTag) => void; onTagsChange: (tags: InlineMentionTag[]) => void
 }
 
 /** A text editor with real noneditable token chips and a textarea-compatible caret API. */
-export const ComposerTextInput = forwardRef<HTMLTextAreaElement, Props>(function ComposerTextInput({ value = '', tags, theme, onRemoveTag, onTagsChange, onChange, onPaste, onCopy, onCut, onKeyDown, rows = 3, disabled, placeholder, ...props }, forwardedRef) {
+export const ComposerTextInput = forwardRef<HTMLTextAreaElement, Props>(function ComposerTextInput({ value = '', liveDictation, tags, theme, onRemoveTag, onTagsChange, onChange, onPaste, onCopy, onCut, onKeyDown, rows = 3, disabled, placeholder, ...props }, forwardedRef) {
     const rootRef = useRef<HTMLDivElement>(null)
     const chipRoots = useRef<Root[]>([])
     const composing = useRef(false)
@@ -46,7 +47,28 @@ export const ComposerTextInput = forwardRef<HTMLTextAreaElement, Props>(function
         syncPlaceholder()
         const signature = JSON.stringify(tags.map(tag => [tag.id, tag.kind, tag.path]))
         const domSignature = JSON.stringify(readTags(root).map(tag => [tag.id, tag.kind, tag.path]))
-        if (composing.current || (composerNodeText(root) === text && signature === domSignature && theme === renderedTheme.current)) return
+        const existing = composerNodeText(root)
+        if (composing.current || (existing === text && signature === domSignature && theme === renderedTheme.current)) return
+        // Keep earlier words and the native selection in place. Never animate typed input or a final correction.
+        if (liveDictation && signature === domSignature && theme === renderedTheme.current && text.startsWith(existing)
+            && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            const added = text.slice(existing.length)
+            if (added && !added.includes('\n')) {
+                if (!existing) root.replaceChildren()
+                const normal = getComputedStyle(root).color
+                const accent = getComputedStyle(root).getPropertyValue('--accent-primary').trim() || normal
+                const words = added.match(/\s*\S+|\s+$/g) || []
+                words.forEach((content, index) => {
+                    const span = document.createElement('span')
+                    span.textContent = content
+                    root.append(span)
+                    span.animate([{ opacity: 0, color: accent }, { opacity: 1, color: accent, offset: .32 },
+                        { opacity: 1, color: normal }], { duration: 740, delay: Math.min(200, index * 55), fill: 'backwards', easing: 'ease-out' })
+                })
+                syncPlaceholder()
+                return
+            }
+        }
         // A native Browser guest can own the keyboard while this document's
         // activeElement still points at its last focused composer.
         const focused = root.ownerDocument.hasFocus() && root.ownerDocument.activeElement === root, caret = composerSelection(root)
@@ -72,7 +94,7 @@ export const ComposerTextInput = forwardRef<HTMLTextAreaElement, Props>(function
         syncPlaceholder()
         renderedTheme.current = theme
         if (focused) setComposerSelection(root, Math.min(caret[0], text.length), Math.min(caret[1], text.length))
-    }, [value, tags, theme])
+    }, [value, tags, theme, liveDictation])
 
     const emit = (event: unknown) => { syncPlaceholder(); onChange?.(event as Parameters<NonNullable<Props['onChange']>>[0]); onTagsChange(readTags(rootRef.current!)) }
     const insert = (text: string) => { rootRef.current?.focus(); const escaped = document.createElement('div'); escaped.textContent = text; document.execCommand('insertHTML', false, escaped.innerHTML.replace(/\r?\n/g, '<br>')) }

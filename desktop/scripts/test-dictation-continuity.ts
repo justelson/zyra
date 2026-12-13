@@ -88,9 +88,25 @@ const clickedJob = createAssistantDictationJob({ ownerKey: 'one', initialState: 
 const clickedSubmission = clickedJob.captureSubmission()
 original = { draft: 'clicked draft plus newer typing' }
 clickedJob.transcript('late transcript')
-await clickedSubmission('late transcript')
+await clickedSubmission!('late transcript')
 assert.equal(clickedPrompt, 'clicked draft late transcript', 'send text is captured before transcription awaits')
 assert.equal(original.draft, 'clicked draft plus newer typing late transcript', 'post-click edits survive an accepted delayed transcription send')
+
+// A pasted image belongs to this recording only if present at the explicit Send gesture.
+original = { draft: '', contextFiles: [file] }
+const image = { ...file, id: 'paste', kind: 'image' as const, path: '/paste.png', name: 'paste.png' }
+let sentImages: string[] = []
+const withImage = createAssistantDictationJob({ ownerKey: 'one', initialState: original,
+    send: async (_, files) => { sentImages = files.map(f => f.path); return true }
+})
+withImage.transcript('see', true)
+original = { ...original, contextFiles: [image] }
+const sendImage = withImage.captureSubmission()
+original = { ...original, contextFiles: [image, file] }
+withImage.transcript('see this')
+await sendImage!('see this')
+assert.deepEqual(sentImages, ['/paste.png'])
+assert.deepEqual(original.contextFiles, [file])
 
 // Browser partials own a replaceable segment, never the whole recording-start draft.
 original = { draft: 'typed prefix' }
@@ -109,6 +125,21 @@ assert.equal(original.draft, 'prefix final words typed tail', 'browser updates r
 original = { draft: 'prefix user corrected words typed tail' }
 browser2.transcript('must not overwrite correction', true)
 assert.equal(original.draft, 'prefix user corrected words typed tail', 'user edits inside dictated text are never overwritten')
+
+original = { draft: 'typed' }
+let correctedSend = ''
+const correction = createAssistantDictationJob({ ownerKey: 'one', initialState: original,
+    send: async text => { correctedSend = text; return true }
+})
+correction.transcript('pick the red', true)
+original = { draft: 'typed pick the blue' }
+correction.transcript('pick the red picture', true)
+assert.equal(original.draft, 'typed pick the blue picture')
+const sendCorrected = correction.captureSubmission()
+correction.transcript('pick the red picture please.')
+await sendCorrected!('pick the red picture please.')
+assert.equal(correctedSend, 'typed pick the blue picture please.')
+assert.equal(createAssistantDictationJob({ ownerKey: 'one', initialState: original, canSubmit: () => false }).captureSubmission(), undefined)
 
 // Structural wiring checks supplement the actual hook/controller Chromium fixture.
 const controller = readFileSync(new URL('../src/renderer/src/pages/assistant/useAssistantComposerController.ts', import.meta.url), 'utf8')

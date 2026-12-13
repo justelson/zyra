@@ -34,12 +34,19 @@ export function createAssistantDictationJob(input: {
     ownerKey: string
     sessionId?: string | null
     initialState: AssistantComposerSessionState
-    send?: (draft: string) => Promise<boolean>
+    send?: (draft: string, files: NonNullable<AssistantComposerSessionState['contextFiles']>) => Promise<boolean>
     sentContextFiles?: AssistantComposerSessionState['contextFiles']
+    canSubmit?: () => boolean
 }) {
     let cancelled = false
     let fallback = input.initialState
     let segment: LiveSegment | null = null
+    // After a manual correction, subsequent deltas own only the new suffix.
+    let correctedThrough = ''
+    const afterCorrection = (spoken: string, prefix: string) => {
+        const text = spoken.trim()
+        return text.startsWith(prefix) ? text.slice(prefix.length).trim() : ''
+    }
     let dispatched = false
     const read = () => owners.get(input.ownerKey)?.read()
         || (input.sessionId ? readAssistantComposerSessionState(input.sessionId, fallback) : fallback)
@@ -49,17 +56,17 @@ export function createAssistantDictationJob(input: {
         if (owner) owner.apply(state)
         else if (input.sessionId) writeAssistantComposerSessionState(input.sessionId, state)
     }
-    const submit = async (draft: string) => {
+    const submit = async (draft: string, snapshot?: AssistantComposerSessionState['contextFiles']) => {
         if (cancelled || dispatched || !input.send) return
         dispatched = true
         const submitted = read()
         // Do not optimistically clear: a rejected send keeps the complete transcript.
-        if (!await input.send(draft) || cancelled) return
+        const sentFiles = snapshot ?? input.sentContextFiles ?? submitted.contextFiles ?? []
+        if (!await input.send(draft, sentFiles) || cancelled) return
         const latest = read()
         if ((latest.draft || '') !== draft) return
         // Attachments added or changed while dispatch awaited acceptance belong to the user.
         if (!areComposerContextFilesEqual(latest.contextFiles, submitted.contextFiles)) return
-        const sentFiles = input.sentContextFiles || submitted.contextFiles || []
         apply({ ...latest, draft: '', contextFiles: (latest.contextFiles || []).filter(file =>
             !sentFiles.some(sent => areComposerContextFilesEqual([sent], [file]))) })
     }
@@ -82,8 +89,15 @@ export function createAssistantDictationJob(input: {
         transcript(spoken: string, live = false): string {
             const state = read()
             const current = state.draft || ''
-            const value = spoken.trim()
+            let value = afterCorrection(spoken, correctedThrough)
             if (cancelled || !value) return current
+            if (segment && locateSegment(current, segment) < 0) {
+                const previous = appendAssistantDictation(correctedThrough, segment.value)
+                value = afterCorrection(spoken, previous)
+                if (!value) return current
+                correctedThrough = previous
+                segment = null
+            }
             let next: string
             if (segment) {
                 const start = locateSegment(current, segment)
@@ -102,13 +116,18 @@ export function createAssistantDictationJob(input: {
         submit,
         /** Capture text at the explicit send gesture, before the transcription awaits. */
         captureSubmission() {
-            const capturedDraft = read().draft || ''
+            if (input.canSubmit && !input.canSubmit()) return undefined
+            const captured = read()
+            const capturedDraft = captured.draft || ''
+            const files = (captured.contextFiles ?? []).map(file => ({ ...file }))
             const preview = segment
             const start = preview ? locateSegment(capturedDraft, preview) : -1
+            const prefix = preview && start < 0 ? appendAssistantDictation(correctedThrough, preview.value) : correctedThrough
             return (spoken: string) => {
-                if (!preview) return submit(appendAssistantDictation(capturedDraft, spoken))
-                if (start < 0) return submit(capturedDraft)
-                return submit(capturedDraft.slice(0, start) + spoken.trim() + capturedDraft.slice(start + preview.value.length))
+                const remainder = afterCorrection(spoken, prefix)
+                if (!preview || start < 0) return submit(appendAssistantDictation(capturedDraft, remainder), files)
+                if (!remainder) return submit(capturedDraft, files)
+                return submit(capturedDraft.slice(0, start) + remainder + capturedDraft.slice(start + preview.value.length), files)
             }
         }
     }

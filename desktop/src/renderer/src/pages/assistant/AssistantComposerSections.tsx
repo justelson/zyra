@@ -5,7 +5,7 @@ import { AssistantQuestionTransition as ComposerControlsTransition } from './Ass
 import { AnchoredNativeOverlay } from '@/components/ui/AnchoredNativeOverlay'
 import { getOverlayOwnerRect } from '@/components/ui/native-overlay-events'
 import { addOverlayEventListener, isOverlayEventInside } from '@/components/ui/native-overlay-portal'
-import { memo, useCallback, useEffect, useContext, useLayoutEffect, useRef, useState, type CSSProperties, type Dispatch, type RefObject, type SetStateAction, type WheelEvent as ReactWheelEvent } from 'react'
+import { memo, useCallback, useEffect, useContext, useLayoutEffect, useRef, useState, type CSSProperties, type Dispatch, type RefObject, type SetStateAction } from 'react'
 import { AnimatedHeight } from '@/components/ui/AnimatedHeight'
 import { FileEntryIcon } from '@/components/ui/FileEntryIcon'
 import { cn } from '@/lib/utils'
@@ -16,16 +16,14 @@ import type { AssistantRuntimeMode } from '@shared/assistant/contracts'
 import type { PreviewOpenOptions } from '@/components/ui/file-preview/types'
 import { formatAssistantModelLabel } from './assistant-model-labels'
 import { groupAssistantModels, supportsAssistantFastMode, modelRouteLabel, pairOpenCodeModels } from './assistant-model-groups'
-import { getContentTypeTag, getContextFileMeta, isPastedTextAttachment } from './assistant-composer-utils'
-import { parseAssistantBrowserAnnotation } from './assistant-browser-annotation-composer'
+import { getContextFileMeta } from './assistant-composer-utils'
+import { useNonPassiveWheel } from '@/lib/useNonPassiveWheel'
 import type { ComposerContextFile } from './assistant-composer-types'
 import type { MentionCandidate } from './assistant-composer-mentions'
 import { buildEffortSliderTicks } from './assistant-composer-controller-constants'
-import { AssistantAttachmentPill, AssistantFileAttachmentCard, AssistantPastedTextCard } from './AssistantAttachmentCards'
-import { AssistantAttachmentImageCard } from './AssistantAttachmentImageCard'
-import { AssistantBrowserAnnotationCard } from './AssistantBrowserAnnotationCard'
+import { AssistantAttachmentPill } from './AssistantAttachmentCards'
+import { AssistantComposerAttachment } from './AssistantComposerAttachment'
 import { AssistantComposerMenuSurface, ComposerMenuContext } from './AssistantComposerMenuSurface'
-import { AssistantContextAttachment } from './AssistantContextAttachment'
 import { AssistantCitationChip } from './AssistantCitationChip'
 
 function getEffortTone(effort: string): { textClass: string } {
@@ -77,10 +75,8 @@ const ASSISTANT_ACCESS_OPTIONS: Array<{
 
 export const ComposerAttachmentsShelf = memo(function ComposerAttachmentsShelf({
     contextFiles,
-    compact,
     removingAttachmentIds,
-    presentation = 'compact',
-    onOpenAttachmentPreview,
+    presentation = 'cards',
     onPreview,
     onRemove,
     onUpdate
@@ -102,15 +98,20 @@ export const ComposerAttachmentsShelf = memo(function ComposerAttachmentsShelf({
     const previousRectsRef = useRef(new Map<string, DOMRect>())
     const runningAnimationsRef = useRef(new Map<string, Animation>())
     const attachmentLayoutKey = contextFiles.map((file) => file.id).join('\u0000')
-    const handleAttachmentShelfWheel = (event: ReactWheelEvent<HTMLDivElement>) => {
-        const element = event.currentTarget
-        const maxScrollTop = Math.max(0, element.scrollHeight - element.clientHeight)
-        if (maxScrollTop <= 0 || event.deltaY === 0) return
-        const canScrollShelf = event.deltaY < 0
-            ? element.scrollTop > 1
-            : maxScrollTop - element.scrollTop > 1
-        if (canScrollShelf) event.stopPropagation()
-    }
+    const pills = presentation === 'compact-pills'
+    const wheelRef = useNonPassiveWheel<HTMLDivElement>(event => {
+        const element = shelfRef.current
+        if (!element || event.ctrlKey) return
+        if (pills) {
+            if (element.scrollHeight > element.clientHeight) event.stopPropagation()
+            return
+        }
+        if (element.scrollWidth <= element.clientWidth) return
+        if (Math.abs(event.deltaX) > Math.abs(event.deltaY)) { event.stopPropagation(); return }
+        const before = element.scrollLeft
+        element.scrollLeft += event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? element.clientWidth : 1)
+        if (element.scrollLeft !== before) { event.preventDefault(); event.stopPropagation() }
+    }, shelfRef)
 
     useLayoutEffect(() => {
         const shelf = shelfRef.current
@@ -168,36 +169,14 @@ export const ComposerAttachmentsShelf = memo(function ComposerAttachmentsShelf({
     return (
     <AnimatedHeight isOpen={contextFiles.length > 0} duration={220}>
         <div
-            ref={shelfRef}
-            onWheel={handleAttachmentShelfWheel}
-            className={cn(
-                'custom-scrollbar pointer-events-auto flex max-h-[206px] flex-wrap items-start overflow-y-auto overscroll-contain pr-1',
-                presentation === 'cards' ? 'gap-3 pb-4' : presentation === 'pills' ? 'gap-2 pb-2' : compact ? 'gap-1.5 pb-1' : 'gap-2 pb-1.5'
-            )}
+            ref={wheelRef}
+            data-attachment-shelf={pills ? 'compact' : 'row'}
+            className={cn('custom-scrollbar pointer-events-auto flex min-w-0 max-w-full gap-1.5 pb-2',
+                pills ? 'max-h-[206px] flex-wrap overflow-y-auto' : 'flex-nowrap overflow-x-auto overflow-y-hidden overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden')}
         >
             {contextFiles.map((file) => {
                 const meta = getContextFileMeta(file)
-                const contentType = getContentTypeTag(file)
-                const isRemoving = removingAttachmentIds.includes(file.id)
-                const isEntering = Boolean(file.animateIn)
-                const browserAnnotation = parseAssistantBrowserAnnotation(file.content)
-                const isImageAttachment = meta.category === 'image' && Boolean(file.previewDataUrl)
-                const isPastedText = isPastedTextAttachment(file)
-                const cardWidthClass = isPastedText ? 'w-[92px]' : 'w-[116px]'
-                const handleOpenImagePreview = () => {
-                    if (presentation === 'cards' || file.path?.startsWith('clipboard://')) {
-                        onPreview(file)
-                        return
-                    }
-                    if (onOpenAttachmentPreview) {
-                        void onOpenAttachmentPreview({ name: meta.name, path: file.path }, meta.ext)
-                        return
-                    }
-                    onPreview(file)
-                }
-                const handleOpenPastedTextPreview = () => {
-                    onPreview(file)
-                }
+                const removing = removingAttachmentIds.includes(file.id) || Boolean(file.animateIn)
 
                 return (
                     <div
@@ -205,62 +184,13 @@ export const ComposerAttachmentsShelf = memo(function ComposerAttachmentsShelf({
                         data-composer-attachment-layout-id={file.id}
                         className="shrink-0 will-change-transform"
                     >
-                        {file.citation ? (
-                            <AssistantCitationChip file={file} removing={isRemoving || isEntering} onUpdate={onUpdate} onRemove={() => onRemove(file.id)} />
-                        ) : presentation === 'compact-pills' ? (
-                            <AssistantAttachmentPill
-                                name={meta.name}
-                                category={meta.category}
-                                previewDataUrl={isImageAttachment ? file.previewDataUrl : undefined}
-                                removing={isRemoving || isEntering}
-                                onOpen={() => onPreview(file)}
-                                onRemove={() => onRemove(file.id)}
-                            />
-                        ) : meta.category === 'video' && presentation === 'pills' ? (
-                            <AssistantAttachmentPill name={meta.name} category="video" removing={isRemoving || isEntering} onOpen={() => onPreview(file)} onRemove={() => onRemove(file.id)} />
-                        ) : presentation === 'pills' || file.selection ? (
-                            <AssistantContextAttachment file={file} removing={isRemoving || isEntering} onOpen={() => onPreview(file)} onRemove={() => onRemove(file.id)} />
-                        ) : browserAnnotation && file.previewDataUrl ? (
-                            <AssistantBrowserAnnotationCard
-                                annotation={browserAnnotation}
-                                previewDataUrl={file.previewDataUrl}
-                                onOpen={() => onPreview(file)}
-                                onRemove={() => onRemove(file.id)}
-                                removing={isRemoving || isEntering}
-                            />
-                        ) : isImageAttachment ? (
-                            <AssistantAttachmentImageCard
-                                name={meta.name}
-                                src={file.previewDataUrl || ''}
-                                widthClassName={presentation === 'cards' ? 'w-[168px]' : cardWidthClass}
-                                heightClassName={presentation === 'cards' ? 'h-[112px]' : 'h-[84px]'}
-                                presentation={presentation === 'cards' ? 'card' : 'compact'}
-                                onClick={handleOpenImagePreview}
-                                onRemove={() => onRemove(file.id)}
-                                removable
-                                removing={isRemoving || isEntering}
-                            />
-                        ) : isPastedText ? (
-                            <AssistantPastedTextCard
-                                widthClassName={cardWidthClass}
-                                onClick={handleOpenPastedTextPreview}
-                                onRemove={() => onRemove(file.id)}
-                                removable
-                                removing={isRemoving || isEntering}
-                                previewText={file.content || file.previewText}
-                            />
+                        {!pills ? (
+                            <AssistantComposerAttachment file={file} removing={removing} onOpen={() => onPreview(file)} onRemove={() => onRemove(file.id)} />
+                        ) : file.citation ? (
+                            <AssistantCitationChip file={file} removing={removing} onUpdate={onUpdate} onRemove={() => onRemove(file.id)} />
                         ) : (
-                            <AssistantFileAttachmentCard
-                                widthClassName={cardWidthClass}
-                                name={meta.name}
-                                contentType={contentType}
-                                category={meta.category}
-                                pathLabel={file.path}
-                                onClick={() => onPreview(file)}
-                                onRemove={() => onRemove(file.id)}
-                                removable
-                                removing={isRemoving || isEntering}
-                            />
+                            <AssistantAttachmentPill name={meta.name} category={meta.category} previewDataUrl={file.previewDataUrl}
+                                removing={removing} onOpen={() => onPreview(file)} onRemove={() => onRemove(file.id)} />
                         )}
                     </div>
                 )

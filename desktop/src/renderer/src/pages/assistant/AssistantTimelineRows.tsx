@@ -30,7 +30,7 @@ import {
     StreamingAssistantMarkdown,
     StreamingAssistantText
 } from './AssistantTimelineText'
-import { getContentTypeTag, getContextFileMeta, toKbLabel } from './assistant-composer-utils'
+import { getContentTypeTag, getContextFileMeta, isOfficeAttachment, toKbLabel } from './assistant-composer-utils'
 import {
     areMessagesEqual,
     canRenderAttachmentImage,
@@ -815,9 +815,13 @@ export const TimelineMessage = memo(({
                                     attachment.content
                                     && !isImage && !isVideo
                                 )
-                                const previewAttachmentFile: ComposerContextFile | null = isVideo && resolvedAttachmentPath ? {
+                                const audio = attachment.type === 'AUDIO' || attachment.mime?.startsWith('audio/')
+                                const office = attachment.type === 'FILE' && isOfficeAttachment({ path: resolvedAttachmentPath || '' })
+                                const binaryPreview = isVideo || audio || office
+                                const previewAttachmentFile: ComposerContextFile | null = binaryPreview && resolvedAttachmentPath ? {
                                     id: attachment.id, path: resolvedAttachmentPath, name: attachment.displayName,
-                                    kind: 'video', mimeType: attachment.mime || 'video/mp4',
+                                    kind: isVideo ? 'video' : 'file',
+                                    mimeType: audio && !attachment.mime?.startsWith('audio/') ? 'audio/*' : attachment.mime || (isVideo ? 'video/mp4' : undefined),
                                     sizeBytes: attachment.size ? Number.parseInt(attachment.size, 10) : undefined,
                                     source: attachment.isClipboard ? 'paste' : 'manual'
                                 } : canPreviewInlineText
@@ -862,7 +866,7 @@ export const TimelineMessage = memo(({
                                                 category={isVideo ? 'video' : 'image'} pathLabel={attachmentRecoveryState === 'error' ? 'Cached attachment unavailable' : 'Loading attachment'} />
                                             {recoveryButton}
                                         </div>
-                                    ) : attachment.isClipboard && !isImage && !isVideo ? (
+                                    ) : attachment.isClipboard && !isImage && !binaryPreview ? (
                                         <AssistantPastedTextCard
                                             pending={isPendingAssistantUserMessage(message)}
                                             key={attachment.id}
@@ -881,7 +885,7 @@ export const TimelineMessage = memo(({
                                             pathLabel={attachment.isClipboard ? null : attachment.path}
                                             previewText={attachment.preview}
                                             onClick={
-                                                isVideo && previewAttachmentFile ? () => setPreviewAttachment(previewAttachmentFile)
+                                                binaryPreview && previewAttachmentFile ? () => setPreviewAttachment(previewAttachmentFile)
                                                     : resolvedAttachmentPath && (onOpenAttachmentPreview || onOpenFilePath)
                                                     ? () => {
                                                         if (onOpenAttachmentPreview && previewTarget) {

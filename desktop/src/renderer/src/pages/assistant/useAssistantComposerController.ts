@@ -627,22 +627,18 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
         engine: settings.assistantTranscriptionEngine,
         scopeKey: `${normalizedSessionId || 'new'}:${resetStateToken || ''}`,
         createDictationJob: () => {
-            // Snapshot the original chat's dispatch, configuration, attachments and mentions.
+            // Bind the chat and model now. Images can still change until the Send gesture.
             // Normal handlers also focus/clear React state, so they cannot be used by a detached job.
             const capturedText = text
             const tags = inlineMentionTags.map(tag => ({ ...tag }))
-            const files = contextFiles.map(file => ({ ...file }))
             const mentionFiles: ComposerContextFile[] = tags.filter(tag => tag.kind === 'file' || tag.kind === 'directory').map(tag => {
                 const meta = getContextFileMeta({ path: tag.path, name: tag.label })
                 return { id: `mention_${tag.id}`, path: tag.path, name: tag.label,
                     kind: meta.category === 'image' ? 'image' : meta.category === 'code' ? 'code' : 'file', source: 'manual' }
             })
-            const submittedFiles = [...files, ...mentionFiles].filter((file, index, all) =>
-                all.findIndex(candidate => `${candidate.path}::${candidate.name}`.toLowerCase() === `${file.path}::${file.name}`.toLowerCase()) === index)
-            const blocked = disabled || !isConnected || isSending || attachmentOwner.pending.size > 0
+            const blocked = disabled || !isConnected || isSending
                 || (!modelsLoading && modelOptions && selectedModel && !modelOptions.some(option => option.id === selectedModel))
                 || !effortOptions.includes(selectedEffort)
-                || (typeof selectedModelOption !== 'string' && selectedModelOption.inputModes && !selectedModelOption.inputModes.includes('image') && submittedFiles.some(file => file.kind === 'image'))
             const options = {
                 startInNewWorktree: placement === 'center' && isGitRepo && startInNewWorktree || undefined,
                 model: selectedModel || undefined, runtimeMode: selectedRuntimeMode,
@@ -651,9 +647,17 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
                 dispatchMode: isThinking ? settings.assistantBusyMessageMode : 'immediate' as const
             }
             return createAssistantDictationJob({ ownerKey: dictationOwnerKey, sessionId: normalizedSessionId,
-                initialState: currentComposerState, sentContextFiles: files,
-                send: async draft => {
+                initialState: currentComposerState,
+                canSubmit: () => {
+                    if (!attachmentOwner.pending.size) return true
+                    onBlockedSend?.('Wait for attachments to finish before sending.')
+                    return false
+                },
+                send: async (draft, files) => {
                     if (blocked) return false
+                    const submittedFiles = [...files, ...mentionFiles].filter((file, index, all) =>
+                        all.findIndex(candidate => `${candidate.path}::${candidate.name}`.toLowerCase() === `${file.path}::${file.name}`.toLowerCase()) === index)
+                    if (typeof selectedModelOption !== 'string' && selectedModelOption.inputModes && !selectedModelOption.inputModes.includes('image') && submittedFiles.some(file => file.kind === 'image')) return false
                     const prompt = replaceInlineMentionTokensWithLabels(draft, reconcileInlineMentionTags(capturedText, draft, tags)).trim()
                     if (!prompt && !submittedFiles.length && !allowEmptySubmit) return false
                     return onSend(prompt, submittedFiles, options)

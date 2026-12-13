@@ -1,5 +1,11 @@
 import { addOverlayEventListener } from '@/components/ui/native-overlay-portal'
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { assistantCitationSourceHref, updateCitationComment } from './assistant-citations'
+import { isAudioAttachment, isOfficeAttachment } from './assistant-composer-utils'
+import { parseAssistantBrowserAnnotation } from './assistant-browser-annotation-composer'
+import { useAttachmentPath } from './assistant-attachment-media'
+import PdfPreviewContent from '@/components/ui/file-preview/PdfPreviewContent'
 import { createOverlayPortal as createPortal } from '@/components/ui/native-overlay-portal'
 import { Check, Copy, X } from 'lucide-react'
 import ImagePreviewContent from '@/components/ui/file-preview/ImagePreviewContent'
@@ -8,6 +14,8 @@ import { FileEntryIcon } from '@/components/ui/FileEntryIcon'
 import { detectCodeLanguage, getFileUrl } from '@/components/ui/file-preview/utils'
 import { useSettings } from '@/lib/settings'
 import type { ComposerContextFile } from './assistant-composer-types'
+
+const OfficePreviewContent = lazy(() => import('@/components/ui/file-preview/OfficePreviewContent'))
 
 type AttachmentMeta = {
     name: string
@@ -23,6 +31,7 @@ interface AssistantAttachmentPreviewModalProps {
     showFormattingWarning: boolean
     readOnly?: boolean
     onUpdatePastedText?: (fileId: string, nextText: string) => void
+    onUpdate?: (file: ComposerContextFile) => void
     onClose: () => void
 }
 
@@ -80,26 +89,18 @@ export default function AssistantAttachmentPreviewModal({
     showFormattingWarning,
     readOnly = false,
     onUpdatePastedText,
+    onUpdate,
     onClose
 }: AssistantAttachmentPreviewModalProps) {
     const { settings } = useSettings()
     const iconTheme = settings.appearanceResolvedMode
     const [copied, setCopied] = useState(false)
     const [videoError, setVideoError] = useState(false)
-    const [resolvedMedia, setResolvedMedia] = useState<{ reference: string; path: string } | null>(null)
-    const mediaPath = file?.path || ''
-    const stagedMedia = mediaPath.startsWith('clipboard://') && (meta?.category === 'video' || meta?.category === 'image')
-    const originalPath = stagedMedia ? (resolvedMedia?.reference === mediaPath ? resolvedMedia.path : undefined) : mediaPath
-    useEffect(() => {
-        if (!stagedMedia) return
-        let active = true
-        void window.devscope.assistant.resolveClipboardAttachment({ reference: mediaPath }).then(result => {
-            if (!active) return
-            if (result.success && result.path) setResolvedMedia({ reference: mediaPath, path: result.path })
-            else setVideoError(true)
-        }).catch(() => { if (active) setVideoError(true) })
-        return () => { active = false }
-    }, [stagedMedia, mediaPath])
+    const audio = file && isAudioAttachment(file)
+    const annotation = parseAssistantBrowserAnnotation(file?.content)
+    const citation = file?.citation
+    const binary = file && (audio || isOfficeAttachment(file) || meta?.category === 'image' || meta?.category === 'video')
+    const originalPath = useAttachmentPath(binary && file ? file.path : '')
     useEffect(() => setVideoError(false), [file?.id, file?.path])
 
     useEffect(() => {
@@ -121,14 +122,14 @@ export default function AssistantAttachmentPreviewModal({
 
     if (!file || !meta) return null
 
-    const previewText = String(file.content || file.previewText || '')
+    const previewText = String(file.selection?.text || file.content || file.previewText || '')
     const previewLanguage = resolvePreviewLanguage(file, meta)
-    const isPastedTextPreview = file.source === 'paste' && Boolean(file.content)
+    const isPastedTextPreview = !binary && file.source === 'paste' && Boolean(file.content)
     const isImagePreview = meta.category === 'image'
     const isVideoPreview = meta.category === 'video'
     const shouldShowFormattingWarning = showFormattingWarning && !isPastedTextPreview
-    const copyValue = isPastedTextPreview ? previewText : (file.path || previewText || meta.name)
-    const copyTitle = isPastedTextPreview ? 'Copy pasted text' : `Copy path: ${file.path || meta.name}`
+    const copyValue = citation ? citation.text : isPastedTextPreview ? previewText : (file.path || previewText || meta.name)
+    const copyTitle = citation ? 'Copy cited text' : isPastedTextPreview ? 'Copy pasted text' : `Copy path: ${file.path || meta.name}`
     const attachmentDetails = [contentType, meta.ext || 'file', sizeLabel].filter(Boolean).join(' • ')
 
     const handleCopyPreviewValue = () => {
@@ -147,8 +148,11 @@ export default function AssistantAttachmentPreviewModal({
             style={{ animation: 'fadeIn 0.15s ease-out' }}
         >
             <div
+                role="dialog" aria-modal="true" aria-label={meta.name}
                 className={
-                    isImagePreview
+                    citation || audio
+                        ? 'pointer-events-auto m-4 flex max-h-[80vh] w-[min(90vw,560px)] flex-col overflow-hidden rounded-2xl border border-white/10 bg-sparkle-card shadow-2xl'
+                        : isImagePreview
                         ? 'pointer-events-auto m-4 flex h-[min(82vh,840px)] w-[min(88vw,1180px)] flex-col overflow-hidden rounded-2xl border border-white/10 bg-sparkle-card shadow-2xl'
                         : 'pointer-events-auto m-4 flex h-[min(920px,90vh)] w-[min(1400px,95vw)] max-h-[90vh] max-w-[1400px] flex-col overflow-hidden rounded-2xl border border-white/10 bg-sparkle-card shadow-2xl'
                 }
@@ -200,12 +204,25 @@ export default function AssistantAttachmentPreviewModal({
                     className={isImagePreview ? 'min-h-0 flex-1 overflow-hidden bg-black/35 p-0' : 'min-h-0 flex-1 overflow-hidden bg-sparkle-bg p-4'}
                     style={{ overscrollBehavior: 'contain' }}
                 >
-                    {isImagePreview ? (
-                        <ImagePreviewContent
-                            filePath={originalPath || file.previewDataUrl || ''}
-                            fileName={meta.name}
-                            isExpanded
-                        />
+                    {citation ? (
+                        <div className="max-h-[65vh] space-y-4 overflow-y-auto text-sm text-sparkle-text">
+                            <blockquote className="whitespace-pre-wrap break-words border-l-2 border-[var(--accent-primary)] pl-3">{citation.text}</blockquote>
+                            {!readOnly && onUpdate ? <textarea aria-label="Citation comment" placeholder="Add a comment about this passage…" className="min-h-20 w-full rounded-lg border border-[var(--surface-divider)] bg-transparent p-2" maxLength={8000} value={citation.comment} onChange={event => onUpdate(updateCitationComment(file, event.target.value))} /> : citation.comment && <p>{citation.comment}</p>}
+                            <Link className="inline-block underline underline-offset-2" to={assistantCitationSourceHref(citation)} state={{ assistantCitation: citation }} onClick={onClose}>View source response</Link>
+                        </div>
+                    ) : binary && !originalPath && !(isImagePreview && file.previewDataUrl) ? (
+                        <p role="status" className="p-3 text-sm text-sparkle-text-secondary">{originalPath === undefined ? 'Loading preview…' : 'File unavailable.'}</p>
+                    ) : audio ? (
+                        videoError ? <p role="alert">Audio unavailable. The original file is still attached.</p> : <audio controls preload="metadata" aria-label={meta.name} className="w-full" src={getFileUrl(originalPath!)} onError={() => setVideoError(true)} />
+                    ) : meta.ext === 'pdf' ? (
+                        <PdfPreviewContent filePath={originalPath!} fileName={meta.name} />
+                    ) : meta.ext === 'docx' || meta.ext === 'xlsx' || meta.ext === 'pptx' ? (
+                        <Suspense fallback="Loading document…"><OfficePreviewContent filePath={originalPath!} fileName={meta.name} type={meta.ext} /></Suspense>
+                    ) : isImagePreview ? (
+                        <div className="flex h-full flex-col">
+                            <div className="min-h-0 flex-1"><ImagePreviewContent filePath={file.previewDataUrl || originalPath || ''} fileName={meta.name} isExpanded /></div>
+                            {annotation?.comment && <p className="max-h-32 overflow-auto px-4 py-3 text-sm text-sparkle-text">{annotation.comment}</p>}
+                        </div>
                     ) : isVideoPreview ? (
                         <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-black/35">
                             {videoError ? <p role="alert" className="px-4 text-center text-sm text-sparkle-text-muted">Video unavailable or this format is not supported. The original file is still attached.</p> : <video

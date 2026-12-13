@@ -716,7 +716,7 @@ function injectSurfaceGuide(session, surface) {
     "Use Markdown image syntax for images and a Markdown link for supported video or audio files. Video: .mp4, .webm, .ogv, .mov, .m4v. Audio: .mp3, .wav, .ogg, .oga, .m4a, .aac, .flac, .opus. Players have playback controls and never autoplay; codec support varies. Do not use raw HTML media tags or iframes.",
     "For local media, use an absolute file:/// URL with forward slashes and URL-encoded path characters: spaces as %20, # as %23, and literal % as %25. Do not emit a bare Windows drive path as the link destination. Direct HTTPS media URLs also work; website/watch-page links remain links.",
     "Use only verified local files or known media URLs, never the example paths. A code-formatted path produces a file chip, not an embedded player. If asked how to embed media, explain this supported syntax rather than claiming the chat has no media instructions. Emitting a link does not prove playback succeeded.",
-    "Immediately before each consecutive Action group, call begin_action_batch once with a short present-participle title that describes the shared intent. Call it after any narration and before the real Actions. Do not mention this hidden presentation marker to the user.",
+    "Immediately before each consecutive Action group, call begin_action_batch once with a short present-participle title that describes the shared intent. This title replaces routine narration. Use a separate progress message only for a meaningful milestone, blocker or decision. Do not mention this hidden presentation marker to the user.",
     "Never emit serialization placeholders such as [Circular], [object Object], or raw event/protocol text.",
   ].join("\n");
   upsertSystemPromptBlock(session, marker, guide);

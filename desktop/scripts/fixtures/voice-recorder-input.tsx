@@ -89,6 +89,33 @@ export async function checkVoiceRecorderInput(root: Root): Promise<string[]> {
         processor.onaudioprocess({ inputBuffer: { numberOfChannels: 1, length: 4096, getChannelData: () => new Float32Array(4096).fill(.1) } })
     }
     render(); await sleep(); await sleep()
+    // Hold permission open to prove signaling overlaps capture setup and is discarded on cancel.
+    const assistant = (window as any).devscope.assistant
+    const microphone = navigator.mediaDevices.getUserMedia
+    const Peer = window.RTCPeerConnection
+    let releaseMic!: () => void, opened = '', closed = '', peerClosed = false
+    navigator.mediaDevices.getUserMedia = () => new Promise(resolve => { releaseMic = () => resolve(microphone()) })
+    ;(window as any).RTCPeerConnection = class {
+        localDescription = { sdp: 'synthetic' }
+        createDataChannel() { return {} }
+        addTransceiver() {}
+        createOffer() { return {} }
+        setLocalDescription() {}
+        close() { peerClosed = true }
+    }
+    assistant.openDictation = (id: string) => { opened = id; return new Promise(() => {}) }
+    assistant.finishDictation = async (id: string) => { closed = id }
+    voice.startRecording()
+    await wait(() => Boolean(opened) && voice.isStarting, 'Signaling starts before microphone permission resolves')
+    voice.cancelRecording()
+    check(peerClosed && closed === opened, 'Pending live session closes on cancel')
+    releaseMic()
+    await wait(() => stops === 1 && !voice.isStarting, 'Late microphone track stops immediately')
+    check(!voice.isRecording && apiCalls === 0, 'No late recording or transcription')
+    navigator.mediaDevices.getUserMedia = microphone
+    window.RTCPeerConnection = Peer
+    delete assistant.openDictation
+    delete assistant.finishDictation
     await start()
     const input = document.querySelector<HTMLElement>('[aria-label="Voice note recorder"]')!
     check(document.activeElement === input, 'Recording input receives focus')

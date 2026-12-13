@@ -40,6 +40,8 @@ export const AssistantVoiceRecorderBar = memo(function AssistantVoiceRecorderBar
     durationLabel,
     isTranscribing,
     waveformLevels,
+    transcriptVisible,
+    onToggleTranscript,
     onCancel,
     onSubmit,
     onSend,
@@ -49,6 +51,8 @@ export const AssistantVoiceRecorderBar = memo(function AssistantVoiceRecorderBar
     durationLabel: string
     isTranscribing: boolean
     waveformLevels: readonly number[]
+    transcriptVisible?: boolean
+    onToggleTranscript?: () => void
     onCancel: () => void
     onSubmit: () => void
     onSend: () => void
@@ -126,7 +130,15 @@ export const AssistantVoiceRecorderBar = memo(function AssistantVoiceRecorderBar
                     )}
                     aria-hidden={isTranscribing}
                 >
-                    <VoiceWaveform levels={waveformSamples} className="ml-auto" />
+                    {onToggleTranscript && !isTranscribing ? (
+                        <button type="button" onClick={onToggleTranscript}
+                            className="flex h-full w-full items-center rounded-md transition-colors hover:bg-white/[0.06] focus-visible:outline-offset-[-2px]"
+                            aria-expanded={transcriptVisible}
+                            title={transcriptVisible ? 'Hide live transcript' : 'Show live transcript'}
+                            aria-label={transcriptVisible ? 'Hide live transcript' : 'Show live transcript'}>
+                            <VoiceWaveform levels={waveformSamples} className="ml-auto" />
+                        </button>
+                    ) : <VoiceWaveform levels={waveformSamples} className="ml-auto" />}
                 </div>
 
                 <div

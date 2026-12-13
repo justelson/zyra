@@ -231,7 +231,12 @@ export async function createChatGptRealtimeCall(input = {}, dependencies = {}) {
   const sdp = normalizeRealtimeSdp(input.sdp, "offer");
   const sessionId = normalizeRealtimeIdentifier(input.sessionId, "realtime session id");
   const threadId = normalizeRealtimeIdentifier(input.threadId, "realtime thread id");
-  const session = buildChatGptRealtimeSession(input);
+  // Dictation is an input-only session. Do not route it through conversational Voice.
+  const dictation = input.mode === 'transcription';
+  const session = dictation ? {
+    type: 'transcription',
+    audio: { input: { transcription: { model: 'gpt-live-transcribe', delay: 'low' }, turn_detection: null } },
+  } : buildChatGptRealtimeSession(input);
   const resolveAuth = dependencies.resolveAuth ?? resolveChatGptAccountAuth;
   const fetchImpl = dependencies.fetchImpl ?? globalThis.fetch;
   if (typeof fetchImpl !== "function") throw new ChatGptRealtimeCallError("ChatGPT Voice signaling is unavailable.");
@@ -273,7 +278,7 @@ export async function createChatGptRealtimeCall(input = {}, dependencies = {}) {
 
     phase = "provider-response";
     const response = await runAbortableRealtimeOperation(
-      () => fetchImpl(CHATGPT_REALTIME_CALL_URL, {
+      () => fetchImpl(dictation ? 'https://chatgpt.com/backend-api/codex/realtime/calls' : CHATGPT_REALTIME_CALL_URL, {
         method: "POST",
         redirect: "error",
         signal: controller.signal,
@@ -283,7 +288,7 @@ export async function createChatGptRealtimeCall(input = {}, dependencies = {}) {
           "ChatGPT-Account-Id": accountId,
           "Content-Type": "application/json",
           "User-Agent": "Zyra Desktop Realtime Voice",
-          "openai-alpha": CHATGPT_REALTIME_ALPHA_HEADER,
+          ...(dictation ? {} : { "openai-alpha": CHATGPT_REALTIME_ALPHA_HEADER }),
           originator: "zyra_desktop",
           "session-id": sessionId,
           "thread-id": threadId,

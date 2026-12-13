@@ -398,7 +398,6 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
                 if (activeWindowKeyRef.current !== targetWindowKey) return
                 initialHistoryBackfillReadyRef.current = true
                 scheduleInitialHistoryBackfillCheck()
-                if (scrollModeRef.current === 'following-end') void props.listRef.current?.scrollToEnd({ animated: false })
                 settleInitialPresentation(targetWindowKey, onInitialLayout)
             })
         })

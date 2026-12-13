@@ -273,10 +273,10 @@ function combineInterruptedWork(display: TimelineDisplayRow[], histories: Map<st
             events.push(...current)
         }
         histories.set(summary.id, events)
-        // Keep the conversation outside the disclosure, including steering
-        // bubbles and the assistant's checkpoint before each retry.
+        // Keep steering and completed replies visible. Unfinished assistant
+        // fragments remain available inside Work, not as additional answers.
         for (const row of next.rows) {
-            if (row.kind === 'message') result.push(row)
+            if (row.kind === 'message' && row.message.role === 'user') result.push(row)
             else summary.rows.push(row)
         }
         summary.interruptionLabel = interrupted && events.length === 1 && !events[0]!.reason ? events[0]!.label : events

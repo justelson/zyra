@@ -130,7 +130,12 @@ export type ChatGptAccountProfile = {
     tokenExpiresAt: string | null
     usage: { primary: ChatGptAccountUsageWindow | null; secondary: ChatGptAccountUsageWindow | null; availableResetCount?: number | null; updatedAt: string } | null
 }
-export type ChatGptPoolSnapshot = { accounts: ChatGptAccountProfile[]; policy: ChatGptRoutingPolicy; checkedAt: string }
+export type ChatGptPoolSnapshot = {
+    accounts: ChatGptAccountProfile[]
+    policy: ChatGptRoutingPolicy
+    checkedAt: string
+    catalog?: { clientVersion: string; updatedAt: number; releaseStatus: 'current' | 'unavailable' | 'incompatible' }
+}
 export type ChatGptAccountsUpdate =
     | { action: 'policy'; policy: ChatGptRoutingPolicy }
     | { action: 'alias'; accountId: string; alias: string }

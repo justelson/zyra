@@ -11,8 +11,60 @@ const PROVIDERS = ['openai', 'openai-codex'];
 const EFFORTS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 const TTL_MS = 15 * 60_000;
 const REFRESH_TIMEOUT_MS = 25_000;
-// Protocol compatibility version for OpenAI's models manifest, not a model list.
-const CLIENT_VERSION = '0.169.0';
+// Known-compatible floor for first use without the public release feed.
+const BUNDLED_CLIENT_VERSION = '0.177.4';
+const CODEX_RELEASE = 'https://registry.npmjs.org/@openai%2fcodex/latest';
+const manifestUrl = version => `https://chatgpt.com/backend-api/codex/models?client_version=${version}`;
+
+function newerStableVersion(value, fallback) {
+  if (typeof value !== 'string' || !/^(?:0|[1-9]\d{0,5})(?:\.(?:0|[1-9]\d{0,5})){2}$/.test(value)) return fallback;
+  const current = fallback.split('.').map(Number);
+  const difference = value.split('.').map((part, i) => Number(part) - current[i]).find(Boolean);
+  return difference > 0 ? value : fallback;
+}
+
+async function discoverSubscription({ fetchImpl = fetch, signal }, headers, savedVersion) {
+  const fallback = newerStableVersion(savedVersion, BUNDLED_CLIENT_VERSION);
+  let candidate = fallback;
+  let releaseStatus = 'unavailable';
+  try {
+    // Metadata only. Never send OpenAI headers, install a package or follow a redirect.
+    const timeout = AbortSignal.timeout(2500);
+    const release = await fetchImpl(CODEX_RELEASE, {
+      redirect: 'error', credentials: 'omit', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+    if (release.ok) {
+      const info = await release.json();
+      if (info?.name === '@openai/codex') {
+        candidate = newerStableVersion(info.version, fallback);
+        if (candidate === info.version) releaseStatus = 'current';
+      }
+    }
+  } catch { signal?.throwIfAborted(); }
+
+  async function load(clientVersion) {
+    signal?.throwIfAborted();
+    const body = await getJson(fetchImpl, manifestUrl(clientVersion), headers, signal);
+    try { return { clientVersion, releaseStatus, models: normalizeOpenAIManifest(body, 'openai-codex') }; }
+    catch (error) {
+      if (error instanceof TypeError) throw new InvalidManifestError('OpenAI returned an invalid model manifest.');
+      throw error;
+    }
+  }
+  if (candidate !== fallback) {
+    try { return await load(candidate); }
+    catch (error) {
+      signal?.throwIfAborted();
+      // Retry only an incompatible version or schema, never auth, rate limits or outages.
+      if (![400, 422, 426].includes(error?.status) && !(error instanceof SyntaxError)
+        && !(error instanceof InvalidManifestError)) throw error;
+      releaseStatus = 'incompatible';
+    }
+  }
+  return load(fallback);
+}
+
+class InvalidManifestError extends Error {}
 const digest = value => createHash('sha256').update(value).digest('hex');
 
 function tokenIdentity(token) {
@@ -61,10 +113,10 @@ function advertisedServiceTiers(model) {
 const hasRetired = (date, now) => typeof date === 'string' && Number.isFinite(Date.parse(date)) && Date.parse(date) <= now;
 
 export function normalizeOpenAIManifest(body, provider, now = Date.now()) {
-  if (!Array.isArray(body?.models)) throw new Error('OpenAI returned an invalid model manifest.');
+  if (!Array.isArray(body?.models)) throw new InvalidManifestError('OpenAI returned an invalid model manifest.');
   const seen = new Set();
   return body.models.flatMap(model => {
-    if (typeof model?.slug !== 'string' || !model.slug.trim() || seen.has(model.slug)) throw new Error('OpenAI returned an invalid model manifest.');
+    if (typeof model?.slug !== 'string' || !model.slug.trim() || seen.has(model.slug)) throw new InvalidManifestError('OpenAI returned an invalid model manifest.');
     seen.add(model.slug);
     if (['hide', 'none'].includes(model.visibility) || model.show_in_picker === false
       || hasRetired(model.upgrade?.retirement_at, now) || hasRetired(model.shutdown_date, now)
@@ -92,18 +144,17 @@ export function normalizeOpenAIManifest(body, provider, now = Date.now()) {
 async function getJson(fetchImpl, url, headers, signal) {
   const requestTimeout = AbortSignal.timeout(15_000);
   const response = await fetchImpl(url, { method: 'GET', headers, redirect: 'error', signal: signal ? AbortSignal.any([signal, requestTimeout]) : requestTimeout });
-  if (!response.ok) throw new Error(`OpenAI model list failed (HTTP ${response.status}).`);
+  if (!response.ok) throw Object.assign(new Error(`OpenAI model list failed (HTTP ${response.status}).`), { status: response.status });
   return response.json();
 }
 
-async function discoverModels(provider, options) {
+async function discoverModels(provider, options, savedVersion) {
   const { authStorage, signal, fetchImpl = fetch } = options;
   const key = await authStorage.getApiKey(provider, { signal });
   if (!key) throw new Error(`${provider} credentials are unavailable.`);
   const account = provider === 'openai-codex' ? tokenIdentity(key).account : null;
   const headers = { Authorization: `Bearer ${key}`, originator: 'zyra_desktop', ...(account ? { 'ChatGPT-Account-Id': account } : {}) };
-  const manifestUrl = `https://chatgpt.com/backend-api/codex/models?client_version=${CLIENT_VERSION}`;
-  if (provider === 'openai-codex') return normalizeOpenAIManifest(await getJson(fetchImpl, manifestUrl, headers, signal), provider);
+  if (provider === 'openai-codex') return discoverSubscription(options, headers, savedVersion);
 
   // /v1/models is authoritative for API account availability. The manifest
   // supplies richer capabilities when supported; releases need no local entry.
@@ -112,11 +163,11 @@ async function discoverModels(provider, options) {
   let metadata = new Map();
   let excluded = new Set();
   try {
-    const manifest = await getJson(fetchImpl, manifestUrl, headers, signal);
+    const manifest = await getJson(fetchImpl, manifestUrl(BUNDLED_CLIENT_VERSION), headers, signal);
     metadata = new Map(normalizeOpenAIManifest(manifest, provider).map(m => [m.id, m]));
     excluded = new Set(manifest.models.filter(m => !metadata.has(m.slug)).map(m => m.slug));
   } catch (error) { if (signal?.aborted) throw error; /* API keys may not support the richer manifest. */ }
-  return body.data.filter(model => !excluded.has(model.id) && !hasRetired(model.shutdown_date, Date.now()) && (
+  const models = body.data.filter(model => !excluded.has(model.id) && !hasRetired(model.shutdown_date, Date.now()) && (
     metadata.has(model.id) || (/^(?:gpt-|chatgpt-|o\d|ft:(?:gpt-|o\d))/.test(model.id)
       && !/(?:embedding|realtime|audio|transcrib|tts|image)/i.test(model.id))
   )).map(model => metadata.get(model.id) ?? {
@@ -124,6 +175,32 @@ async function discoverModels(provider, options) {
     metadataSource: 'openai-models-api', reasoningStatus: 'unknown', context_window: null, max_context_window: null,
     auto_compact_token_limit: null, effective_context_window_percent: null,
   });
+  return { models };
+}
+
+function catalogRoot(authPath) {
+  const directory = dirname(authPath);
+  return join(directory.endsWith('credentials') ? dirname(directory) : directory, 'model-catalog');
+}
+
+async function readAccountCache(file, identity) {
+  try {
+    const cached = JSON.parse(await readFile(file, 'utf8'));
+    if (cached?.version === 1 && cached.fingerprint === identity.fingerprint && Array.isArray(cached.models)
+      && cached.models.every(model => typeof model?.id === 'string' && Array.isArray(model.supportedEfforts) && Array.isArray(model.inputModes))) return cached;
+  } catch { /* Missing/corrupt cache is rediscovered. */ }
+  return null;
+}
+
+// Only sanitized, account-matched metadata crosses the Desktop worker boundary.
+export async function readSubscriptionCatalogStatus(authStorage, directory = catalogRoot(resolveZyraAuthPath())) {
+  const identity = await identityFor(authStorage, 'openai-codex');
+  if (!identity) return undefined;
+  const cached = await readAccountCache(join(directory, 'openai-codex.json'), identity);
+  if (!cached || cached.clientVersion !== newerStableVersion(cached.clientVersion, BUNDLED_CLIENT_VERSION)
+    || !Number.isSafeInteger(cached.updatedAt) || cached.updatedAt <= 0 || cached.updatedAt > Date.now()) return undefined;
+  const { clientVersion, updatedAt, releaseStatus } = cached;
+  return { clientVersion, updatedAt, releaseStatus: ['current', 'incompatible'].includes(releaseStatus) ? releaseStatus : 'unavailable' };
 }
 
 /** Zyra owns discovery/cache. Provider results replace lists, never merge built-ins. */
@@ -152,8 +229,7 @@ export async function syncOpenAIModelCatalog(options = {}) {
 
 async function readOrRefreshCatalog(options, cacheFailure) {
   const authPath = options.authPath ?? resolveZyraAuthPath(options);
-  const authDirectory = dirname(authPath);
-  const fileRoot = options.catalogDirectory ?? join(authDirectory.endsWith('credentials') ? dirname(authDirectory) : authDirectory, 'model-catalog');
+  const fileRoot = options.catalogDirectory ?? catalogRoot(authPath);
   const offline = /^(?:1|true|yes)$/i.test(String((options.env ?? process.env).ZYRA_OFFLINE ?? ""));
   const pricingTask = refreshModelPricing({ ...options, directory: fileRoot, fetchImpl: options.pricingFetchImpl ?? options.fetchImpl });
   const catalog = new Map();
@@ -163,27 +239,31 @@ async function readOrRefreshCatalog(options, cacheFailure) {
     const identity = await identityFor(options.authStorage, provider, options.signal);
     if (!identity) { catalog.set(provider, []); return; }
     const file = join(fileRoot, `${provider}.json`);
-    let cached;
-    try { cached = JSON.parse(await readFile(file, 'utf8')); } catch { /* Missing/corrupt cache is rediscovered. */ }
-    const valid = cached?.version === 1 && cached.fingerprint === identity.fingerprint && Array.isArray(cached.models)
-      && cached.models.every(model => typeof model?.id === 'string' && Array.isArray(model.supportedEfforts) && Array.isArray(model.inputModes));
-    const currentCapabilities = valid && (provider !== 'openai-codex' || cached.models.every(model => Array.isArray(model.serviceTiers)));
+    const cached = await readAccountCache(file, identity);
+    const valid = cached !== null;
+    const currentCapabilities = valid && (provider !== 'openai-codex' || (cached.clientVersion === newerStableVersion(cached.clientVersion, BUNDLED_CLIENT_VERSION)
+      && cached.models.every(model => Array.isArray(model.serviceTiers))));
     if (cacheFailure && !valid) throw cacheFailure;
     if (options.cacheOnly || offline || (currentCapabilities && !options.forceRefresh && Date.now() - cached.updatedAt < TTL_MS)) {
       catalog.set(provider, valid ? cached.models : []);
       return;
     }
     try {
-      const models = await discoverModels(provider, options);
+      const { models, clientVersion, releaseStatus } = await discoverModels(provider, options, valid ? cached.clientVersion : undefined);
       options.signal?.throwIfAborted();
       // Never publish results obtained during an account replacement.
       const currentIdentity = await identityFor(options.authStorage, provider, options.signal);
       if (currentIdentity?.fingerprint !== identity.fingerprint) throw new Error('OpenAI account changed during model discovery.');
-      await withProviderStoreLock(file, () => {
+      const published = await withProviderStoreLock(file, async () => {
+        if (clientVersion) {
+          const latest = await readAccountCache(file, identity);
+          if (latest && newerStableVersion(latest.clientVersion, clientVersion) !== clientVersion) return latest.models;
+        }
         options.signal?.throwIfAborted();
-        return writeProviderJson(file, { version: 1, fingerprint: identity.fingerprint, updatedAt: Date.now(), models });
+        await writeProviderJson(file, { version: 1, fingerprint: identity.fingerprint, updatedAt: Date.now(), clientVersion, releaseStatus, models });
+        return models;
       });
-      catalog.set(provider, models);
+      catalog.set(provider, published);
     } catch (error) {
       catalog.set(provider, valid ? cached.models : []);
       errors.push(error);

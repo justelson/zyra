@@ -287,7 +287,7 @@ function resolveOpenAIModelUrl(model) {
   return `${baseUrl}/models/${encodeURIComponent(model.id)}`;
 }
 
-function getChatGptAccountId(token) {
+export function getChatGptAccountId(token) {
   const payload = decodeJwtPayload(token);
   return payload?.["https://api.openai.com/auth"]?.chatgpt_account_id
     ?? payload?.["https://api.openai.com/auth.chatgpt_account_id"]

@@ -54,12 +54,17 @@ try {
         flushGlobalBrowserProfileStorage: async () => { flushes++ },
         globalShortcut: { unregisterAll: noop }, browserRecordingOverlayManager: { dispose: noop }, nativeOverlayManager: { dispose: noop }, browserViewManager: { dispose: noop }, browserClientRuntime: null, disposeUpdater: noop,
         assistantUtilityWindowManager: { dispose: async () => undefined },
-        setupServices: { onboarding: { isAccessAllowed: () => true }, auth: { dispose: async () => undefined }, analytics: { capture: noop, flush: async () => undefined, shutdown: async () => undefined } },
+        setupServices: { onboarding: { isAccessAllowed: () => true }, auth: { dispose: async () => undefined }, responseTiming: { dispose: async () => undefined }, analytics: { capture: noop, flush: async () => undefined, shutdown: async () => undefined } },
         disposeAgentControlBroker: async () => undefined, disposeBrowserThreatProtectionService: async () => undefined,
         disposeAssistantService: async () => undefined, disposeDeveloperWorkflowTasks: async () => undefined,
         rendererHangRecorder: { dispose: noop }, mainWindow: { isDestroyed: () => false, isVisible: () => true },
         dialog: { showErrorBox: () => { throw Error('Unexpected persistence failure') } }, createWindow: noop, ensureIpcHandlersRegistered: noop
     }
+    let releaseTelemetry!: () => void
+    const telemetry = new Promise<void>(resolve => { releaseTelemetry = resolve })
+    let timingSaved = false
+    context.setupServices.analytics.flush = () => telemetry
+    context.setupServices.responseTiming.dispose = async () => { timingSaved = true; releaseTelemetry() }
     runInNewContext(output + '\n' + main.slice(start, end), context)
     const api = context.exports
     const attempt = async (id: string) => {
@@ -79,6 +84,7 @@ try {
     assert.equal((await attempt(second)).completed, true)
     const deadline = Date.now() + 500
     while (!existsSync(join(requests, `${second}.ready`)) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5))
+    assert.equal(timingSaved, true, 'Local persistence must proceed even while analytics is pending')
     assert.equal(flushes, 1, 'A failed pre-quit attempt must not abort the next successful quit')
     assert.equal(preparations, 2)
     assert.equal(quits, 2, 'First quit awaits persistence; second reaches will-quit')

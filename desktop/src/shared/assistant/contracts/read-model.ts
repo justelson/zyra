@@ -162,6 +162,7 @@ export interface AssistantThreadShell {
     agentNickname: string | null
     agentRole: string | null
     model: string
+    codexServiceTier?: 'priority' | 'default' | 'ultrafast' | 'flex' | 'auto'
     thinking?: AssistantReasoningEffort | null
     profile?: string | null
     cwd: string | null
@@ -443,6 +444,7 @@ export interface AssistantModelInfo {
     supportedEfforts?: AssistantReasoningEffort[]
     reasoningStatus?: 'known' | 'unknown'
     inputModes?: string[]
+    outputModes?: string[]
     contextWindow?: number | null
     provider?: string
     maxTokens?: number | null

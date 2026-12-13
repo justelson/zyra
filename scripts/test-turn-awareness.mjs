@@ -1,0 +1,16 @@
+import assert from 'node:assert/strict';
+import {normalizeOpenAIManifest} from '../src/openai-model-catalog.mjs';
+import * as turn from '../src/turn-context.mjs';
+const [entry] = normalizeOpenAIManifest({models:[{slug:'gpt-6.3-astra',input_modalities:['text','image','audio','unknown']}]},'openai-codex');
+assert.deepEqual(entry.inputModes,['text','image','audio']);
+const session = { model:{provider:'openai-codex', id:entry.id,input:entry.inputModes,contextWindow:272000}, thinkingLevel:'high', getActiveToolNames:()=>['read'] };
+const current = () => turn.runtimeTurnContext({session},new Date('2026-06-04T11:30:00Z'));
+assert.equal(current().display,false);
+const text = () => current().content[0].text;
+assert.match(text(),/openai-codex\/gpt-6.3-astra.*high.*272000/);
+assert.match(text(),/2026-06-04/);
+assert.match(text(),/frames\+input_audio/);
+session.model = {provider:'opencode-harness',id:'openai/gpt-6.3-astra',input:['text','image']};
+assert.match(text(),/opencode-harness\/openai\/gpt-6.3-astra/);
+assert.doesNotMatch(text(),/video_read|openai-codex|272000/);
+console.log('Runtime identity and current input capabilities OK');

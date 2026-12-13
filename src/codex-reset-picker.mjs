@@ -1,4 +1,4 @@
-import { DynamicBorder } from "./runtime/engine/src/index.js";
+import { DynamicBorder } from "./runtime/engine/src/modes/interactive/components/dynamic-border.js";
 import { Container, SelectList, Text } from "./runtime/terminal/src/index.js";
 import { formatCodexResetChoiceDescription } from "./codex-reset-format.mjs";
 import { buildTerminalTheme } from "./terminal-theme.mjs";

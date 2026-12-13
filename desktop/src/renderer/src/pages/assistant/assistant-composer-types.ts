@@ -90,6 +90,8 @@ export type AssistantComposerProps = {
     ) => Promise<void> | void
     onAttachmentShelfBoundsChange?: (bounds: AssistantElementBounds | null) => void
     disabled: boolean
+    creatingChat?: boolean
+    acceptNewChatDraft?: boolean
     disabledReason?: AssistantComposerDisabledReason | null
     allowEmptySubmit?: boolean
     isSending: boolean

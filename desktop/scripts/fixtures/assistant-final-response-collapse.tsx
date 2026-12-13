@@ -55,6 +55,7 @@ async function run() {
         await render(mode, 'final_answer', 'Startup is ready and titles now persist. Checks passed.')
         assert(button().getAttribute('aria-expanded') === 'true', 'later final deltas preserve a manual reopen')
         await render(mode, 'final_answer', 'Startup is ready and titles now persist. Checks passed.', false)
+        assert(button().getAttribute('aria-expanded') === 'true', 'settlement preserves a manual reopen during the final response')
         assert(!document.querySelector('[data-assistant-working-dots]'), 'only actual completion clears the turn activity indicator')
     }
     for (const text of ['', 'Here is the direct answer.']) {

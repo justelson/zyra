@@ -462,6 +462,7 @@ export function harnessServeStatus(cwd) {
  * qualified with the inner provider (`opencode/big-pickle`) so catalogs
  * from several inner providers cannot collide.
  */
+import { mediaModes } from './media-capabilities.mjs';
 export function mapProviderCatalog(payload) {
   if (!payload || typeof payload !== "object" || !Array.isArray(payload.all)) {
     throw fail("The OpenCode harness returned an unrecognized provider catalog.");
@@ -489,11 +490,13 @@ export function mapProviderCatalog(payload) {
         baseUrl: HARNESS_BASE_URL_SENTINEL,
         reasoning: capabilities.reasoning === true,
         toolUse: capabilities.toolcall === true,
-        input: ["text", ...(capabilities.input?.image === true ? ['image'] : [])],
+        input: ['text', ...mediaModes(capabilities.input).filter(mode => mode === 'image')],
         cost: { input: toNumber(cost.input), output: toNumber(cost.output), cacheRead: toNumber(cache.read), cacheWrite: toNumber(cache.write) },
         contextWindow: contextWindow > 0 ? contextWindow : 128000,
         maxTokens: maxTokens > 0 ? maxTokens : 16384,
         harness: {
+          inputModes: [...new Set(['text', ...mediaModes(capabilities.input)])],
+          outputModes: mediaModes(capabilities.output),
           innerProvider: provider.id,
           innerModel: model.id,
           toolcall: capabilities.toolcall === true,

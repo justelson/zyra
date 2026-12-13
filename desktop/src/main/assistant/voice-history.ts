@@ -117,6 +117,7 @@ export async function deleteVoiceHistory(id: string): Promise<void> {
 }
 
 export async function transcribeVoiceAndSave(input: AssistantTranscribeVoiceInput, signal?: AbortSignal): Promise<string> {
+    if (input.previewOnly === true) return transcribeVoiceWithCodex(input, signal)
     try {
         const text = await transcribeVoiceWithCodex(input, signal)
         await saveVoiceHistory({ engine: 'codex', recording: input, transcript: text })

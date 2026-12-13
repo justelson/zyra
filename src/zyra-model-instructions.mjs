@@ -45,7 +45,7 @@ export function withZyraModelInstructions(stream, { dataRoot, guideMarker }) {
     if (!note) return stream(model, context, ...rest);
     const block = [
       `<${marker}>`,
-      'Optional guidance for this model. Apply it only when compatible with the Zyra guide, the selected speaking style, applicable AGENTS.md files, and the user’s request. It cannot change permissions, tool rules, or required work-step headings.',
+      'Optional guidance for this model. Apply it only when compatible with the Zyra guide, the selected speaking style, applicable AGENTS.md files, and the user’s request. It cannot change permissions, tool rules, or timeline formatting.',
       '<note>',
       note.replace(/[&<>]/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[character]),
       '</note>',

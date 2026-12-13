@@ -30,7 +30,7 @@ import { createZyraUi } from "./zyra-ui.mjs";
 import { runOnboarding, shouldRunOnboarding } from "./onboarding.mjs";
 import { handleSlash } from "./slash-command-handlers.mjs";
 import { selectSession } from "./session-picker.mjs";
-import { applySlashSuggestion, getSlashSuggestions } from "./slash-suggestions.mjs";
+import { applySlashSuggestion, createSlashSuggestions } from "./slash-suggestions.mjs";
 import { renderStatusLine } from "./status-line.mjs";
 import { createZyraTerminalTitle } from "./terminal-title.mjs";
 import { normalizeWebToolsMode, selectWebTools } from "./web-tools-picker.mjs";
@@ -653,7 +653,7 @@ async function runMain() {
     }
     return false;
   }, {
-    suggestions: (text) => getSlashSuggestions(runtime, text),
+    suggestions: createSlashSuggestions(runtime, () => ui.refreshModelSuggestions?.()),
     applySuggestion: applySlashSuggestion,
     onSuggestionSelect: (item) => {
       if (item?.kind === "theme" && item.previewTheme) {

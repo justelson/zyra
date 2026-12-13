@@ -13,7 +13,8 @@ import {
     isAssistantConnectionRecoveryActivity,
     type TimelineDisplayRow,
     type TimelineRenderRow,
-    type TimelineTurnWorkSummaryRow
+    type TimelineTurnWorkSummaryRow,
+    type TimelineWorkInterruption
 } from './assistant-timeline-helpers'
 
 function getRowTurnId(row: TimelineRenderRow): string | null {
@@ -91,7 +92,7 @@ function withoutProjectedInterruption(row: TimelineRenderRow): TimelineRenderRow
     if (row.kind === 'activity') {
         return getProjectedActivityTerminalOutcome(row.activity) === 'interrupted' ? null : row
     }
-    if (row.kind !== 'activity-group') return row
+    if (!('activities' in row)) return row
     const activities = row.activities.filter((activity) => getProjectedActivityTerminalOutcome(activity) !== 'interrupted')
     if (activities.length === row.activities.length) return row
     if (activities.length === 0) return null
@@ -220,6 +221,81 @@ function getFinalAssistantIdByTurn(
     return finalByTurn
 }
 
+function interruptionEvent(activity: AssistantActivity): TimelineWorkInterruption {
+    const label = getAssistantInterruptionLabel(activity.payload?.interruption)
+    const detail = activity.detail?.trim() || (typeof activity.payload?.reason === 'string' ? activity.payload.reason.trim() : '')
+    const reason = detail && detail !== label && !/^(?:The assistant turn was interrupted|Request was aborted)\.?$/i.test(detail)
+        ? detail : undefined
+    return { label, reason, at: typeof activity.payload?.completedAt === 'string' ? activity.payload.completedAt : activity.createdAt }
+}
+
+// A new turn ID alone says nothing about continuity. Only join an immediately
+// adjacent, explicit retry; never infer it from time, a reused ID or a tool.
+function resumesInterruptedTask(message: AssistantMessage, original: string): boolean {
+    const text = message.text.trim().toLowerCase().replace(/[.!]+$/, '').trim()
+    if (/^(?:please )?(?:continue|resume|retry|try again|keep going|go on|continue response|continue from where you left off)$/.test(text)) return true
+    const subject = /^(?:please )?(?:continue|resume|retry) (?:the )?([\w-]+)$/.exec(text)?.[1]
+    return Boolean(subject && subject.length >= 3 && original.toLowerCase().split(/[^\w-]+/).includes(subject))
+}
+
+function combineInterruptedWork(display: TimelineDisplayRow[], histories: Map<string, TimelineWorkInterruption[]>): TimelineDisplayRow[] {
+    const result: TimelineDisplayRow[] = []
+    let pending: TimelineTurnWorkSummaryRow | null = null
+    let original = ''
+    for (let index = 0; index < display.length; index++) {
+        const prompt = display[index]
+        if (prompt.kind !== 'message' || prompt.message.role !== 'user' || isVoiceConversationMessage(prompt.message)) {
+            result.push(prompt)
+            pending = null
+            continue
+        }
+        const next = display[index + 1]
+        const retry: TimelineTurnWorkSummaryRow | null = pending
+        result.push(prompt)
+        if (!retry) original = prompt.message.text
+        pending = null
+        // A short response may have no preceding work rows at all.
+        if (retry && next?.kind === 'message' && next.message.role === 'assistant' && !next.peerReply && next.message.phase !== 'commentary') {
+            const events = histories.get(retry.id)!
+            events[events.length - 1]!.resumedAt = prompt.createdAt
+            result.push({ ...retry, completedAt: getRowCompletedAt(next), outcome: 'completed', interruptionLabel: events })
+            continue
+        }
+        if (next?.kind !== 'turn-work-summary') continue
+        const interrupted = next.outcome === 'interrupted'
+        const current = histories.get(next.id) || []
+        if (!interrupted && !retry && !current.length) continue
+        if (interrupted && !current.length) current.push({ label: 'Interrupted', at: next.completedAt || next.createdAt })
+        const events = retry ? histories.get(retry.id)! : current
+        const summary: TimelineTurnWorkSummaryRow = { ...next, id: retry?.id || next.id, startedAt: retry?.startedAt || next.startedAt, rows: retry?.rows || [] }
+        if (retry) {
+            events[events.length - 1]!.resumedAt = next.startedAt
+            events.push(...current)
+        }
+        histories.set(summary.id, events)
+        // Keep steering and completed replies visible. Unfinished assistant
+        // fragments remain available inside Work, not as additional answers.
+        for (const row of next.rows) {
+            if (row.kind === 'message' && row.message.role === 'user') result.push(row)
+            else summary.rows.push(row)
+        }
+        summary.interruptionLabel = interrupted && events.length === 1 && !events[0]!.reason ? events[0]!.label : events
+        index++
+        const following = display[index + 1]
+        if (interrupted && !prompt.threadMessage && !prompt.workBoundaryOnly && following?.kind === 'message' && following.message.role === 'user' && !following.threadMessage
+            && !isVoiceConversationMessage(following.message) && resumesInterruptedTask(following.message, original)) {
+            const attempt = display[index + 2]
+            if ((attempt?.kind === 'turn-work-summary' && (attempt.running || attempt.outcome === 'interrupted' || attempt.outcome === 'completed'))
+                || (attempt?.kind === 'message' && attempt.message.role === 'assistant' && !attempt.peerReply && attempt.message.phase !== 'commentary')) {
+                pending = summary
+                continue
+            }
+        }
+        result.push(summary)
+    }
+    return result
+}
+
 export function groupTimelineRowsIntoWorkSummaries(input: {
     rows: TimelineRenderRow[]
     messages: AssistantMessage[]
@@ -264,16 +340,55 @@ export function groupTimelineRowsIntoWorkSummaries(input: {
     const isUserBoundary = (row: TimelineRenderRow): row is Extract<TimelineRenderRow, { kind: 'message' }> => (
         row.kind === 'message' && userBoundaryIds.has(row.id)
     )
-    const messageRowIndexById = new Map<string, number>()
     const previousUserIndexByRow = new Int32Array(rows.length)
     const nextUserIndexByRow = new Int32Array(rows.length)
     let previousUserIndex = -1
+    let responseIndex = -1
+    let resumedWork = false
+    let activeCompaction = false
+    const histories = new Map<string, TimelineWorkInterruption[]>()
+    const lastInterruptionIndex = new Map<number, number>()
+    const legacyInterruption = new Map<string, AssistantActivity>()
     for (let index = 0; index < rows.length; index += 1) {
         previousUserIndexByRow[index] = previousUserIndex
         const row = rows[index]
-        if (row.kind === 'message') {
-            messageRowIndexById.set(row.message.id, index)
-            if (isUserBoundary(row)) previousUserIndex = index
+        if (row.kind === 'message' && userBoundaryIds.has(row.id)) {
+            previousUserIndex = index
+            responseIndex = -1
+            resumedWork = false
+            activeCompaction = false
+        } else if (row.kind === 'message' && row.message.role === 'user') {
+            // A correction continues the original work, but supersedes any
+            // earlier response even while the latest-message pointer lags.
+            responseIndex = -1
+            resumedWork = true
+        } else if (row.kind === 'message' && row.message.role === 'assistant') {
+            responseIndex = index
+            // Local, provider and restored turn IDs can coexist within this
+            // boundary. A stale reference must not hide a later answer.
+            if (row.message.phase === 'final_answer' || (resumedWork && !row.message.phase)) {
+                const prompt = rows[previousUserIndex]
+                if (prompt?.kind === 'message' && prompt.message.turnId) finalByTurn.set(prompt.message.turnId, row.message.id)
+                if (row.message.turnId) finalByTurn.set(row.message.turnId, row.message.id)
+            }
+        } else {
+            for (const activity of getRowActivities(row)) {
+                if (activity.turnTerminalOutcome === 'interrupted' && previousUserIndex >= 0) {
+                    const id = `turn-work-summary-${rows[previousUserIndex].id}`
+                    const events = histories.get(id) || []
+                    events.push(interruptionEvent(activity))
+                    histories.set(id, events)
+                    lastInterruptionIndex.set(previousUserIndex, index)
+                } else if (activity.payload?.interruption && previousUserIndex >= 0) {
+                    // Older projections can supply the reason separately from the terminal marker.
+                    const id = `turn-work-summary-${rows[previousUserIndex].id}`
+                    if (!legacyInterruption.has(id)) legacyInterruption.set(id, activity)
+                }
+                if (!isContextCompactionActivity(activity)) continue
+                const status = getContextCompactionStatus(activity)
+                activeCompaction = status === 'running'
+                if (status === 'completed') resumedWork = true
+            }
         }
     }
     let nextUserIndex = rows.length
@@ -285,14 +400,7 @@ export function groupTimelineRowsIntoWorkSummaries(input: {
     const runningTurnId = [...(turnUsageById?.entries() || [])]
         .reverse()
         .find(([, usage]) => usage.state === 'running')?.[0] || null
-    let latestUserIndex = -1
-    for (let index = rows.length - 1; index >= 0; index -= 1) {
-        const row = rows[index]
-        if (isUserBoundary(row)) {
-            latestUserIndex = index
-            break
-        }
-    }
+    const latestUserIndex = previousUserIndex
     const latestUserRow = latestUserIndex >= 0 ? rows[latestUserIndex] : undefined
     const latestUserTurnId = latestUserRow?.kind === 'message'
         ? latestUserRow.message.turnId
@@ -310,39 +418,24 @@ export function groupTimelineRowsIntoWorkSummaries(input: {
             ? latestUserTurnId || latestBoundaryTurnId
             : latestBoundaryTurnId || runningTurnId
         : null
-    const latestAssistantIndex = resolvedLatestAssistantMessageId
-        ? messageRowIndexById.get(resolvedLatestAssistantMessageId) ?? -1
-        : -1
-    const activeFinalMessageId = activeTurnId
-        ? finalByTurn.get(activeTurnId)
-            || (latestAssistantIndex > latestUserIndex ? resolvedLatestAssistantMessageId : null)
-        : null
-    const activeFinalRowIndex = activeFinalMessageId ? messageRowIndexById.get(activeFinalMessageId) ?? -1 : -1
-    const activeFinalRow = activeFinalRowIndex >= 0 ? rows[activeFinalRowIndex] : null
-    const settledFinalIndex = activeFinalRow?.kind === 'message'
-        && !activeFinalRow.message.streaming
-        && Boolean(activeFinalRow.message.text.trim())
-        ? activeFinalRowIndex
-        : -1
-    const activeFinalMessage = activeFinalMessageId ? messageById.get(activeFinalMessageId) : null
-    const finalAnswerStarted = activeFinalMessage?.phase === 'final_answer'
-    let terminalResponseVisible = finalAnswerStarted
-    let postResponseCompactionRunning = false
-    if (settledFinalIndex >= 0 && (finalAnswerStarted || (activeTurnId && turnUsageById?.get(activeTurnId)?.state === 'completed'))) {
-        for (let index = settledFinalIndex + 1; index < rows.length; index += 1) {
-            const row = rows[index]
-            if (
-                row.kind === 'activity'
-                && isContextCompactionActivity(row.activity)
-                && getContextCompactionStatus(row.activity) === 'running'
-                && (!row.activity.turnId || row.activity.turnId === activeTurnId)
-            ) {
-                terminalResponseVisible = true
-                postResponseCompactionRunning = true
-                break
-            }
-        }
-    }
+    // Phase metadata can precede the first renderable delta. Never substitute
+    // the previous narration row for that still-empty response.
+    const tail = messages.at(-1)
+    const pendingFinal = tail?.role === 'assistant' && tail.phase === 'final_answer' && !tail.text.trim()
+        && (tail.turnId === activeTurnId || tail.turnId === latestBoundaryTurnId || !tail.turnId || tail.id === resolvedLatestAssistantMessageId)
+    const activeFinalRowIndex = pendingFinal ? -1 : responseIndex
+    const activeFinalRow = rows[activeFinalRowIndex]
+    const response = activeFinalRow?.kind === 'message' ? activeFinalRow.message : null
+    const completed = (activeTurnId && turnUsageById?.get(activeTurnId)?.state === 'completed')
+        || (response?.turnId && turnUsageById?.get(response.turnId)?.state === 'completed')
+    // Some resumed streams omit phase. Only project their trailing answer;
+    // explicit commentary or subsequent work keeps the sequence expanded.
+    const followingRows = response && isWorking ? rows.slice(activeFinalRowIndex + 1) : []
+    const trailingResponse = resumedWork && !activeCompaction && followingRows.every(row => row.kind === 'working')
+    const terminalResponseVisible = isWorking && Boolean(pendingFinal || response?.phase === 'final_answer'
+        || (response && !response.phase && response.text.trim() && (completed || trailingResponse)))
+    const postResponseCompactionRunning = terminalResponseVisible && followingRows.some(row =>
+        row.kind === 'activity' && isContextCompactionActivity(row.activity) && getContextCompactionStatus(row.activity) === 'running')
     const ranges = new Map<number, { endIndex: number; summary: TimelineTurnWorkSummaryRow; visibleRows?: TimelineRenderRow[] }>()
     let activeRange: {
         startIndex: number
@@ -352,19 +445,8 @@ export function groupTimelineRowsIntoWorkSummaries(input: {
     } | null = null
 
     if (isWorking) {
-        let userIndex = -1
-        for (let index = rows.length - 1; index >= 0; index -= 1) {
-            const candidate = rows[index]
-            if (
-                isUserBoundary(candidate)
-                && (!activeTurnId || candidate.message.turnId === activeTurnId || !candidate.message.turnId)
-            ) {
-                userIndex = index
-                break
-            }
-        }
-
-        const activeUserRow = userIndex >= 0 ? rows[userIndex] : null
+        const userIndex = latestUserIndex
+        const activeUserRow = latestUserRow
         const activeUserMessage = activeUserRow?.kind === 'message'
             ? activeUserRow.message
             : null
@@ -556,15 +638,22 @@ export function groupTimelineRowsIntoWorkSummaries(input: {
             || null
         const terminalIncomplete = usage?.state === 'interrupted' || usage?.state === 'error' || Boolean(projectedTerminalOutcome)
         if ((usage?.state === 'running' && !projectedTerminalOutcome) || (isWorking && turnId === activeTurnId && !projectedTerminalOutcome)) continue
-        const finalRow = !terminalIncomplete ? [...turnRows].reverse().find(row => row.kind === 'message' && row.message.role === 'assistant' && row.message.id === finalByTurn.get(turnId)) : turnRows.find(row => row.kind === 'message' && row.peerReply)
-        const outcome = usage?.state === 'interrupted'
+        const stopIndex = lastInterruptionIndex.get(userIndex)
+        const resumedAnswer = stopIndex !== undefined && projectedTerminalOutcome === 'interrupted' && usage?.state !== 'interrupted' && usage?.state !== 'error'
+            ? rows.slice(stopIndex + 1, endIndex).reverse().find(row => row.kind === 'message' && row.message.role === 'assistant'
+                && !row.message.streaming && (row.message.phase === 'final_answer' || (!row.message.phase && (usage?.state === 'completed' || !isWorking))))
+            : undefined
+        const finalRow = resumedAnswer || (terminalIncomplete
+            ? turnRows.find(row => row.kind === 'message' && row.peerReply)
+            : turnRows.findLast(row => row.kind === 'message' && row.message.role === 'assistant' && row.message.id === finalByTurn.get(turnId)))
+        const outcome = resumedAnswer ? 'completed' : usage?.state === 'interrupted'
             ? 'interrupted'
             : projectedTerminalOutcome || (usage?.state === 'error' ? 'failed' : finalRow ? 'completed' : 'no-response')
-        const displayTurnRows = outcome === 'interrupted' ? stripProjectedInterruptions(turnRows) : turnRows
+        const displayTurnRows = stopIndex !== undefined || outcome === 'interrupted' ? stripProjectedInterruptions(turnRows) : turnRows
         const workRows = displayTurnRows.filter((row) => row !== finalRow && row.kind !== 'working' && !rowMustStayVisible(row))
         const groupedWorkRows = groupConsecutiveActionRows(workRows)
         const visibleRows = displayTurnRows.filter((row) => row === finalRow || (row.kind !== 'working' && rowMustStayVisible(row)))
-        if (workRows.length === 0 && outcome !== 'interrupted') continue
+        if (workRows.length === 0 && outcome !== 'interrupted' && !resumedAnswer) continue
 
         const startedAt = usage?.startedAt
             || usage?.requestedAt
@@ -573,6 +662,7 @@ export function groupTimelineRowsIntoWorkSummaries(input: {
             || ''
         const lastWorkRow = workRows[workRows.length - 1]
         const completedAt = usage?.completedAt
+            || (resumedAnswer ? getRowCompletedAt(resumedAnswer) : histories.get(`turn-work-summary-${userRow.id}`)?.at(-1)?.at)
             || (lastWorkRow ? getRowCompletedAt(lastWorkRow) : null)
             || userRow.message.updatedAt
             || userRow.message.createdAt
@@ -618,13 +708,12 @@ export function groupTimelineRowsIntoWorkSummaries(input: {
             ranges.delete(index + 1)
         }
     }
-    return displayRows.filter(row => !(row.kind === 'message' && row.workBoundaryOnly)
-        && !(row.kind === 'working' && finalAnswerStarted && !postResponseCompactionRunning)).map(row => {
+    let interrupted = false
+    const settled = displayRows.filter(row => !(row.kind === 'working' && terminalResponseVisible && !postResponseCompactionRunning)).map((row): TimelineDisplayRow => {
         if (row.kind === 'turn-work-summary' && row.outcome === 'interrupted') {
-            const turnId = row.turnId
-            const terminal = sourceRows.flatMap(getRowActivities).find(activity => activity.turnId === turnId && activity.payload?.interruption)
-            // Keep the label without bypassing unfinished-action settlement below.
-            row = { ...row, interruptionLabel: getAssistantInterruptionLabel(terminal?.payload?.interruption) }
+            interrupted = true
+            const legacy = legacyInterruption.get(row.id)
+            if (legacy && !histories.has(row.id)) histories.set(row.id, [interruptionEvent(legacy)])
         }
         if (row.kind !== 'turn-work-summary' || row.running || !row.completedAt) return row
         const settle = (activity: AssistantActivity) => settleActivityAtTurnEnd(activity, row.completedAt!, row.outcome || 'interrupted')
@@ -632,4 +721,6 @@ export function groupTimelineRowsIntoWorkSummaries(input: {
             ? { ...nested, activity: settle(nested.activity) }
             : 'activities' in nested ? { ...nested, activities: nested.activities.map(settle) } : nested) }
     })
+    const combined = interrupted || histories.size ? combineInterruptedWork(settled, histories) : settled
+    return combined.filter(row => !(row.kind === 'message' && row.workBoundaryOnly))
 }

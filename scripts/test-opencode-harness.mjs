@@ -90,7 +90,7 @@ try {
   assert.deepEqual(pickle.input, ['text']);
   assert.equal(pickle.contextWindow, 200000);
   assert.equal(pickle.maxTokens, 32000);
-  assert.deepEqual(pickle.harness, { innerProvider: 'opencode', innerModel: 'big-pickle', toolcall: true, free: true, variants: ['medium'] });
+  assert.deepEqual(pickle.harness, { innerProvider: 'opencode', innerModel: 'big-pickle', toolcall: true, free: true, variants: ['medium'], inputModes: ['text'], outputModes: ['text'] });
   assert.deepEqual(getModelThinkingLevels({ provider: 'opencode-harness', ...pickle }), ['medium']);
   assert.deepEqual(getModelThinkingLevels({ provider: 'opencode-harness', ...defs.find((model) => model.id === 'opencode/paid-model') }), []);
   assert.equal(coerceThinkingLevelForModel('none', { provider: 'opencode-harness', id: 'openai/gpt-5.6-sol', reasoning: true, harness: { variants: ['none', 'high'] } }), 'none');

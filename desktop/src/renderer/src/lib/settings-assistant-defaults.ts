@@ -86,8 +86,8 @@ export function getAssistantDefaultEffortLabel(value: AssistantDefaultEffort): s
     }
 }
 
-export function getAssistantDefaultSpeedLabel(fastModeEnabled: boolean): string {
-    return fastModeEnabled ? 'Fast' : 'Standard'
+export function getAssistantDefaultSpeedLabel(fastModeEnabled: boolean | 'ultrafast'): string {
+    return fastModeEnabled === 'ultrafast' ? 'Ultra Fast' : fastModeEnabled ? 'Fast' : 'Standard'
 }
 
 export function getAssistantBusyMessageModeLabel(value: AssistantBusyMessageMode): string {

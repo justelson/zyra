@@ -67,6 +67,7 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
     rows: TimelineDisplayRow[]
     windowKey: string
     focusMessageId?: string | null
+    initialFocusPending?: boolean
     activityRevealRequest?: AssistantActivityRevealRequest | null
     followLatestRequestKey?: string | null
     listRef: RefObject<LegendListRef | null>
@@ -137,6 +138,8 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
     const activeWindowKeyRef = useRef(props.windowKey)
     const settledWindowKeyRef = useRef<string | null>(null)
     const startupSettled = settledWindowKey === props.windowKey
+    const [presentedWindowKey, setPresentedWindowKey] = useState<string | null>(null)
+    const presentationPending = presentedWindowKey !== props.windowKey
     const coldWindowRef = useRef({ key: props.windowKey, cold: props.coldStart === true })
     const [coldHistoryReadyKey, setColdHistoryReadyKey] = useState<string | null>(null)
     const [historyFillRevision, setHistoryFillRevision] = useState(0)
@@ -395,11 +398,10 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
                 if (activeWindowKeyRef.current !== targetWindowKey) return
                 initialHistoryBackfillReadyRef.current = true
                 scheduleInitialHistoryBackfillCheck()
-                requestEndAlignment()
                 settleInitialPresentation(targetWindowKey, onInitialLayout)
             })
         })
-    }, [cancelStartupAlignment, props.onInitialLayout, props.windowKey, requestEndAlignment, scheduleInitialHistoryBackfillCheck, settleInitialPresentation])
+    }, [cancelStartupAlignment, props.listRef, props.onInitialLayout, props.windowKey, scheduleInitialHistoryBackfillCheck, settleInitialPresentation])
 
     const stopFollowingForUserNavigation = useCallback(() => {
         clearCompletionEndFollow()
@@ -592,6 +594,45 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
         scheduleInitialHistoryBackfillCheck,
         startupSettled
     ])
+
+    const tailId = props.rows[props.rows.length - 1]?.id
+    // Startup can settle before Legend has mounted the tail, and a cold
+    // backfill can change its geometry again. Keep the actual viewport laid
+    // out but invisible until its final scroll position has been measured.
+    useLayoutEffect(() => {
+        if (!presentationPending || !startupSettled || coldHistoryPending || props.initialFocusPending || !scrollElement) return
+        const target = props.windowKey
+        let frame = 0
+        let previousHeight = -1
+        let attempts = 0
+        const align = () => {
+            if (activeWindowKeyRef.current !== target) return
+            if (scrollModeRef.current === 'following-end' && !userNavigationAwayRef.current) {
+                const height = scrollElement.scrollHeight
+                const distance = height - scrollElement.clientHeight - scrollElement.scrollTop
+                const tailMounted = !tailId || Array.from(scrollElement.querySelectorAll<HTMLElement>('[data-assistant-timeline-row-id]'))
+                    .some(row => row.dataset.assistantTimelineRowId === tailId)
+                if (!tailMounted || distance > 1 || previousHeight !== height) {
+                    // Bound retries for continuously growing streams and native
+                    // rounding differences. Never leave the chat hidden forever.
+                    if (++attempts <= 8) {
+                        if (!tailMounted || distance > 1) void props.listRef.current?.scrollToEnd({ animated: false })
+                        previousHeight = height
+                        frame = window.requestAnimationFrame(align)
+                        return
+                    }
+                    if (distance > 1) scrollElement.scrollTop = height
+                }
+            }
+            setPresentedWindowKey(target)
+        }
+        align()
+        return () => window.cancelAnimationFrame(frame)
+    }, [coldHistoryPending, presentationPending, props.contentInsetEndAdjustment, props.initialFocusPending, props.listRef, props.windowKey, scrollElement, startupSettled, tailId])
+
+    useLayoutEffect(() => {
+        if (!presentationPending && scrollElement) props.onScrollContainer?.(scrollElement)
+    }, [presentationPending, props.onScrollContainer, scrollElement])
 
     useEffect(() => {
         if (!startupSettled || !scrollElement) return
@@ -959,7 +1000,7 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
             onItemSizeChanged={compensateIntraRowMedia}
             maintainVisibleContentPosition={maintainVisibleContentPosition}
             maintainScrollAtEnd={scrollMode === 'following-end' && !(startupSettled && stoppedPresentation) ? {
-                animated: startupSettled && textStreaming && !reducedMotion,
+                animated: !presentationPending && startupSettled && textStreaming && !reducedMotion,
                 on: {
                     dataChange: true,
                     itemLayout: !disclosureLayoutActive,
@@ -1033,12 +1074,12 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
                     : null
                 props.onScrollContainer?.(element)
             }}
-            style={{ visibility: coldHistoryPending ? 'hidden' : undefined }}
-            aria-busy={coldHistoryPending || !startupSettled}
+            style={{ visibility: presentationPending ? 'hidden' : undefined }}
+            aria-busy={presentationPending}
             className="assistant-chat-scrollbar assistant-timeline-scrollbar h-full w-full overflow-x-hidden [overflow-anchor:none]"
             contentContainerClassName="mx-auto w-full max-w-3xl px-4 pt-0 md:translate-x-[2px]"
         />
-        {coldHistoryPending ? <div role="status" className="pointer-events-none absolute inset-0 flex items-center justify-center text-xs text-sparkle-text-muted">Loading chat…</div> : null}
+        {presentationPending && coldHistoryPending ? <div role="status" className="pointer-events-none absolute inset-0 flex items-center justify-center text-xs text-sparkle-text-muted">Loading chat…</div> : null}
         </div>
     )
 })

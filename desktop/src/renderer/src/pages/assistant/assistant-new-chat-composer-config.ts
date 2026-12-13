@@ -1,5 +1,6 @@
 import type { AssistantSpeedPreference } from './assistant-model-groups'
 import type {
+    AssistantCreateSessionInput,
     AssistantInteractionMode,
     AssistantReasoningEffort,
     AssistantRuntimeMode,
@@ -29,11 +30,12 @@ export function resolveAssistantComposerLaunchConfiguration(input: {
     useSettingsDefaults: boolean
     settings: AssistantComposerConfigurationSettings
     thread: AssistantThread | null | undefined
+    launchChoices?: AssistantCreateSessionInput['composer']
     fallbackModel?: string
     interactionModeOverride?: AssistantInteractionMode | null
 }): AssistantComposerLaunchConfiguration {
     if (input.useSettingsDefaults) {
-        const remembered = readRememberedChoices({ model: input.settings.assistantDefaultModel, effort: input.settings.assistantDefaultEffort, runtimeMode: input.settings.assistantDefaultRuntimeMode })
+        const remembered = input.launchChoices || readRememberedChoices({ model: input.settings.assistantDefaultModel, effort: input.settings.assistantDefaultEffort, runtimeMode: input.settings.assistantDefaultRuntimeMode })
         const runtimeMode = input.thread?.runtimeMode || remembered.runtimeMode
         return {
             activeModel: input.thread?.model || remembered.model || undefined,
@@ -49,7 +51,9 @@ export function resolveAssistantComposerLaunchConfiguration(input: {
     return {
         activeModel: input.thread?.model || input.fallbackModel || undefined,
         activeEffort: input.thread?.thinking || input.thread?.latestTurn?.effort || null,
-        activeFastModeEnabled: input.thread?.latestTurn?.serviceTier === 'ultrafast' ? 'ultrafast' : input.thread?.latestTurn?.serviceTier === 'fast',
+        activeFastModeEnabled: input.thread?.codexServiceTier
+            ? input.thread.codexServiceTier === 'ultrafast' ? 'ultrafast' : input.thread.codexServiceTier === 'priority'
+            : input.thread?.latestTurn?.serviceTier === 'ultrafast' ? 'ultrafast' : input.thread?.latestTurn?.serviceTier === 'fast',
         runtimeMode,
         interactionMode: 'default',
         activeProfile: runtimeMode === 'full-access' ? 'yolo-fast' : 'safe-dev'

@@ -130,6 +130,7 @@ export const AssistantPendingUserInputPanel = memo(function AssistantPendingUser
     const [returnToReview, setReturnToReview] = useState(false)
     const [finishingQuestions, setFinishingQuestions] = useState(false)
     const customTextareaRef = useRef<HTMLTextAreaElement | null>(null)
+    const dictatedAnswerRef = useRef<HTMLDivElement | null>(null)
     const suppressDraftPersistenceRequestIdRef = useRef<string | null>(null)
 
     const composerController = useAssistantComposerController({
@@ -652,6 +653,10 @@ export const AssistantPendingUserInputPanel = memo(function AssistantPendingUser
     const questionVoiceBusy = questionVoiceInput.isStarting || questionVoiceInput.isRecording || questionVoiceInput.isTranscribing
     questionVoiceBusyRef.current = questionVoiceBusy
     const showQuestionRecorder = settings.assistantTranscriptionEngine === 'codex' && (questionVoiceInput.isRecording || questionVoiceInput.isTranscribing)
+    useLayoutEffect(() => {
+        const answer = dictatedAnswerRef.current
+        if (showQuestionRecorder && answer) answer.scrollTop = answer.scrollHeight
+    }, [showQuestionRecorder, customAnswerValue])
     useEffect(() => {
         if (!voiceAdvance) return
         if (voiceAdvance.requestId !== activePrompt?.requestId || voiceAdvance.questionId !== activeQuestion?.id || questionVoiceDisabled) {
@@ -784,11 +789,16 @@ export const AssistantPendingUserInputPanel = memo(function AssistantPendingUser
                     />
                 </div>
                 <div data-question-composer="true" data-assistant-composer-frame="true"
-                    className={cn('pointer-events-auto group relative z-40 overflow-visible border transition-[background-color,border-radius,box-shadow,min-height] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none', ASSISTANT_COMPOSER_FOCUS_CLASS_NAME, showQuestionRecorder ? 'rounded-full' : 'rounded-[18px]', 'border-white/[0.09] bg-[color-mix(in_srgb,var(--color-card)_97%,transparent)] shadow-[0_18px_54px_rgba(0,0,0,0.30),0_1px_0_rgba(255,255,255,0.045),inset_0_1px_0_rgba(255,255,255,0.045),inset_0_-1px_0_rgba(0,0,0,0.18)] backdrop-blur-md')}>
+                    className={cn('pointer-events-auto group relative z-40 overflow-visible border transition-[background-color,border-radius,box-shadow,min-height] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none', ASSISTANT_COMPOSER_FOCUS_CLASS_NAME, showQuestionRecorder ? 'rounded-[23px]' : 'rounded-[18px]', 'border-white/[0.09] bg-[color-mix(in_srgb,var(--color-card)_97%,transparent)] shadow-[0_18px_54px_rgba(0,0,0,0.30),0_1px_0_rgba(255,255,255,0.045),inset_0_1px_0_rgba(255,255,255,0.045),inset_0_-1px_0_rgba(0,0,0,0.18)] backdrop-blur-md')}>
                     <div className="pointer-events-none absolute inset-0 rounded-[inherit] bg-[linear-gradient(116deg,rgba(255,255,255,0.04),rgba(255,255,255,0.014)_26%,transparent_58%)] opacity-55" aria-hidden="true" />
                     <div className="pointer-events-none absolute inset-x-4 top-0 h-px rounded-full bg-white/[0.08]" aria-hidden="true" />
                     <AssistantQuestionTransition sectionKey={`${animatedStageKey}:${showQuestionRecorder ? 'voice' : 'answer'}`} animateContent={false}>
                     <div className={cn('relative', !showQuestionRecorder && (showAnswerComposer ? 'px-3 pb-1.5 pt-2.5 sm:px-3.5 sm:pt-3' : 'px-3 pt-1.5'))}>
+                        {showQuestionRecorder && customAnswerValue.trim() ? (
+                            <div ref={dictatedAnswerRef} aria-live="polite" className="max-h-[120px] overflow-y-auto whitespace-pre-wrap break-words px-4 pt-2.5 text-[14.5px] leading-[1.4rem] text-sparkle-text">
+                                {customAnswerValue}
+                            </div>
+                        ) : null}
                         {showAnswerComposer && !showQuestionRecorder ? (
                             <div className="flex min-h-[50px] items-start gap-2">
                                 <button

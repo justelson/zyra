@@ -273,32 +273,31 @@ try {
 
   // Conversation-owned task outcomes accompany the next typed turn as hidden data, not a second answer.
   {
-    const { hiddenTurnContext, skillTurnContext } = await load('src/turn-context.mjs');
+    const { hiddenTurnContext, skillTurnContext, runtimeTurnContext } = await load('src/turn-context.mjs');
     const sdkSource = await readFile(path.join(root, 'src/zyra-sdk.mjs'), 'utf8');
     const contextStart = sdkSource.indexOf('function prepareZyraTurnContext(');
     const contextEnd = sdkSource.indexOf('\nexport async function runZyraPrompt(', contextStart);
-    const prepare = vm.runInNewContext(`(${sdkSource.slice(contextStart, contextEnd)})`, { hiddenTurnContext, skillTurnContext, injectLayeredMemory: () => '', defaults: { dataRoot: temporaryDirectory } });
+    const prepare = vm.runInNewContext(`(${sdkSource.slice(contextStart, contextEnd)})`, { hiddenTurnContext, skillTurnContext, runtimeTurnContext, injectLayeredMemory: () => '', defaults: { dataRoot: temporaryDirectory } });
     const f = await fixture('private-outcome-turn-context');
     const runtime = { session: f.session, memoryEnabled: false };
     const prompt = 'What happened to the task started in Voice?';
     const outcome = 'Private task completed. Verified output is stored at the requested path.';
     const options = { privateVoiceTaskContext: outcome };
     const contextMessages = prepare(runtime, prompt, prompt, options);
-    assert.equal(contextMessages.length, 1);
-    assert.equal(contextMessages[0].customType, 'zyra_voice_task_context');
-    assert.equal(contextMessages[0].display, false);
+    assert.deepEqual(Array.from(contextMessages, m => m.customType), ['zyra_runtime_facts','zyra_voice_task_context']);
+    assert.ok(contextMessages.every(m => m.display === false));
     await f.session.prompt(prompt, { contextMessages, expandPromptTemplates: false });
     assert.equal(contains(f.contexts.at(-1), outcome), true);
     assert.equal(f.session.messages.filter(message => message.role === 'user' && contains(message.content, prompt)).length, 1);
     assert.equal(f.session.messages.filter(message => message.role === 'user' && contains(message.content, outcome)).length, 0);
-    assert.equal(prepare(runtime, prompt, prompt, options).length, 0, 'Unchanged retained task context does not duplicate history');
-    assert.equal(prepare(runtime, prompt, prompt, { privateVoiceTaskContext: 'Task interrupted, verify effects before retrying.' }).length, 1);
+    assert.deepEqual(Array.from(prepare(runtime, prompt, prompt, options), m => m.customType), ['zyra_runtime_facts'], 'Unchanged retained task context does not duplicate history');
+    assert.deepEqual(Array.from(prepare(runtime, prompt, prompt, { privateVoiceTaskContext: 'Task interrupted, verify effects before retrying.' }), m => m.customType), ['zyra_runtime_facts','zyra_voice_task_context']);
     assert.throws(() => prepare(runtime, prompt, prompt, { privateVoiceTaskContext: {} }), /Invalid private Voice task context/);
     let forwarded;
     const sdk = { setZyraMemoryEnabled() {}, setZyraReasoningSummary() {}, async runZyraPrompt(_runtime, userPrompt, actualOptions) { forwarded = { userPrompt, actualOptions }; } };
     const promptStart = bridge.indexOf('async function handlePrompt(');
     const promptEnd = bridge.indexOf('\nfunction messageTextForTitle(', promptStart);
-    const handle = vm.runInNewContext(`(${bridge.slice(promptStart, promptEnd)})`, { runtime, loadSdk: async () => sdk, applyChatConfig: async () => {}, normalizePromptImages: () => [] });
+    const handle = vm.runInNewContext(`(${bridge.slice(promptStart, promptEnd)})`, { runtime, loadSdk: async () => sdk, currentChatConfig: () => ({}), applyChatConfig: async () => {}, normalizePromptImages: () => [] });
     await handle({ prompt, privateVoiceTaskContext: outcome });
     assert.equal(forwarded.userPrompt, prompt);
     assert.equal(forwarded.actualOptions.privateVoiceTaskContext, outcome);

@@ -147,7 +147,7 @@ export function getContextFileMeta(file: Partial<ComposerContextFile>): {
     const normalized = rawName || rawPath
     const name = normalized.split(/[/\\]/).pop() || normalized || 'attachment'
     const dotIndex = name.lastIndexOf('.')
-    const ext = dotIndex > 0 ? name.slice(dotIndex + 1).toLowerCase() : ''
+    const ext = dotIndex > 0 ? name.slice(dotIndex + 1).toLowerCase() : documentExtension(rawPath)
     const mimeType = String(file.mimeType || '').toLowerCase()
 
     const imageExts = new Set([
@@ -262,10 +262,23 @@ export function isPastedTextAttachment(file: ComposerContextFile): boolean {
     return file.source === 'paste' && Boolean(file.content) && (hasTextLikeMime || isTextKind)
 }
 
+export function isAudioAttachment(file: Partial<ComposerContextFile>) {
+    return /^audio\//i.test(file.mimeType || '') || /\.(mp3|wav|wave|m4a|aac|flac|oga|ogg|opus|aiff|weba)$/i.test(file.name || file.path || '')
+}
+
+function documentExtension(value: string) {
+    return /\.(pdf|docx|xlsx|pptx)$/i.exec(value)?.[1].toLowerCase() || ''
+}
+
+export function isOfficeAttachment(file: Partial<ComposerContextFile>) {
+    return Boolean(documentExtension(file.name || '') || documentExtension(file.path || ''))
+}
+
 export function getContentTypeTag(file: ComposerContextFile): string {
     if (parseAssistantCitation(file.citation)) return 'CITATION'
     const meta = getContextFileMeta(file)
     if (meta.category === 'image') return 'IMAGE'
+    if (isAudioAttachment(file)) return 'AUDIO'
     if (meta.category === 'video') return 'VIDEO'
     if (meta.category === 'code') return 'CODE'
     if (isPastedTextAttachment(file)) return 'TEXT'
@@ -285,6 +298,7 @@ function getClipboardAttachmentDisplayName(file: ComposerContextFile, category: 
     if (parseAssistantBrowserAnnotation(file.content)) return 'Browser annotation'
     if (category === 'image') return 'Pasted image'
     if (category === 'video') return 'Pasted video'
+    if (isAudioAttachment(file)) return 'Pasted audio'
     if (
         category === 'code'
         || isPastedTextAttachment(file)
@@ -315,6 +329,10 @@ export function buildPromptWithContextFiles(prompt: string, contextFiles: Compos
             ? getClipboardAttachmentDisplayName(file, meta.category)
             : meta.name
         const header = `${index + 1}. ${headerLabel} [${getContentTypeTag(file)}]`
+        if (isAudioAttachment(file) || isOfficeAttachment(file)) {
+            return [header, `path: ${file.path}`, file.mimeType ? `mime: ${file.mimeType}` : '',
+                Number.isFinite(file.sizeBytes) ? `size: ${file.sizeBytes} bytes` : ''].filter(Boolean).join('\n')
+        }
         // Videos are durable files for explicit analysis tools, not native model
         // inputs. Keep an accessible path rather than an image-only inline ref.
         if (meta.category === 'video') {

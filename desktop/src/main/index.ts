@@ -1226,11 +1226,6 @@ app.whenReady().then(async () => {
         return
     }
     void initializeProtectedMedia()
-    void syncInstalledTerminalCommand().catch(error => log.warn('[TerminalCommand] update repair deferred', error))
-    if (!isPreviewDistribution()) {
-        void registerInstalledDesktop().catch((error) => log.warn('[DesktopInstall] could not register this installation', error))
-    }
-
     electronApp.setAppUserModelId(runtimeIdentity.appUserModelId)
     const initialOnboardingSnapshot = await initializeDesktopStartup({
         refreshTheme: refreshStartupTheme,
@@ -1250,9 +1245,6 @@ app.whenReady().then(async () => {
             }
         })
     }
-    void setupServices.auth.prewarm().catch((error) => {
-        log.warn('[OpenAI] connection prewarm failed', error)
-    })
     configureAssistantService({
         openNotificationChat: async (canonicalChatId) => {
             const chat = await resolveAssistantUtilityChat(canonicalChatId)
@@ -1352,6 +1344,15 @@ app.whenReady().then(async () => {
     }
     receiveInstallerUpdateRequest(process.argv)
     startNormalDesktopRuntime()
+
+    // Start renderer navigation and IPC before competing for disk and worker startup.
+    void setupServices.auth.prewarm().catch((error) => {
+        log.warn('[OpenAI] connection prewarm failed', error)
+    })
+    void syncInstalledTerminalCommand().catch(error => log.warn('[TerminalCommand] update repair deferred', error))
+    if (!isPreviewDistribution()) {
+        void registerInstalledDesktop().catch((error) => log.warn('[DesktopInstall] could not register this installation', error))
+    }
     setupServices.analytics.capture({
         event: 'zyra_v1_app_lifecycle',
         properties: {
@@ -1425,6 +1426,9 @@ app.on('before-quit', (event) => {
         event: 'zyra_v1_app_lifecycle',
         properties: { action: 'shutdown', outcome: 'started' }
     })
+    // Overlap best-effort telemetry with local persistence, never the reverse:
+    // only successful browser, assistant and timing cleanup permits handoff.
+    const analyticsFlush = setupServices.analytics.flush(1_500).catch(() => undefined)
     void flushGlobalBrowserProfileStorage().then(async () => {
         globalShortcut.unregisterAll()
         browserRecordingOverlayManager.dispose()
@@ -1440,11 +1444,11 @@ app.on('before-quit', (event) => {
             disposeDeveloperWorkflowTasks(),
             setupServices.auth.dispose().catch((error) => log.warn('[Shutdown] OpenAI auth worker cleanup failed', error)),
             disposeAgentControlBroker().catch((error) => log.warn('[Shutdown] Agent Control cleanup failed', error)),
-            disposeBrowserThreatProtectionService().catch((error) => log.warn('[Shutdown] Browser phishing protection cleanup failed', error)),
-            setupServices.analytics.flush(1_500)
+            disposeBrowserThreatProtectionService().catch((error) => log.warn('[Shutdown] Browser phishing protection cleanup failed', error))
         ])
         await disposeAssistantService()
         await setupServices.responseTiming.dispose()
+        await analyticsFlush
     }).then(async () => {
         await setupServices.analytics.shutdown(250)
         rendererHangRecorder.dispose()

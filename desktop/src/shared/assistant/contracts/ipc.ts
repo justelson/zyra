@@ -120,6 +120,8 @@ export const ASSISTANT_IPC = {
     stopRealtimeVoice: 'devscope:assistant:realtimeVoice:stop',
     realtimeVoiceEvent: 'devscope:assistant:realtimeVoice:event',
     getVoiceTranscriptionState: 'devscope:assistant:getVoiceTranscriptionState',
+    openDictation: 'devscope:assistant:openDictation',
+    finishDictation: 'devscope:assistant:finishDictation',
     transcribeVoice: 'devscope:assistant:transcribeVoice',
     cancelVoiceTranscription: 'devscope:assistant:cancelVoiceTranscription',
     saveVoiceHistory: 'devscope:assistant:saveVoiceHistory',
@@ -306,6 +308,7 @@ export interface AssistantUpdateSessionConfigurationInput {
     model?: string
     runtimeMode?: AssistantRuntimeMode
     effort?: AssistantReasoningEffort
+    codexServiceTier?: 'priority' | 'default' | 'ultrafast'
 }
 
 export interface AssistantSendPromptOptions {
@@ -444,6 +447,8 @@ export interface AssistantVoiceTranscriptionState {
 }
 
 export interface AssistantTranscribeVoiceInput {
+    /** A replaceable interim hypothesis; never persist as a recording. */
+    previewOnly?: boolean
     requestId?: string
     audioBase64: string
     mimeType: 'audio/wav'

@@ -58,6 +58,7 @@ import { hasActiveBrowserAssistantClient } from '../../assistant/browser-client-
 import { persistAssistantClipboardImage, resolveAssistantClipboardAttachment } from '../../assistant/clipboard-attachments'
 import { getCodexVoiceTranscriptionState } from '../../assistant/codex-voice-transcription'
 import { VoiceTranscriptionJobs } from '../../assistant/voice-transcription-jobs'
+import { createChatGptDictationOffer } from '../../assistant/codex-realtime-voice'
 import { deleteVoiceHistory, getFailedVoiceRecording, listVoiceHistory, saveVoiceHistory, transcribeVoiceAndSave } from '../../assistant/voice-history'
 
 async function withAssistantResult<T>(work: () => Promise<T> | T): Promise<T | { success: false; error: string }> {
@@ -560,6 +561,52 @@ export function handleAssistantGetVoiceTranscriptionState() {
         success: true as const,
         state: await getCodexVoiceTranscriptionState()
     }))
+}
+
+const dictations = new Map<string, { close: () => void; ready: boolean }>()
+
+export function handleAssistantOpenDictation(event: Electron.IpcMainInvokeEvent, id: string, offer: string) {
+    return withAssistantResult(async () => {
+        const key = `${event.sender.id}:${id}`
+        if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/i.test(id) || dictations.has(key) || dictations.size >= 4) {
+            throw new Error('Cannot open another live dictation right now.')
+        }
+        const controller = new AbortController()
+        const close = () => {
+            clearTimeout(expiry)
+            controller.abort()
+            event.sender.removeListener('destroyed', close)
+            dictations.delete(key)
+        }
+        const expiry = setTimeout(close, 9 * 60_000)
+        event.sender.once('destroyed', close)
+        const session = { close, ready: false }
+        dictations.set(key, session)
+        try {
+            const sdp = await createChatGptDictationOffer(offer, controller.signal)
+            controller.signal.throwIfAborted()
+            session.ready = true
+            return { success: true as const, sdp }
+        } catch (error) {
+            if (dictations.get(key) === session) close()
+            throw error
+        }
+    })
+}
+
+export function handleAssistantFinishDictation(event: Electron.IpcMainInvokeEvent, id: string,
+    final?: { recording: AssistantTranscribeVoiceInput; transcript: string }) {
+    return withAssistantResult(async () => {
+        const session = dictations.get(`${event.sender.id}:${id}`)
+        session?.close()
+        if (final) {
+            if (!session?.ready || typeof final.transcript !== 'string' || !final.transcript.trim() || final.transcript.length > 100_000) {
+                throw new Error('Invalid dictation result.')
+            }
+            await saveVoiceHistory({ engine: 'codex', recording: final.recording, transcript: final.transcript })
+        }
+        return { success: true as const }
+    })
 }
 
 const voiceTranscriptionJobs = new VoiceTranscriptionJobs(transcribeVoiceAndSave,

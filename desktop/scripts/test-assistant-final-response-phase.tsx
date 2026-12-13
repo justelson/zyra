@@ -42,4 +42,28 @@ assert.ok(project({ ...response, phase: 'commentary', text: '' }, []).some(row =
 const compaction: AssistantActivity = { ...action, id: 'post-final-compaction', kind: 'context.compaction', createdAt: '2026-10-06T10:00:03.000Z', payload: { status: 'running', category: 'context-compaction' } }
 const compacting = project({ ...response, text: 'Here is the answer.', streaming: false }, [compaction])
 assert.ok(compacting.some(row => row.kind === 'activity' && row.activity.id === compaction.id), 'explicit post-response compaction remains visible')
+const completedCompaction = { ...compaction, turnId: 'maintenance', payload: { ...compaction.payload, status: 'completed' } }
+const postCompact: AssistantMessage = { ...response, phase: undefined, turnId: null, text: 'The renderer is fixed.', createdAt: '2026-10-06T10:00:04.000Z' }
+const progress: AssistantMessage = { ...response, id: 'old-progress', phase: 'commentary', text: 'Checking.', streaming: false }
+const beforeCompact = { ...action, payload: { status: 'completed' } }
+for (const working of [true, false]) {
+    const messages = [user, progress, { ...postCompact, streaming: working }]
+    const rows = groupTimelineRowsIntoWorkSummaries({ rows: buildTimelineRows(getTimelineEntries(messages, [completedCompaction, beforeCompact]), working, at), messages,
+        isWorking: working, latestTurnStartedAt: at, latestAssistantMessageId: progress.id })
+    assert.deepEqual(rows.map(row => row.kind), ['message', 'turn-work-summary', 'message'], 'the trailing phase-less response survives a stale pointer after compaction')
+    assert.equal(rows.at(-1)?.id, postCompact.id)
+    const work = rows[1]
+    assert.ok(work?.kind === 'turn-work-summary' && work.running === working && work.terminalResponseVisible === working)
+    assert.ok(work.rows.some(row => row.id === completedCompaction.id), 'maintenance stays available inside Work')
+}
+assert.equal(postCompact.phase, undefined, 'presentation never fabricates provider metadata')
+const phaseDuringMaintenance = project({ ...postCompact, phase: 'final_answer' }, [compaction, beforeCompact])
+assert.ok(phaseDuringMaintenance.some(row => row.kind === 'turn-work-summary' && row.terminalResponseVisible), 'an explicit answer overrides a lingering compaction spinner')
+assert.equal(phaseDuringMaintenance.at(-1)?.id, postCompact.id)
+for (const rows of [
+    project({ ...postCompact, phase: 'commentary' }, [completedCompaction, beforeCompact]),
+    project(postCompact, [{ ...beforeCompact, id: 'later-tool', createdAt: '2026-10-06T10:00:05.000Z' }, completedCompaction, beforeCompact]),
+    project(postCompact, [compaction, beforeCompact]),
+    project(postCompact, [beforeCompact])
+]) assert.ok(rows.some(row => row.kind === 'turn-work-summary' && row.running && !row.terminalResponseVisible), 'ordinary narration, ongoing maintenance and resumed tool use stay expanded')
 console.log('Final phase timeline: immediate collapse, visible streamed answer, unchanged live turn ownership: ok')

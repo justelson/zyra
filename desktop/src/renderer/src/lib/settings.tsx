@@ -1,3 +1,4 @@
+import { ASSISTANT_REMEMBERED_CHOICES_KEY, normalizeRememberedChoices, readRememberedChoices } from '../pages/assistant/assistant-remembered-choices'
 import { useNativeAppShortcuts } from './keybindings'
 import { DEFAULT_DEVICE_SETTINGS } from '@shared/preferences/default-settings'
 import { configureShortcutOverrides, sanitizeShortcutOverrides, type ShortcutOverrides } from '@shared/keybindings'
@@ -316,7 +317,7 @@ export interface Settings {
     assistantProductProfile: AssistantProductProfile
     assistantDefaultRuntimeMode: AssistantDefaultRuntimeMode
     assistantDefaultEffort: AssistantDefaultEffort
-    assistantDefaultFastMode: boolean
+    assistantDefaultFastMode: boolean | 'ultrafast'
     assistantReasoningSummary: AssistantReasoningSummary
     assistantContextCompactionThresholdTokens: number
     assistantModelCompactionOverrides: Record<string, number>
@@ -714,7 +715,7 @@ export function loadSettings(source?: Record<string, unknown>): Settings {
                 assistantProductProfile: normalizeSpeakingStyle(parsed.assistantProductProfile),
                 assistantDefaultRuntimeMode: sanitizeAssistantDefaultRuntimeMode(candidate.assistantDefaultRuntimeMode),
                 assistantDefaultEffort: sanitizeAssistantDefaultEffort(candidate.assistantDefaultEffort),
-                assistantDefaultFastMode: !!candidate.assistantDefaultFastMode,
+                assistantDefaultFastMode: candidate.assistantDefaultFastMode === 'ultrafast' ? 'ultrafast' : !!candidate.assistantDefaultFastMode,
                 assistantReasoningSummary: normalizeAssistantReasoningSummaryMode(candidate.assistantReasoningSummary),
                 assistantModelCompactionOverrides: normalizeModelCompactionOverrides(candidate.assistantModelCompactionOverrides),
                 assistantContextCompactionThresholdTokens: normalizeAssistantContextCompactionThresholdTokens(
@@ -823,7 +824,16 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     }, [])
 
     const applyPreferenceSnapshot = useCallback((snapshot: DevicePreferencesSnapshot) => {
+        if (snapshot.revision < revisionRef.current) return
         revisionRef.current = snapshot.revision
+        const { assistantDefaultModel: model, assistantDefaultEffort: effort, assistantDefaultRuntimeMode: runtimeMode } = snapshot.settings
+        if (model !== undefined || effort !== undefined || runtimeMode !== undefined) {
+            try {
+                const previous = readRememberedChoices()
+                const choices = normalizeRememberedChoices({ model: model ?? previous.model, effort: effort ?? previous.effort, runtimeMode: runtimeMode ?? previous.runtimeMode })
+                if (choices) localStorage.setItem(ASSISTANT_REMEMBERED_CHOICES_KEY, JSON.stringify(choices))
+            } catch { /* Private windows can still use the in-memory settings. */ }
+        }
         replaceSettings((current) => {
             const loaded = loadSettings({ settingsSchemaVersion: 5, ...snapshot.settings })
             const canonical = {

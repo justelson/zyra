@@ -1,4 +1,3 @@
-import { hasActiveAssistantCompaction } from '@shared/assistant/compaction-state'
 import type { ReactNode, RefObject } from 'react'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { LegendListRef } from '@legendapp/list/react'
@@ -273,7 +272,6 @@ function AssistantTimelineImpl({
     }, [revealActivityInDom])
 
     const showVoiceAgentStatus = useVoiceAgentStatusPreference()
-    const compacting = useMemo(() => hasActiveAssistantCompaction(activities), [activities])
     const baseRows = useMemo(
         () => buildTimelineRows(entries, isWorking, activeWorkStartedAt).filter(row => showVoiceAgentStatus
             || row.kind !== 'activity' || !isVoiceStrongTaskActivity(row.activity)),
@@ -326,11 +324,17 @@ function AssistantTimelineImpl({
     }, [rows])
 
     const lastMessageRevealRef = useRef<string | null>(null)
-    const revealMessageInDom = useCallback((messageId: string): boolean => {
+    const [focusedWindowKey, setFocusedWindowKey] = useState<string | null>(null)
+    const focusRowIndex = useMemo(() => !focusMessageId ? -1 : stableRows.findIndex(row => (
+        row.kind === 'message' ? row.message.id === focusMessageId
+            : row.kind === 'turn-work-summary' && row.rows.some(nested => nested.kind === 'message' && nested.message.id === focusMessageId)
+    )), [focusMessageId, stableRows])
+    const initialFocusPending = Boolean(focusMessageId) && (focusRowIndex >= 0 || selectionHydrating) && focusedWindowKey !== windowKey
+    const revealMessageInDom = useCallback((messageId: string, instant: boolean): boolean => {
         const target = document.getElementById(getTimelineMessageDomId(messageId))
         if (!target) return false
         const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-        target.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'center' })
+        target.scrollIntoView({ behavior: instant || reduceMotion ? 'instant' : 'smooth', block: 'center' })
         target.animate(
             [
                 { backgroundColor: 'rgba(96, 165, 250, 0)', boxShadow: '0 0 0 0 rgba(96, 165, 250, 0)' },
@@ -342,31 +346,31 @@ function AssistantTimelineImpl({
         target.focus({ preventScroll: true })
         return true
     }, [])
-    useEffect(() => {
-        if (!focusMessageId) lastMessageRevealRef.current = null
-    }, [focusMessageId])
+    useLayoutEffect(() => {
+        if (!focusMessageId) {
+            lastMessageRevealRef.current = null
+            setFocusedWindowKey(windowKey)
+        }
+    }, [focusMessageId, windowKey])
 
     useLayoutEffect(() => {
         const messageId = focusMessageId
-        if (!messageId || lastMessageRevealRef.current === messageId) return
-        const rowIndex = stableRows.findIndex((row) => (
-            row.kind === 'message' ? row.message.id === messageId
-                : row.kind === 'turn-work-summary' ? row.rows.some((nested) => nested.kind === 'message' && nested.message.id === messageId)
-                    : false
-        ))
-        if (rowIndex < 0) return
+        if (!messageId || loadingChats || focusRowIndex < 0 || lastMessageRevealRef.current === `${windowKey}:${messageId}`) return
         const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-        void listRef.current?.scrollToIndex({ index: rowIndex, viewPosition: 0.5, animated: !reduceMotion })
+        void listRef.current?.scrollToIndex({ index: focusRowIndex, viewPosition: 0.5, animated: !initialFocusPending && !reduceMotion })
         let secondFrame = 0
         let retryTimer = 0
         const finishReveal = () => {
-            if (!revealMessageInDom(messageId)) return false
-            lastMessageRevealRef.current = messageId
+            if (!revealMessageInDom(messageId, initialFocusPending)) return false
+            lastMessageRevealRef.current = `${windowKey}:${messageId}`
+            setFocusedWindowKey(windowKey)
             return true
         }
         const firstFrame = window.requestAnimationFrame(() => {
             secondFrame = window.requestAnimationFrame(() => {
-                if (!finishReveal()) retryTimer = window.setTimeout(finishReveal, 360)
+                if (!finishReveal()) retryTimer = window.setTimeout(() => {
+                    if (!finishReveal()) setFocusedWindowKey(windowKey)
+                }, 360)
             })
         })
         return () => {
@@ -374,7 +378,7 @@ function AssistantTimelineImpl({
             if (secondFrame) window.cancelAnimationFrame(secondFrame)
             if (retryTimer) window.clearTimeout(retryTimer)
         }
-    }, [focusMessageId, revealMessageInDom, stableRows])
+    }, [focusMessageId, focusRowIndex, initialFocusPending, loadingChats, revealMessageInDom, windowKey])
 
     useLayoutEffect(() => {
         const request = pendingActivityRevealRef.current
@@ -437,7 +441,6 @@ function AssistantTimelineImpl({
                     running={row.running}
                     statusLabel={row.running && waitingForCompaction ? 'Letting compaction finish' : null}
                     collapseForTerminalResponse={row.terminalResponseVisible}
-                    compacting={compacting}
                     outcome={row.outcome}
                     interruptionLabel={row.interruptionLabel}
                     displayMode={assistantChatDisplayMode}
@@ -658,6 +661,8 @@ function AssistantTimelineImpl({
     return (
         <VisualizationThreadContext.Provider value={threadId}>
         <AssistantVirtualTimeline
+            key={windowKey}
+            initialFocusPending={initialFocusPending}
             rows={stableRows}
             windowKey={windowKey}
             focusMessageId={focusMessageId}

@@ -306,9 +306,8 @@ async function run() {
     const summaryRows: TimelineDisplayRow[] = liveRows.map(row => row.id === 'live-working-assistant'
         ? { id: row.id, kind: 'turn-work-summary', createdAt: row.createdAt, turnId: 'live-working', startedAt: '2026-01-01T00:00:00Z', completedAt: null, running: true, terminalResponseVisible: false, outcome: null, rows: [], liveNarrationRow: null }
         : row)
-    let compactionVisible = false
     const summaryRenderer = (row: TimelineDisplayRow) => row.kind === 'turn-work-summary'
-        ? <TimelineTurnWorkSummary key={row.id} startedAt={row.startedAt} completedAt={row.completedAt} running={row.running} outcome={row.outcome} hasWork compacting={compactionVisible} collapseForTerminalResponse={row.terminalResponseVisible}
+        ? <TimelineTurnWorkSummary key={row.id} startedAt={row.startedAt} completedAt={row.completedAt} running={row.running} outcome={row.outcome} hasWork collapseForTerminalResponse={row.terminalResponseVisible}
             renderChildren={() => <div style={{ height: 3_000 }}>Latest agent work</div>} />
         : liveRenderer(row)
     let reopenDisclosures = 0
@@ -322,12 +321,13 @@ async function run() {
     check(reopenDisclosures === 0, 'Reopening existing work never replays an expansion event')
     container.removeEventListener('assistant:timeline-disclosure-toggle', countReopenDisclosure)
     results.push('Reopening real expanded work has its full height immediately without a prompt-first expansion')
-    compactionVisible = true
     render('live-summary-chat', { rows: summaryRows.map(row => row.kind === 'turn-work-summary' ? {...row, terminalResponseVisible:true} : row), renderRow: summaryRenderer, isWorking:true, coldStart:false })
     await new Promise(resolve => setTimeout(resolve, 320))
-    check(container.querySelector('[data-assistant-work-summary-shell] button')?.getAttribute('aria-expanded') === 'true', 'Compaction cannot collapse expanded work even if final-phase metadata arrives')
-    check(container.querySelector('[data-assistant-work-summary-shell] button')?.textContent?.includes('Working for') === true, 'Active compaction keeps the timed work label')
-    compactionVisible = false
+    check(container.querySelector('[data-assistant-work-summary-shell] button')?.getAttribute('aria-expanded') === 'false', 'A final phase collapses work before the turn settles')
+    check(container.querySelector('[data-assistant-work-summary-shell] button')?.textContent?.includes('Working for') === true, 'A live turn keeps the timed work label')
+    render('live-summary-chat', { rows: summaryRows, renderRow: summaryRenderer, isWorking:true, coldStart:false })
+    await new Promise(resolve => setTimeout(resolve, 450))
+    check(container.querySelector('[data-assistant-work-summary-shell] button')?.getAttribute('aria-expanded') === 'true', 'Steering back into active work restores the disclosure')
     const topBeforeStop = scrollContainerRef.current!.scrollTop
     render('live-summary-chat', { rows: summaryRows.map(row => row.kind === 'turn-work-summary' ? { ...row, running: false, outcome: 'interrupted', completedAt: '2026-01-01T00:00:01Z' } : row), renderRow: summaryRenderer, isWorking: false, coldStart: false })
     await new Promise(resolve => setTimeout(resolve, 450))
@@ -461,7 +461,7 @@ async function run() {
     function Composer({ compacting }: { compacting: boolean }) {
         queued = useAssistantQueuedComposer({
             selectedSessionId: 'compaction-chat',
-            sessionStates: [{ sessionId: 'compaction-chat', threadState: 'ready', latestTurnState: 'completed',
+            sessionStates: [{ sessionId: 'compaction-chat', threadState: 'ready', latestTurnId: 'compacting-turn', latestTurnState: compacting ? 'running' : 'completed',
                 pendingApprovalCount: 0, pendingUserInputCount: 0, compacting }],
             isAssistantBusy: false, commandPending: false, isThreadWorking: false,
             activeTurnId: 'previous-turn', busyMessageMode: 'steer',

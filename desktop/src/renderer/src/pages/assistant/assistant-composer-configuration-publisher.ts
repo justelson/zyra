@@ -1,10 +1,10 @@
 import type { AssistantUpdateSessionConfigurationInput } from '@shared/assistant/contracts'
 
-type Patch = Pick<AssistantUpdateSessionConfigurationInput, 'model' | 'runtimeMode' | 'effort'>
+type Patch = Pick<AssistantUpdateSessionConfigurationInput, 'model' | 'runtimeMode' | 'effort' | 'codexServiceTier'>
 type Publisher = ((input: AssistantUpdateSessionConfigurationInput) => Promise<void>) & {
     pending: (sessionId: string, threadId: string) => Patch
 }
-const fields = ['model', 'runtimeMode', 'effort'] as const
+const fields = ['model', 'runtimeMode', 'effort', 'codexServiceTier'] as const
 
 /** Preserve edit order and expose only unacknowledged fields for optimistic reconciliation. */
 export function createAssistantComposerConfigurationPublisher(

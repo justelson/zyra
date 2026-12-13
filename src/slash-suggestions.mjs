@@ -3,6 +3,21 @@ import { applyFileMentionSuggestion, getFileMentionSuggestions } from "./file-me
 import { getModelCompatibilityLabel } from "./model-compatibility.mjs";
 import { ACCESS_MODES, CODEX_MODES, getSlashCommand, INTERRUPT_MODES, listSlashCommandSuggestions, NOTIFICATION_MODES, STATUS_LINE_MODES } from "./slash-commands.mjs";
 
+// Return cached choices immediately, then refresh only while the picker is in use.
+export function createSlashSuggestions(runtime, onModelsChanged) {
+  let nextDiscovery = 0;
+  return (text) => {
+    if (/^\/models /i.test(text) && runtime.agentServer?.refreshModels && Date.now() >= nextDiscovery) {
+      nextDiscovery = Date.now() + 60_000;
+      void runtime.agentServer.refreshModels().then(onModelsChanged, () => {
+        // Keep the last good catalog. /models refresh reports explicit failures.
+        nextDiscovery = Date.now() + 10_000;
+      });
+    }
+    return getSlashSuggestions(runtime, text);
+  };
+}
+
 export function getSlashSuggestions(runtime, text) {
   const agentMentions = getAgentMentionSuggestions(runtime, text);
   if (agentMentions.length > 0) return agentMentions;

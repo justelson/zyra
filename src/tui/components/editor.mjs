@@ -828,6 +828,15 @@ export class EditorComponent {
     this.host?.invalidate({ fixedOnly: true, ...options });
   }
 
+  refreshModelSuggestions() {
+    if (!/^\/models /i.test(this.buffer)) return;
+    const selected = this.cachedSuggestions[this.selectedIndex]?.value;
+    this.clearSuggestionCache();
+    const choices = this.suggestionsFor(this.buffer);
+    this.selectedIndex = Math.max(0, choices.findIndex(item => item.value === selected));
+    this.invalidateInput();
+  }
+
   clearSuggestionCache() {
     this.cachedSuggestionText = undefined;
     this.cachedSuggestions = [];

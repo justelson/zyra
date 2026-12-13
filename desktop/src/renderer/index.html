@@ -7,12 +7,30 @@
   <meta http-equiv="Content-Security-Policy"
     content="default-src 'self' zyra:; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' blob: data: https://fonts.gstatic.com; img-src 'self' https: data: blob: file: zyra:; media-src 'self' https: blob: file: zyra:; connect-src 'self' zyra: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*; frame-src 'self' zyra: file: http://127.0.0.1:* http://localhost:*;" />
     <title>Zyra</title>
+  <style>
+    /* Only the normal #/ window gets a pre-React mark. Auxiliary windows
+       share this document, including the transparent voice widget. */
+    .zyra-boot[id]:not(:target) { display: none; }
+    .zyra-boot[id] { color-scheme: light dark; }
+    .zyra-boot {
+      position: fixed; inset: 0; z-index: 100;
+      display: flex; align-items: center; justify-content: center; gap: 14px;
+      background: var(--color-bg, Canvas); color: var(--color-text, CanvasText);
+      font: 600 36px/1 system-ui, sans-serif; letter-spacing: -0.045em;
+      user-select: none;
+    }
+  </style>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 </head>
 
 <body>
-  <div id="root"></div>
+  <div id="root">
+    <div id="/" class="zyra-boot" role="status" aria-label="Opening Zyra">
+      <img src="../../resources/icons/128x128.png" width="60" height="60" alt="" draggable="false">
+      <span>Zyra</span>
+    </div>
+  </div>
   <script type="module" src="./src/main.tsx"></script>
 </body>
 

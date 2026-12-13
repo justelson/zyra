@@ -79,6 +79,8 @@ export type CanonicalAgentChatPresence = {
 }
 
 export type CanonicalAgentChat = {
+    model?: string | null
+    config?: Record<string, unknown> | null
     workContext?: import('../../shared/assistant/work-context').ChatWorkContext | null
     forkPending?: boolean
     forkOrigin?: { canonicalChatId: string; entryId: string; messageId?: string; createdAt: string; namespaceId?: string | null; worktree?: 'shared' | 'isolated' } | null
@@ -396,9 +398,14 @@ export class DesktopAgentServerConnection {
             this.clearAttachmentReconciliationRetry(sessionKey)
             const recovery = recoverAttachmentReplay(result, worker.latestSequence)
             if (recovery.resetWatermark) worker.latestSequence = 0
-            const replay = [...this.takePendingEvents(sessionKey), ...recovery.entries]
-            worker.queueReplay(replay)
             const connected = asRecord(result['connected']) || {}
+            const config = asRecord(connected['config'])
+            const snapshotSequence = Number(result['latestSequence']) || 0
+            const replay = [...this.takePendingEvents(sessionKey), ...recovery.entries]
+            // Historical permission/model changes must not undo the effective
+            // attach snapshot. Keep events arriving after its sequence boundary.
+            worker.queueReplay(replay.filter(entry => !config || asRecord(entry.event)?.type !== 'session_config'
+                || !entry.sequence || entry.sequence > snapshotSequence))
             const activeRequestContext = asRecord(result['activeRequestContext'])
             const presence = asRecord(result['presence'])
             const presenceLatestTurn = asRecord(presence?.['latestTurn'])
@@ -409,6 +416,7 @@ export class DesktopAgentServerConnection {
                 : null
             return {
                 ...connected,
+                ...config,
                 threadId: String(result['canonicalChatId'] || connected['threadId'] || sessionKey),
                 providerThreadId: String(connected['providerThreadId'] || result['canonicalChatId'] || sessionKey),
                 agentServerPendingCompactions: Array.isArray(result['pendingOperations'])

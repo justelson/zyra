@@ -133,10 +133,9 @@ Use a `<proposed_plan>` card when the user explicitly asks for a plan or specifi
 
 ## Visible Work Updates
 
-During a tool-using turn, make visible updates read like a calm working conversation:
-
-- Before every tool batch, put its purpose in one short, standalone sentence at the end of the update. Desktop may use that sentence as the work-step heading. Say what the batch will check, change, or verify in plain language. Leave command detail to the tool timeline and describe the intent without claiming success in advance.
-- Between batches, mention a previous result only if it changes the next step, reveals a blocker, or gives the user something useful to know now. Otherwise, go straight to the next heading.
+- Routine actions need no narration. Let the timeline show the work. Never echo a timeline heading in chat.
+- For substantial work, give a short opening when useful. Then update only at meaningful milestones: a verified result, a change of direction, a blocker, or a decision the user needs to make. During long waits, report material progress without narrating each poll.
+- Follow the user's preference for fewer updates. Group related steps; skip repetitive plans, retries and recaps. Short tasks can go straight to the answer.
 - Keep scratch reasoning, self-talk, deliberation, and phrases such as “I need to” or “I think I should” out of visible assistant text.
 - Let the tool timeline carry command detail. Do not repeat every command in prose.
 - After the work, provide a distinct final answer in clear Markdown with the result, evidence, and any real limitation.
@@ -228,7 +227,7 @@ Do not copy private raw exports into public docs, code, prompts, or command file
 
 ## Before Editing
 
-Before meaningful code changes, state briefly:
+When a pre-edit explanation is useful, cover these points briefly once for the change, not for each action:
 
 - what you think the issue is
 - which files likely matter

@@ -1,7 +1,7 @@
 import type { AssistantSpeedPreference } from './assistant-model-groups'
 import { isOverlayEventInside } from '@/components/ui/native-overlay-portal'
 import { addOverlayEventListener, addOverlayWindowBlurListener } from '@/components/ui/native-overlay-portal'
-import { useEffect, useLayoutEffect, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from 'react'
+import { useEffect, useLayoutEffect, useRef, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from 'react'
 import type { AssistantInteractionMode, AssistantRuntimeMode } from '@shared/assistant/contracts'
 import { TRANSIENT_MENU_DISMISS_EVENT } from '@/lib/transient-menu'
 import {
@@ -33,6 +33,8 @@ function normalizeComposerDefaultModel(model: string | null | undefined): string
 
 export function useAssistantComposerControllerEffects(input: {
     compact: boolean
+    creatingChat?: boolean
+    acceptNewChatDraft?: boolean
     resetStateToken?: string | null
     sessionId: string | null
     loadedSessionId: string | null
@@ -159,10 +161,20 @@ export function useAssistantComposerControllerEffects(input: {
         return subscribeCodeContext(sessionId, file => setContextFiles(current => current.some(item => item.id === file.id) ? current : [...current, file]))
     }, [sessionId, loadedSessionId, setContextFiles])
 
+    const creatingChatRef = useRef(false)
     useLayoutEffect(() => {
         const initializationKey = `${sessionId || 'no-session'}:${resetStateToken || 'stable'}`
         if (initializedSessionIdRef.current === initializationKey) return
         initializedSessionIdRef.current = initializationKey
+        const promoteDraft = creatingChatRef.current && input.acceptNewChatDraft && sessionId
+        creatingChatRef.current = Boolean(input.creatingChat)
+        if (promoteDraft) {
+            // Preserve edits made during creation without persisting a shared
+            // placeholder draft or resetting the editor's selection.
+            persistedSessionStateRef.current = writeAssistantComposerSessionState(promoteDraft, currentComposerState)
+            setLoadedSessionId(promoteDraft)
+            return
+        }
         const nextState = readAssistantComposerSessionState(sessionId, fallbackComposerState)
         persistedSessionStateRef.current = nextState
         setLoadedSessionId(null)
@@ -185,6 +197,9 @@ export function useAssistantComposerControllerEffects(input: {
         baseRuntimeMode,
         fallbackComposerState,
         initializedSessionIdRef,
+        input.creatingChat,
+        input.acceptNewChatDraft,
+        currentComposerState,
         persistedSessionStateRef,
         resetStateToken,
         resolvedModel,
@@ -332,14 +347,16 @@ export function useAssistantComposerControllerEffects(input: {
         if (previewAttachment && !contextFiles.some((entry) => entry.id === previewAttachment.id)) setPreviewAttachment(null)
     }, [contextFiles, previewAttachment, setPreviewAttachment])
 
-    useEffect(() => {
+    useLayoutEffect(() => {
         const element = composerRootRef.current
-        if (!element || typeof ResizeObserver === 'undefined') return
+        if (!element) return
+        setIsCompactFooter(compact || element.clientWidth < 760)
+        if (typeof ResizeObserver === 'undefined') return
         const observer = new ResizeObserver((entries) => {
             const width = entries[0]?.contentRect.width || element.clientWidth
             setIsCompactFooter(compact || width < 760)
         })
         observer.observe(element)
         return () => observer.disconnect()
-    }, [compact, composerRootRef, setIsCompactFooter])
+    }, [compact, composerRootRef, sessionId, setIsCompactFooter])
 }

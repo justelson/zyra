@@ -6,6 +6,8 @@ import { spawn } from 'node:child_process'
 import postcss from 'postcss'
 import tailwindcss from 'tailwindcss'
 import config from '../tailwind.config.js'
+import { SYNTHETIC_VIDEO_BASE64 } from './fixtures/assistant-video-paste-data.mjs'
+import { makeTestWav } from './fixtures/attachment-wave'
 
 // Chromium renderer, real composer/portal/CSS, deliberately no native overlay bridge.
 // Everything else is synthetic; this never opens the user's browser or saved profile.
@@ -34,11 +36,39 @@ function Fixture({placement}){
  const [activeModelIndex,setActiveModelIndex]=useState(0)
  const composerRootRef=useRef(null),textareaRef=useRef(null),filePickerRef=useRef(null),mentionListRef=useRef(null),mentionMenuRef=useRef(null),modelDropdownRef=useRef(null),modelListRef=useRef(null),traitsDropdownRef=useRef(null)
  const refs={composerRootRef,textareaRef,filePickerRef,mentionListRef,mentionMenuRef,modelDropdownRef,modelListRef,traitsDropdownRef}
- const controller={...refs,placement,contextFiles:[],text:'',composerCursor:0,projectRoots:[],queuedMessages:[],removingAttachmentIds:[],inlineMentionTags:[],mentionCandidates:[],projectChoices:[],
-  capabilities:{canSend:true,composerAvailable:true,canStop:false,showBusySendActions:false},voiceInput:{isStarting:false,isRecording:false,isTranscribing:false,isSupported:false,stopBrowserOnInput:noop},
+ const [text,setDraft]=useState(''),[recording,setRecording]=useState(false),[contextFiles,setFiles]=useState([])
+ const [previewAttachment,setPreviewAttachment]=useState(null)
+ window.recordText=t=>act(async()=>{setRecording(true);setDraft(t)})
+ window.attachmentExamples=async()=>{
+  const art=document.createElement('canvas');art.width=360;art.height=240;const g=art.getContext('2d');
+  const sky=g.createLinearGradient(0,0,0,190);sky.addColorStop(0,'#555fa7');sky.addColorStop(.6,'#eb8e8c');sky.addColorStop(1,'#ffd28d');g.fillStyle=sky;g.fillRect(0,0,360,240);
+  g.fillStyle='#ffe1ae';g.beginPath();g.arc(228,115,32,0,7);g.fill();
+  for(let i=0;i<4;i++){g.fillStyle=['#a35b78','#624572','#383664','#152039'][i];g.beginPath();g.moveTo(0,240);for(let x=0;x<362;x++)g.lineTo(x,135+i*25+19*Math.sin(x/60+i*4)+6*Math.cos(x/26+i*2)+2*Math.sin(x/7));g.lineTo(360,240);g.fill()}
+  const photo=art.toDataURL();g.fillStyle='#11141a';g.fillRect(0,0,360,240);g.fillStyle='#3876ed';g.beginPath();g.roundRect(66,85,228,72,15);g.fill();g.fillStyle='#fff';g.font='600 30px Segoe UI';g.fillText('Export',135,130);g.lineWidth=6;g.strokeStyle='#ff9454';g.beginPath();g.ellipse(178,118,145,74,-.08,0,7);g.stroke();
+  const quote='Keep the opening shot.'
+  const examples=[
+    {name:'Opening.mp4',kind:'video',mimeType:'video/mp4',sizeBytes:12582912},
+    {name:placement==='center'?'Narration studio recording take 12.wav':'Narration.wav',kind:'file',mimeType:'audio/wav',sizeBytes:96044},
+    {name:'Dusk.png',kind:'image',mimeType:'image/png',previewDataUrl:photo,sizeBytes:425984},
+    {name:'Brief.pdf',kind:'doc',mimeType:'application/pdf',sizeBytes:248832},
+    {name:'Export.png',kind:'image',mimeType:'image/png',previewDataUrl:art.toDataURL(),content:'Zyra Browser annotation:'+String.fromCharCode(10)+JSON.stringify({id:'button',comment:'Move this button',title:'Export panel',elements:[],regions:[{}],strokes:[{}],styleChanges:[]})},
+    {name:'Citation',kind:'file',citation:{version:1,sessionId:'preview',messageId:'source',text:quote,start:0,end:quote.length,prefix:'',suffix:'',comment:''}}
+  ];await act(async()=>{setFiles(examples.map((file,i)=>({...file,id:'example-'+i,path:new URL(i===1?'Narration.wav':file.name,location.href).href})));setDraft('Can you review these together?')});await new Promise(r=>setTimeout(r,550));
+  const items=[...document.querySelectorAll('[data-composer-attachment-layout-id]')];check(items.length===6,'six attachment examples');check(items.every(item=>item.getBoundingClientRect().top===items[0].getBoundingClientRect().top && item.offsetHeight===items[0].offsetHeight),'one row of equal-height cards');
+  for(let n=0;n<40&&!document.querySelector('[data-audio-waveform]');n++)await flush()
+  const waveform=items[1].querySelector('[data-audio-waveform] path');check(waveform && !items[1].querySelector('.lucide-audio-lines'),'single filled waveform without a duplicate icon');
+  const bounds=waveform.getBBox();check(bounds.y<=2.1 && bounds.height>=27.9 && !waveform.isPointInFill(new DOMPoint(1,14)),'measured silence and mirrored peaks');
+  const title=Array.from(items[1].querySelectorAll('span')).find(el=>el.textContent===examples[1].name),time=title.nextElementSibling;
+  check(time.textContent==='0:03' && time.getBoundingClientRect().right<=items[1].getBoundingClientRect().right && Math.abs(time.getBoundingClientRect().right-title.parentElement.getBoundingClientRect().right)<1,'duration stays at right edge');
+  check(title.getBoundingClientRect().right<time.getBoundingClientRect().left && Math.abs(title.getBoundingClientRect().top-time.getBoundingClientRect().top)<4,'title and duration share one row');
+  check((title.scrollWidth>title.clientWidth)===(placement==='center') && getComputedStyle(title).textOverflow==='ellipsis','only long titles truncate');
+  check(document.querySelector('video')?.videoWidth===64,'original video thumbnail decoded')
+ }
+ const controller={...refs,placement,contextFiles,text,composerCursor:0,projectRoots:[],queuedMessages:[],removingAttachmentIds:[],inlineMentionTags:[],mentionCandidates:[],projectChoices:[],
+  capabilities:{canSend:true,composerAvailable:true,canStop:false,showBusySendActions:false},voiceInput:{isStarting:false,isRecording:recording,isTranscribing:false,isSupported:false,stopBrowserOnInput:noop,durationLabel:'0:05',waveformLevels:Array.from({length:105},(_,i)=>Math.abs(Math.sin(i*31)*Math.sin(i*.4)))},
   submitLabel:'Send',isConnected:true,selectedModel,selectedModelLabel:selectedModel.endsWith('5.4')?'GPT-5.4':'GPT-5.3',selectedEffort,selectedInteractionMode:'default',selectedRuntimeMode,displayedProfile:'fixture',zyraProfile:'concise',EFFORT_OPTIONS:['low','medium','high'],EFFORT_LABELS:{low:'Low',medium:'Medium',high:'High'},
   modelQuery,activeModelIndex,modelsLoading:false,modelsError:null,latestModelId:null,filteredModelOptions:[{id:'openai-codex/gpt-5.4',label:'GPT-5.4'},{id:'openai-codex/gpt-5.3',label:'GPT-5.3'},{id:'opencode-harness/openai/gpt-5.4',label:'GPT-5.4',description:'OpenCode harness route'}].filter(model=>(model.label+' '+model.id).toLowerCase().includes(modelQuery.toLowerCase())),showTraitsDropdown,setShowTraitsDropdown,setSelectedEffort,setSelectedModel,setSelectedRuntimeMode,fastModeEnabled,setFastModeEnabled,effectiveSpeed:fastModeEnabled,selectedModelMetadata:{serviceTiers:selectedModel.endsWith('5.3')?['fast','ultrafast']:['fast']},
-  setPreviewAttachment:noop,removeAttachment:noop,setText:noop,setShowMentionMenu:noop,setComposerCursor:noop,setInlineMentionTags:noop,syncScrollAffordance:noop,handlePaste:noop,handleKeyDown:noop,handleSend:noop,attachFile:noop,setShowModelDropdown:noop,setModelQuery,setActiveModelIndex,onZyraProfileChange:noop}
+  previewAttachment,setPreviewAttachment,removeAttachment:id=>setFiles(old=>old.filter(f=>f.id!==id)),updateAttachment:next=>setFiles(old=>old.map(f=>f.id===next.id?next:f)),setText:noop,setShowMentionMenu:noop,setComposerCursor:noop,setInlineMentionTags:noop,syncScrollAffordance:noop,handlePaste:event=>{const image=event.clipboardData.files[0];if(image)setFiles([{id:'clipboard',name:image.name,path:'/image.png',kind:'image',mimeType:'image/png',previewDataUrl:window.preview}])},handleKeyDown:noop,handleSend:noop,attachFile:noop,setShowModelDropdown:noop,setModelQuery,setActiveModelIndex,onZyraProfileChange:noop}
  return <div className="assistant-conversation-pane" style={{width:'min(760px,calc(100% - 32px))',margin:'280px auto 100px'}}><div className="relative z-40 will-change-transform" data-composer-pane-fixture><AssistantComposerView controller={controller}/></div><output id="choices">{selectedEffort+'|'+selectedModel+'|'+selectedRuntimeMode}</output><button id="outside">Outside fixture action</button></div>
 }
 const root=createRoot(document.getElementById('root'))
@@ -58,6 +88,35 @@ function unobscured(node,label){
  return r
 }
 window.fixtureMount=async placement=>{window.fixturePlacement=placement;await act(async()=>root.render(<MemoryRouter><Fixture key={placement} placement={placement}/></MemoryRouter>));await flush();check(!supportsNativeOverlay(),'ordinary browser fallback is active')}
+window.inspectAttachments=async()=>{
+ const shelf=document.querySelector('[data-attachment-shelf="row"]');const items=[...shelf.querySelectorAll('article')];
+ check(shelf.scrollWidth>shelf.clientWidth,'narrow overflow stays inside shelf');shelf.dispatchEvent(new WheelEvent('wheel',{deltaY:300,bubbles:true,cancelable:true}));check(shelf.scrollLeft>0,'wheel scrolls horizontally');
+ for(const [index,selector] of ['video[controls]','audio[controls]','img','iframe','img','blockquote'].entries()){
+  const opener=items[index].querySelector('button');opener.scrollIntoView({block:'nearest',inline:'nearest'});await click(opener);
+  const dialog=document.querySelector('[role=dialog]');check(dialog?.querySelector(selector),'preview opens '+index);
+  if(index<2)check(dialog.querySelector(selector).paused,'no autoplay');
+  if(index===4)check(dialog.textContent.includes('Move this button'),'annotation comment visible');
+  if(index===5)check(dialog.querySelector('textarea') && dialog.querySelector('a'),'citation editor and source preserved');
+  await click(dialog.querySelector('[title="Close preview"]'));
+ }
+ await click(items[5].querySelector('button[aria-label^="Remove"]'));check(shelf.querySelectorAll('article').length===5,'remove only one card');
+}
+window.checkRecording=async()=>{
+ await window.recordText('Please keep recording');await flush()
+ const editor=document.querySelector('[data-composer-text-input]')
+ const button=()=>document.querySelector('[aria-label="Hide live transcript"],[aria-label="Show live transcript"]')
+ check(button() && editor.isContentEditable,'recording has an editable transcript and waveform')
+ await click(button());check(button().getAttribute('aria-expanded')==='false' && editor.closest('[inert]'),'hide transcript')
+ const canvas=document.createElement('canvas');canvas.width=100;canvas.height=80;const ctx=canvas.getContext('2d');ctx.fillStyle='#245382';ctx.fillRect(0,0,100,80);ctx.fillStyle='#fbd081';ctx.beginPath();ctx.arc(54,38,20,0,7);ctx.fill();window.preview=canvas.toDataURL()
+ const data=new DataTransfer();data.items.add(new File([await (await fetch(window.preview)).blob()],'image.png',{type:'image/png'}))
+ await act(async()=>button().dispatchEvent(new ClipboardEvent('paste',{bubbles:true,clipboardData:data})))
+ await window.recordText('Please keep recording while I paste this picture');await click(button());await new Promise(r=>setTimeout(r,420))
+ check(editor.textContent.endsWith('this picture') && !editor.closest('[inert]'),'hidden speech retained')
+ check(document.querySelector('[data-composer-pane-fixture] img'),'pasted image visible')
+ await window.recordText(editor.textContent+' into the message.')
+ check(editor.getAnimations({subtree:true}).length>0,'new words animate')
+ await new Promise(r=>setTimeout(r,225))
+}
 window.fixtureMotion=async()=>{
  await click(trigger())
  const shell=document.querySelector('[data-composer-controls-motion]')
@@ -204,14 +263,16 @@ try {
         builder.onResolve({ filter: /^@\/lib\/settings$/ }, () => ({ path: 'settings', namespace: 'mock' }))
         builder.onResolve({ filter: /^@\/lib\/product-analytics$/ }, () => ({ path: 'analytics', namespace: 'mock' }))
         builder.onResolve({ filter: /^@\/components\/ui\/file-preview\/SyntaxPreview$/ }, () => ({ path: 'syntax', namespace: 'mock' }))
-        builder.onLoad({ filter: /.*/, namespace: 'mock' }, args => ({ contents: args.path === 'settings' ? 'export const useSettings=()=>({settings:{theme:"dark",appearanceResolvedMode:"dark",assistantTranscriptionEngine:"browser",assistantTranscriptionEnabled:false,accentColor:{primary:"#4385ff"}},updateSettings:()=>{}});export const getThemeAppearance=()=>"dark";' : args.path === 'syntax' ? 'export default ()=>null;' : 'export const captureProductEvent=()=>{};', loader: 'tsx' }))
+        builder.onLoad({ filter: /.*/, namespace: 'mock' }, args => ({ contents: args.path === 'settings' ? 'export const useSettings=()=>({settings:{theme:"dark",appearanceResolvedMode:"dark",assistantTranscriptionEngine:"codex",assistantTranscriptionEnabled:true,accentColor:{primary:"#4385ff"}},updateSettings:()=>{}});export const getThemeAppearance=()=>"dark";' : args.path === 'syntax' ? 'export default ()=>null;' : 'export const captureProductEvent=()=>{};', loader: 'tsx' }))
     } }] })
     if (!build.success) throw new Error(build.logs.join('\n'))
+    await writeFile(join(directory, 'Opening.mp4'), Buffer.from(SYNTHETIC_VIDEO_BASE64, 'base64'))
+    await writeFile(join(directory, 'Narration.wav'), makeTestWav())
     await writeFile(join(directory, 'harness.js'), await build.outputs[0].text())
     console.log('Browser composer fixture: rendering CSS')
     const appCss = postcss.parse(await readFile(resolve(import.meta.dir, '../src/renderer/src/index.css'), 'utf8'))
     appCss.walkAtRules('import', rule => { rule.remove() })
-    const styles = await postcss([tailwindcss({ ...config, content: ['./src/renderer/src/pages/assistant/AssistantComposer*.tsx', './src/renderer/src/pages/assistant/AssistantQuestionTransition.tsx', './src/renderer/src/pages/assistant/AssistantAttachment*.tsx', './src/renderer/src/components/ui/*.{ts,tsx}'] })]).process(appCss.toString(), { from: undefined })
+    const styles = await postcss([tailwindcss({ ...config, content: ['./src/renderer/src/pages/assistant/Assistant{BrowserAnnotationCard,CitationChip,ContextAttachment}.tsx', './src/renderer/src/pages/assistant/AssistantVoiceRecorderBar.tsx', './src/renderer/src/pages/assistant/ComposerTextInput.tsx', './src/renderer/src/pages/assistant/AssistantComposer*.tsx', './src/renderer/src/pages/assistant/AssistantQuestionTransition.tsx', './src/renderer/src/pages/assistant/AssistantAttachment*.tsx', './src/renderer/src/components/ui/*.{ts,tsx}'] })]).process(appCss.toString(), { from: undefined })
     const tokens = await readFile(resolve(import.meta.dir, '../src/renderer/src/styles/theme-tokens.css'), 'utf8')
     await writeFile(join(directory, 'test.css'), tokens + '\n' + styles.css)
     await writeFile(join(directory, 'test.html'), '<link rel="stylesheet" href="test.css"><style>body{background:var(--color-bg);color:var(--color-text);font-family:system-ui;min-height:1200px} :root{--accent-primary:#4385ff}</style><div id="root"></div><script type="module" src="harness.js"></script>')
@@ -227,6 +288,15 @@ app.whenReady().then(async()=>{
   if(!event.message.includes('BROWSER_COMPOSER_READY')||running)return;running=true;
   const run=code=>win.webContents.executeJavaScript(code);
   try{
+   fs.writeFileSync(${JSON.stringify(join(directory,'Brief.pdf'))},await win.webContents.printToPDF({printBackground:true}));
+   for(const placement of ['bottom','center']){
+    await run('fixtureMount('+JSON.stringify(placement)+')');await run('attachmentExamples()');
+    const region=await run('(()=>{const r=document.querySelector("[data-composer-pane-fixture]").getBoundingClientRect();const top=Math.floor(Math.min(r.top,...Array.from(document.querySelectorAll("[data-composer-attachment-layout-id]"),item=>item.getBoundingClientRect().top)))-10;return {x:Math.floor(r.left)-12,y:top,width:Math.ceil(r.width)+24,height:Math.ceil(r.bottom)-top}})()');
+    fs.writeFileSync(${JSON.stringify(evidence)}+'/attachments-'+placement+'.png',(await win.webContents.capturePage(region,{stayHidden:true,stayAwake:true})).toPNG());
+   }
+   win.setContentSize(390,900);await run('new Promise(r=>setTimeout(r,240))');
+   fs.writeFileSync(${JSON.stringify(evidence)}+'/attachments-narrow.png',(await win.webContents.capturePage(undefined,{stayHidden:true,stayAwake:true})).toPNG());
+   await run('inspectAttachments()');win.setContentSize(1100,900);await run('scrollTo(0,0);new Promise(r=>setTimeout(r,200))');
    for(const placement of ['bottom','center']){
     await run('fixtureMount('+JSON.stringify(placement)+')');await run('fixtureMotion()');await run('fixtureOpen()');
     console.log(placement+' '+await run('JSON.stringify(fixtureCheck())'));
@@ -238,6 +308,10 @@ app.whenReady().then(async()=>{
     console.log('narrow '+await run('JSON.stringify(fixtureCheck())'));
     fs.writeFileSync(${JSON.stringify(evidence)}+'/'+placement+'-narrow.png',(await win.webContents.capturePage(undefined,{stayHidden:true,stayAwake:true})).toPNG());
     await run('fixtureInteractions()');win.setContentSize(1100,900);await run('scrollTo(0,0);new Promise(r=>setTimeout(r,120))');
+   }
+   for(const width of [1100,390]){
+    win.setContentSize(width,900);await run('fixtureMount('+JSON.stringify(width===1100?'bottom':'center')+')');await run('checkRecording()');
+    fs.writeFileSync(${JSON.stringify(evidence)}+'/recording-'+width+'.png',(await win.webContents.capturePage(undefined,{stayHidden:true,stayAwake:true})).toPNG());
    }
    await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
    await run('fixtureMount("bottom")');await run('fixtureReducedMotion()');win.webContents.debugger.detach();

@@ -1,3 +1,4 @@
+import { canonicalCatalogConfigPatch } from './canonical-live-sync'
 import { findSupersededRuntimeCompactionIds } from './compaction-reconciliation'
 import { readUserTurnRootMessageId } from '../../../../src/user-turn-continuity.mjs'
 import { findCanonicalChatRecords, isImportedChat } from '../../shared/assistant/chat-identity'
@@ -240,6 +241,8 @@ function areAssistantModelListsEqual(left: readonly AssistantModelInfo[], right:
             && candidate.label === model.label
             && candidate.description === model.description
             && candidate.reasoningStatus === model.reasoningStatus
+            && candidate.contextWindow === model.contextWindow
+            && (candidate.serviceTiers || []).join('|') === (model.serviceTiers || []).join('|')
             && (candidate.supportedEfforts || []).join('|') === (model.supportedEfforts || []).join('|')
             && (candidate.inputModes || []).join('|') === (model.inputModes || []).join('|')
     })
@@ -569,7 +572,7 @@ export class AssistantService {
             void this.chatNotifications.refresh(canonicalChatId || undefined)
             const transcriptChanged = !change
                 || change['canonicalMessage'] === true
-                || !change['presence'] && !change['metadata'] && !change['title'] && !change['project']
+                || !change['presence'] && !change['metadata'] && !change['title'] && !change['project'] && !change['model'] && !change['config']
             if (transcriptChanged) {
                 if (canonicalChatId) {
                     this.canonicalReviewHistoryState.delete(canonicalChatId)
@@ -583,7 +586,16 @@ export class AssistantService {
                     }
                 }
             }
-            void this.queueCanonicalChatImport()
+            void this.queueCanonicalChatImport().then(() => {
+                if (!transcriptChanged || this.disposeRequested) return
+                const session = getSelectedSession(this.state.snapshot)
+                const thread = getActiveThread(session)
+                if (!session || !thread?.providerThreadId || (canonicalChatId && thread.providerThreadId !== canonicalChatId)) return
+                if (![...this.threadViews.values()].some(view => view.threadId === thread.id && view.expiresAt > Date.now())) return
+                // An external writer may commit without delivering a worker event.
+                // Reuse the bounded, generation-tracked read used on navigation.
+                if (this.canonicalHistoryRefresh.current(thread.providerThreadId)) return this.ensureCanonicalHistoryLoaded(session, thread)
+            }).catch(error => log.warn('[Assistant] Failed to synchronize canonical chat changes', error))
         })
         this.realtimeVoiceRuntime.on('event', (event) => {
             if (event.type === 'session.started') {
@@ -640,8 +652,16 @@ export class AssistantService {
         const record = findThreadRecord(this.state.snapshot, input.threadId)
         if (!record) return { success: false as const, error: 'Chat is unavailable.' }
         for (const [id, view] of this.threadViews) if (view.expiresAt <= Date.now()) this.threadViews.delete(id)
+        const opened = input.viewing && this.threadViews.get(viewId)?.threadId !== record.thread.id
         if (input.viewing) this.threadViews.set(viewId, { threadId: record.thread.id, expiresAt: Date.now() + 35_000 })
         else if (this.threadViews.get(viewId)?.threadId === record.thread.id) this.threadViews.delete(viewId)
+        // A restored selection can become visible without selectSession running.
+        if (opened && surface === 'desktop' && record.thread.providerThreadId
+            && getActiveThread(getSelectedSession(this.state.snapshot))?.id === record.thread.id
+            && !isAssistantDevelopmentChatFixtureSessionId(record.session.id)
+            && !this.runtime.hasSession(record.thread.id)) {
+            this.scheduleSelectedCanonicalSessionSynchronization(record.session.id, this.navigationSelectionGeneration)
+        }
         const turn = record.thread.latestTurn
         if (input.viewing && turn && ['completed', 'interrupted'].includes(turn.state) && record.thread.lastSeenCompletedTurnId !== turn.id) {
             this.appendEvent('thread.updated', nowIso(), { threadId: record.thread.id, patch: { lastSeenCompletedTurnId: turn.id } }, record.session.id, record.thread.id)
@@ -3154,12 +3174,20 @@ export class AssistantService {
         return this.canonicalTypedVoiceCommitter
     }
 
+    private readonly pendingSelectionSyncs = new Set<string>()
+
     private scheduleSelectedCanonicalSessionSynchronization(sessionId: string, generation: number): void {
+        const key = `${generation}:${sessionId}`
+        if (this.pendingSelectionSyncs.has(key)) return
+        this.pendingSelectionSyncs.add(key)
         setImmediate(() => {
-            if (generation !== this.navigationSelectionGeneration) return
+            if (this.disposeRequested || generation !== this.navigationSelectionGeneration || this.state.snapshot.selectedSessionId !== sessionId) {
+                this.pendingSelectionSyncs.delete(key)
+                return
+            }
             void this.synchronizeSelectedCanonicalSession(sessionId, generation).catch((error) => {
                 log.warn('[Assistant] Failed to synchronize the selected canonical chat after navigation', error)
-            })
+            }).finally(() => this.pendingSelectionSyncs.delete(key))
         })
     }
 
@@ -3352,6 +3380,9 @@ export class AssistantService {
                         patch: sessionPatch
                     }, existing.session.id, existing.thread.id)
                 }
+                const liveAttachment = chat.presence?.clients?.some(client => client.surface === 'desktop') === true
+                    && this.runtime.hasSession(existing.thread.id)
+                const configPatch = canonicalCatalogConfigPatch(existing.thread, chat, liveAttachment)
                 const nextCwd = this.resolveCanonicalProjectPath(existing.session.workingRoot) || canonicalRuntimeCwd
                 const canonicalTurnActive = isCanonicalPresenceActive(chat.presence)
                 const nextMessageCount = canonicalTurnActive ? Math.max(existing.thread.messageCount, messageCount) : messageCount
@@ -3379,7 +3410,8 @@ export class AssistantService {
                 const nextHasPendingApprovals = nextAttention.hasPendingApprovals
                 const nextHasPendingUserInputs = nextAttention.hasPendingUserInputs
                 if (
-                    existing.thread.providerThreadId !== chat.canonicalChatId
+                    Object.keys(configPatch).length > 0
+                    || existing.thread.providerThreadId !== chat.canonicalChatId
                     || (nextCwd && existing.thread.cwd !== nextCwd)
                     || existing.thread.messageCount !== nextMessageCount
                     || existing.thread.activityCount !== nextActivityCount
@@ -3396,6 +3428,7 @@ export class AssistantService {
                         threadId: existing.thread.id,
                         patch: {
                             providerThreadId: chat.canonicalChatId,
+                            ...configPatch,
                             cwd: nextCwd,
                             messageCount: nextMessageCount,
                             activityCount: nextActivityCount,
@@ -3428,6 +3461,7 @@ export class AssistantService {
             const thread = createAssistantThread(createdAt, null, canonicalRuntimeCwd)
             thread.id = threadId
             thread.providerThreadId = chat.canonicalChatId
+            Object.assign(thread, canonicalCatalogConfigPatch(thread, chat, false))
             if (agentOrigin) Object.assign(thread, agentOrigin)
             thread.messageCount = messageCount
             thread.activityCount = activityCount
@@ -4200,6 +4234,20 @@ export class AssistantService {
                 providerThreadId: targetRecord?.thread.providerThreadId || undefined
             })
             return
+        }
+        if (event.type === 'session.config.updated') {
+            // The selected host model can precede the periodic catalog refresh.
+            // Merge only matching metadata; an attach is not a full discovery.
+            const { modelInfo } = event.payload as typeof event.payload & { modelInfo?: AssistantModelInfo }
+            if (modelInfo && modelInfo.id === event.payload.model) {
+                const models = this.state.snapshot.knownModels.slice()
+                const index = models.findIndex(model => model.id === modelInfo.id)
+                if (index < 0) models.push(modelInfo)
+                else models[index] = modelInfo
+                if (!areAssistantModelListsEqual(this.state.snapshot.knownModels, models)) {
+                    this.appendEvent('models.updated', event.createdAt, { models })
+                }
+            }
         }
         if (event.type === 'turn.started') {
             this.persistence.setStreamingActive(event.threadId, true)

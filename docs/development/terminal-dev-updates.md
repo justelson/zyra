@@ -8,7 +8,7 @@ The Windows installer updates the managed command during installation. On macOS 
 
 Stable owns `zyra`; Preview owns `zyra-dev`. Each has an independent immutable payload cache outside the replaceable Desktop folder. Only recognized Zyra-owned launchers are migrated. Custom files and symlinks are preserved. The historical Unix installer's symlink under `~/.local/share/zyra/<version>/zyra` is recognized and restored on uninstall; its original binary is retained.
 
-The installer preserves the former data namespace. A source `zyra-dev` launcher keeps `Zyra-dev`, including its instance-suffix behavior. An existing standalone command keeps its `.zyra` namespace. A Desktop-owned command keeps its explicit namespace. Fresh Preview commands use the installed Preview profile. No chat, credential, project preference or model-speed setting is migrated or reset.
+The managed `zyra-dev` command defaults to the installed Preview profile, including upgrades from older source-backed registrations. This changes the launch target only. No source chats, credentials or preferences are copied or deleted. Use `zyra-dev-source` for checkout development or `zyra-dev --host source` to attach to a running source host. Explicit state-directory overrides remain available. Stable upgrades retain their former namespace.
 
 A migrated source launcher is retained as `zyra-dev-source` unless that name is already occupied. `npm run zyra-dev-source` always runs the checkout. `npm run install:dev` now registers that explicit source command. This keeps installed version selection separate from checkout development.
 

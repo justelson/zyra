@@ -6,6 +6,25 @@ export function hiddenTurnContext(customType, text, details = {}) {
   return { role: 'custom', customType, content: [{ type: 'text', text }], display: false, details, timestamp: Date.now() };
 }
 
+import { mediaCapabilities } from './media-capabilities.mjs';
+
+export function runtimeTurnContext(runtime, now = new Date()) {
+  const session = runtime.session;
+  const model = session?.model;
+  if (!model?.provider || !model.id) return null;
+  const effort = runtime.thinkingState?.value ?? session.thinkingLevel;
+  const {input, output, audio, video} = mediaCapabilities(model);
+  const media = session.getActiveToolNames?.().includes('read');
+  const local = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 19);
+  const identity = JSON.stringify(`${model.provider}/${model.id}`.slice(0, 180));
+  return hiddenTurnContext('zyra_runtime_facts', [
+    `Active route/model: ${identity}; effort: ${effort ?? 'default'}; context window: ${Number(model.contextWindow) || 'unknown'}.`,
+    `Turn start: ${local} ${Intl.DateTimeFormat().resolvedOptions().timeZone} (${now.toISOString()}). Model inputs: ${input.join(', ')}. Outputs: ${output.join(', ')}. Only use formats supported by this route.`,
+    'Answer current model, provider and time questions from these facts without tool calls. Do not infer account status.',
+    ...(media ? [`For requested local recordings use read(path, mediaQuestion) first. Audio: ${audio}; video: ${video}. Report limitations; samples are not continuous playback.`] : []),
+  ].join('\n'));
+}
+
 export function skillTurnContext(prompt, expandedPrompt) {
   const context = prepareSkillPromptContext(prompt, expandedPrompt);
   return context ? hiddenTurnContext(context.customType, context.content, context.details) : null;

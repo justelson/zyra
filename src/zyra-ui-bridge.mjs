@@ -198,7 +198,8 @@ function modelToInfo(model, sdk) {
     description: isHarness ? "OpenCode harness" : model.name && model.name !== model.id ? model.name : model.provider,
     supportedEfforts: sdk.getZyraModelThinkingLevels(model),
     reasoningStatus: isHarness && !Array.isArray(model.harness?.variants) ? 'unknown' : 'known',
-    inputModes: Array.isArray(model.input) ? [...model.input] : ["text"],
+    inputModes: model.harness?.inputModes ?? (Array.isArray(model.input) ? [...model.input] : ['text']),
+    outputModes: model.harness?.outputModes ?? model.output ?? ['text'],
     contextWindow: numberValue(model.contextWindow),
   };
 }

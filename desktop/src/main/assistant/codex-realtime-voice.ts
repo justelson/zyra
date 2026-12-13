@@ -35,7 +35,9 @@ type ChatGptRealtimeCallInput = {
 }
 
 type ChatGptRealtimeAccountModule = {
-    createChatGptRealtimeCall(input: ChatGptRealtimeCallInput, dependencies?: {
+    createChatGptRealtimeCall(input: ChatGptRealtimeCallInput | {
+        mode: 'transcription'; sdp: string; sessionId: string; threadId: string; signal: AbortSignal
+    }, dependencies?: {
         resolveAuth: () => Promise<unknown>
         onFailure: (diagnostic: { phase: string; elapsedMs: number; timedOut: boolean; cancelled: boolean }) => void
     }): Promise<ChatGptRealtimeCallResult>
@@ -69,6 +71,16 @@ async function loadChatGptRealtimeAccountModule(): Promise<ChatGptRealtimeAccoun
             })
     }
     return accountModulePromise
+}
+
+export async function createChatGptDictationOffer(offer: string, signal: AbortSignal) {
+    const sdp = normalizeWebRtcOfferSdp(offer)
+    const account = await loadChatGptRealtimeAccountModule()
+    const answer = await account.createChatGptRealtimeCall({
+        mode: 'transcription', sdp, sessionId: randomUUID(), threadId: randomUUID(), signal
+    }, { resolveAuth: () => getSharedProviderWorkerClient().account.resolveChatGptAccountAuth(),
+        onFailure: diagnostic => log.warn('[Dictation signaling] Startup failed', diagnostic) })
+    return answer.sdp
 }
 
 async function createDirectChatGptCall(input: ChatGptRealtimeCallInput): Promise<ChatGptRealtimeCallResult> {

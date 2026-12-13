@@ -12,6 +12,7 @@ export class VoiceTranscriptionJobs {
     ) {}
     async run(owner: string, input: AssistantTranscribeVoiceInput): Promise<string> {
         if (!input || typeof input !== 'object') throw new Error('A voice recording is required.')
+        if (input.previewOnly && (!input.requestId || this.jobs.size > 0)) throw new Error('Voice preview unavailable while transcribing.')
         if (!input.requestId) return this.transcribe(input, new AbortController().signal)
         if (!/^[a-f0-9-]{36}$/i.test(input.requestId)) throw new Error('Invalid voice transcription request.')
         const key = `${owner}:${input.requestId}`

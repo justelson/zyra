@@ -4,7 +4,8 @@ import { runtimeModelCost } from './model-pricing/index.mjs';
 import { assistantMessageCost } from './model-pricing/message-cost.mjs';
 import { aggregateSessionUsage } from './usage-aggregation.mjs';
 import { taskUsageBaseline, summarizeTaskUsage } from './task-usage.mjs';
-import { hiddenTurnContext, skillTurnContext, estimateContextContributions } from './turn-context.mjs';
+import { createMediaAwareRead } from './media-read.mjs';
+import { runtimeTurnContext, hiddenTurnContext, skillTurnContext, estimateContextContributions } from './turn-context.mjs';
 import { createContextManagementTool } from './context-management.mjs';
 import { refreshSavedProviderModels, registerSavedProviders, resolveHarnessModelSelection } from "./provider-connections.mjs";
 import { withZyraModelInstructions } from "./zyra-model-instructions.mjs";
@@ -231,9 +232,7 @@ export function resolveZyraStartupPreferences(project = defaults.project, option
   };
 }
 
-function resolveProjectDataDir(project) {
-  return getProjectDataDir(project);
-}
+
 
 let runtimeEnginePromise;
 let estimateTokensImpl;
@@ -715,7 +714,7 @@ function injectSurfaceGuide(session, surface) {
     "Use Markdown image syntax for images and a Markdown link for supported video or audio files. Video: .mp4, .webm, .ogv, .mov, .m4v. Audio: .mp3, .wav, .ogg, .oga, .m4a, .aac, .flac, .opus. Players have playback controls and never autoplay; codec support varies. Do not use raw HTML media tags or iframes.",
     "For local media, use an absolute file:/// URL with forward slashes and URL-encoded path characters: spaces as %20, # as %23, and literal % as %25. Do not emit a bare Windows drive path as the link destination. Direct HTTPS media URLs also work; website/watch-page links remain links.",
     "Use only verified local files or known media URLs, never the example paths. A code-formatted path produces a file chip, not an embedded player. If asked how to embed media, explain this supported syntax rather than claiming the chat has no media instructions. Emitting a link does not prove playback succeeded.",
-    "Immediately before each consecutive Action group, call begin_action_batch once with a short present-participle title that describes the shared intent. Call it after any narration and before the real Actions. Do not mention this hidden presentation marker to the user.",
+    "Immediately before each consecutive Action group, call begin_action_batch once with a short present-participle title that describes the shared intent. This title replaces routine narration. Use a separate progress message only for a meaningful milestone, blocker or decision. Do not mention this hidden presentation marker to the user.",
     "Never emit serialization placeholders such as [Circular], [object Object], or raw event/protocol text.",
   ].join("\n");
   upsertSystemPromptBlock(session, marker, guide);
@@ -1041,6 +1040,7 @@ export async function createZyraSession(options = {}) {
     ...(options.noTools ? { noTools: options.noTools } : {}),
     sessionStartEvent: { type: "session_start", reason: options.sessionMode === "continue" || options.session ? "resume" : "new" },
     customTools: [
+      ...(!options.noTools && options.surface !== 'memory-worker' ? [createMediaAwareRead(cwd, () => contextSessionRef.current, settingsManager?.getImageAutoResize?.())] : []),
       createManagedBashTool({
         cwd,
         state: managedBash,
@@ -1485,7 +1485,8 @@ export async function listAvailableModels(options = {}) {
         : getModelCompatibilityLabel(model)
           ?? (model.name && model.name !== model.id ? model.name : model.provider),
       supportedEfforts: getModelThinkingLevels(model),
-      inputModes: Array.isArray(model.input) ? [...model.input] : ["text"],
+      inputModes: model.harness?.inputModes ?? (Array.isArray(model.input) ? [...model.input] : ['text']),
+      outputModes: model.harness?.outputModes ?? model.zyraModelInfo?.outputModes ?? model.output ?? ['text'],
       contextWindow: Number(model.contextWindow) || null,
     };
   });
@@ -1859,6 +1860,7 @@ function memoryRunner(root = defaults.dataRoot) {
 function prepareZyraTurnContext(runtime, prompt, promptResource, options = {}) {
   const messages = [];
   const add = message => { if (message) messages.push(message); };
+  add(runtimeTurnContext(runtime));
   if (runtime.chatTitle) add(hiddenTurnContext('zyra_chat_title_context', runtime.chatTitle.prepare(options.chatTitleState)));
   if (runtime.workContext) add(hiddenTurnContext('zyra_work_context', runtime.workContext.prepare(options.workContext)));
   if (options.privateVoiceTaskContext !== undefined && typeof options.privateVoiceTaskContext !== 'string') throw new Error('Invalid private Voice task context.');
@@ -2838,22 +2840,9 @@ export function calculateSessionUsage(sessionManager, completedMessage) {
   });
 }
 
-function numberValue(value) {
-  return typeof value === "number" && Number.isFinite(value) ? value : 0;
-}
 
-function extractReasoningTokens(usage) {
-  return (
-    numberValue(usage.reasoning) ||
-    numberValue(usage.reasoningTokens) ||
-    numberValue(usage.outputReasoning) ||
-    numberValue(usage.outputReasoningTokens) ||
-    numberValue(usage.outputDetails?.reasoning) ||
-    numberValue(usage.outputDetails?.reasoningTokens) ||
-    numberValue(usage.completionTokensDetails?.reasoningTokens) ||
-    numberValue(usage.completion_tokens_details?.reasoning_tokens)
-  );
-}
+
+
 
 export function getZyraAvailableThinkingLevels(runtime) {
   const session = runtime?.session;

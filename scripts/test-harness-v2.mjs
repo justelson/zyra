@@ -64,6 +64,20 @@ assert.ok(fixture.calls.some(call => call.query.includes('cursor=opaque+cursor%2
 assert.equal(fixture.sessions.size, 0, 'one-shot native session is removed');
 assert.ok(fixture.calls.some(call => call.method === 'PATCH' && call.body.permissions[0].effect === 'deny'), 'utility turns deny all native tools');
 
+// An event endpoint that never sends headers must not gate admission. An
+// immediate check avoids wall-clock thresholds on busy test machines.
+const stalled = harnessV2Fixture();
+let prompted = false;
+const stalledReply = runHarnessTextTurn({ client: stalled.client, context, modelId: 'opencode/fixture', fetchImpl: (url, init) => {
+  const path = new URL(url).pathname;
+  if (path.endsWith('/event')) return new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true }));
+  if (path.endsWith('/prompt')) prompted = true;
+  return stalled.client.fetch(url, init);
+} });
+await new Promise(resolve => setImmediate(resolve));
+assert.ok(prompted, 'prompt admission does not wait on an SSE connection timer');
+assert.equal((await stalledReply).text, 'hello');
+
 const reused = harnessV2Fixture({ noEvents: true });
 const conversation = new HarnessConversation();
 await runHarnessTextTurn({ client: reused.client, modelId: 'opencode/fixture', context: { systemPrompt: 'first system', messages: [{ role: 'user', content: 'first' }] }, conversation });
@@ -71,6 +85,20 @@ await runHarnessTextTurn({ client: reused.client, modelId: 'opencode/fixture', c
 assert.equal(reused.calls.filter(call => call.route === '/session').length, 1, 'matching follow-up retains its native session');
 assert.equal(reused.calls.filter(call => call.route.endsWith('/synthetic')).length, 0, 'matching follow-up avoids history replay');
 assert.ok(reused.calls.some(call => call.route.endsWith('/instructions/entries/zyra-system') && call.method === 'DELETE'), 'cleared system instructions cannot linger in a reused session');
+const followup = [{ role: 'user', content: 'first' }, { role: 'assistant', content: 'hello' }, { role: 'user', content: 'next' }];
+for (const [systemPrompt, expected] of [[undefined, []], ['first system', ['PUT']], ['first system', []], [undefined, ['DELETE']]]) {
+  followup.push({ role: 'assistant', content: 'hello' }, { role: 'user', content: 'continue' });
+  const before = reused.calls.length;
+  await runHarnessTextTurn({ client: reused.client, modelId: 'opencode/fixture', context: { messages: followup, systemPrompt }, conversation });
+  const requests = reused.calls.slice(before);
+  assert.deepEqual(requests.filter(call => call.route.includes('/instructions/')).map(call => call.method), expected);
+  assert.equal(requests.length, 4 + expected.length, 'warm V2 needs only event, prompt, wait and final snapshot plus changed instructions');
+}
+followup.push({ role: 'assistant', content: 'hello' }, { role: 'user', content: 'change model' });
+await runHarnessTextTurn({ client: reused.client, modelId: 'other/nested/model', variant: 'high', context: { messages: followup }, conversation });
+assert.equal(reused.calls.filter(call => call.route === '/session').length, 2);
+assert.deepEqual(reused.calls.filter(call => call.route.endsWith('/model')).at(-1).body.model, { providerID: 'other', id: 'nested/model', variant: 'high' });
+assert.equal(reused.calls.filter(call => call.method === 'PATCH').length, 2, 'each new text session is locked down');
 await conversation.dispose();
 
 for (const [tool, source, decision] of [['shell', true, 'once'], ['shell', false, 'reject'], ['external_custom', true, 'reject']]) {
@@ -81,6 +109,7 @@ for (const [tool, source, decision] of [['shell', true, 'once'], ['shell', false
   } });
   if (tool === 'external_custom') await assert.rejects(result, /unapproved tool/); else await result;
   assert.deepEqual(gated.replies, [decision]);
+  assert.equal(gated.calls.filter(call => call.route.endsWith('/permission')).length, 1, 'no redundant permission query after idle');
   assert.equal(requested, decision === 'once' ? 1 : 0, 'only owned, correlated managed tools reach approvals');
   assert.equal(gated.sessions.size, 0);
 }

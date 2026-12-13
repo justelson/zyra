@@ -23,6 +23,10 @@ export function createDesktopSetupServices(userDataPath: string): DesktopSetupSe
     const preferences = new DevicePreferencesService(
         join(setupDirectory, 'device-preferences.json'), undefined, join(app.getPath('documents'), 'Zyra')
     )
+    try {
+        const stopSharing = preferences.shareComposerDefaults(join(userDataPath, 'assistant', 'agent-server'))
+        app.once('will-quit', stopSharing)
+    } catch { console.warn('New chat preference sharing is unavailable.') }
     const secrets = new DeviceSecretsService(join(setupDirectory, 'device-secrets.bin'), {
         isAvailable: () => safeStorage.isEncryptionAvailable(),
         encrypt: (value) => safeStorage.encryptString(value),

@@ -71,6 +71,18 @@ try {
   } };
   const countRefresh = () => worker.calls.filter(call => call.type === 'warmup').length;
   let before = countRefresh();
+  const { createSlashSuggestions } = await import('../src/slash-suggestions.mjs');
+  let refreshed = false;
+  const suggest = createSlashSuggestions(tui, () => { refreshed = true; });
+  suggest('/help');
+  assert.equal(countRefresh(), before);
+  assert(!suggest('/models ').some(item => item.value === added.id));
+  suggest('/models g');
+  await until(() => refreshed);
+  assert(suggest('/models ').some(item => item.value === added.id));
+  assert.equal(countRefresh(), before + 1, 'Opening and filtering the picker refreshes once');
+  assert.equal(worker.calls.findLast(call => call.type === 'warmup').payload.skipAvailability, true);
+  before = countRefresh();
   await handleSlash(tui, ui, '/models refresh');
   assert.equal(countRefresh(), before + 1, 'Manual refresh must request the remote catalog');
   assert.equal(worker.calls.findLast(call => call.type === 'warmup').payload.forceRefresh, true);

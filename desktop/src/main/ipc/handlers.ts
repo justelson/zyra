@@ -107,6 +107,8 @@ import {
     handleAssistantStartRealtimeVoice,
     handleAssistantStopRealtimeVoice,
     handleAssistantSubscribeRealtimeVoice,
+    handleAssistantOpenDictation,
+    handleAssistantFinishDictation,
     handleAssistantTranscribeVoice,
     handleAssistantCancelVoiceTranscription,
     handleAssistantUnsubscribeRealtimeVoice,
@@ -551,6 +553,8 @@ export function registerIpcHandlers(mainWindow: BrowserWindow, setupServices: De
     ipcMain.handle(ASSISTANT_IPC.ingestRealtimeVoiceEvent, requireCompletedSetup(handleAssistantIngestRealtimeVoiceEvent))
     ipcMain.handle(ASSISTANT_IPC.stopRealtimeVoice, requireCompletedSetup(handleAssistantStopRealtimeVoice))
     ipcMain.handle(ASSISTANT_IPC.getVoiceTranscriptionState, requireCompletedSetup(handleAssistantGetVoiceTranscriptionState))
+    ipcMain.handle(ASSISTANT_IPC.openDictation, requireCompletedSetup(handleAssistantOpenDictation))
+    ipcMain.handle(ASSISTANT_IPC.finishDictation, requireCompletedSetup(handleAssistantFinishDictation))
     ipcMain.handle(ASSISTANT_IPC.transcribeVoice, requireCompletedSetup(handleAssistantTranscribeVoice))
     ipcMain.handle(ASSISTANT_IPC.cancelVoiceTranscription, requireCompletedSetup(handleAssistantCancelVoiceTranscription))
     ipcMain.handle(ASSISTANT_IPC.saveVoiceHistory, requireCompletedSetup(handleAssistantSaveVoiceHistory))

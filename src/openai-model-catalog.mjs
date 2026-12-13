@@ -14,6 +14,7 @@ const REFRESH_TIMEOUT_MS = 25_000;
 // Known-compatible floor for first use without the public release feed.
 const BUNDLED_CLIENT_VERSION = '0.177.4';
 const CODEX_RELEASE = 'https://registry.npmjs.org/@openai%2fcodex/latest';
+import { mediaModes } from './media-capabilities.mjs';
 const manifestUrl = version => `https://chatgpt.com/backend-api/codex/models?client_version=${version}`;
 
 function newerStableVersion(value, fallback) {
@@ -134,7 +135,9 @@ export function normalizeOpenAIManifest(body, provider, now = Date.now()) {
       description: typeof model.description === 'string' ? model.description : provider,
       supportedEfforts: efforts,
       ...(provider === 'openai-codex' ? { serviceTiers: advertisedServiceTiers(model) } : {}),
-      inputModes: Array.isArray(model.input_modalities) ? model.input_modalities.filter(mode => ['text', 'image'].includes(mode)) : ['text', 'image'],
+      inputModes: mediaModes(model.input_modalities, ['text','image']),
+      outputModes: mediaModes(model.output_modalities),
+      videoRead: model.supported_tools?.includes?.('video_read') === true,
       contextWindow: Number(model.context_window) > 0 ? Number(model.context_window) : null,
       maxTokens: Number(model.max_output_tokens) > 0 ? Number(model.max_output_tokens) : 4096,
     }];

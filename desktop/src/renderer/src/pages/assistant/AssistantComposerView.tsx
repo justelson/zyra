@@ -197,6 +197,32 @@ function ComposerViewWithQueue({
     const showCodexRecorder = transcriptionEnabled
         && settings.assistantTranscriptionEngine === 'codex'
         && (controller.voiceInput.isRecording || controller.voiceInput.isTranscribing)
+    const [transcriptVisible, setTranscriptVisible] = useState(true)
+    useEffect(() => { if (!showCodexRecorder) setTranscriptVisible(true) }, [showCodexRecorder])
+    const hideDraft = showCodexRecorder && (!transcriptVisible || !controller.text.trim())
+    const draftBox = useRef<HTMLDivElement>(null)
+    useLayoutEffect(() => {
+        const box = draftBox.current
+        if (!box || !showCodexRecorder || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+        let height = box.offsetHeight
+        let motion: Animation | undefined
+        const observer = new ResizeObserver(() => {
+            const next = box.offsetHeight
+            if (next === height) return
+            const from = motion?.playState === 'running' ? box.parentElement!.getBoundingClientRect().height : height
+            motion?.cancel()
+            motion = box.parentElement!.animate([{ height: `${from}px` }, { height: `${next}px` }], {
+                duration: 320, easing: 'cubic-bezier(.22,1,.36,1)'
+            })
+            height = next
+        })
+        observer.observe(box)
+        return () => { observer.disconnect(); motion?.cancel() }
+    }, [showCodexRecorder])
+    useLayoutEffect(() => {
+        const editor = controller.textareaRef.current
+        if (showCodexRecorder && editor) editor.scrollTop = editor.scrollHeight
+    }, [controller.text, controller.textareaRef, showCodexRecorder])
     const recorderInputRef = useRef<HTMLDivElement | null>(null)
     useAssistantComposerFocus({
         sessionId: controller.loadedSessionId,
@@ -335,6 +361,9 @@ function ComposerViewWithQueue({
                 height: 0
             })
 
+            const visible = host.getBoundingClientRect()
+            bounds.left = Math.max(visible.left, bounds.left)
+            bounds.right = Math.min(visible.right, bounds.right)
             controller.onAttachmentShelfBoundsChange?.({
                 ...bounds,
                 width: Math.max(0, bounds.right - bounds.left),
@@ -468,6 +497,15 @@ function ComposerViewWithQueue({
     }, [])
 
     const handleComposerKeyDown = useCallback((event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+        if (showCodexRecorder) {
+            if (event.key === 'Escape' || (event.key === 'Enter' && !event.shiftKey)) {
+                event.preventDefault()
+                event.stopPropagation()
+                if (!event.repeat && event.key === 'Escape') controller.voiceInput.cancelRecording()
+                else if (!event.repeat && !capabilities.voiceDisabled) controller.voiceInput.submitAndSendRecording()
+            }
+            return
+        }
         const historyArrow = (event.key === 'ArrowUp' || event.key === 'ArrowDown')
             && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey
         if (!showSlashMenu || (historyArrow && controller.promptRecall?.active)) {
@@ -508,7 +546,7 @@ function ComposerViewWithQueue({
         }
 
         controller.handleKeyDown(event)
-    }, [activeCommandIndex, activeMenuItemCount, commandItems, controller, fileMenuActive, fileSearch.items, selectCommandItem, selectFileItem, showSlashMenu])
+    }, [activeCommandIndex, activeMenuItemCount, commandItems, controller, fileMenuActive, fileSearch.items, selectCommandItem, selectFileItem, showSlashMenu, showCodexRecorder, capabilities.voiceDisabled])
 
     return (
         <>
@@ -517,7 +555,7 @@ function ComposerViewWithQueue({
                     <ComposerAttachmentsShelf
                         contextFiles={controller.contextFiles}
                         compact={controller.compact}
-                        presentation="pills"
+                        presentation="cards"
                         removingAttachmentIds={controller.removingAttachmentIds}
                         onPreview={controller.setPreviewAttachment}
                         onRemove={controller.removeAttachment}
@@ -630,7 +668,7 @@ function ComposerViewWithQueue({
                     <div
                         className={cn(
                             'group relative overflow-visible border transition-[background-color,border-radius,box-shadow,min-height] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none',
-                            showCodexRecorder ? 'rounded-full' : 'rounded-[18px]',
+                            showCodexRecorder && !hideDraft ? 'rounded-[23px]' : showCodexRecorder ? 'rounded-full' : 'rounded-[18px]',
                             ASSISTANT_COMPOSER_FOCUS_CLASS_NAME,
                             controller.placement === 'bottom'
                                 ? 'border-white/[0.09] bg-[color-mix(in_srgb,var(--color-card)_97%,transparent)] shadow-[0_18px_54px_rgba(0,0,0,0.30),0_1px_0_rgba(255,255,255,0.045),inset_0_1px_0_rgba(255,255,255,0.045),inset_0_-1px_0_rgba(0,0,0,0.18)] backdrop-blur-md'
@@ -657,7 +695,7 @@ function ComposerViewWithQueue({
                             type="file"
                             className="hidden"
                             multiple
-                            accept={`${!controller.selectedModelInputModes || controller.selectedModelInputModes.includes('image') ? 'image/*,' : ''}text/*,.md,.markdown,.txt,.json,.yaml,.yml,.xml,.csv,.ts,.tsx,.js,.jsx,.mjs,.cjs,.py,.go,.rs,.java,.kt,.cs,.cpp,.c,.h,.css,.scss,.sass,.html,.sql,.toml,.sh,.ps1`}
+                            accept={`${!controller.selectedModelInputModes || controller.selectedModelInputModes.includes('image') ? 'image/*,' : ''}audio/*,video/*,.pdf,.docx,.xlsx,.pptx,text/*,.md,.markdown,.txt,.json,.yaml,.yml,.xml,.csv,.ts,.tsx,.js,.jsx,.mjs,.cjs,.py,.go,.rs,.java,.kt,.cs,.cpp,.c,.h,.css,.scss,.sass,.html,.sql,.toml,.sh,.ps1`}
                             onChange={(event) => {
                                 const files = event.target.files
                                 if (files?.length) {
@@ -667,15 +705,15 @@ function ComposerViewWithQueue({
                             }}
                         />
                         <AnimatedHeight
-                            isOpen={!showCodexRecorder}
+                            isOpen={!hideDraft}
                             duration={composerMotionDuration}
                             contentClassName={cn(
                                 'transition-[opacity,transform] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none',
-                                showCodexRecorder ? 'translate-y-1 opacity-0' : 'translate-y-0 opacity-100'
+                                hideDraft ? 'translate-y-1 opacity-0' : 'translate-y-0 opacity-100'
                             )}
                         >
-                            <div className="relative px-3 pb-1.5 pt-2.5 sm:px-3.5 sm:pt-3">
-                            <div className="flex min-h-[50px] items-start gap-2">
+                            <div ref={draftBox} className={showCodexRecorder ? 'relative px-3.5 pt-2.5' : 'relative px-3 pb-1.5 pt-2.5 sm:px-3.5 sm:pt-3'}>
+                            <div className={cn('flex items-start gap-2', !showCodexRecorder && 'min-h-[50px]')}>
                                 <div className="relative min-w-0 flex-1">
                                     <ComposerTextInput
                                         tags={controller.inlineMentionTags}
@@ -689,7 +727,9 @@ function ComposerViewWithQueue({
                                             requestAnimationFrame(() => { controller.textareaRef.current?.focus(); controller.textareaRef.current?.setSelectionRange(tag.start, tag.start) })
                                         }}
                                         ref={textareaWheelRef}
-                                        rows={3}
+                                        rows={showCodexRecorder ? 1 : 3}
+                                        liveDictation={showCodexRecorder && controller.voiceInput.isRecording}
+                                        aria-live={showCodexRecorder ? 'polite' : undefined}
                                         value={controller.text}
                                         onChange={(event) => {
                                             controller.voiceInput.stopBrowserOnInput()
@@ -734,14 +774,17 @@ function ComposerViewWithQueue({
                                             controller.compact ? 'min-h-[44px] text-[13.5px] leading-[1.35rem]' : 'min-h-[50px] text-[14.5px] leading-[1.4rem]',
                                             'text-sparkle-text'
                                         )}
-                                        placeholder={composerPlaceholder}
-                                        disabled={capabilities.inputDisabled || (voiceBusy && settings.assistantTranscriptionEngine !== 'browser')}
+                                        placeholder={showCodexRecorder ? '' : composerPlaceholder}
+                                        disabled={capabilities.inputDisabled || hideDraft || (controller.voiceInput.isTranscribing && settings.assistantTranscriptionEngine !== 'browser')}
                                     />
                                 </div>
                             </div>
                             </div>
                         </AnimatedHeight>
-                        <div className={cn(
+                        {showCodexRecorder && controller.voiceInput.liveUnavailable && controller.voiceInput.isRecording && (
+                            <div role="status" className="px-4 pt-2 text-xs text-sparkle-text-muted">Live text unavailable. ChatGPT will transcribe when you stop.</div>
+                        )}
+                        <div onPaste={showCodexRecorder && controller.voiceInput.isRecording ? controller.handlePaste : undefined} className={cn(
                             'flex items-center justify-between [container-type:inline-size]',
                             showCodexRecorder
                                 ? 'gap-2 px-1.5 py-1.5'
@@ -756,6 +799,8 @@ function ComposerViewWithQueue({
                                         durationLabel={controller.voiceInput.durationLabel}
                                         isTranscribing={controller.voiceInput.isTranscribing}
                                         waveformLevels={controller.voiceInput.waveformLevels}
+                                        transcriptVisible={transcriptVisible}
+                                        onToggleTranscript={() => setTranscriptVisible(visible => !visible)}
                                         onCancel={controller.voiceInput.cancelRecording}
                                         onSubmit={controller.voiceInput.submitRecording}
                                         onSend={controller.voiceInput.submitAndSendRecording}
@@ -906,7 +951,8 @@ function ComposerViewWithQueue({
                 </div>
 
                 <AssistantAttachmentPreviewModal
-                    file={controller.previewAttachment}
+                    file={controller.contextFiles.find(item => item.id === controller.previewAttachment?.id) ?? controller.previewAttachment}
+                    onUpdate={controller.updateAttachment}
                     meta={controller.previewAttachment ? getContextFileMeta(controller.previewAttachment) : null}
                     contentType={controller.previewAttachment ? getContentTypeTag(controller.previewAttachment) : ''}
                     sizeLabel={controller.previewAttachment ? toKbLabel(controller.previewAttachment.sizeBytes) : ''}

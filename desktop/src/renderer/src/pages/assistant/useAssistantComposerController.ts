@@ -124,6 +124,10 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
     const normalizedSessionId = sessionId ?? null
     const attachmentOwnerKey = `${normalizedSessionId || ''}:${resetStateToken || ''}`
     const attachmentOwnerRef = useRef<{ key: string; pending: Set<symbol> } | null>(null)
+    if (props.acceptNewChatDraft && normalizedSessionId && attachmentOwnerRef.current?.key === ':creating-chat') {
+        // File reads started on the local creation draft belong to its committed chat.
+        attachmentOwnerRef.current.key = attachmentOwnerKey
+    }
     if (!attachmentOwnerRef.current || attachmentOwnerRef.current.key !== attachmentOwnerKey) {
         attachmentOwnerRef.current = { key: attachmentOwnerKey, pending: new Set() }
     }
@@ -219,7 +223,7 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
     const configurationPublisher = useMemo(() => createAssistantComposerConfigurationPublisher(
         input => window.devscope.assistant.updateSessionConfiguration(input)
     ), [])
-    const publishConfiguration = useCallback((patch: Pick<AssistantUpdateSessionConfigurationInput, 'model' | 'runtimeMode' | 'effort'>) => {
+    const publishConfiguration = useCallback((patch: Pick<AssistantUpdateSessionConfigurationInput, 'model' | 'runtimeMode' | 'effort' | 'codexServiceTier'>) => {
         // New/unconnected chats retain their local launch choices until Send.
         if (isThinking || useSettingsDefaults || !normalizedSessionId || !configurationThreadId) return
         void configurationPublisher({ sessionId: normalizedSessionId, threadId: configurationThreadId, ...patch })
@@ -235,6 +239,16 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
                 onBlockedSend?.(error instanceof Error ? error.message : 'Could not update this chat.')
             })
     }, [configurationPublisher, configurationThreadId, isConnected, isThinking, normalizedSessionId, onBlockedSend, useSettingsDefaults])
+    const chooseSpeed = useCallback((value: SetStateAction<typeof fastModeEnabled>) => {
+        const next = typeof value === 'function' ? value(fastModeEnabled) : value
+        setFastModeEnabled(next)
+        void updateSettings({ assistantDefaultFastMode: next })
+        if (next !== fastModeEnabled) publishConfiguration({ codexServiceTier: next === 'ultrafast' ? next : next ? 'priority' : 'default' })
+    }, [fastModeEnabled, publishConfiguration, updateSettings])
+    useEffect(() => {
+        if (useSettingsDefaults || !isConnected || !normalizedSessionId || !configurationThreadId || activeFastModeEnabled === undefined) return
+        if (!configurationPublisher.pending(normalizedSessionId, configurationThreadId).codexServiceTier) setFastModeEnabled(activeFastModeEnabled)
+    }, [activeFastModeEnabled, normalizedSessionId, configurationThreadId, configurationPublisher, isConnected, useSettingsDefaults])
     const chooseModel = useCallback((value: SetStateAction<string>) => {
         const next = typeof value === 'function' ? value(selectedModel) : value
         const option = availableModelOptions.find(model => model.id === next) || { id: next, label: next, supportedEfforts: [] }
@@ -411,10 +425,10 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
             warmedDraftKeyRef.current = null
             return
         }
-        if (!draftWarmKey || warmedDraftKeyRef.current === draftWarmKey) return
+        if (!draftWarmKey || normalizedSessionId !== loadedSessionId || warmedDraftKeyRef.current === draftWarmKey) return
         warmedDraftKeyRef.current = draftWarmKey
         onDraftStarted?.()
-    }, [draftWarmKey, onDraftStarted, text])
+    }, [draftWarmKey, loadedSessionId, normalizedSessionId, onDraftStarted, text])
 
     useEffect(() => {
         if (!acceptBrowserAnnotations || !normalizedSessionId || loadedSessionId !== normalizedSessionId) return
@@ -445,6 +459,8 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
     const syncComposerCursor = (element: HTMLTextAreaElement | null) => setComposerCursor(element?.selectionStart ?? 0)
     useAssistantComposerControllerEffects({
         compact,
+        creatingChat: props.creatingChat,
+        acceptNewChatDraft: props.acceptNewChatDraft,
         resetStateToken,
         sessionId: normalizedSessionId,
         loadedSessionId,
@@ -569,7 +585,8 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
         selectedModel,
         setSelectedModel: chooseModel,
         selectedModelInputModes: typeof selectedModelOption === 'string' ? undefined : selectedModelOption.inputModes,
-        sendBlockedReason: !modelsLoading && modelOptions && selectedModel && !modelOptions.some(option => option.id === selectedModel)
+        sendBlockedReason: props.creatingChat ? 'Chat is still opening. Try sending again in a moment.'
+            : !modelsLoading && modelOptions && selectedModel && !modelOptions.some(option => option.id === selectedModel)
             ? 'This model is unavailable. Choose another model before sending.'
             : !effortOptions.includes(selectedEffort) ? 'This effort is not supported by the selected model. Choose an effort before sending.' : null,
         selectedRuntimeMode,
@@ -627,22 +644,18 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
         engine: settings.assistantTranscriptionEngine,
         scopeKey: `${normalizedSessionId || 'new'}:${resetStateToken || ''}`,
         createDictationJob: () => {
-            // Snapshot the original chat's dispatch, configuration, attachments and mentions.
+            // Bind the chat and model now. Images can still change until the Send gesture.
             // Normal handlers also focus/clear React state, so they cannot be used by a detached job.
             const capturedText = text
             const tags = inlineMentionTags.map(tag => ({ ...tag }))
-            const files = contextFiles.map(file => ({ ...file }))
             const mentionFiles: ComposerContextFile[] = tags.filter(tag => tag.kind === 'file' || tag.kind === 'directory').map(tag => {
                 const meta = getContextFileMeta({ path: tag.path, name: tag.label })
                 return { id: `mention_${tag.id}`, path: tag.path, name: tag.label,
                     kind: meta.category === 'image' ? 'image' : meta.category === 'code' ? 'code' : 'file', source: 'manual' }
             })
-            const submittedFiles = [...files, ...mentionFiles].filter((file, index, all) =>
-                all.findIndex(candidate => `${candidate.path}::${candidate.name}`.toLowerCase() === `${file.path}::${file.name}`.toLowerCase()) === index)
-            const blocked = disabled || !isConnected || isSending || attachmentOwner.pending.size > 0
+            const blocked = disabled || !isConnected || isSending
                 || (!modelsLoading && modelOptions && selectedModel && !modelOptions.some(option => option.id === selectedModel))
                 || !effortOptions.includes(selectedEffort)
-                || (typeof selectedModelOption !== 'string' && selectedModelOption.inputModes && !selectedModelOption.inputModes.includes('image') && submittedFiles.some(file => file.kind === 'image'))
             const options = {
                 startInNewWorktree: placement === 'center' && isGitRepo && startInNewWorktree || undefined,
                 model: selectedModel || undefined, runtimeMode: selectedRuntimeMode,
@@ -651,9 +664,17 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
                 dispatchMode: isThinking ? settings.assistantBusyMessageMode : 'immediate' as const
             }
             return createAssistantDictationJob({ ownerKey: dictationOwnerKey, sessionId: normalizedSessionId,
-                initialState: currentComposerState, sentContextFiles: files,
-                send: async draft => {
+                initialState: currentComposerState,
+                canSubmit: () => {
+                    if (!attachmentOwner.pending.size) return true
+                    onBlockedSend?.('Wait for attachments to finish before sending.')
+                    return false
+                },
+                send: async (draft, files) => {
                     if (blocked) return false
+                    const submittedFiles = [...files, ...mentionFiles].filter((file, index, all) =>
+                        all.findIndex(candidate => `${candidate.path}::${candidate.name}`.toLowerCase() === `${file.path}::${file.name}`.toLowerCase()) === index)
+                    if (typeof selectedModelOption !== 'string' && selectedModelOption.inputModes && !selectedModelOption.inputModes.includes('image') && submittedFiles.some(file => file.kind === 'image')) return false
                     const prompt = replaceInlineMentionTokensWithLabels(draft, reconcileInlineMentionTags(capturedText, draft, tags)).trim()
                     if (!prompt && !submittedFiles.length && !allowEmptySubmit) return false
                     return onSend(prompt, submittedFiles, options)
@@ -804,7 +825,7 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
         setSelectedEffort: chooseEffort,
         effortOptions,
         fastModeEnabled,
-        setFastModeEnabled,
+        setFastModeEnabled: chooseSpeed,
         isCompactFooter,
         textareaRef,
         filePickerRef,

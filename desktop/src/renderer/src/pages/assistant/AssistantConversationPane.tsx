@@ -31,7 +31,6 @@ import { resolveAssistantComposerContextUsage } from './assistant-composer-conte
 import { buildAssistantTurnUsageIndex } from './assistant-turn-usage-index'
 import { buildPromptImageInputs, buildPromptWithContextFiles } from './assistant-composer-utils'
 import { ASSISTANT_USER_INPUT_CONTEXT_HEADING, formatAssistantUserInputContinuationPrompt, resolveAssistantQuestionExecution } from '@shared/assistant/user-input-continuation'
-import { clearAssistantComposerSessionState } from './assistant-composer-session-state'
 import { projectVoiceLiveTimelineMessages } from './assistant-voice-live-timeline'
 import { resolveAssistantComposerLaunchConfiguration } from './assistant-new-chat-composer-config'
 import { composerServiceTier, resolveComposerSpeed } from './assistant-model-groups'
@@ -79,8 +78,6 @@ import { useAssistantThreadView } from './useAssistantThreadView'
 const TIMELINE_SHOW_SCROLL_BUTTON_THRESHOLD_PX = 420
 const TIMELINE_HIDE_SCROLL_BUTTON_THRESHOLD_PX = 180
 const IMPLEMENT_MODE_TOAST_MS = 2600
-const NEW_CHAT_HANDOFF_VISUAL_MS = 360
-const NEW_CHAT_HANDOFF_SESSION_ID = 'assistant-session-new-chat-handoff'
 const VOICE_TIMELINE_RESERVE_PX = 150
 const VOICE_SCROLL_BUTTON_BOTTOM_PX = 78
 type PendingProjectSelection = {
@@ -180,7 +177,6 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
     const [showScrollToBottom, setShowScrollToBottom] = useState(false)
     const [interactionModeOverride, setInteractionModeOverride] = useState<'default' | null>(null)
     const [implementationToastVisible, setImplementationToastVisible] = useState(false)
-    const [newChatHandoffRevision, setNewChatHandoffRevision] = useState(0)
     const [pendingProjectSelections, setPendingProjectSelections] = useState<Record<string, PendingProjectSelection>>({})
     const pendingProjectSelectionsRef = useRef(new Map<string, PendingProjectSelection>())
     const projectSaveWorkersRef = useRef(new Set<string>())
@@ -199,7 +195,7 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
     const handledComposerResumeRevisionRef = useRef(visibilitySnapshot.resumeRevision)
     const showScrollToBottomRef = useRef(false)
     const scrollButtonRafRef = useRef<number | null>(null)
-    const newChatHandoffUntilRef = useRef(0)
+    const pendingVoiceStartRef = useRef<AssistantVoiceExecutionConfiguration | null>(null)
     const voiceExecutionConfigurationRef = useRef<AssistantVoiceExecutionConfiguration | null>(null)
 
     const isThreadWorking = isAssistantThreadActivelyWorking(controller.activeThread)
@@ -246,13 +242,9 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
     const selectedSessionUsesNewChatSurface = Boolean(selectedSessionIsDraft && !controller.selectedSession?.pendingLabRequest)
     const pendingCreateSessionInput = controller.pendingCreateSessionInput
     const isCreatingFreshChat = Boolean(pendingCreateSessionInput)
-    if (isCreatingFreshChat) {
-        newChatHandoffUntilRef.current = Math.max(
-            newChatHandoffUntilRef.current,
-            Date.now() + NEW_CHAT_HANDOFF_VISUAL_MS
-        )
-    }
-    const newChatHandoffActive = isCreatingFreshChat || newChatHandoffUntilRef.current > Date.now()
+    // Creation already owns the launch choices. Keep its local draft detached
+    // from the outgoing session only until the store commits the selection.
+    const newChatHandoffActive = isCreatingFreshChat
     const activeComposerSessionId = newChatHandoffActive ? null : selectedSessionId
     useEffect(() => {
         if (optimisticPromptBoundary?.sessionId === selectedSessionId || (optimisticPromptSending && !optimisticPromptBoundary)) return
@@ -365,9 +357,9 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
     )
     const availableModels = useMemo(() => {
         if (controller.knownModels.length > 0) return controller.knownModels
-        const activeModel = String(controller.activeThread?.model || '').trim()
+        const activeModel = String((pendingCreateSessionInput ? pendingCreateSessionInput.composer?.model : controller.activeThread?.model) || '').trim()
         return activeModel ? [{ id: activeModel, label: activeModel }] : []
-    }, [controller.activeThread?.model, controller.knownModels])
+    }, [controller.activeThread?.model, controller.knownModels, pendingCreateSessionInput])
     const { sessionTurnUsage } = useAssistantSessionTurnUsage({
         sessionId: activeComposerSessionId,
         enabled: Boolean(activeComposerSessionId),
@@ -562,19 +554,15 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
         composerInsetEnd,
         bottomComposerOverlayActive
     )
-    const visibleComposerSessionId = newChatHandoffActive
-        ? NEW_CHAT_HANDOFF_SESSION_ID
-        : selectedSessionId
     const activeComposerConfiguration = resolveAssistantComposerLaunchConfiguration({
         useSettingsDefaults: selectedSessionIsDraft || newChatHandoffActive,
         settings,
-        thread: controller.activeThread,
+        thread: newChatHandoffActive ? null : controller.activeThread,
+        launchChoices: pendingCreateSessionInput?.composer,
         fallbackModel: availableModels[0]?.id,
         interactionModeOverride
     })
-    const resetComposerStateToken = isCreatingFreshChat
-        ? `${selectedSessionId || 'pending'}:${pendingCreateProjectPath || 'chat'}`
-        : null
+    const resetComposerStateToken = isCreatingFreshChat ? 'creating-chat' : null
     const emptyComposerProjectLabel = resolveAssistantProjectLabel(displayProjectName, displayProjectId, displayProjectPath)
     const emptyComposerPrompt = useMemo(() => getAssistantNewChatGreeting(emptyComposerProjectLabel), [emptyComposerProjectLabel])
 
@@ -583,6 +571,7 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
     }, [])
 
     const syncScrollButtonVisibility = useCallback((element: HTMLDivElement) => {
+        if (element !== timelineScrollRef.current || element.style.visibility === 'hidden') return
         const distanceFromBottom = getDistanceFromBottom(element)
         const hasNewer = controller.history?.pageInfo.hasNewer === true
         latestNavigation.measure(element)
@@ -594,7 +583,7 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
             showScrollToBottomRef.current = shouldShowButton
             setShowScrollToBottom(shouldShowButton)
         }
-    }, [getDistanceFromBottom, controller.history?.pageInfo.hasNewer, latestNavigation.measure])
+    }, [getDistanceFromBottom, controller.history?.pageInfo.hasNewer, latestNavigation.measure, timelineScrollRef])
 
     const handleTimelineScrollEvent = useCallback((element: HTMLDivElement) => {
         onScrollTimeline(element)
@@ -692,43 +681,25 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
 
     useLayoutEffect(() => {
         const element = composerPaneRef.current
-        measureComposerInsetEnd()
+        measureComposerInsetEnd(true)
         if (!bottomComposerOverlayActive || !element) return
         const observer = typeof ResizeObserver !== 'undefined'
             ? new ResizeObserver(() => measureComposerInsetEnd())
             : null
         observer?.observe(element)
         return () => observer?.disconnect()
-    }, [bottomComposerOverlayActive, effectivePendingUserInputs.length, measureComposerInsetEnd])
+    }, [historyWindowKey, bottomComposerOverlayActive, effectivePendingUserInputs.length, measureComposerInsetEnd])
 
     useEffect(() => {
         if (!selectedSessionId || !selectedProjectPath) return
         lastResolvedProjectPathBySessionRef.current[selectedSessionId] = selectedProjectPath
     }, [selectedProjectPath, selectedSessionId])
 
-    useEffect(() => {
-        if (!isCreatingFreshChat) return
-        clearAssistantComposerSessionState(NEW_CHAT_HANDOFF_SESSION_ID)
-        if (selectedSessionId && selectedSessionIsDraft) clearAssistantComposerSessionState(selectedSessionId)
-    }, [isCreatingFreshChat, selectedSessionId, selectedSessionIsDraft])
-
-    useEffect(() => {
-        if (isCreatingFreshChat) return
-        const remainingMs = newChatHandoffUntilRef.current - Date.now()
-        if (remainingMs <= 0) return
-        const timeoutId = window.setTimeout(() => {
-            newChatHandoffUntilRef.current = 0
-            setNewChatHandoffRevision((current) => current + 1)
-        }, Math.max(0, remainingMs))
-        return () => window.clearTimeout(timeoutId)
-    }, [isCreatingFreshChat, newChatHandoffRevision, selectedSessionId])
-
     useLayoutEffect(() => {
         const element = timelineScrollRef.current
-        if (!element) return
         showScrollToBottomRef.current = false
         setShowScrollToBottom(false)
-        syncScrollButtonVisibility(element)
+        if (element) syncScrollButtonVisibility(element)
     }, [controller.activeThread?.id, controller.loading, controller.selectedSession?.id, syncScrollButtonVisibility, timelineScrollRef])
 
     useLayoutEffect(() => {
@@ -1306,6 +1277,17 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
         void voice.start({ ...voicePreferences, executionConfiguration: selectedConfiguration })
     }, [canonicalVoiceDisabled, voice.start, voice.status, voicePreferences])
 
+    const acceptNewChatDraft = selectedSessionUsesNewChatSurface && Boolean(activeThreadId)
+        && !controller.commandError && !newChatHandoffActive && !controller.commandPending
+    useEffect(() => {
+        if (newChatHandoffActive) return
+        const pending = pendingVoiceStartRef.current
+        pendingVoiceStartRef.current = null
+        if (pending && acceptNewChatDraft && assistantStore.getState().snapshot.selectedSessionId === selectedSessionId) {
+            handleStartCanonicalVoice(pending)
+        }
+    }, [acceptNewChatDraft, handleStartCanonicalVoice, newChatHandoffActive, selectedSessionId])
+
     const titleBarContent = useMemo(() => !composerIsCentered ? (
         <AssistantConversationHeader
             displayMode={settings.assistantChatDisplayMode}
@@ -1399,7 +1381,7 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
                 showChatOnboardingOverlay && 'pointer-events-none select-none blur-[2px] opacity-55'
             )}>
                 <div className={cn(
-                    'relative flex min-h-0 flex-1 flex-col transition-[justify-content] duration-300',
+                    'relative flex min-h-0 flex-1 flex-col',
                     composerIsCentered && 'justify-center'
                 )}>
                     {controller.selectedSession?.forkOrigin ? <AssistantForkOriginNote origin={controller.selectedSession.forkOrigin} /> : null}
@@ -1502,7 +1484,8 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
                             && effectivePendingUserInputs.some((input) => input.requestId === respondingUserInputRequestId)
                         )}
                         commandPending={!newChatHandoffActive && controller.commandPending}
-                        composerDisabled={newChatHandoffActive}
+                        creatingChat={newChatHandoffActive}
+                        acceptNewChatDraft={acceptNewChatDraft}
                         sending={sendingComposerPrompt}
                         thinking={composerTurnActive}
                         queuedMessageCount={queuedComposerMessageCount}
@@ -1510,8 +1493,8 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
                         onForceQueuedMessage={handleForceQueuedMessage}
                         onDeleteQueuedMessage={handleDeleteQueuedMessage}
                         onMoveQueuedMessage={handleMoveQueuedMessage}
-                        selectedSessionId={visibleComposerSessionId}
-                        configurationThreadId={controller.activeThread?.id}
+                        selectedSessionId={activeComposerSessionId}
+                        configurationThreadId={newChatHandoffActive ? null : activeThreadId}
                         questionThread={controller.activeThread}
                         useSettingsDefaults={selectedSessionIsDraft || newChatHandoffActive}
                         resetComposerStateToken={resetComposerStateToken}
@@ -1533,11 +1516,11 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
                         activeEffort={activeComposerConfiguration.activeEffort}
                         activeFastModeEnabled={activeComposerConfiguration.activeFastModeEnabled}
                         modelsLoading={controller.modelsLoading}
-                        latestTurnUsage={composerContextUsage}
+                        latestTurnUsage={newChatHandoffActive ? null : composerContextUsage}
                         runtimeMode={activeComposerConfiguration.runtimeMode}
                         interactionMode={effectiveInteractionMode}
                         activeProfile={activeComposerConfiguration.activeProfile}
-                        zyraProfile={activeZyraProfile}
+                        zyraProfile={newChatHandoffActive ? settings.assistantProductProfile : activeZyraProfile}
                         onZyraProfileChange={setActiveZyraProfile}
                         activeStatusLabel={activeStatusLabel}
                         isConnecting={composerConnectionPresentation.connecting}
@@ -1558,19 +1541,21 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
                         }}
                         onStop={async () => { await handleStopTurn() }}
                         isStopping={Boolean(stoppingSessions[activeComposerSessionId || ''])}
-                        canContinue={!isThreadWorking && !threadCompacting && controller.activeThread?.latestTurn?.state === 'interrupted'}
+                        canContinue={!newChatHandoffActive && !isThreadWorking && !threadCompacting && controller.activeThread?.latestTurn?.state === 'interrupted'}
                         queueHeld={queueHeld}
                         onHoldQueue={() => handleHoldQueue()}
                         onResumeQueue={() => handleResumeQueue()}
                         onUpdateQueuedMessage={handleUpdateQueuedMessage}
                         onReconnect={handleReconnectAssistant}
-                        onPrepareRealtimeVoice={handlePrepareCanonicalVoice}
-                        onStartRealtimeVoice={handleStartCanonicalVoice}
-                        realtimeVoiceDisabled={canonicalVoiceDisabled}
+                        onPrepareRealtimeVoice={newChatHandoffActive ? undefined : handlePrepareCanonicalVoice}
+                        onStartRealtimeVoice={newChatHandoffActive
+                            ? configuration => { pendingVoiceStartRef.current = configuration }
+                            : handleStartCanonicalVoice}
+                        realtimeVoiceDisabled={!newChatHandoffActive && canonicalVoiceDisabled}
                         onBlockedSend={(message) => props.onShowToast?.(message, 'info')}
                         onOpenAttachmentPreview={props.onOpenAttachmentPreview}
                         onAttachmentShelfBoundsChange={handleAttachmentShelfBoundsChange}
-                        onDraftStarted={actions.warmSelectedSessionConnection}
+                        onDraftStarted={newChatHandoffActive ? undefined : actions.warmSelectedSessionConnection}
                         sendPrompt={newChatHandoffActive ? async () => false : handleSendPrompt}
                         refreshModels={handleRefreshModels}
                         respondApproval={handleRespondApproval}

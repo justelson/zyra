@@ -39,9 +39,9 @@ try {
   const configure = entries => writeFileSync(config, JSON.stringify(entries));
   await runtime.session.setModel(models[0]);
   const baseline = await send();
-  assert.ok(baseline.includes('Before every tool batch'), 'a heading is required before every batch');
-  assert.ok(baseline.includes('Desktop may use that sentence as the work-step heading'), 'Desktop heading purpose is explicit');
-  assert.ok(baseline.includes('mention a previous result only'), 'routine recaps are optional');
+  assert.doesNotMatch(baseline, /Before every tool batch|straight to the next heading/i);
+  assert.match(baseline, /Routine actions need no narration/);
+  assert.match(baseline, /update only at meaningful milestones/);
   assert.ok(baseline.includes('Active speaking style: direct'), 'the selected profile survives');
   assert.ok(baseline.includes('Workspace fixture instructions'), 'workspace instructions survive');
   assert.ok(!/Untrusted project model note|ZYRA_MODEL_INSTRUCTIONS/.test(baseline), 'project-local config does not load');
@@ -63,7 +63,7 @@ try {
   rmSync(config);
   assert.equal(await send(), baseline);
   assert.ok(requests.length >= 7);
-  console.log('PASS: Zyra model notes reach only the exact model, preserve the chat prompt, reload safely, and retain work headings.');
+  console.log('PASS: Zyra model notes reach only the exact model, preserve the chat prompt, reload safely, and keep routine work quiet.');
 } finally {
   await runtime?.session.dispose();
   if (savedRoot === undefined) delete process.env.ZYRA_DATA_ROOT; else process.env.ZYRA_DATA_ROOT = savedRoot;

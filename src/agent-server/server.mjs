@@ -9,6 +9,7 @@ import { ApprovalResponses } from "./approval-responses.mjs";
 import { UserInputResponses } from "./user-input-responses.mjs";
 import { RUNTIME_ACTIVATION_VERSION, readRuntimeRevision } from "./runtime-revision.mjs";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { newChatDefaults } from './composer-defaults.mjs';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
@@ -841,6 +842,8 @@ export class ZyraAgentServer extends EventEmitter {
     }
     try {
       const connected = await session.connect({
+        ...(client.surface === 'mobile' && this.paths.channel === 'desktop' && !params.session && !requested
+          ? newChatDefaults(this.paths.stateDirectory) : {}),
         ...params,
         ...(client.surface === 'mobile' && !params.session ? { persistNewSession: true } : {}),
         cwd: sessionCwd,

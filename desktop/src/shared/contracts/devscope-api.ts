@@ -754,6 +754,8 @@ export interface DevScopeAssistantApi {
     stopRealtimeVoice: () => Promise<DevScopeResult>
     onRealtimeVoiceEvent: (callback: (event: AssistantRealtimeVoiceEvent) => void) => () => void
     getVoiceTranscriptionState: () => Promise<DevScopeResult<{ state: AssistantVoiceTranscriptionState }>>
+    openDictation?: (id: string, offer: string) => Promise<DevScopeResult<{ sdp: string }>>
+    finishDictation?: (id: string, final?: { recording: AssistantTranscribeVoiceInput; transcript: string }) => Promise<DevScopeResult<{}>>
     transcribeVoice: (input: AssistantTranscribeVoiceInput) => Promise<DevScopeResult<{ text: string }>>
     cancelVoiceTranscription?: (requestId: string) => Promise<DevScopeResult<{ cancelled: boolean }>>
     saveVoiceHistory: (input: AssistantSaveVoiceHistoryInput) => Promise<DevScopeResult>

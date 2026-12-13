@@ -791,6 +791,9 @@ export function createZyraUi(options = {}) {
     block(lines = []) {
       appendLines(Array.isArray(lines) ? lines : String(lines ?? "").split(/\r?\n/));
     },
+    refreshModelSuggestions() {
+      host.inputComponent?.refreshModelSuggestions?.();
+    },
     refreshInput() {
       host.invalidate();
     },

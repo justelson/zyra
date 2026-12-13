@@ -29,6 +29,20 @@ const input = {
   threadId: "voice_thread_1",
 };
 
+const dictation = await createChatGptRealtimeCall({ ...input, mode: 'transcription' }, {
+  resolveAuth: async () => ({ accessToken, accountId }),
+  fetchImpl: async (url, init) => {
+    assert.equal(url, 'https://chatgpt.com/backend-api/codex/realtime/calls');
+    assert.equal(init.headers['openai-alpha'], undefined);
+    assert.equal(init.headers.Authorization, `Bearer ${accessToken}`);
+    assert.deepEqual(JSON.parse(init.body), { sdp: offerSdp, session: {
+      type: 'transcription', audio: { input: { transcription: { model: 'gpt-live-transcribe', delay: 'low' }, turn_detection: null } },
+    } });
+    return new Response(answerSdp, { status: 201, headers: { location: '/calls/rtc_dictation' } });
+  },
+});
+assert.equal(dictation.sdp, answerSdp);
+
 let capturedUrl;
 let capturedInit;
 const result = await createChatGptRealtimeCall(input, {

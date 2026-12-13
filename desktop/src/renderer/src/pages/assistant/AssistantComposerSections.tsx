@@ -5,27 +5,24 @@ import { AssistantQuestionTransition as ComposerControlsTransition } from './Ass
 import { AnchoredNativeOverlay } from '@/components/ui/AnchoredNativeOverlay'
 import { getOverlayOwnerRect } from '@/components/ui/native-overlay-events'
 import { addOverlayEventListener, isOverlayEventInside } from '@/components/ui/native-overlay-portal'
-import { memo, useCallback, useEffect, useContext, useLayoutEffect, useRef, useState, type CSSProperties, type Dispatch, type RefObject, type SetStateAction, type WheelEvent as ReactWheelEvent } from 'react'
+import { memo, useCallback, useEffect, useContext, useLayoutEffect, useRef, useState, type CSSProperties, type Dispatch, type RefObject, type SetStateAction } from 'react'
 import { AnimatedHeight } from '@/components/ui/AnimatedHeight'
 import { FileEntryIcon } from '@/components/ui/FileEntryIcon'
 import { cn } from '@/lib/utils'
 import { AudioLines, Check, ChevronDown, ChevronUp, FilePenLine, GitBranch, Loader2, Lock, LockOpen, Mic, RotateCw, Search, ShieldCheck, Square, X, Zap } from 'lucide-react'
-import { OpenAiLogo } from '@/components/ui/OpenAiLogo'
-import { OpenCodeLogo } from '@/components/ui/OpenCodeLogo'
+import { RouteMark } from './RouteMark'
 import type { AssistantRuntimeMode } from '@shared/assistant/contracts'
 import type { PreviewOpenOptions } from '@/components/ui/file-preview/types'
 import { formatAssistantModelLabel } from './assistant-model-labels'
-import { groupAssistantModels, supportsAssistantFastMode } from './assistant-model-groups'
-import { getContentTypeTag, getContextFileMeta, isPastedTextAttachment } from './assistant-composer-utils'
-import { parseAssistantBrowserAnnotation } from './assistant-browser-annotation-composer'
+import { groupAssistantModels, supportsAssistantFastMode, pairOpenCodeModels } from './assistant-model-groups'
+import { getContextFileMeta } from './assistant-composer-utils'
+import { useNonPassiveWheel } from '@/lib/useNonPassiveWheel'
 import type { ComposerContextFile } from './assistant-composer-types'
 import type { MentionCandidate } from './assistant-composer-mentions'
 import { buildEffortSliderTicks } from './assistant-composer-controller-constants'
-import { AssistantAttachmentPill, AssistantFileAttachmentCard, AssistantPastedTextCard } from './AssistantAttachmentCards'
-import { AssistantAttachmentImageCard } from './AssistantAttachmentImageCard'
-import { AssistantBrowserAnnotationCard } from './AssistantBrowserAnnotationCard'
+import { AssistantAttachmentPill } from './AssistantAttachmentCards'
+import { AssistantComposerAttachment } from './AssistantComposerAttachment'
 import { AssistantComposerMenuSurface, ComposerMenuContext } from './AssistantComposerMenuSurface'
-import { AssistantContextAttachment } from './AssistantContextAttachment'
 import { AssistantCitationChip } from './AssistantCitationChip'
 
 function getEffortTone(effort: string): { textClass: string } {
@@ -36,10 +33,6 @@ function getEffortTone(effort: string): { textClass: string } {
 
 function isLatestModel(model: { id: string; label?: string }, latestModelId: string | null): boolean {
     return Boolean(latestModelId && model.id === latestModelId)
-}
-
-function isGptFamilyModel(model: { id: string; label?: string }): boolean {
-    return /^gpt-/i.test(model.id.split('/').at(-1) || '') || /^gpt-/i.test(model.label || '')
 }
 
 function isOpenCodeHarnessModel(model: { id: string; description?: string }): boolean {
@@ -66,10 +59,8 @@ const ASSISTANT_ACCESS_OPTIONS: Array<{
 
 export const ComposerAttachmentsShelf = memo(function ComposerAttachmentsShelf({
     contextFiles,
-    compact,
     removingAttachmentIds,
-    presentation = 'compact',
-    onOpenAttachmentPreview,
+    presentation = 'cards',
     onPreview,
     onRemove,
     onUpdate
@@ -91,15 +82,20 @@ export const ComposerAttachmentsShelf = memo(function ComposerAttachmentsShelf({
     const previousRectsRef = useRef(new Map<string, DOMRect>())
     const runningAnimationsRef = useRef(new Map<string, Animation>())
     const attachmentLayoutKey = contextFiles.map((file) => file.id).join('\u0000')
-    const handleAttachmentShelfWheel = (event: ReactWheelEvent<HTMLDivElement>) => {
-        const element = event.currentTarget
-        const maxScrollTop = Math.max(0, element.scrollHeight - element.clientHeight)
-        if (maxScrollTop <= 0 || event.deltaY === 0) return
-        const canScrollShelf = event.deltaY < 0
-            ? element.scrollTop > 1
-            : maxScrollTop - element.scrollTop > 1
-        if (canScrollShelf) event.stopPropagation()
-    }
+    const pills = presentation === 'compact-pills'
+    const wheelRef = useNonPassiveWheel<HTMLDivElement>(event => {
+        const element = shelfRef.current
+        if (!element || event.ctrlKey) return
+        if (pills) {
+            if (element.scrollHeight > element.clientHeight) event.stopPropagation()
+            return
+        }
+        if (element.scrollWidth <= element.clientWidth) return
+        if (Math.abs(event.deltaX) > Math.abs(event.deltaY)) { event.stopPropagation(); return }
+        const before = element.scrollLeft
+        element.scrollLeft += event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? element.clientWidth : 1)
+        if (element.scrollLeft !== before) { event.preventDefault(); event.stopPropagation() }
+    }, shelfRef)
 
     useLayoutEffect(() => {
         const shelf = shelfRef.current
@@ -157,36 +153,14 @@ export const ComposerAttachmentsShelf = memo(function ComposerAttachmentsShelf({
     return (
     <AnimatedHeight isOpen={contextFiles.length > 0} duration={220}>
         <div
-            ref={shelfRef}
-            onWheel={handleAttachmentShelfWheel}
-            className={cn(
-                'custom-scrollbar pointer-events-auto flex max-h-[206px] flex-wrap items-start overflow-y-auto overscroll-contain pr-1',
-                presentation === 'cards' ? 'gap-3 pb-4' : presentation === 'pills' ? 'gap-2 pb-2' : compact ? 'gap-1.5 pb-1' : 'gap-2 pb-1.5'
-            )}
+            ref={wheelRef}
+            data-attachment-shelf={pills ? 'compact' : 'row'}
+            className={cn('custom-scrollbar pointer-events-auto flex min-w-0 max-w-full gap-1.5 pb-2',
+                pills ? 'max-h-[206px] flex-wrap overflow-y-auto' : 'flex-nowrap overflow-x-auto overflow-y-hidden overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden')}
         >
             {contextFiles.map((file) => {
                 const meta = getContextFileMeta(file)
-                const contentType = getContentTypeTag(file)
-                const isRemoving = removingAttachmentIds.includes(file.id)
-                const isEntering = Boolean(file.animateIn)
-                const browserAnnotation = parseAssistantBrowserAnnotation(file.content)
-                const isImageAttachment = meta.category === 'image' && Boolean(file.previewDataUrl)
-                const isPastedText = isPastedTextAttachment(file)
-                const cardWidthClass = isPastedText ? 'w-[92px]' : 'w-[116px]'
-                const handleOpenImagePreview = () => {
-                    if (presentation === 'cards' || file.path?.startsWith('clipboard://')) {
-                        onPreview(file)
-                        return
-                    }
-                    if (onOpenAttachmentPreview) {
-                        void onOpenAttachmentPreview({ name: meta.name, path: file.path }, meta.ext)
-                        return
-                    }
-                    onPreview(file)
-                }
-                const handleOpenPastedTextPreview = () => {
-                    onPreview(file)
-                }
+                const removing = removingAttachmentIds.includes(file.id) || Boolean(file.animateIn)
 
                 return (
                     <div
@@ -194,62 +168,13 @@ export const ComposerAttachmentsShelf = memo(function ComposerAttachmentsShelf({
                         data-composer-attachment-layout-id={file.id}
                         className="shrink-0 will-change-transform"
                     >
-                        {file.citation ? (
-                            <AssistantCitationChip file={file} removing={isRemoving || isEntering} onUpdate={onUpdate} onRemove={() => onRemove(file.id)} />
-                        ) : presentation === 'compact-pills' ? (
-                            <AssistantAttachmentPill
-                                name={meta.name}
-                                category={meta.category}
-                                previewDataUrl={isImageAttachment ? file.previewDataUrl : undefined}
-                                removing={isRemoving || isEntering}
-                                onOpen={() => onPreview(file)}
-                                onRemove={() => onRemove(file.id)}
-                            />
-                        ) : meta.category === 'video' && presentation === 'pills' ? (
-                            <AssistantAttachmentPill name={meta.name} category="video" removing={isRemoving || isEntering} onOpen={() => onPreview(file)} onRemove={() => onRemove(file.id)} />
-                        ) : presentation === 'pills' || file.selection ? (
-                            <AssistantContextAttachment file={file} removing={isRemoving || isEntering} onOpen={() => onPreview(file)} onRemove={() => onRemove(file.id)} />
-                        ) : browserAnnotation && file.previewDataUrl ? (
-                            <AssistantBrowserAnnotationCard
-                                annotation={browserAnnotation}
-                                previewDataUrl={file.previewDataUrl}
-                                onOpen={() => onPreview(file)}
-                                onRemove={() => onRemove(file.id)}
-                                removing={isRemoving || isEntering}
-                            />
-                        ) : isImageAttachment ? (
-                            <AssistantAttachmentImageCard
-                                name={meta.name}
-                                src={file.previewDataUrl || ''}
-                                widthClassName={presentation === 'cards' ? 'w-[168px]' : cardWidthClass}
-                                heightClassName={presentation === 'cards' ? 'h-[112px]' : 'h-[84px]'}
-                                presentation={presentation === 'cards' ? 'card' : 'compact'}
-                                onClick={handleOpenImagePreview}
-                                onRemove={() => onRemove(file.id)}
-                                removable
-                                removing={isRemoving || isEntering}
-                            />
-                        ) : isPastedText ? (
-                            <AssistantPastedTextCard
-                                widthClassName={cardWidthClass}
-                                onClick={handleOpenPastedTextPreview}
-                                onRemove={() => onRemove(file.id)}
-                                removable
-                                removing={isRemoving || isEntering}
-                                previewText={file.content || file.previewText}
-                            />
+                        {!pills ? (
+                            <AssistantComposerAttachment file={file} removing={removing} onOpen={() => onPreview(file)} onRemove={() => onRemove(file.id)} />
+                        ) : file.citation ? (
+                            <AssistantCitationChip file={file} removing={removing} onUpdate={onUpdate} onRemove={() => onRemove(file.id)} />
                         ) : (
-                            <AssistantFileAttachmentCard
-                                widthClassName={cardWidthClass}
-                                name={meta.name}
-                                contentType={contentType}
-                                category={meta.category}
-                                pathLabel={file.path}
-                                onClick={() => onPreview(file)}
-                                onRemove={() => onRemove(file.id)}
-                                removable
-                                removing={isRemoving || isEntering}
-                            />
+                            <AssistantAttachmentPill name={meta.name} category={meta.category} previewDataUrl={file.previewDataUrl}
+                                removing={removing} onOpen={() => onPreview(file)} onRemove={() => onRemove(file.id)} />
                         )}
                     </div>
                 )
@@ -479,10 +404,10 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
     const modelRouteRef = useRef<HTMLButtonElement | null>(null)
     const accessMenuRef = useRef<HTMLDivElement | null>(null)
     const selectedModelText = formatAssistantModelLabel(selectedModelLabel)
-    const modelGroups = groupAssistantModels(filteredModelOptions)
+    const modelGroups = groupAssistantModels(filteredModelOptions).map(group => ({...group, models: pairOpenCodeModels(group.models, modelSearchOpen)}))
     const visibleModelGroup = expandedModelGroup === '' ? null : expandedModelGroup && modelGroups.some(group => group.id === expandedModelGroup)
         ? expandedModelGroup
-        : modelGroups.find(group => group.models.some(({ model }) => model.id === selectedModel))?.id || modelGroups[0]?.id || null
+        : modelGroups.find(group => group.models.some(({ model, fast }) => model.id === selectedModel || fast?.model.id === selectedModel))?.id || modelGroups[0]?.id || null
     const visibleModelGroups = modelQuery.trim() || !visibleModelGroup ? modelGroups : modelGroups.filter(group => group.id === visibleModelGroup)
     const canChooseSpeed = supportsAssistantFastMode(selectedModel) && Boolean(serviceTiers?.length)
     const speeds: AssistantSpeedPreference[] = [false]
@@ -517,7 +442,7 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
         }
 
     const openSubmenu = () => {
-        setExpandedModelGroup(modelGroups.find(group => group.models.some(({ model }) => model.id === selectedModel))?.id || null)
+        setExpandedModelGroup(modelGroups.find(group => group.models.some(({ model, fast }) => model.id === selectedModel || fast?.model.id === selectedModel))?.id || null)
         setActiveSubmenu('model')
         requestAnimationFrame(() => modelDropdownRef.current?.querySelector<HTMLButtonElement>('button')?.focus())
     }
@@ -685,7 +610,7 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
                                         </button> : <span className="w-6 shrink-0" />}
                                         <div className="min-w-0 flex-1 text-center">
                                             {canChooseEffort ? <div className="text-[14px] font-semibold leading-6 text-[var(--accent-primary)]" aria-live="polite">{selectedEffortText}</div> : null}
-                                            <button ref={modelRouteRef} type="button" onClick={openSubmenu} aria-label="Choose model" aria-haspopup="dialog" className="inline-flex h-6 max-w-full items-center justify-center gap-0.5 rounded-md px-1 text-[12px] font-medium text-sparkle-text-secondary transition-colors hover:text-sparkle-text focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-primary)]"><span className="truncate">{selectedModelText || 'Select model'}</span><ChevronDown size={12} className="shrink-0 -rotate-90 text-sparkle-text-muted" /></button>
+                                            <button ref={modelRouteRef} type="button" onClick={openSubmenu} aria-label="Choose model" aria-haspopup="dialog" className="inline-flex h-6 max-w-full items-center justify-center gap-0.5 rounded-md px-1 text-[12px] font-medium text-sparkle-text-secondary transition-colors hover:text-sparkle-text focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-primary)]"><RouteMark id={selectedModel} /><span className="truncate">{selectedModelText || 'Select model'}</span><ChevronDown size={12} className="shrink-0 -rotate-90 text-sparkle-text-muted" /></button>
                                         </div>
                                         {onRefreshModels ? <button type="button" onClick={onRefreshModels} disabled={modelsLoading} aria-label="Refresh models" title="Refresh models" className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-sparkle-text-muted transition-colors hover:bg-[var(--surface-hover)] hover:text-sparkle-text disabled:opacity-45 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-primary)]"><RotateCw size={14} className={modelsLoading ? 'animate-spin' : ''} /></button> : <span className="w-6 shrink-0" />}
                                     </div>
@@ -812,15 +737,15 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
                                                 onClick={() => setExpandedModelGroup(visibleModelGroup === group.id ? '' : group.id)}
                                                 className={cn(menuOptionClass, 'h-[30px] text-[12px] font-medium text-sparkle-text-secondary')}
                                             >{group.label}<span className="ml-auto text-[10px] text-sparkle-text-muted">{group.models.length}</span><ChevronDown size={13} className={cn('text-sparkle-text-muted transition-transform', (modelQuery.trim() || visibleModelGroup === group.id) && 'rotate-180')} /></button>
-                                            {(modelQuery.trim() || visibleModelGroup === group.id) ? group.models.map(({ model, index }) => {
+                                            {(modelQuery.trim() || visibleModelGroup === group.id) ? group.models.map(({ model, index, fast }) => {
                                             const isActive = model.id === selectedModel
                                             const isHighlighted = modelSearchOpen && index === activeModelIndex
                                             const isLatest = isLatestModel(model, latestModelId)
                                             const isHarnessModel = isOpenCodeHarnessModel(model)
-                                            const isGptModel = isGptFamilyModel(model) && !isHarnessModel
                                             return (
+                                                <div key={model.id} className="flex items-center gap-1">
                                                 <button
-                                                    key={model.id}
+                                                    style={{flex:1, minWidth:0}}
                                                     type="button"
                                                     data-model-index={index}
                                                     onClick={() => chooseModel(model.id)}
@@ -831,12 +756,14 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
                                                     )}
                                                     title={isHarnessModel ? 'OpenCode harness route' : undefined}
                                                 >
-                                                    {isGptModel ? <OpenAiLogo width={14} height={14} className="shrink-0 text-sparkle-text-secondary" aria-hidden="true" /> : isHarnessModel ? <OpenCodeLogo width={11} height={14} className="shrink-0 text-sparkle-text-secondary" aria-hidden="true" /> : null}
+                                                    <RouteMark id={model.id} />
                                                     <span className="min-w-0 flex-1 truncate">{formatAssistantModelLabel(model.label || model.id)}</span>
-                                                    {isGptModel && isHarnessModel ? <span title="OpenCode harness route" className="inline-flex shrink-0 items-center"><OpenCodeLogo width={9} height={12} className="text-sparkle-text-muted" aria-hidden="true" /></span> : null}
                                                     {isLatest ? <span className="rounded-md bg-emerald-400/12 px-1.5 py-0.5 text-[10px] font-medium text-emerald-200">Latest</span> : null}
                                                     {isActive ? <Check size={16} className="text-sparkle-text-secondary" /> : null}
                                                 </button>
+                                                {fast ? <button type="button" aria-pressed={fast.model.id === selectedModel} aria-label={fast.model.label || fast.model.id} title={fast.model.label || fast.model.id}
+                                                    onClick={() => chooseModel(fast.model.id)} className="mr-1 shrink-0 rounded px-1.5 py-1 text-[11px] text-sparkle-text-muted hover:bg-[var(--surface-hover)] aria-pressed:bg-[var(--surface-active)] aria-pressed:text-sparkle-text">Fast</button> : null}
+                                                </div>
                                             )
                                         }) : null}</div>)}
                                     </div>
@@ -870,6 +797,7 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
                             canChooseSpeed && fastModeEnabled && 'translate-x-[18px]'
                         )}
                     >
+                        <RouteMark id={selectedModel} />
                         <span className="assistant-composer-footer-model-label min-w-0 truncate rounded px-0.5">{selectedModelText}</span>
                         {canChooseEffort ? <span className={cn('shrink-0', selectedEffortTone.textClass)}>{selectedEffortText}</span> : null}
                         <ChevronDown size={12} className="-mr-0.5 ml-0.5 shrink-0 text-sparkle-text-muted" />

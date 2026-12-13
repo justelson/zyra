@@ -11,15 +11,28 @@ function prefersReducedMotion(): boolean {
 
 export function useAssistantComposerPlacementMotion(
     paneRef: RefObject<HTMLDivElement | null> | undefined,
-    placement: ComposerPlacement
-): void {
+    placement: ComposerPlacement,
+    ownerKey: string
+): boolean {
+    const previousOwnerRef = useRef(ownerKey)
+    const sameOwner = previousOwnerRef.current === ownerKey
     const previousPlacementRef = useRef<ComposerPlacement>(placement)
     const previousRectRef = useRef<DOMRect | null>(null)
     const animationRef = useRef<Animation | null>(null)
 
     useLayoutEffect(() => {
         const element = paneRef?.current
+        previousOwnerRef.current = ownerKey
         if (!element) return
+        // A change of chat is a cut. Only animate placement within one thread
+        // (e.g. the first send), never from the outgoing chat's geometry.
+        if (!sameOwner) {
+            animationRef.current?.cancel()
+            animationRef.current = null
+            previousPlacementRef.current = placement
+            previousRectRef.current = element.getBoundingClientRect()
+            return
+        }
         const nextRect = element.getBoundingClientRect()
         const previousRect = previousRectRef.current
         const placementChanged = previousPlacementRef.current !== placement
@@ -63,4 +76,5 @@ export function useAssistantComposerPlacementMotion(
     })
 
     useLayoutEffect(() => () => animationRef.current?.cancel(), [])
+    return sameOwner
 }

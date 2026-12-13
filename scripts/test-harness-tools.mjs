@@ -44,7 +44,41 @@ try {
   assert.equal(native.contexts[1].messages.find(message => message.role === 'tool').content[0].id, 'title');
   assert.equal(fixture.requests.some(request => request.route.endsWith('/wait')), false, 'tool turns never hold the five-minute HTTP wait');
   assert.equal(fixture.requests.filter(request => request.method === 'PATCH').length, 1, 'unchanged tools do not rewrite native permissions per step');
+  const binds = fixture.requests.filter(request => request.route.endsWith('/bind'));
+  assert.deepEqual(binds.map(request => request.body.input.results?.[0].id), [undefined, 'title', 'command']);
+  assert.equal(fixture.requests.filter(request => request.route.endsWith('/results')).length, 0, 'two continuations save two serialized RPC round trips');
 } finally { await conversation.dispose(); await fixture.cleanup(); }
+
+// Same names do not mean the schema is unchanged. New names, on the
+// other hand, must patch the allowlist before suspended calls are released.
+const dynamic = await harnessToolsFixture({ steps: [
+  { calls: [{ id: 'one', name: 'read', arguments: {} }] },
+  { calls: [{ id: 'two', name: 'read', arguments: { path: 'file' } }] },
+  { text: 'Done' },
+] });
+const dynamicTurn = new HarnessToolConversation({ pollMs: 5, timeoutMs: 3000 });
+try {
+  const context = { messages: [{ role: 'user', content: 'inspect' }], tools: [{ name: 'read', description: 'Read', parameters: Type.Object({}) }] };
+  const step = () => dynamicTurn.step({ client: dynamic.client, modelId: 'fixture/model', context });
+  const complete = async id => {
+    const reply = await step();
+    assert.equal(reply.stopReason, 'toolUse');
+    assert.equal(reply.content.find(part => part.type === 'toolCall').id, id);
+    context.messages.push({ role: 'assistant', content: reply.content },
+      { role: 'toolResult', toolCallId: id, toolName: 'read', content: [{ type: 'text', text: 'ok' }] });
+  };
+  await complete('one');
+  context.tools[0] = { name: 'read', description: 'Changed', parameters: Type.Object({ path: Type.String() }) };
+  await complete('two');
+  context.tools = [{ name: 'list', description: 'List', parameters: Type.Object({}) }];
+  const before = dynamic.requests.length;
+  assert.equal((await step()).stopReason, 'stop');
+  const contexts = [...dynamic.sessions.values()][0].contexts;
+  assert.equal(contexts[1].tools.read.input.properties.path.type, 'string');
+  assert.deepEqual(Object.keys(contexts[2].tools), ['list']);
+  assert.deepEqual(dynamic.requests.slice(before).filter(r => r.method !== 'GET' && !r.route.endsWith('/poll'))
+    .map(r => r.method === 'PATCH' ? 'permissions' : r.route.split('/').at(-1)), ['bind', 'permissions', 'results']);
+} finally { await dynamicTurn.dispose(); await dynamic.cleanup(); }
 
 const imageContext = { messages: [{ role: 'user', content: [{ type: 'image', mimeType: 'image/png', data: 'fixture-image' }] }] };
 const firstImages = harnessImageFiles(imageContext);
@@ -78,7 +112,7 @@ try {
   assert.equal(failure?.error.errorRetryable, false);
 } finally { await timeoutConversation.dispose(); await timeoutFixture.cleanup(); }
 
-for (const failure of ['cancel', 'transport']) {
+for (const failure of ['cancel', 'transport', 'lost-bind-ack']) {
   const isolated = await harnessToolsFixture({ steps: [{ calls: [{ id: 'once', name: 'read', arguments: {} }] }] });
   const turn = new HarnessToolConversation({ pollMs: 1 });
   const context = { systemPrompt: 'Synthetic', tools: [{ name: 'read', description: 'Read', parameters: Type.Object({}) }], messages: [{ role: 'user', content: 'Test' }] };
@@ -86,9 +120,15 @@ for (const failure of ['cancel', 'transport']) {
     const result = await turn.step({ client: isolated.client, modelId: 'fixture/model', variant: 'future-effort', context });
     assert.equal(result.stopReason, 'toolUse');
     assert.equal(isolated.requests.find(request => request.route === '/session').body.model.variant, 'future-effort');
-    if (failure === 'transport') {
+    if (failure !== 'cancel') {
       const original = isolated.client.fetch;
-      isolated.client.fetch = (url, init) => new URL(url).pathname.endsWith('/message') ? Promise.reject(new TypeError('fetch failed')) : original(url, init);
+      isolated.client.fetch = async (url, init) => {
+        const path = new URL(url).pathname;
+        if (failure === 'transport' && path.endsWith('/message')) throw new TypeError('fetch failed');
+        const response = await original(url, init);
+        if (failure === 'lost-bind-ack' && path.endsWith('/bind')) throw new TypeError('response lost after delivery');
+        return response;
+      };
       context.messages.push({ role: 'toolResult', toolCallId: 'once', toolName: 'read', content: [{ type: 'text', text: 'Retained result' }] });
       await assert.rejects(turn.step({ client: isolated.client, modelId: 'fixture/model', variant: 'future-effort', context }), error => {
         assert.equal(error.retryable, false);
@@ -96,6 +136,9 @@ for (const failure of ['cancel', 'transport']) {
         return true;
       });
     } else await turn.dispose();
+    if (failure === 'lost-bind-ack') {
+      assert.equal(isolated.requests.filter(request => request.body?.input?.results).length, 1, 'a lost resume response must never replay results');
+    }
     assert.equal(turn.record, null, 'cancel and failed transport discard the suspended native context');
     assert.equal(isolated.sessions.size, 0, 'native sessions and mailboxes are cleaned up');
     assert.equal(isolated.requests.filter(request => request.route.endsWith('/prompt')).length, 1, 'accepted prompts cannot be replayed after failure');

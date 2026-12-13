@@ -24,6 +24,8 @@ assert.equal(
     'a different window cannot cancel another recording',
 )
 await assert.rejects(jobs.run('desktop:one', input), /already running/)
+await assert.rejects(jobs.run('desktop:preview', { ...input, previewOnly: true }), /preview unavailable/)
+assert.equal(recovered.length, 0, 'replaceable previews never enter recovery history')
 const second = jobs.run('browser:two', input)
 const secondCancelled = assert.rejects(second, /cancelled/)
 await assert.rejects(jobs.run('browser:three', input), /Too many/)

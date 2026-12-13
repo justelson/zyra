@@ -1,4 +1,3 @@
-import { useMemo } from 'react'
 import { useSettings } from '@/lib/settings'
 import { cn } from '@/lib/utils'
 import {
@@ -6,7 +5,7 @@ import {
     resolveStoredAssistantLeftSidebarWidth
 } from '@/pages/assistant/assistant-pane-layout'
 import { AssistantRouteShell } from '@/pages/assistant/AssistantRouteShell'
-import { resolveAppLoadingRoute, type AppLoadingRoute } from './app-loading-route'
+import { resolveAppLoadingRoute } from './app-loading-route'
 
 const strong = 'bg-[color-mix(in_srgb,var(--color-text)_13%,transparent)]'
 const medium = 'bg-[color-mix(in_srgb,var(--color-text)_9%,transparent)]'
@@ -165,52 +164,5 @@ export function AppRouteSkeleton({ pathname }: { pathname: string }) {
             sidebarWidth={sidebarWidth}
             agentInboxEnabled={settings.assistantAgentInboxSidebarEnabled}
         />
-    )
-}
-
-function BootTitleBar({ route }: { route: AppLoadingRoute }) {
-    const { settings } = useSettings()
-    const assistantWidth = resolveStoredAssistantLeftSidebarWidth(localStorage.getItem(ASSISTANT_LEFT_SIDEBAR_WIDTH_STORAGE_KEY))
-    const leftWidth = route === 'settings'
-        ? settings.sidebarCollapsed ? 112 : readSettingsSidebarWidth()
-        : route === 'assistant'
-            ? settings.sidebarCollapsed ? 112 : assistantWidth
-            : 112
-    const routeLineWidth = route === 'settings' ? 'w-36' : route === 'voice' ? 'w-24' : 'w-52'
-
-    return (
-        <div className="zyra-topbar-surface fixed inset-x-0 top-0 z-50 flex h-[34px] items-center border-b border-[var(--surface-panel-divider)] text-sparkle-text" aria-hidden="true">
-            <div className="flex h-full shrink-0 items-center gap-2 border-r border-[var(--surface-panel-divider)] px-3" style={{ width: leftWidth }}>
-                <Block className={cn('size-3 rounded-[3px]', medium)} />
-                <span className="text-[11px] font-semibold text-sparkle-text-secondary">Zyra</span>
-            </div>
-            <div className="flex min-w-0 flex-1 items-center gap-2 px-3">
-                <Block className={cn('h-2.5 rounded-full', routeLineWidth, strong)} />
-                <Block className={cn('h-4 w-14 rounded-full', soft)} />
-            </div>
-            <div className="flex h-full shrink-0 items-center gap-5 px-4">
-                <Block className={cn('h-px w-3', medium)} />
-                <Block className={cn('size-2.5 rounded-[2px]', medium)} />
-                <Block className={cn('size-2.5 rounded-[2px]', medium)} />
-            </div>
-        </div>
-    )
-}
-
-export function AppBootSkeleton() {
-    const { settings } = useSettings()
-    const route = useMemo(() => resolveAppLoadingRoute(window.location.hash), [])
-    if (route === 'assistant-utility' || route === 'browser-popup') {
-        return <AppRouteSkeleton pathname={window.location.hash} />
-    }
-    return (
-        <div className={cn('flex h-screen flex-col overflow-hidden bg-sparkle-bg text-sparkle-text', settings.compactMode && 'compact-mode')} data-app-boot-skeleton={route}>
-            <BootTitleBar route={route} />
-            <div className="flex min-h-0 flex-1 pt-[34px]">
-                <main className="min-h-0 min-w-0 flex-1 overflow-hidden">
-                    <AppRouteSkeleton pathname={window.location.hash} />
-                </main>
-            </div>
-        </div>
     )
 }

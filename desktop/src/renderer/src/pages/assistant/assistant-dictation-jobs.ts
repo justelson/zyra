@@ -17,6 +17,18 @@ export function appendAssistantDictation(text: string, transcript: string): stri
     return !text.trim() ? spoken : `${text}${/\s$/.test(text) ? '' : ' '}${spoken}`
 }
 
+type LiveSegment = { before: string; start: number; value: string; original: string }
+
+/** Resolve just the owned words across an edit before or after them. */
+function locateSegment(current: string, segment: LiveSegment): number {
+    const previous = segment.before
+    const end = segment.start + segment.value.length
+    if (current.startsWith(previous.slice(0, end))) return segment.start
+    if (current.endsWith(previous.slice(segment.start))) return segment.start + current.length - previous.length
+    // An edited or ambiguous segment belongs to the user now.
+    return -1
+}
+
 /** A recording owns its target and dispatch closure, never the currently selected composer. */
 export function createAssistantDictationJob(input: {
     ownerKey: string
@@ -27,7 +39,8 @@ export function createAssistantDictationJob(input: {
 }) {
     let cancelled = false
     let fallback = input.initialState
-    let segment: { before: string; start: number; value: string } | null = null
+    let segment: LiveSegment | null = null
+    let dispatched = false
     const read = () => owners.get(input.ownerKey)?.read()
         || (input.sessionId ? readAssistantComposerSessionState(input.sessionId, fallback) : fallback)
     const apply = (state: AssistantComposerSessionState) => {
@@ -37,7 +50,8 @@ export function createAssistantDictationJob(input: {
         else if (input.sessionId) writeAssistantComposerSessionState(input.sessionId, state)
     }
     const submit = async (draft: string) => {
-        if (cancelled || !input.send) return
+        if (cancelled || dispatched || !input.send) return
+        dispatched = true
         const submitted = read()
         // Do not optimistically clear: a rejected send keeps the complete transcript.
         if (!await input.send(draft) || cancelled) return
@@ -50,42 +64,52 @@ export function createAssistantDictationJob(input: {
             !sentFiles.some(sent => areComposerContextFilesEqual([sent], [file]))) })
     }
     return {
-        cancel() { cancelled = true },
+        cancel() {
+            if (cancelled || dispatched) return
+            cancelled = true
+            if (!segment) return
+            const state = read()
+            const current = state.draft || ''
+            const start = locateSegment(current, segment)
+            if (start < 0) return
+            // Restore any replaced whitespace and remove only our inserted separator.
+            const prefix = current.slice(0, start)
+            const original = prefix === segment.before.slice(0, segment.start) ? segment.original : prefix
+            apply({ ...state, draft: original + current.slice(start + segment.value.length) })
+        },
         get cancelled() { return cancelled },
-        /** Live browser results replace only the unchanged segment owned by this recording. */
+        /** Both interim updates and the full-recording result replace the same live segment. */
         transcript(spoken: string, live = false): string {
             const state = read()
             const current = state.draft || ''
-            if (cancelled || (live && !spoken.trim())) return current
+            const value = spoken.trim()
+            if (cancelled || !value) return current
             let next: string
-            if (live && segment) {
-                // Map the segment through a single user edit using common prefix/suffix.
-                const previous = segment.before
-                let prefix = 0
-                while (prefix < previous.length && prefix < current.length && previous[prefix] === current[prefix]) prefix++
-                let suffix = 0
-                while (suffix < previous.length - prefix && suffix < current.length - prefix
-                    && previous[previous.length - suffix - 1] === current[current.length - suffix - 1]) suffix++
-                const end = segment.start + segment.value.length
-                const start = prefix >= end ? segment.start
-                    : previous.length - suffix <= segment.start ? segment.start + current.length - previous.length : -1
-                // Once the user edits dictated text, it belongs to them. Never replace it.
-                if (start < 0 || current.slice(start, start + segment.value.length) !== segment.value) return current
-                const value = spoken.trim()
-                next = current.slice(0, start) + value + current.slice(start + segment.value.length)
-                segment = { before: next, start, value }
+            if (segment) {
+                const start = locateSegment(current, segment)
+                if (start < 0) return current
+                const prefix = current.slice(0, start)
+                const original = prefix === segment.before.slice(0, segment.start) ? segment.original : prefix
+                next = prefix + value + current.slice(start + segment.value.length)
+                segment = live ? { before: next, start, value, original } : null
             } else {
-                next = appendAssistantDictation(current, spoken)
-                if (live) segment = { before: next, start: next.length - spoken.trim().length, value: spoken.trim() }
+                next = appendAssistantDictation(current, value)
+                if (live) segment = { before: next, start: next.length - value.length, value, original: current }
             }
-            apply({ ...state, draft: next })
+            if (next !== current) apply({ ...state, draft: next })
             return next
         },
         submit,
         /** Capture text at the explicit send gesture, before the transcription awaits. */
         captureSubmission() {
             const capturedDraft = read().draft || ''
-            return (spoken: string) => submit(appendAssistantDictation(capturedDraft, spoken))
+            const preview = segment
+            const start = preview ? locateSegment(capturedDraft, preview) : -1
+            return (spoken: string) => {
+                if (!preview) return submit(appendAssistantDictation(capturedDraft, spoken))
+                if (start < 0) return submit(capturedDraft)
+                return submit(capturedDraft.slice(0, start) + spoken.trim() + capturedDraft.slice(start + preview.value.length))
+            }
         }
     }
 }

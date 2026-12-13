@@ -26,6 +26,7 @@ async function fixture(tasks: DeveloperTasks) {
         cancelPendingAppInstallation: async () => { state.installCancellations++ }, installCancellations: 0,
         assistantUtilityWindowManager: { dispose: async () => undefined },
         setupServices: { onboarding: { isAccessAllowed: () => true }, auth: { dispose: async () => undefined },
+            responseTiming: { dispose: async () => undefined },
             analytics: { capture: noop, flush: async () => undefined, shutdown: async () => undefined } },
         disposeAgentControlBroker: async () => undefined, disposeBrowserThreatProtectionService: async () => undefined,
         disposeAssistantService: async () => undefined, disposeDeveloperWorkflowTasks: () => tasks.dispose(),

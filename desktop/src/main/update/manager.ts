@@ -341,21 +341,8 @@ async function performUpdaterInitialization(): Promise<void> {
     autoUpdater.allowDowngrade = false
     autoUpdater.disableDifferentialDownload = false
 
-    try {
-        await configureAutoUpdaterFeed(autoUpdater)
-    } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        setUpdateState({
-            ...updateState,
-            status: 'error',
-            checkedAt: nowIso(),
-            message: `Failed to resolve GitHub release feed: ${message}`,
-            errorContext: 'check',
-            canRetry: true
-        })
-        log.error('[updater] failed to resolve GitHub release feed', error)
-        return
-    }
+    // Resolve the feed only inside the timed check. Offline launches must still
+    // register listeners and schedule retries, and manual checks need just one lookup.
 
     autoUpdater.on('checking-for-update', () => {
         log.info('[updater] checking for updates')
@@ -442,6 +429,11 @@ export async function checkForAppUpdates(_reason: string = 'manual'): Promise<De
         )
     }
 
+    // A manual check during launch also satisfies the pending startup check.
+    if (updateStartupTimer) {
+        clearTimeout(updateStartupTimer)
+        updateStartupTimer = null
+    }
     updateCheckInFlight = true
     captureUpdateAnalytics?.({ action: 'update_check', outcome: 'started' })
     setUpdateState(reduceUpdateStateOnCheckStart(updateState, nowIso()))

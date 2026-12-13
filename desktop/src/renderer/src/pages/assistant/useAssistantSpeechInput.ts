@@ -60,10 +60,14 @@ type RecorderRuntime = {
     capturedSampleCount: number
     sampleRateHz: number
     startedAt: number
+    previewRequestId: string | null
 }
 
-const RECORDER_BUFFER_SIZE = 4096
-const WAVEFORM_EMIT_INTERVAL_MS = 45
+const RECORDER_BUFFER_SIZE = 2048
+const PREVIEW_INTERVAL_SAMPLES = ASSISTANT_VOICE_SAMPLE_RATE_HZ * 1.5
+const MAX_PREVIEW_SAMPLES = ASSISTANT_VOICE_SAMPLE_RATE_HZ * 4
+const WAVEFORM_BIN_SAMPLES = ASSISTANT_VOICE_SAMPLE_RATE_HZ / 50
+const WAVEFORM_EMIT_INTERVAL_MS = 35
 const DURATION_UPDATE_INTERVAL_MS = 100
 
 const getSpeechRecognitionCtor = () => {
@@ -193,12 +197,16 @@ export function useAssistantSpeechInput({
         }
 
         runtime.processorNode.onaudioprocess = null
+        if (runtime.previewRequestId) {
+            void window.devscope.assistant.cancelVoiceTranscription?.(runtime.previewRequestId).catch(() => undefined)
+            runtime.previewRequestId = null
+        }
         try { runtime.sourceNode.disconnect() } catch {}
         try { runtime.processorNode.disconnect() } catch {}
         try { runtime.silentGainNode.disconnect() } catch {}
         runtime.stream.getTracks().forEach((track) => track.stop())
-        await runtime.audioContext.close().catch(() => undefined)
         if (resetPresentation) resetRecorderPresentation()
+        await runtime.audioContext.close().catch(() => undefined)
 
         return {
             chunks: runtime.chunks,
@@ -248,7 +256,10 @@ export function useAssistantSpeechInput({
         const finish = () => {
             if (finished) return
             finished = true
-            if (recognitionRef.current === recognition) recognitionRef.current = null
+            if (recognitionRef.current === recognition) {
+                recognitionRef.current = null
+                jobRef.current = null
+            }
             recognition.onresult = null
             recognition.onerror = null
             recognition.onend = null
@@ -336,7 +347,8 @@ export function useAssistantSpeechInput({
         setSpeechError(null)
         setSpeechErrorKind(null)
         resetRecorderPresentation()
-        jobRef.current = captureJobRef.current()
+        const job = captureJobRef.current()
+        jobRef.current = job
         requestIdRef.current += 1
         const recordingRequestId = requestIdRef.current
         const recordingScopeKey = scopeKey
@@ -387,9 +399,54 @@ export function useAssistantSpeechInput({
                 chunks: [],
                 capturedSampleCount: 0,
                 sampleRateHz: audioContext.sampleRate,
-                startedAt: performance.now()
+                startedAt: performance.now(),
+                previewRequestId: null
+            }
+            let previewCursor = 0
+            let previewSamples = 0
+            let lastAudibleChunk = -1
+            let previewText = ''
+            // One request at a time. The cursor consumes disjoint PCM windows from the
+            // existing recording, without a second audio queue or growing uploads.
+            const previewNext = async () => {
+                const start = previewCursor
+                let windowSamples = 0
+                while (previewCursor < runtime.chunks.length) {
+                    const length = runtime.chunks[previewCursor].length
+                    if (windowSamples + length > MAX_PREVIEW_SAMPLES) break
+                    windowSamples += length
+                    previewCursor++
+                }
+                if (previewCursor === start) {
+                    // A discontinuous oversized buffer cannot form a bounded preview.
+                    previewSamples += runtime.chunks[previewCursor++].length
+                    return
+                }
+                previewSamples += windowSamples
+                if (lastAudibleChunk < start || windowSamples < PREVIEW_INTERVAL_SAMPLES) return
+                const requestId = crypto.randomUUID()
+                runtime.previewRequestId = requestId
+                try {
+                    const payload = createAssistantVoicePcmPayload(runtime.chunks.slice(start, previewCursor))
+                    if (!payload) return
+                    payload.previewOnly = true
+                    payload.requestId = requestId
+                    const result = await window.devscope.assistant.transcribeVoice(payload)
+                    if (recorderRuntimeRef.current !== runtime || requestIdRef.current !== recordingRequestId
+                        || availableRef.current.scopeKey !== recordingScopeKey || availableRef.current.engine !== recordingEngine
+                        || job.cancelled || !result.success) return
+                    const words = result.text.trim()
+                    if (!words || previewText === words || previewText.endsWith(` ${words}`)) return
+                    previewText = !previewText || words.startsWith(`${previewText} `) ? words : `${previewText} ${words}`
+                    job.transcript(previewText, true)
+                } catch {
+                    // The authoritative full recording still runs on Stop or Send.
+                } finally {
+                    runtime.previewRequestId = null
+                }
             }
             processorNode.onaudioprocess = (event) => {
+                if (recorderRuntimeRef.current !== runtime) return
                 const input = event.inputBuffer
                 const channelCount = Math.max(1, input.numberOfChannels)
                 const mono = new Float32Array(input.length)
@@ -412,17 +469,25 @@ export function useAssistantSpeechInput({
                 runtime.chunks.push(pcm)
                 runtime.capturedSampleCount += pcm.length
 
-                let sumSquares = 0
-                for (const sample of captured) sumSquares += sample * sample
-                const rawRms = Math.sqrt(sumSquares / Math.max(1, captured.length))
-                const waveformLevel = normalizeAssistantVoiceWaveformLevel(rawRms)
+                const bars = waveformLevelsRef.current
+                const binCount = Math.max(1, Math.round(captured.length / WAVEFORM_BIN_SAMPLES))
+                for (let bin = 0; bin < binCount; bin++) {
+                    const start = Math.floor(bin * captured.length / binCount)
+                    const end = Math.floor((bin + 1) * captured.length / binCount)
+                    let sumSquares = 0
+                    for (let i = start; i < end; i++) sumSquares += captured[i] * captured[i]
+                    const level = normalizeAssistantVoiceWaveformLevel(Math.sqrt(sumSquares / (end - start)))
+                    bars.push(level)
+                    if (level > 0.1) lastAudibleChunk = runtime.chunks.length - 1
+                }
+                if (bars.length > ASSISTANT_VOICE_MAX_WAVEFORM_SAMPLES) bars.splice(0, bars.length - ASSISTANT_VOICE_MAX_WAVEFORM_SAMPLES)
                 const now = performance.now()
                 if (now - waveformLastEmitAtRef.current >= WAVEFORM_EMIT_INTERVAL_MS) {
                     waveformLastEmitAtRef.current = now
-                    const next = [...waveformLevelsRef.current, waveformLevel].slice(-ASSISTANT_VOICE_MAX_WAVEFORM_SAMPLES)
-                    waveformLevelsRef.current = next
-                    setWaveformLevels(next)
+                    setWaveformLevels(bars.slice())
                 }
+                if (recordingEngine === 'codex' && !runtime.previewRequestId
+                    && runtime.capturedSampleCount - previewSamples >= PREVIEW_INTERVAL_SAMPLES) void previewNext()
             }
 
             sourceNode.connect(processorNode)
@@ -491,6 +556,7 @@ export function useAssistantSpeechInput({
                 setSpeechError(error instanceof Error ? error.message : 'Voice transcription failed.')
             }
         } finally {
+            if (jobRef.current === job) jobRef.current = null
             if (transcriptionRequestRef.current === transcriptionRequestId) transcriptionRequestRef.current = null
             if (submittingRef.current === requestId) submittingRef.current = null
             if (mountedRef.current && availableRef.current.scopeKey === submittedScope && requestIdRef.current === requestId) {
@@ -502,6 +568,7 @@ export function useAssistantSpeechInput({
 
     const cancelCodexRecording = useCallback(() => {
         jobRef.current?.cancel()
+        jobRef.current = null
         cancelPendingTranscription()
         requestIdRef.current += 1
         submittingRef.current = null

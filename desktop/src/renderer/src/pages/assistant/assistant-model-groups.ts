@@ -28,6 +28,26 @@ export function groupAssistantModels<T extends Pick<AssistantModelInfo, 'id'>>(m
     })
 }
 
+export function modelRouteLabel(id: string) {
+    const provider = id.split('/')[0]
+    return providerLabels[provider] || provider
+}
+
+// Pair only exact sibling routes; Fast remains a real selection, not a
+// service-tier override. Search keeps independent indexed keyboard results.
+export function pairOpenCodeModels<T extends { model: { id: string }; index: number }>(rows: T[], searching: boolean) {
+    const byId = new Map(rows.map(row => [row.model.id, row]))
+    const paired = new Map<string, T>()
+    if (!searching) for (const row of rows) {
+        const id = row.model.id
+        if (!id.startsWith('opencode-harness/') || !id.endsWith('-fast')) continue
+        const base = id.slice(0, -5)
+        if (byId.has(base)) paired.set(base, row)
+    }
+    return rows.filter(row => !paired.has(row.model.id.slice(0, -5)) || !row.model.id.endsWith('-fast'))
+        .map(row => ({ ...row, fast: paired.get(row.model.id) }))
+}
+
 export function defaultExpandedAssistantModelGroup(groups: ReturnType<typeof groupAssistantModels>, selectedModel: string): string | null {
     const smallestFirst = [...groups].sort((left, right) => left.models.length - right.models.length
         || Number(right.models.some(({ model }) => model.id === selectedModel)) - Number(left.models.some(({ model }) => model.id === selectedModel)))

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { AssistantRouteShell } from '../src/renderer/src/pages/assistant/AssistantRouteShell'
+import { isChatLaunch } from '../src/renderer/src/components/ui/chat-launch'
 import {
     ASSISTANT_MAX_LEFT_SIDEBAR_WIDTH,
     ASSISTANT_MIN_LEFT_SIDEBAR_WIDTH,
@@ -37,7 +38,10 @@ assert.match(collapsedShell, /width:0/)
 const appSource = readFileSync(new URL('../src/renderer/src/App.tsx', import.meta.url), 'utf8')
 assert.equal(appSource.includes('const loadAssistantRoute = () => import'), true, 'Assistant remains a separately cached route chunk')
 assert.equal(appSource.includes('window.requestIdleCallback(preload'), true, 'the Assistant route preloads before navigation when the browser is idle')
-assert.equal(appSource.includes('<AssistantRouteShell'), true, 'cold navigation paints the Assistant-shaped shell immediately')
+for (const hash of ['', '#/', '/', '#/assistant', '/assistant/chat/1', '#/assistant?shellLaunch=1']) assert.ok(isChatLaunch(hash), hash)
+for (const hash of ['#/assistant/instructor', '/settings', '#/assistant-utility', '#/voice-widget', '/plugins', '/browser-popup', '#/accessories']) assert.equal(isChatLaunch(hash), false, hash)
+assert.match(appSource, /if \(isChatLaunch\(window.location.hash\)\) void loadAssistantRoute\(\)/, 'chat launches preload during setup, without waiting for idle')
+assert.equal(appSource.includes('<AssistantRouteShell'), true, 'ordinary navigation retains the Assistant-shaped shell')
 assert.equal(appSource.includes('agentInboxEnabled={settings.assistantAgentInboxSidebarEnabled}'), true, 'the fallback sidebar must match the selected loaded sidebar mode')
 assert.equal(appSource.includes('<Route path="/assistant" element={<AssistantRoute />}'), true)
 assert.match(appSource, /RetiredExplorerRedirect/, 'retired Explorer shell-launch routes preserve their requested folder while entering Assistant')

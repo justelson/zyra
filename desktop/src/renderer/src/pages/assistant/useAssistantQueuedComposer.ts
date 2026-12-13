@@ -275,9 +275,12 @@ export function useAssistantQueuedComposer(args: {
                 awaitingTurnRef.current.delete(sessionId)
             }
             const liveTurnId = state.latestTurnId || (sessionId === selectedSessionId ? activeTurnId : null)
+            // A running turn can still be compacting. Never submit a steer to a
+            // suspended transport: rejection would persist a manual queue hold.
+            if (state.compacting) continue
             const steer = state.latestTurnState === 'running' ? messages.find(entry => !entry.previewOnly && entry.options.dispatchMode === 'steer'
                 && (!entry.options.targetTurnId || entry.options.targetTurnId === liveTurnId)) : undefined
-            if (!steer && (state.compacting || busy || awaitingTurnRef.current.has(sessionId))) continue
+            if (!steer && (busy || awaitingTurnRef.current.has(sessionId))) continue
             const next = steer || messages.find(entry => !entry.previewOnly)
             if (!next || (canDispatchPrompt && !canDispatchPrompt(sessionId))) continue
             // Set the lock before any Promise boundary. Persisted entry remains until acceptance.
@@ -288,7 +291,8 @@ export function useAssistantQueuedComposer(args: {
             void (async () => {
                 try {
                     const success = await handleDispatchPrompt(sessionId, next.prompt, cloneComposerQueueValue(next.contextFiles), {
-                        ...next.options, queueEntryId: next.id, dispatchMode: steer ? 'steer' : 'immediate'
+                        ...next.options, queueEntryId: next.id, dispatchMode: steer ? 'steer' : 'immediate',
+                        targetTurnId: steer ? next.options.targetTurnId : undefined
                     })
                     const latest = storage.read({ recover: false })
                     const stoppedLocally = (dispatchEpochRef.current.get(sessionId) || 0) !== beforeDispatchEpoch && snapshotRef.current.held[sessionId]
@@ -371,7 +375,7 @@ export function useAssistantQueuedComposer(args: {
     const selectedTurnId = selectedState?.latestTurnId || activeTurnId
     const queuedComposerMessageItems = useMemo<AssistantQueuedComposerMessage[]>(() => selectedMessages.map(entry => ({
         id: entry.id, prompt: entry.prompt, contextFiles: cloneComposerQueueValue(entry.contextFiles),
-        dispatchMode: selectedState?.latestTurnState === 'running' && (entry.options.dispatchMode === 'steer' || entry.options.dispatchMode === 'force')
+        dispatchMode: (selectedCompacting || selectedState?.latestTurnState === 'running') && (entry.options.dispatchMode === 'steer' || entry.options.dispatchMode === 'force')
             && (!entry.options.targetTurnId || entry.options.targetTurnId === selectedTurnId) ? 'steer' : 'queue',
         status: activeDispatchRef.current.get(selectedSessionId || '') === entry.id ? 'sending' : queueHeld ? 'held' : selectedCompacting ? 'compacting' : 'queued'
     })), [selectedMessages, queueHeld, selectedCompacting, selectedSessionId, selectedState?.latestTurnState, selectedTurnId, sendingCount])

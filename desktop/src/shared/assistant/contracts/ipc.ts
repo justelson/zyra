@@ -444,6 +444,8 @@ export interface AssistantVoiceTranscriptionState {
 }
 
 export interface AssistantTranscribeVoiceInput {
+    /** A replaceable interim hypothesis; never persist as a recording. */
+    previewOnly?: boolean
     requestId?: string
     audioBase64: string
     mimeType: 'audio/wav'

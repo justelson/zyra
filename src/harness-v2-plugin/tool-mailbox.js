@@ -100,16 +100,19 @@ export class ToolMailbox {
     const binding = this.require(input);
     if (!Array.isArray(input.results)) throw new Error('Invalid Zyra tool results.');
     // Validate the whole batch before releasing any executor.
+    const signatures = new Map();
     for (const result of input.results) {
       const call = binding.pending.get(result.id) ?? binding.settled.get(result.id);
       if (!call || call.name !== result.name || !Array.isArray(result.content)) throw new Error('Unowned Zyra tool result.');
       const signature = fingerprint(result);
-      if (call.resultSignature && call.resultSignature !== signature) throw new Error('Zyra tool result changed after delivery.');
+      const previous = call.resultSignature ?? signatures.get(result.id);
+      if (previous && previous !== signature) throw new Error('Zyra tool result changed after delivery.');
+      signatures.set(result.id, signature);
     }
     for (const result of input.results) {
       const call = binding.pending.get(result.id);
       if (!call) continue;
-      call.resultSignature = fingerprint(result);
+      call.resultSignature = signatures.get(result.id);
       binding.pending.delete(call.id);
       // Keep only delivery identities. Resolved promises retain potentially
       // large tool output and must not accumulate for the lifetime of a chat.
@@ -143,13 +146,26 @@ export async function installToolMailbox(ctx) {
     for (const name of names) editor.add({ name, description: 'Zyra managed tool', input: object, options: { codemode: false },
       execute: (input, context) => mailbox.invoke(name, input, context) });
   });
-  let names = '';
+  let names = '', reloading;
   const reload = async () => {
+    // Concurrent chats share the registry. A matching name set is usable
+    // only after the in-flight reload actually succeeded.
+    while (reloading) await reloading;
     const next = [...new Set([...mailbox.sessions.values()].flatMap(binding => [...binding.tools.keys()]))].sort().join('\0');
-    if (next !== names) { names = next; await ctx.tool.reload(); }
+    if (next === names) return;
+    reloading = ctx.tool.reload();
+    try { await reloading; names = next; }
+    finally { reloading = undefined; }
   };
   const rpc = await ctx.rpc.register(toolRpcDefinition, {
-    bind: async input => { const result = mailbox.bind(input); await reload(); return result; },
+    bind: async input => {
+      const result = mailbox.bind(input);
+      await reload();
+      // Only release suspended calls after the fresh context and registry are
+      // installed. Older clients continue using the standalone results RPC.
+      const delivery = input.results === undefined ? {} : mailbox.results(input);
+      return { ...result, bindResults: true, ...delivery };
+    },
     poll: async input => mailbox.poll(input),
     results: async input => mailbox.results(input),
     unbind: async input => { const result = mailbox.unbind(input); await reload(); return result; },

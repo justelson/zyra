@@ -144,6 +144,12 @@ assert.equal(
 )
 
 const managerSource = readFileSync(new URL('../src/main/update/manager.ts', import.meta.url), 'utf8')
+const initialization = managerSource.slice(managerSource.indexOf('async function performUpdaterInitialization'), managerSource.indexOf('export function initializeUpdater'))
+assert.match(initialization, /autoUpdater\.on\('error'/)
+assert.doesNotMatch(initialization, /configureAutoUpdaterFeed\(/, 'registration and startup scheduling must work offline')
+const check = managerSource.slice(managerSource.indexOf('export async function checkForAppUpdates'), managerSource.indexOf('export async function downloadAppUpdate'))
+assert.equal(check.match(/await configureAutoUpdaterFeed\(/g)?.length, 1)
+assert.match(check, /clearTimeout\(updateStartupTimer\)[\s\S]+armUpdateCheckTimeout\(_reason\)[\s\S]+await configureAutoUpdaterFeed\(autoUpdaterRef\)[\s\S]+await autoUpdaterRef\.checkForUpdates\(\)/, 'a manual check replaces a pending startup check and times the entire feed lookup')
 assert.equal(
     managerSource.match(/disableDifferentialDownload = false/g)?.length,
     2,

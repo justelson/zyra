@@ -36,12 +36,13 @@ export class HarnessToolConversation {
       const binding = harnessToolContext(context);
       if (!this.record) {
         const slash = modelId.indexOf('/');
-        if (slash < 1) throw new Error('OpenCode requires a provider/model address.');
+        if (slash < 1 || slash === modelId.length - 1) throw new Error('OpenCode requires a provider/model address.');
         const model = { providerID: modelId.slice(0, slash), id: modelId.slice(slash + 1), ...(variant ? { variant } : {}) };
         const created = await requestV2(client, '/session', { method: 'POST', signal,
           body: { title: 'Zyra conversation', agent: 'zyra-managed', model, location: { directory: client.cwd } } });
         if (!created?.data?.id) throw new Error('OpenCode did not create the tool conversation.');
         this.record = { id: created.data.id, client, identity, token: randomBytes(32).toString('hex'), pending: [], offsets: new Map(), usageByMessage: new Map(), images: new Set(), active: false };
+        if (this.disposed) throw new Error('OpenCode tool conversation closed during creation.');
         metric('native-session', { reused: false, replayedMessages: 0 });
       } else metric('native-session', { reused: true, replayedMessages: 0 });
       const record = this.record;
@@ -52,12 +53,35 @@ export class HarnessToolConversation {
         if (!firstText && type === 'text' && delta) { firstText = true; metric('first-text'); }
         onDelta(type, delta);
       }));
-      // Bind the exact current schemas and canonical history before releasing
-      // suspended calls. Dynamically discovered tools appear on the next request.
-      const bound = await this.rpc(record, 'bind', binding, signal);
-      if (bound?.bound !== true) throw new Error('OpenCode did not acknowledge the Zyra tool binding.');
       const base = `/session/${encodeURIComponent(record.id)}`;
       const permissionKey = binding.tools.map(tool => tool.name).sort().join('\0');
+      const images = harnessImageFiles(context, record.images);
+      const userCount = context.messages.filter(message => message.role === 'user').length;
+      const steering = userCount > record.userCount || images.files.length > 0;
+      const results = record.pending.length ? harnessToolResults(context, record.pending) : null;
+      // A single bind can release results only when no intervening permission
+      // or steering write is required. Never retry a possibly delivered batch.
+      const resume = results && record.bindResults && permissionKey === record.permissionKey && !steering;
+      let delivered = record.active;
+      if (!record.active) record.inputId = `msg_${randomBytes(16).toString('hex')}`;
+      events = subscribeHarnessEvents(client, { fetchImpl: client.fetch ?? fetch, signal, onDisconnect: connected => {
+        output.disconnected();
+        if (connected && !finished) { dirty = true; wake?.(); }
+      }, onEvent: event => {
+        if (event.data?.sessionID !== record.id || finished || this.record !== record) return;
+        if (event.type === 'session.inbox.delivered' && event.data.inboxID === record.inputId) delivered = true;
+        if ((delivered && output.delta(event)) || ['rpc.zyra.tools.ready', 'session.tool.started', 'session.step.ended', 'session.step.failed'].includes(event.type)) {
+          dirty = true; wake?.();
+        }
+      } });
+      // Subscribe before bind: an inline resume can generate events before
+      // the RPC returns. Always bind the exact current schemas and history.
+      record.binding = this.rpc(record, 'bind', resume ? { ...binding, results } : binding, signal);
+      const bound = await record.binding;
+      record.binding = undefined;
+      if (this.record !== record) throw new Error('OpenCode tool conversation closed during binding.');
+      if (bound?.bound !== true) throw new Error('OpenCode did not acknowledge the Zyra tool binding.');
+      record.bindResults = bound.bindResults === true;
       if (permissionKey !== record.permissionKey) {
         await requestV2(client, base, { method: 'PATCH', signal, body: { permissions: [
           { action: '*', resource: '*', effect: 'deny' },
@@ -65,18 +89,8 @@ export class HarnessToolConversation {
         ] } });
         record.permissionKey = permissionKey;
       }
-      const images = harnessImageFiles(context, record.images);
-      const userCount = context.messages.filter(message => message.role === 'user').length;
-      let delivered = record.active;
-      events = subscribeHarnessEvents(client, { fetchImpl: client.fetch ?? fetch, signal, onDisconnect: () => output.disconnected(), onEvent: event => {
-        if (event.data?.sessionID !== record.id || finished) return;
-        if (event.type === 'session.inbox.delivered' && event.data.inboxID === record.inputId) delivered = true;
-        if ((delivered && output.delta(event)) || ['rpc.zyra.tools.ready', 'session.tool.started', 'session.step.ended', 'session.step.failed'].includes(event.type)) {
-          dirty = true; wake?.();
-        }
-      } });
-      if (record.pending.length) {
-        if (userCount > record.userCount || images.files.length) {
+      if (results) {
+        if (steering) {
           // Steering joins the existing native execution before its next model
           // step; the request hook retains the exact canonical user message.
           const id = `msg_${randomBytes(16).toString('hex')}`;
@@ -84,12 +98,10 @@ export class HarnessToolConversation {
             body: { id, text: 'Apply the latest Zyra steering.', delivery: 'steer', files: images.files } });
           if (admitted?.data?.id !== id) throw new Error('OpenCode did not acknowledge the steering input.');
         }
-        const results = harnessToolResults(context, record.pending);
-        const deliveredResults = await this.rpc(record, 'results', { results }, signal);
+        const deliveredResults = resume ? bound : await this.rpc(record, 'results', { results }, signal);
         if (deliveredResults?.delivered !== true) throw new Error('OpenCode did not acknowledge the Zyra tool results.');
         record.pending = [];
       } else if (!record.active) {
-        record.inputId = `msg_${randomBytes(16).toString('hex')}`;
         record.admittedAt = Date.now();
         record.boundaryId = null; record.usageByMessage.clear(); record.offsets.clear();
         // The request hook supplies structured canonical messages, including the
@@ -105,6 +117,9 @@ export class HarnessToolConversation {
       for (;;) {
         signal?.throwIfAborted();
         if (performance.now() - started > this.timeoutMs) throw new Error('OpenCode model response exceeded its time limit. The completed Zyra tools were retained.');
+        // Consume all prior wakes with this read. Only events arriving during
+        // the read require another immediate observation.
+        dirty = false;
         let snapshot, mailbox, status;
         try {
           // These reads are observational and safe to retry. Never resubmit a prompt.
@@ -118,6 +133,8 @@ export class HarnessToolConversation {
           if (signal?.aborted || ++failures >= 3) throw error;
           await this.delay(signal); continue;
         }
+        signal?.throwIfAborted();
+        if (this.record !== record) throw new Error('OpenCode tool conversation is closed.');
         const assistants = snapshot.found ? snapshot.messages.filter(message => message.type === 'assistant') : [];
         const session = status?.data;
         const idleAt = typeof session?.time?.idle === 'number' ? session.time.idle : Date.parse(session?.time?.idle ?? '');
@@ -153,7 +170,7 @@ export class HarnessToolConversation {
           this.timer = setTimeout(() => { void this.clear(); }, this.idleMs); this.timer.unref?.();
           return { content, stopReason: assistants.at(-1)?.finish === 'length' ? 'length' : 'stop', usage };
         }
-        if (dirty) { dirty = false; await this.delay(signal, 25); continue; }
+        if (dirty) continue;
         await new Promise((resolve, reject) => {
           const timer = setTimeout(done, events.connected ? Math.max(1000, this.pollMs) : this.pollMs);
           const aborted = () => { cleanup(); reject(signal.reason); };
@@ -186,6 +203,9 @@ export class HarnessToolConversation {
     const record = this.record; this.record = null;
     if (!record) return;
     const base = `/session/${encodeURIComponent(record.id)}`;
+    // Disposal during bind must not race a late plugin registration. The
+    // binding RPC has its own timeout and never waits for a model response.
+    if (record.binding) await record.binding.catch(() => {});
     const signal = AbortSignal.timeout(2000);
     // Revoke native permissions before removing proxy definitions. Even if an
     // interrupt fails, unbinding must never reveal an allowed native file tool.

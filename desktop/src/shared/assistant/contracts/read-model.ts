@@ -443,6 +443,7 @@ export interface AssistantModelInfo {
     supportedEfforts?: AssistantReasoningEffort[]
     reasoningStatus?: 'known' | 'unknown'
     inputModes?: string[]
+    outputModes?: string[]
     contextWindow?: number | null
     provider?: string
     maxTokens?: number | null

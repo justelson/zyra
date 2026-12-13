@@ -197,6 +197,11 @@ function ComposerViewWithQueue({
     const showCodexRecorder = transcriptionEnabled
         && settings.assistantTranscriptionEngine === 'codex'
         && (controller.voiceInput.isRecording || controller.voiceInput.isTranscribing)
+    const hideDraft = showCodexRecorder && !controller.text.trim()
+    useLayoutEffect(() => {
+        const editor = controller.textareaRef.current
+        if (showCodexRecorder && editor) editor.scrollTop = editor.scrollHeight
+    }, [controller.text, controller.textareaRef, showCodexRecorder])
     const recorderInputRef = useRef<HTMLDivElement | null>(null)
     useAssistantComposerFocus({
         sessionId: controller.loadedSessionId,
@@ -630,7 +635,7 @@ function ComposerViewWithQueue({
                     <div
                         className={cn(
                             'group relative overflow-visible border transition-[background-color,border-radius,box-shadow,min-height] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none',
-                            showCodexRecorder ? 'rounded-full' : 'rounded-[18px]',
+                            showCodexRecorder && !hideDraft ? 'rounded-[23px]' : showCodexRecorder ? 'rounded-full' : 'rounded-[18px]',
                             ASSISTANT_COMPOSER_FOCUS_CLASS_NAME,
                             controller.placement === 'bottom'
                                 ? 'border-white/[0.09] bg-[color-mix(in_srgb,var(--color-card)_97%,transparent)] shadow-[0_18px_54px_rgba(0,0,0,0.30),0_1px_0_rgba(255,255,255,0.045),inset_0_1px_0_rgba(255,255,255,0.045),inset_0_-1px_0_rgba(0,0,0,0.18)] backdrop-blur-md'
@@ -667,15 +672,15 @@ function ComposerViewWithQueue({
                             }}
                         />
                         <AnimatedHeight
-                            isOpen={!showCodexRecorder}
+                            isOpen={!hideDraft}
                             duration={composerMotionDuration}
                             contentClassName={cn(
                                 'transition-[opacity,transform] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none',
-                                showCodexRecorder ? 'translate-y-1 opacity-0' : 'translate-y-0 opacity-100'
+                                hideDraft ? 'translate-y-1 opacity-0' : 'translate-y-0 opacity-100'
                             )}
                         >
-                            <div className="relative px-3 pb-1.5 pt-2.5 sm:px-3.5 sm:pt-3">
-                            <div className="flex min-h-[50px] items-start gap-2">
+                            <div className={showCodexRecorder ? 'relative px-3.5 pt-2.5' : 'relative px-3 pb-1.5 pt-2.5 sm:px-3.5 sm:pt-3'}>
+                            <div className={cn('flex items-start gap-2', !showCodexRecorder && 'min-h-[50px]')}>
                                 <div className="relative min-w-0 flex-1">
                                     <ComposerTextInput
                                         tags={controller.inlineMentionTags}
@@ -689,7 +694,8 @@ function ComposerViewWithQueue({
                                             requestAnimationFrame(() => { controller.textareaRef.current?.focus(); controller.textareaRef.current?.setSelectionRange(tag.start, tag.start) })
                                         }}
                                         ref={textareaWheelRef}
-                                        rows={3}
+                                        rows={showCodexRecorder ? 1 : 3}
+                                        aria-live={showCodexRecorder ? 'polite' : undefined}
                                         value={controller.text}
                                         onChange={(event) => {
                                             controller.voiceInput.stopBrowserOnInput()
@@ -734,7 +740,7 @@ function ComposerViewWithQueue({
                                             controller.compact ? 'min-h-[44px] text-[13.5px] leading-[1.35rem]' : 'min-h-[50px] text-[14.5px] leading-[1.4rem]',
                                             'text-sparkle-text'
                                         )}
-                                        placeholder={composerPlaceholder}
+                                        placeholder={showCodexRecorder ? '' : composerPlaceholder}
                                         disabled={capabilities.inputDisabled || (voiceBusy && settings.assistantTranscriptionEngine !== 'browser')}
                                     />
                                 </div>

@@ -13,7 +13,9 @@ import { migrateLegacyExplorerShellLaunchRoute } from '@shared/assistant/files-s
 import { isQuickPreviewRoute } from '@shared/file-preview-route'
 import QuickOpenWindow from './pages/QuickOpenWindow'
 import TitleBar from './components/layout/TitleBar'
-import { AppBootSkeleton, AppRouteSkeleton } from './components/ui/AppRouteSkeleton'
+import { isChatLaunch } from './components/ui/chat-launch'
+import { AppRouteSkeleton } from './components/ui/AppRouteSkeleton'
+import { AppBootSplash, BootContentReady, DesktopBoot } from './components/ui/DesktopBoot'
 import { getUiScreen } from '@shared/ui-screens'
 import { UiPartsInspector } from './components/ui-parts/UiPartsInspector'
 import { SettingsProvider, useSettings } from './lib/settings'
@@ -131,6 +133,7 @@ function AssistantRoute() {
             />
         )}>
             <Assistant />
+            <BootContentReady />
         </Suspense>
     )
 }
@@ -141,8 +144,11 @@ function RetiredExplorerRedirect() {
 }
 
 function MainContent() {
-    const screen = getUiScreen(useLocation().pathname)
+    const { pathname } = useLocation()
+    const screen = getUiScreen(pathname)
+    const openingChat = isChatLaunch(pathname)
     useEffect(() => {
+        if (openingChat) return
         const preload = () => {
             void loadAssistantRoute().catch(() => undefined)
         }
@@ -152,7 +158,7 @@ function MainContent() {
         }
         const timerId = window.setTimeout(preload, 120)
         return () => window.clearTimeout(timerId)
-    }, [])
+    }, [openingChat])
 
     return (
         <main data-zyra-part={screen ?? 'workspace'} data-zyra-screen-boundary="true"
@@ -350,7 +356,7 @@ function NormalDesktopApp() {
                             <AppMenuCommandHost />
                             <ShortcutHints />
                             <AgentAppOperations />
-                            <AppContent />
+                            <DesktopBoot><AppContent /></DesktopBoot>
                             <UiPartsInspector />
                             <CommandPalette />
                             <QuickOpenDialog />
@@ -398,7 +404,7 @@ function AppSurface() {
         <SettingsProvider>
             <AppUpdatesProvider>
                 <OnboardingProvider>
-                    <OnboardingGate loadingFallback={<AppBootSkeleton />}>
+                    <OnboardingGate loadingFallback={<AppBootSplash />}>
                         <AssistantVoiceProvider><NormalDesktopApp /></AssistantVoiceProvider>
                     </OnboardingGate>
                 </OnboardingProvider>
@@ -410,6 +416,11 @@ function AppSurface() {
 }
 
 function App() {
+    // Fetch the route during preferences/setup hydration; mounting it and
+    // starting Chat services still require OnboardingGate's approval.
+    useEffect(() => {
+        if (isChatLaunch(window.location.hash)) void loadAssistantRoute().catch(() => undefined)
+    }, [])
     useEffect(() => {
         if (typeof window.devscope.browserView?.refreshTheme !== 'function') return
         const refreshBrowserTheme = () => window.devscope.browserView.refreshTheme()

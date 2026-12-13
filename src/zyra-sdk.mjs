@@ -4,7 +4,8 @@ import { runtimeModelCost } from './model-pricing/index.mjs';
 import { assistantMessageCost } from './model-pricing/message-cost.mjs';
 import { aggregateSessionUsage } from './usage-aggregation.mjs';
 import { taskUsageBaseline, summarizeTaskUsage } from './task-usage.mjs';
-import { hiddenTurnContext, skillTurnContext, estimateContextContributions } from './turn-context.mjs';
+import { createMediaAwareRead } from './media-read.mjs';
+import { runtimeTurnContext, hiddenTurnContext, skillTurnContext, estimateContextContributions } from './turn-context.mjs';
 import { createContextManagementTool } from './context-management.mjs';
 import { refreshSavedProviderModels, registerSavedProviders, resolveHarnessModelSelection } from "./provider-connections.mjs";
 import { withZyraModelInstructions } from "./zyra-model-instructions.mjs";
@@ -1041,6 +1042,7 @@ export async function createZyraSession(options = {}) {
     ...(options.noTools ? { noTools: options.noTools } : {}),
     sessionStartEvent: { type: "session_start", reason: options.sessionMode === "continue" || options.session ? "resume" : "new" },
     customTools: [
+      ...(!options.noTools && options.surface !== 'memory-worker' ? [createMediaAwareRead(cwd, () => contextSessionRef.current, settingsManager?.getImageAutoResize?.())] : []),
       createManagedBashTool({
         cwd,
         state: managedBash,
@@ -1485,7 +1487,8 @@ export async function listAvailableModels(options = {}) {
         : getModelCompatibilityLabel(model)
           ?? (model.name && model.name !== model.id ? model.name : model.provider),
       supportedEfforts: getModelThinkingLevels(model),
-      inputModes: Array.isArray(model.input) ? [...model.input] : ["text"],
+      inputModes: model.harness?.inputModes ?? (Array.isArray(model.input) ? [...model.input] : ['text']),
+      outputModes: model.harness?.outputModes ?? model.zyraModelInfo?.outputModes ?? model.output ?? ['text'],
       contextWindow: Number(model.contextWindow) || null,
     };
   });
@@ -1859,6 +1862,7 @@ function memoryRunner(root = defaults.dataRoot) {
 function prepareZyraTurnContext(runtime, prompt, promptResource, options = {}) {
   const messages = [];
   const add = message => { if (message) messages.push(message); };
+  add(runtimeTurnContext(runtime));
   if (runtime.chatTitle) add(hiddenTurnContext('zyra_chat_title_context', runtime.chatTitle.prepare(options.chatTitleState)));
   if (runtime.workContext) add(hiddenTurnContext('zyra_work_context', runtime.workContext.prepare(options.workContext)));
   if (options.privateVoiceTaskContext !== undefined && typeof options.privateVoiceTaskContext !== 'string') throw new Error('Invalid private Voice task context.');

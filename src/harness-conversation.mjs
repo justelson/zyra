@@ -21,17 +21,23 @@ export class HarnessConversation {
     try {
       // OpenCode uses the latest user message's system field on every request.
       // Updated memory/guides do not change ownership or require history replay.
-      const key = digest([client.baseUrl, client.password, client.cwd, identity[0], identity[1], identity[3]]);
+      const key = digest([client.baseUrl, client.password, client.cwd, client.apiVersion ?? 1, identity[0], identity[1], identity[3]]);
       const previous = this.record;
-      const identityMatches = previous?.identityDigest === digest(identity);
+      const identityParts = identity.map(digest);
+      const identityMatches = Boolean(previous) && previous.identityParts.length === identityParts.length
+        && identityParts.every((part, i) => previous.identityParts[i] === part);
       const identityChanges = Object.fromEntries(['modelChanged', 'effortChanged', 'systemChanged', 'toolsChanged'].map((field, i) => [field,
-        Boolean(previous) && previous.identityParts?.[i] !== digest(identity[i])]));
-      const historyMatches = previous?.historyDigest === digest(history);
-      const canReuse = this.record?.key === key && this.record.historyDigest === digest(history);
+        Boolean(previous) && previous.identityParts[i] !== identityParts[i]]));
+      const historyMatches = Boolean(previous) && previous.historyDigest === digest(history);
+      const canReuse = previous?.key === key && historyMatches;
       if (!canReuse) {
         await this.clear();
         const id = await create();
-        this.record = { id, key, remove, identityDigest: digest(identity), identityParts: identity.map(digest), historyDigest: null, historySize: 0 };
+        this.record = { id, key, remove, identityParts, historyDigest: null, historySize: 0 };
+      } else {
+        // Compare the next turn to this one even after a system-only change.
+        // Failed turns discard the entire record in finish().
+        previous.identityParts = identityParts;
       }
       if (this.disposed) { await this.clear(); throw new Error('Harness conversation is closed.'); }
       return { id: this.record.id, history: canReuse ? [] : history, reused: canReuse,

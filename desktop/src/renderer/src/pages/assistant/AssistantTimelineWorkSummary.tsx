@@ -74,7 +74,6 @@ export const TimelineTurnWorkSummary = memo(function TimelineTurnWorkSummary({
     completedAt,
     running = false,
     collapseForTerminalResponse = false,
-    compacting = false,
     outcome = null,
     displayMode = 'detailed',
     actionCount = 0,
@@ -89,7 +88,6 @@ export const TimelineTurnWorkSummary = memo(function TimelineTurnWorkSummary({
     completedAt: string | null
     running?: boolean
     collapseForTerminalResponse?: boolean
-    compacting?: boolean
     outcome?: 'completed' | 'interrupted' | 'failed' | 'no-response' | null
     displayMode?: AssistantChatDisplayMode
     actionCount?: number
@@ -101,11 +99,14 @@ export const TimelineTurnWorkSummary = memo(function TimelineTurnWorkSummary({
     renderChildren: () => ReactNode
 }) {
     const { settings } = useSettings()
-    const activeCollapseLocked = running && (!collapseForTerminalResponse || compacting) && !settings.assistantAllowCollapseWhileWorking
+    // Maintenance can outlive the work that produced the answer. Only the
+    // projected response boundary controls disclosure, not the session spinner.
+    const working = running && !collapseForTerminalResponse
+    const activeCollapseLocked = working && !settings.assistantAllowCollapseWhileWorking
     const visibleActionCount = settings.assistantShowActionStats ? actionCount : 0
     const initialExpandedRef = useRef<boolean | null>(null)
     if (initialExpandedRef.current === null) {
-        initialExpandedRef.current = (running && (!collapseForTerminalResponse || compacting) || outcome === 'interrupted' || outcome === 'failed') && (activeCollapseLocked || readWorkSummaryExpandedPreference())
+        initialExpandedRef.current = (working || outcome === 'interrupted' || outcome === 'failed') && (activeCollapseLocked || readWorkSummaryExpandedPreference())
     }
     const initialExpanded = initialExpandedRef.current
     const [expanded, setExpanded] = useState(initialExpanded)
@@ -117,13 +118,11 @@ export const TimelineTurnWorkSummary = memo(function TimelineTurnWorkSummary({
     const triggerRef = useRef<HTMLButtonElement | null>(null)
     const contentRef = useRef<HTMLDivElement | null>(null)
     const statusTextRef = useRef<HTMLSpanElement | null>(null)
-    const previousRunningRef = useRef(running)
-    const previousTerminalResponseRef = useRef(collapseForTerminalResponse)
+    const previousWorkingRef = useRef(working)
     const contentRevealFrameRef = useRef<number | null>(null)
     const contentUnmountTimerRef = useRef<number | null>(null)
     const pendingExpansionAnchorRef = useRef<HTMLElement | null>(null)
     const minimal = displayMode === 'minimal'
-    const working = running && (!collapseForTerminalResponse || compacting)
     const statusText = statusLabel || formatWorkSummaryStatus(startedAt, completedAt, running, visibleActionCount, outcome === 'interrupted' ? interruptionLabel || 'Interrupted' : null)
     useEffect(() => {
         const updateStatusText = () => {
@@ -159,7 +158,7 @@ export const TimelineTurnWorkSummary = memo(function TimelineTurnWorkSummary({
     const setWorkExpanded = (nextExpanded: boolean, anchor: HTMLElement | null) => {
         if (!nextExpanded && activeCollapseLocked) return
         cancelPendingContentWork()
-        if (running) writeWorkSummaryExpandedPreference(nextExpanded)
+        if (working) writeWorkSummaryExpandedPreference(nextExpanded)
         setExpanded(nextExpanded)
         if (nextExpanded) {
             pendingExpansionAnchorRef.current = anchor
@@ -210,23 +209,14 @@ export const TimelineTurnWorkSummary = memo(function TimelineTurnWorkSummary({
     }, [contentMounted, contentVisible, expanded])
 
     useEffect(() => {
-        const wasRunning = previousRunningRef.current
-        const runningChanged = wasRunning !== running
-        const terminalResponseBecameVisible = !previousTerminalResponseRef.current && collapseForTerminalResponse
-        previousRunningRef.current = running
-        previousTerminalResponseRef.current = collapseForTerminalResponse
-        if (!runningChanged && !terminalResponseBecameVisible) return
-        if (wasRunning && !running && outcome !== 'completed') {
-            // Stop/failure preserves the reader's disclosure state and partial work.
-            cancelPendingContentWork()
-            pendingExpansionAnchorRef.current = null
-            return
-        }
-        // A narration/compaction update must not cancel the pending reveal frame.
-        if (wasRunning && running && (activeCollapseLocked || compacting)) return
+        // Collapse once at the start of the answer. Turn settlement and later
+        // deltas must not close work the reader has since reopened.
+        if (previousWorkingRef.current === working) return
+        previousWorkingRef.current = working
+        if (!running && outcome !== 'completed') return
         cancelPendingContentWork()
         pendingExpansionAnchorRef.current = null
-        if (!wasRunning && running && (activeCollapseLocked || !collapseForTerminalResponse)) {
+        if (working) {
             const restoreExpanded = !settings.assistantAllowCollapseWhileWorking || readWorkSummaryExpandedPreference()
             if (restoreExpanded && expanded && contentMounted && contentVisible) return
             setExpanded(restoreExpanded)
@@ -248,7 +238,7 @@ export const TimelineTurnWorkSummary = memo(function TimelineTurnWorkSummary({
             contentUnmountTimerRef.current = null
             setContentMounted(false)
         }, WORK_SUMMARY_UNMOUNT_DELAY_MS)
-    }, [collapseForTerminalResponse, compacting, running, activeCollapseLocked, outcome])
+    }, [working, running, outcome])
 
     useEffect(() => () => {
         if (contentRevealFrameRef.current !== null) {

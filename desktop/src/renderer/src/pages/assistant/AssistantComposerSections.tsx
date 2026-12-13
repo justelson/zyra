@@ -15,7 +15,7 @@ import { OpenCodeLogo } from '@/components/ui/OpenCodeLogo'
 import type { AssistantRuntimeMode } from '@shared/assistant/contracts'
 import type { PreviewOpenOptions } from '@/components/ui/file-preview/types'
 import { formatAssistantModelLabel } from './assistant-model-labels'
-import { groupAssistantModels, supportsAssistantFastMode } from './assistant-model-groups'
+import { groupAssistantModels, supportsAssistantFastMode, modelRouteLabel, pairOpenCodeModels } from './assistant-model-groups'
 import { getContentTypeTag, getContextFileMeta, isPastedTextAttachment } from './assistant-composer-utils'
 import { parseAssistantBrowserAnnotation } from './assistant-browser-annotation-composer'
 import type { ComposerContextFile } from './assistant-composer-types'
@@ -36,6 +36,17 @@ function getEffortTone(effort: string): { textClass: string } {
 
 function isLatestModel(model: { id: string; label?: string }, latestModelId: string | null): boolean {
     return Boolean(latestModelId && model.id === latestModelId)
+}
+
+function RouteMark({ id }: { id: string }) {
+    const harness = id.startsWith('opencode-harness/')
+    const maker = /gemini|gemma/i.test(id) ? 'gemini' : /claude|anthropic/i.test(id) ? 'claude' : null
+    const openai = isGptFamilyModel({id}) || /openai[/-]|\/gpt-/i.test(id)
+    if (!maker && !openai && !harness) return null
+    return <span role="img" aria-label={modelRouteLabel(id)} title={modelRouteLabel(id)} className="relative inline-flex h-4 shrink-0 items-center" style={{width: harness && (maker || openai) ? 20 : 15}}>
+        {maker ? <img width={14} height={14} alt="" src={maker === 'gemini' ? new URL('../../assets/provider-logos/gemini.svg', import.meta.url).href : new URL('../../assets/provider-logos/claude.svg', import.meta.url).href} /> : openai ? <OpenAiLogo width={14} height={14} aria-hidden="true" /> : null}
+        {harness ? <span className={cn('inline-flex', (maker || openai) && 'absolute -bottom-0.5 right-0 rounded-sm bg-[var(--color-bg)] p-px')}><OpenCodeLogo width={maker || openai ? 8 : 11} height={maker || openai ? 10 : 14} aria-hidden="true" /></span> : null}
+    </span>
 }
 
 function isGptFamilyModel(model: { id: string; label?: string }): boolean {
@@ -479,10 +490,10 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
     const modelRouteRef = useRef<HTMLButtonElement | null>(null)
     const accessMenuRef = useRef<HTMLDivElement | null>(null)
     const selectedModelText = formatAssistantModelLabel(selectedModelLabel)
-    const modelGroups = groupAssistantModels(filteredModelOptions)
+    const modelGroups = groupAssistantModels(filteredModelOptions).map(group => ({...group, models: pairOpenCodeModels(group.models, modelSearchOpen)}))
     const visibleModelGroup = expandedModelGroup === '' ? null : expandedModelGroup && modelGroups.some(group => group.id === expandedModelGroup)
         ? expandedModelGroup
-        : modelGroups.find(group => group.models.some(({ model }) => model.id === selectedModel))?.id || modelGroups[0]?.id || null
+        : modelGroups.find(group => group.models.some(({ model, fast }) => model.id === selectedModel || fast?.model.id === selectedModel))?.id || modelGroups[0]?.id || null
     const visibleModelGroups = modelQuery.trim() || !visibleModelGroup ? modelGroups : modelGroups.filter(group => group.id === visibleModelGroup)
     const canChooseSpeed = supportsAssistantFastMode(selectedModel) && Boolean(serviceTiers?.length)
     const speeds: AssistantSpeedPreference[] = [false]
@@ -517,7 +528,7 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
         }
 
     const openSubmenu = () => {
-        setExpandedModelGroup(modelGroups.find(group => group.models.some(({ model }) => model.id === selectedModel))?.id || null)
+        setExpandedModelGroup(modelGroups.find(group => group.models.some(({ model, fast }) => model.id === selectedModel || fast?.model.id === selectedModel))?.id || null)
         setActiveSubmenu('model')
         requestAnimationFrame(() => modelDropdownRef.current?.querySelector<HTMLButtonElement>('button')?.focus())
     }
@@ -685,7 +696,7 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
                                         </button> : <span className="w-6 shrink-0" />}
                                         <div className="min-w-0 flex-1 text-center">
                                             {canChooseEffort ? <div className="text-[14px] font-semibold leading-6 text-[var(--accent-primary)]" aria-live="polite">{selectedEffortText}</div> : null}
-                                            <button ref={modelRouteRef} type="button" onClick={openSubmenu} aria-label="Choose model" aria-haspopup="dialog" className="inline-flex h-6 max-w-full items-center justify-center gap-0.5 rounded-md px-1 text-[12px] font-medium text-sparkle-text-secondary transition-colors hover:text-sparkle-text focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-primary)]"><span className="truncate">{selectedModelText || 'Select model'}</span><ChevronDown size={12} className="shrink-0 -rotate-90 text-sparkle-text-muted" /></button>
+                                            <button ref={modelRouteRef} type="button" onClick={openSubmenu} aria-label="Choose model" aria-haspopup="dialog" className="inline-flex h-6 max-w-full items-center justify-center gap-0.5 rounded-md px-1 text-[12px] font-medium text-sparkle-text-secondary transition-colors hover:text-sparkle-text focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-primary)]"><RouteMark id={selectedModel} /><span className="truncate">{selectedModelText || 'Select model'}</span><ChevronDown size={12} className="shrink-0 -rotate-90 text-sparkle-text-muted" /></button>
                                         </div>
                                         {onRefreshModels ? <button type="button" onClick={onRefreshModels} disabled={modelsLoading} aria-label="Refresh models" title="Refresh models" className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-sparkle-text-muted transition-colors hover:bg-[var(--surface-hover)] hover:text-sparkle-text disabled:opacity-45 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-primary)]"><RotateCw size={14} className={modelsLoading ? 'animate-spin' : ''} /></button> : <span className="w-6 shrink-0" />}
                                     </div>
@@ -812,15 +823,15 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
                                                 onClick={() => setExpandedModelGroup(visibleModelGroup === group.id ? '' : group.id)}
                                                 className={cn(menuOptionClass, 'h-[30px] text-[12px] font-medium text-sparkle-text-secondary')}
                                             >{group.label}<span className="ml-auto text-[10px] text-sparkle-text-muted">{group.models.length}</span><ChevronDown size={13} className={cn('text-sparkle-text-muted transition-transform', (modelQuery.trim() || visibleModelGroup === group.id) && 'rotate-180')} /></button>
-                                            {(modelQuery.trim() || visibleModelGroup === group.id) ? group.models.map(({ model, index }) => {
+                                            {(modelQuery.trim() || visibleModelGroup === group.id) ? group.models.map(({ model, index, fast }) => {
                                             const isActive = model.id === selectedModel
                                             const isHighlighted = modelSearchOpen && index === activeModelIndex
                                             const isLatest = isLatestModel(model, latestModelId)
                                             const isHarnessModel = isOpenCodeHarnessModel(model)
-                                            const isGptModel = isGptFamilyModel(model) && !isHarnessModel
                                             return (
+                                                <div key={model.id} className="flex items-center gap-1">
                                                 <button
-                                                    key={model.id}
+                                                    style={{flex:1, minWidth:0}}
                                                     type="button"
                                                     data-model-index={index}
                                                     onClick={() => chooseModel(model.id)}
@@ -831,12 +842,14 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
                                                     )}
                                                     title={isHarnessModel ? 'OpenCode harness route' : undefined}
                                                 >
-                                                    {isGptModel ? <OpenAiLogo width={14} height={14} className="shrink-0 text-sparkle-text-secondary" aria-hidden="true" /> : isHarnessModel ? <OpenCodeLogo width={11} height={14} className="shrink-0 text-sparkle-text-secondary" aria-hidden="true" /> : null}
+                                                    <RouteMark id={model.id} />
                                                     <span className="min-w-0 flex-1 truncate">{formatAssistantModelLabel(model.label || model.id)}</span>
-                                                    {isGptModel && isHarnessModel ? <span title="OpenCode harness route" className="inline-flex shrink-0 items-center"><OpenCodeLogo width={9} height={12} className="text-sparkle-text-muted" aria-hidden="true" /></span> : null}
                                                     {isLatest ? <span className="rounded-md bg-emerald-400/12 px-1.5 py-0.5 text-[10px] font-medium text-emerald-200">Latest</span> : null}
                                                     {isActive ? <Check size={16} className="text-sparkle-text-secondary" /> : null}
                                                 </button>
+                                                {fast ? <button type="button" aria-pressed={fast.model.id === selectedModel} aria-label={fast.model.label || fast.model.id} title={fast.model.label || fast.model.id}
+                                                    onClick={() => chooseModel(fast.model.id)} className="mr-1 shrink-0 rounded px-1.5 py-1 text-[11px] text-sparkle-text-muted hover:bg-[var(--surface-hover)] aria-pressed:bg-[var(--surface-active)] aria-pressed:text-sparkle-text">Fast</button> : null}
+                                                </div>
                                             )
                                         }) : null}</div>)}
                                     </div>
@@ -870,6 +883,7 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
                             canChooseSpeed && fastModeEnabled && 'translate-x-[18px]'
                         )}
                     >
+                        <RouteMark id={selectedModel} />
                         <span className="assistant-composer-footer-model-label min-w-0 truncate rounded px-0.5">{selectedModelText}</span>
                         {canChooseEffort ? <span className={cn('shrink-0', selectedEffortTone.textClass)}>{selectedEffortText}</span> : null}
                         <ChevronDown size={12} className="-mr-0.5 ml-0.5 shrink-0 text-sparkle-text-muted" />

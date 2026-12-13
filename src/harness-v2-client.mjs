@@ -26,7 +26,7 @@ export function v2CatalogPayload(payload) {
         || model.capabilities?.reasoning?.supported === true || Boolean(model.compatibility?.reasoningField)
         || model.variants?.some(variant => variant.settings?.reasoningEffort !== undefined || variant.settings?.thinkingBudget !== undefined)
         || model.capabilities?.output?.includes('reasoning') === true,
-        input: { image: model.capabilities?.input?.includes('image') === true } },
+        input: model.capabilities?.input, output: model.capabilities?.output },
       cost: { input: price('input'), output: price('output'), cache: tiers[0]?.cache },
     };
   }

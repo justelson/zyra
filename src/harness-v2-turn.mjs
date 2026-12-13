@@ -65,6 +65,9 @@ export async function runHarnessV2Turn({ client, modelId, mapped, signal, varian
   const pollAbort = new AbortController();
   const pollSignal = signal ? AbortSignal.any([signal, pollAbort.signal]) : pollAbort.signal;
   let stream, completed, stopped = false, delivered = false, failure, wake, poll, failedPolls = 0;
+  // Permission events can precede prompt acknowledgement or arrive mid-read.
+  let recoveryPending = false;
+  const scheduleRecovery = () => { recoveryPending = true; wake?.(); };
   const handledPermissions = new Set(), unresolvedPermissions = new Map(), streamed = new Map(), seenEvents = new Set();
   const publish = event => {
     if (stopped || signal?.aborted) return;
@@ -74,15 +77,17 @@ export async function runHarnessV2Turn({ client, modelId, mapped, signal, varian
   const partsOf = messages => messages.filter(message => message.type === 'assistant').flatMap(message => (message.content ?? []).map(part => part.type === 'tool' ? v2ToolPart(part, message.id) : part));
   const recover = async (recoverySignal = signal) => {
     const snapshot = await currentV2Messages(client, id, inputId, { ...options, signal: recoverySignal });
-    if (!snapshot.found || stopped) return snapshot;
+    if (!snapshot.found || stopped || recoverySignal?.aborted) return snapshot;
     const parts = partsOf(snapshot.messages);
     for (const type of ['reasoning', 'text']) {
       const text = parts.filter(part => part.type === type).map(part => part.text ?? '').join('');
       if (text) publish({ type, text });
     }
     for (const part of parts) if (part.type === 'tool') publish({ type: 'tool', part });
-    if (onPermission) {
+    // Once wait reports idle there is no execution left to approve.
+    if (onPermission && recoverySignal === pollSignal) {
       const pending = await request(`${base}/permission`, { timeoutMs: 4000, signal: recoverySignal });
+      if (stopped || recoverySignal.aborted) return snapshot;
       if (!Array.isArray(pending?.data)) throw new Error('OpenCode 2 returned an invalid permission list.');
       for (const permission of pending.data) {
         if (permission.sessionID !== id || !permission.id || handledPermissions.has(permission.id)) continue;
@@ -107,11 +112,8 @@ export async function runHarnessV2Turn({ client, modelId, mapped, signal, varian
     return snapshot;
   };
   try {
-    await request(`${base}/model`, { method: 'POST', body: { model } });
-    if (mapped.system) await request(`/experimental${base}/instructions/entries/zyra-system`, { method: 'PUT', body: { value: mapped.system } });
-    else if (attachment.reused) await request(`/experimental${base}/instructions/entries/zyra-system`, { method: 'DELETE' });
-    if (!onPermission) await request(base, { method: 'PATCH', body: { permissions: [{ action: '*', resource: '*', effect: 'deny' }] } });
-    for (const text of attachment.history) await request(`${base}/synthetic`, { method: 'POST', body: { text, resume: false } });
+    // Open the optional stream during setup; a slow SSE handshake must not
+    // hold up inference. Snapshots recover any missed delivery boundary.
     stream = subscribeHarnessEvents(client, { fetchImpl: options.fetchImpl, signal, onEvent: event => {
       const data = event?.data;
       if (data?.sessionID !== id) return;
@@ -121,6 +123,7 @@ export async function runHarnessV2Turn({ client, modelId, mapped, signal, varian
         if (seenEvents.size > 8192) seenEvents.delete(seenEvents.values().next().value);
       }
       if (event.type === 'session.inbox.delivered' && data.inboxID === inputId) delivered = true;
+      if (event.type === 'permission.asked' || event.type?.startsWith('session.tool.')) scheduleRecovery();
       if (!delivered) return;
       if (event.type === 'session.text.delta' || event.type === 'session.reasoning.delta') {
         if (typeof data.delta !== 'string' || !data.assistantMessageID || !Number.isSafeInteger(data.ordinal)) return;
@@ -131,16 +134,27 @@ export async function runHarnessV2Turn({ client, modelId, mapped, signal, varian
         part.text += data.delta; streamed.set(key, part);
         publish({ type, text: [...streamed.values()].filter(item => item.type === type).map(item => item.text).join('') });
       }
-      if (event.type.startsWith('session.tool.') || event.type === 'permission.asked') wake?.();
-    } });
-    // Event connection is optional. Do not delay admission when it is unavailable.
-    await Promise.race([stream.ready, new Promise(resolve => setTimeout(resolve, 100))]);
+    }, onDisconnect: connected => { if (connected) scheduleRecovery(); } });
+    // Reuse requires matching transport, model, variant, permission mode and
+    // exact history. System instructions alone may change on that session.
+    if (!attachment.reused) await request(`${base}/model`, { method: 'POST', body: { model } });
+    if (!attachment.reused || attachment.systemChanged !== false) {
+      if (mapped.system) await request(`/experimental${base}/instructions/entries/zyra-system`, { method: 'PUT', body: { value: mapped.system } });
+      else if (attachment.reused) await request(`/experimental${base}/instructions/entries/zyra-system`, { method: 'DELETE' });
+    }
+    if (!attachment.reused && !onPermission) await request(base, { method: 'PATCH', body: { permissions: [{ action: '*', resource: '*', effect: 'deny' }] } });
+    for (const text of attachment.history) await request(`${base}/synthetic`, { method: 'POST', body: { text, resume: false } });
     const admitted = await request(`${base}/prompt`, { method: 'POST', body: { id: inputId, text: mapped.input } });
     if (admitted?.data?.id !== inputId) throw new Error('OpenCode 2 did not acknowledge the requested input identity.');
     poll = (async () => {
-      while (!stopped && !signal?.aborted) {
-        await new Promise(resolve => { const timer = setTimeout(resolve, stream.connected ? 2000 : 500); wake = () => { clearTimeout(timer); resolve(); }; });
-        if (stopped || signal?.aborted) break;
+      while (!stopped && !pollSignal.aborted) {
+        if (!recoveryPending) await new Promise(resolve => {
+          const timer = setTimeout(resolve, stream.connected && delivered ? 2000 : 500);
+          wake = () => { clearTimeout(timer); resolve(); };
+        });
+        wake = undefined;
+        recoveryPending = false;
+        if (stopped || pollSignal.aborted) break;
         try { await recover(pollSignal); failedPolls = 0; } catch (error) {
           if (stopped || pollSignal.aborted) break;
           if (++failedPolls < 3) continue;
@@ -151,6 +165,7 @@ export async function runHarnessV2Turn({ client, modelId, mapped, signal, varian
       }
     })();
     await request(`/experimental${base}/wait`, { method: 'POST', timeoutMs: onPermission ? Math.max(finalTimeoutMs, 11 * 60_000) : finalTimeoutMs });
+    pollAbort.abort(); wake?.();
     if (failure) throw failure;
     const snapshot = await recover();
     if (!snapshot?.found) throw new Error('OpenCode 2 completed without the admitted input in its transcript.');

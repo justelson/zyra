@@ -248,6 +248,9 @@ export const TimelineTurnWorkSummary = memo(function TimelineTurnWorkSummary({
         // deltas must not close work the reader has since reopened.
         if (previousWorkingRef.current === working) return
         previousWorkingRef.current = working
+        // Stop must not move a reader mid-task. Untouched interrupted work
+        // starts collapsed when reopened; explicit disclosure choices persist.
+        if (!working && outcome === 'interrupted') return
         const restoreExpanded = activeCollapseLocked || (preference.current ?? initialExpanded)
         if (restoreExpanded === expanded) return
         if (restoreExpanded) {

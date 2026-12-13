@@ -29,7 +29,17 @@ function messageFor(error) {
 
 async function execute(message, signal) {
   switch (message.operation) {
-    case 'getChatGptAccounts': return getChatGptAccounts(message.options);
+    case 'getChatGptAccounts': {
+      const pool = await getChatGptAccounts(message.options);
+      if (pool.accounts.length) {
+        try {
+          const { readSubscriptionCatalogStatus } = await import('./openai-model-catalog.mjs');
+          const { createZyraCredentialAuthReader } = await import('./zyra-auth-store.mjs');
+          pool.catalog = await readSubscriptionCatalogStatus(await createZyraCredentialAuthReader());
+        } catch { /* Optional local diagnostics must not block account management. */ }
+      }
+      return pool;
+    }
     case 'updateChatGptAccounts': return updateChatGptAccounts(message.input);
     case "readDelegationPreferences": return delegationSettingsSnapshot(readDelegationPreferences());
     case "saveDelegationPreferences": return delegationSettingsSnapshot(await saveDelegationPreferences(message.input));

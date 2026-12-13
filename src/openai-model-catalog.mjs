@@ -26,6 +26,7 @@ function newerStableVersion(value, fallback) {
 async function discoverSubscription({ fetchImpl = fetch, signal }, headers, savedVersion) {
   const fallback = newerStableVersion(savedVersion, BUNDLED_CLIENT_VERSION);
   let candidate = fallback;
+  let releaseStatus = 'unavailable';
   try {
     // Metadata only. Never send OpenAI headers, install a package or follow a redirect.
     const timeout = AbortSignal.timeout(2500);
@@ -34,14 +35,17 @@ async function discoverSubscription({ fetchImpl = fetch, signal }, headers, save
     });
     if (release.ok) {
       const info = await release.json();
-      if (info?.name === '@openai/codex') candidate = newerStableVersion(info.version, fallback);
+      if (info?.name === '@openai/codex') {
+        candidate = newerStableVersion(info.version, fallback);
+        if (candidate === info.version) releaseStatus = 'current';
+      }
     }
   } catch { signal?.throwIfAborted(); }
 
   async function load(clientVersion) {
     signal?.throwIfAborted();
     const body = await getJson(fetchImpl, manifestUrl(clientVersion), headers, signal);
-    try { return { clientVersion, models: normalizeOpenAIManifest(body, 'openai-codex') }; }
+    try { return { clientVersion, releaseStatus, models: normalizeOpenAIManifest(body, 'openai-codex') }; }
     catch (error) {
       if (error instanceof TypeError) throw new InvalidManifestError('OpenAI returned an invalid model manifest.');
       throw error;
@@ -54,6 +58,7 @@ async function discoverSubscription({ fetchImpl = fetch, signal }, headers, save
       // Retry only an incompatible version or schema, never auth, rate limits or outages.
       if (![400, 422, 426].includes(error?.status) && !(error instanceof SyntaxError)
         && !(error instanceof InvalidManifestError)) throw error;
+      releaseStatus = 'incompatible';
     }
   }
   return load(fallback);
@@ -173,6 +178,31 @@ async function discoverModels(provider, options, savedVersion) {
   return { models };
 }
 
+function catalogRoot(authPath) {
+  const directory = dirname(authPath);
+  return join(directory.endsWith('credentials') ? dirname(directory) : directory, 'model-catalog');
+}
+
+async function readAccountCache(file, identity) {
+  try {
+    const cached = JSON.parse(await readFile(file, 'utf8'));
+    if (cached?.version === 1 && cached.fingerprint === identity.fingerprint && Array.isArray(cached.models)
+      && cached.models.every(model => typeof model?.id === 'string' && Array.isArray(model.supportedEfforts) && Array.isArray(model.inputModes))) return cached;
+  } catch { /* Missing/corrupt cache is rediscovered. */ }
+  return null;
+}
+
+// Only sanitized, account-matched metadata crosses the Desktop worker boundary.
+export async function readSubscriptionCatalogStatus(authStorage, directory = catalogRoot(resolveZyraAuthPath())) {
+  const identity = await identityFor(authStorage, 'openai-codex');
+  if (!identity) return undefined;
+  const cached = await readAccountCache(join(directory, 'openai-codex.json'), identity);
+  if (!cached || cached.clientVersion !== newerStableVersion(cached.clientVersion, BUNDLED_CLIENT_VERSION)
+    || !Number.isSafeInteger(cached.updatedAt) || cached.updatedAt <= 0 || cached.updatedAt > Date.now()) return undefined;
+  const { clientVersion, updatedAt, releaseStatus } = cached;
+  return { clientVersion, updatedAt, releaseStatus: ['current', 'incompatible'].includes(releaseStatus) ? releaseStatus : 'unavailable' };
+}
+
 /** Zyra owns discovery/cache. Provider results replace lists, never merge built-ins. */
 export async function syncOpenAIModelCatalog(options = {}) {
   if (options.cacheOnly || /^(?:1|true|yes)$/i.test(String((options.env ?? process.env).ZYRA_OFFLINE ?? ''))) return readOrRefreshCatalog(options);
@@ -199,8 +229,7 @@ export async function syncOpenAIModelCatalog(options = {}) {
 
 async function readOrRefreshCatalog(options, cacheFailure) {
   const authPath = options.authPath ?? resolveZyraAuthPath(options);
-  const authDirectory = dirname(authPath);
-  const fileRoot = options.catalogDirectory ?? join(authDirectory.endsWith('credentials') ? dirname(authDirectory) : authDirectory, 'model-catalog');
+  const fileRoot = options.catalogDirectory ?? catalogRoot(authPath);
   const offline = /^(?:1|true|yes)$/i.test(String((options.env ?? process.env).ZYRA_OFFLINE ?? ""));
   const pricingTask = refreshModelPricing({ ...options, directory: fileRoot, fetchImpl: options.pricingFetchImpl ?? options.fetchImpl });
   const catalog = new Map();
@@ -210,10 +239,8 @@ async function readOrRefreshCatalog(options, cacheFailure) {
     const identity = await identityFor(options.authStorage, provider, options.signal);
     if (!identity) { catalog.set(provider, []); return; }
     const file = join(fileRoot, `${provider}.json`);
-    let cached;
-    try { cached = JSON.parse(await readFile(file, 'utf8')); } catch { /* Missing/corrupt cache is rediscovered. */ }
-    const valid = cached?.version === 1 && cached.fingerprint === identity.fingerprint && Array.isArray(cached.models)
-      && cached.models.every(model => typeof model?.id === 'string' && Array.isArray(model.supportedEfforts) && Array.isArray(model.inputModes));
+    const cached = await readAccountCache(file, identity);
+    const valid = cached !== null;
     const currentCapabilities = valid && (provider !== 'openai-codex' || (cached.clientVersion === newerStableVersion(cached.clientVersion, BUNDLED_CLIENT_VERSION)
       && cached.models.every(model => Array.isArray(model.serviceTiers))));
     if (cacheFailure && !valid) throw cacheFailure;
@@ -222,16 +249,21 @@ async function readOrRefreshCatalog(options, cacheFailure) {
       return;
     }
     try {
-      const { models, clientVersion } = await discoverModels(provider, options, valid ? cached.clientVersion : undefined);
+      const { models, clientVersion, releaseStatus } = await discoverModels(provider, options, valid ? cached.clientVersion : undefined);
       options.signal?.throwIfAborted();
       // Never publish results obtained during an account replacement.
       const currentIdentity = await identityFor(options.authStorage, provider, options.signal);
       if (currentIdentity?.fingerprint !== identity.fingerprint) throw new Error('OpenAI account changed during model discovery.');
-      await withProviderStoreLock(file, () => {
+      const published = await withProviderStoreLock(file, async () => {
+        if (clientVersion) {
+          const latest = await readAccountCache(file, identity);
+          if (latest && newerStableVersion(latest.clientVersion, clientVersion) !== clientVersion) return latest.models;
+        }
         options.signal?.throwIfAborted();
-        return writeProviderJson(file, { version: 1, fingerprint: identity.fingerprint, updatedAt: Date.now(), clientVersion, models });
+        await writeProviderJson(file, { version: 1, fingerprint: identity.fingerprint, updatedAt: Date.now(), clientVersion, releaseStatus, models });
+        return models;
       });
-      catalog.set(provider, models);
+      catalog.set(provider, published);
     } catch (error) {
       catalog.set(provider, valid ? cached.models : []);
       errors.push(error);

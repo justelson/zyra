@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { syncOpenAIModelCatalog, applyOpenAIModelCatalog, normalizeOpenAIManifest, resolveOpenAITransportCompat } from '../src/openai-model-catalog.mjs';
+import { readSubscriptionCatalogStatus, syncOpenAIModelCatalog, applyOpenAIModelCatalog, normalizeOpenAIManifest, resolveOpenAITransportCompat } from '../src/openai-model-catalog.mjs';
 assert.equal(resolveOpenAITransportCompat('openai-codex', { id: 'gpt-6.1-sol' }).supportsAdditionalTools, true);
 assert.equal(resolveOpenAITransportCompat('openai-codex', { id: 'gpt-unknown', compat: { supportsAdditionalTools: true } }).supportsAdditionalTools, true);
 assert.equal(resolveOpenAITransportCompat('openai-codex', { id: 'gpt-6.1-sol', compat: { supportsAdditionalTools: false } }).supportsAdditionalTools, false, 'explicit provider capability wins');
@@ -51,8 +51,9 @@ try {
         probes++;
         assert.equal(init.credentials, 'omit');
         assert.equal(init.redirect, 'error');
-        assert.equal(init.headers?.Authorization, undefined);
-        assert.equal(init.headers?.['ChatGPT-Account-Id'], undefined);
+        const headers = new Headers(init.headers);
+        assert.equal(headers.has('authorization'), false);
+        assert.equal(headers.has('chatgpt-account-id'), false);
         if (!latest) throw Error('offline');
         return { ok: true, json: async () => ({ name: '@openai/codex', version: latest }) };
       }
@@ -77,9 +78,12 @@ try {
   }
   assert.deepEqual(versions, ['0.199.0', '0.200.0', ...Array(5).fill('0.199.0')]);
   assert.equal(probes, 6);
+  const status = () => readSubscriptionCatalogStatus(authStorage, versionDirectory);
+  assert.equal((await status()).releaseStatus, 'unavailable');
   latest = '0.200.1';
   assert.equal(await discover({ forceRefresh: true }), 'new-astra');
   assert.deepEqual(versions.slice(-2), ['0.200.1', '0.199.0']);
+  assert.equal((await status()).releaseStatus, 'incompatible');
   latest = '0.200.2';
   await assert.rejects(discover({ forceRefresh: true }), /HTTP 429/);
   assert.equal(versions.at(-1), '0.200.2', 'do not retry rate limits');
@@ -90,6 +94,28 @@ try {
   account = 'account-two';
   assert.deepEqual((await syncOpenAIModelCatalog({ ...versionOptions, cacheOnly: true })).get('openai-codex'), []);
   account = 'account-one';
+
+  const savedStatus = await status();
+  assert.deepEqual(savedStatus, { clientVersion: latest, updatedAt: savedStatus.updatedAt, releaseStatus: 'current' });
+  account = 'another-account';
+  assert.equal(await status(), undefined);
+  account = 'account-one';
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const slow = discover({ forceRefresh: true, fetchImpl: async (url, init) => {
+    if (url.includes('/codex/models')) {
+      entered.resolve();
+      await release.promise;
+      return { ok: true, json: async () => ({ models: [{ slug: 'obsolete' }] }) };
+    }
+    return versionOptions.fetchImpl(url, init);
+  } });
+  await entered.promise;
+  latest = '0.202.0';
+  try { assert.equal(await discover({ forceRefresh: true }), 'legacy'); }
+  finally { release.resolve(); }
+  assert.equal(await slow, 'legacy', 'a delayed old client must return the fresher catalog');
+  assert.equal(await discover({ cacheOnly: true }), 'legacy');
 
   let catalog = await syncOpenAIModelCatalog({ ...options, forceRefresh: true });
   assert.deepEqual(catalog.get('openai-codex').map(m => m.id), ['future-new-model'], 'Provider discovery must add models absent from Pi.');

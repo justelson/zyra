@@ -41,3 +41,10 @@ const limits = render(<AccountSettings/>)
 assert.match(limits, /Connect a ChatGPT account/, 'An authoritative empty pool uses the new empty state')
 assert.doesNotMatch(limits, /64% remaining/, 'Legacy limits never duplicate an authoritative pool')
 console.log('PASS: real Providers and Limits pages preserve legacy accounts/data only without an authoritative pool snapshot')
+
+const { primaryAccountInfo } = await import('../src/renderer/src/pages/settings/providers/ChatGptConnectionRows')
+const catalog = { updatedAt: Date.now(), clientVersion: '0.199.0' }
+assert.doesNotMatch(primaryAccountInfo(), /Codex/)
+assert.match(primaryAccountInfo({ ...catalog, releaseStatus: 'current' }), /Models last refreshed .+ with Codex 0\.199\.0\.$/)
+assert.match(primaryAccountInfo({ ...catalog, releaseStatus: 'unavailable' }), /Could not confirm/)
+assert.match(primaryAccountInfo({ ...catalog, releaseStatus: 'incompatible' }), /was incompatible/)

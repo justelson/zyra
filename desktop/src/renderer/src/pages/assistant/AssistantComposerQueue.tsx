@@ -132,7 +132,7 @@ export function AssistantComposerQueue({ controller, state }: { controller: Assi
                             className={cn('block min-w-0 flex-1 py-1 text-left text-[12.5px] leading-5 text-sparkle-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]', expanded ? 'whitespace-pre-wrap break-words' : 'truncate')}>{prompt}</button>
                             {sending || compacting || held || message.contextFiles.length ? <div className="flex shrink-0 items-center gap-1.5 py-1.5 text-[10px] leading-4 text-sparkle-text-muted">
                                 {sending ? <span role="status">Sending…</span> : null}
-                                {compacting ? <span role="status" title="Letting compaction finish">{steer ? 'Sending after compaction' : 'Compacting'}</span> : null}
+                                {compacting ? <span role="status" title="Letting compaction finish">{steer ? 'Compacting · sends automatically' : 'Compacting'}</span> : null}
                                 {held ? <span className="text-[var(--status-warning)]">Held</span> : null}
                                 {message.contextFiles.length ? <span>{message.contextFiles.length} file{message.contextFiles.length === 1 ? '' : 's'}</span> : null}
                             </div> : null}

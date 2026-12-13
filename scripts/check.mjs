@@ -357,6 +357,8 @@ const coreTests = [
 // Quick mode stays deterministic and side-effect-light. Larger state, UI, and
 // orchestration suites remain in core/full so quick is useful during iteration.
 const quickCoreTests = [
+  "scripts/test-turn-awareness.mjs",
+  "scripts/test-media-read.mjs",
   "scripts/test-reasoning-startup-recovery.mjs",
   "scripts/test-reasoning-startup-bridge.mjs",
   "scripts/test-ci-relay.mjs",

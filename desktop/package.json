@@ -17,7 +17,7 @@
         "test:chatgpt-account-identity": "bun scripts/test-command-palette-account-usage.tsx && bun scripts/test-chatgpt-account-identity.tsx",
         "test:reasoning-options": "node scripts/test-reasoning-options.mjs",
         "test:agent-ui-edits": "bun scripts/test-wallpaper-import.ts && bun scripts/test-ui-parts.ts && node scripts/test-ui-parts-renderer.mjs",
-        "test:composer-presentation": "bun scripts/test-composer-presentation.tsx",
+        "test:composer-presentation": "bun scripts/test-model-route-pairs.ts && bun scripts/test-composer-presentation.tsx",
         "test:project-content-search": "bun scripts/test-project-content-search.ts && bun scripts/test-project-content-search-race.ts",
         "test:chatgpt-accounts": "bun scripts/test-chatgpt-account-controls.ts && bun scripts/test-chatgpt-limits-renderer.tsx",
         "test:plugin-app-view": "node scripts/test-plugin-app-view-component.mjs",

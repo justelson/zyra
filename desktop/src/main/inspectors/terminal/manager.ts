@@ -29,11 +29,11 @@ export class TerminalManager {
     constructor(config: Partial<TerminalConfig> = {}) {
         this.config = { ...DEFAULT_CONFIG, ...config }
         this.startCleanupMonitor()
-        this.startOutputBatcher()
     }
 
     public setMainWindow(window: BrowserWindow): void {
         this.mainWindow = window
+        if (this.outputBuffer.size) this.scheduleOutputFlush()
     }
 
     /**
@@ -120,7 +120,7 @@ export class TerminalManager {
         }
 
         if (this.batchTimer) {
-            clearInterval(this.batchTimer)
+            clearTimeout(this.batchTimer)
             this.batchTimer = null
         }
 
@@ -139,6 +139,7 @@ export class TerminalManager {
             this.outputBuffer.set(id, [])
         }
         this.outputBuffer.get(id)!.push(data)
+        this.scheduleOutputFlush()
     }
 
     private flushOutputBuffer(): void {
@@ -166,14 +167,16 @@ export class TerminalManager {
         this.outputBuffer.clear()
     }
 
-    private startOutputBatcher(): void {
-        // Batch output every 16ms (~60fps) for smooth rendering without overwhelming IPC
-        this.batchTimer = setInterval(() => {
+    private scheduleOutputFlush(): void {
+        if (this.batchTimer || !this.mainWindow || this.mainWindow.isDestroyed()) return
+        this.batchTimer = setTimeout(() => {
+            this.batchTimer = null
             this.flushOutputBuffer()
         }, this.config.batchInterval || 16)
     }
 
     private handleClose(id: string, exitCode: number): void {
+        this.flushOutputBuffer()
         if (this.mainWindow && !this.mainWindow.isDestroyed()) {
             this.mainWindow.webContents.send('devscope:terminal:output', {
                 id,

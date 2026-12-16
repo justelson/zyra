@@ -478,7 +478,7 @@ export class BrowserViewManager implements BrowserViewTransferHost {
                     nodeIntegration: false,
                     nodeIntegrationInSubFrames: false,
                     nodeIntegrationInWorker: false,
-                    backgroundThrottling: false,
+                    backgroundThrottling: true,
                     webSecurity: true,
                     allowRunningInsecureContent: false,
                     navigateOnDragDrop: false,

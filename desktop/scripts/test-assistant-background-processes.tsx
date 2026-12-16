@@ -118,7 +118,19 @@ try {
  assert(text().includes('No running background processes.'), 'authoritative empty result')
  assert(!text().includes('Stop turn leaves these running.') && !text().includes('App-owned processes'), 'background section has no explanatory description')
  await poll()
- const pending = reads[9]
+ await click('All chats')
+ assert(reads[10].args.allChats && !text().includes('Stop all processes'), 'cross-chat is opt-in with no global Stop all')
+ await settle(reads[10], ok([
+   job('cmd-1',{sessionKey:'first',chatTitle:'Build',persistent:true,workerBytes:104857600}),
+   job('cmd-1',{sessionKey:'second',chatTitle:'Review',ownerLabel:'Layout',ownerAgentRunId:'writer'}),
+   job('agent:review',{sessionKey:'second',chatTitle:'Review',kind:'agent',command:'Inspect layout',attemptId:'current'})
+ ]))
+ assert(text().includes('Build') && text().includes('100 MiB') && text().includes('Review') && text().includes('Layout'), 'live owners and usage rendered')
+ await click('Stop agent')
+ assert(stops[4].args.target.sessionKey === 'second' && stops[4].args.target.attemptId === 'current', 'stop names exact chat and attempt')
+ await settle(stops[4],ok())
+ await poll()
+ const pending = reads[11]
  await act(async () => root.unmount())
  assert(timers.size === 0, 'unmount clears poll timer')
  await settle(pending, ok([job('late')]))

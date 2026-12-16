@@ -73,6 +73,7 @@ export interface AssistantRuntimeBridge {
     pingModel?(threadId: string, targetTurnId: string, requestId: string): Promise<void>
     cancelPendingPrompt?(threadId: string, turnId?: string): Promise<boolean>
     interruptTurn(threadId: string, turnId?: string): Promise<void>
+    runningWork?(stop?: import('../../shared/assistant/contracts').AssistantStopBackgroundProcessesInput['target']): Promise<import('../../shared/assistant/contracts').AssistantBackgroundProcess[]>
     requestBackgroundProcessOperation?(threadId: string, action: 'list' | 'stop', payload?: { jobId?: string; all?: boolean }): Promise<import('../../shared/assistant/contracts').AssistantBackgroundProcess[]>
     rollbackThread(threadId: string, numTurns: number): Promise<void>
     respondApproval(threadId: string, requestId: string, decision: AssistantApprovalDecision): Promise<void>

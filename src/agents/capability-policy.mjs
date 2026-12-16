@@ -17,13 +17,18 @@ export const DEFAULT_CHILD_DENIED_CAPABILITIES = Object.freeze([
 
 export function attenuateAgentCapabilities(definition = {}, request = {}, policy = {}) {
   const permissionMode = normalizePermissionMode(request.permissionMode ?? definition.permissionMode);
-  const requestedTools = uniqueStrings([...(request.tools ?? definition.tools ?? ["read", "grep", "find", "ls"]), 'context', 'app']);
+  const defaultTools = ["read", "grep", "find", "ls", ...(permissionMode === 'read-only' ? [] : ['edit','write'])];
+  const requestedTools = uniqueStrings([...(request.tools ?? definition.tools ?? defaultTools), 'context', 'app']);
   const disallowed = new Set(uniqueStrings([...(definition.disallowedTools ?? []), ...(request.disallowedTools ?? []), ...(policy.disallowedTools ?? [])]));
   const warnings = [];
   const denied = [];
   const tools = [];
 
   for (const tool of requestedTools) {
+    if (disallowed.has(tool)) {
+      denied.push({ tool, reason: "definition_disallowed" });
+      continue;
+    }
     if (DELEGATABLE_CONTROL_TOOLS.has(tool)) {
       if (tool === "browser_control" && policy.allowOnDemandBrowser === true) {
         tools.push(tool);
@@ -42,11 +47,7 @@ export function attenuateAgentCapabilities(definition = {}, request = {}, policy
       denied.push({ tool, reason: "unknown_tool" });
       continue;
     }
-    if (disallowed.has(tool)) {
-      denied.push({ tool, reason: "definition_disallowed" });
-      continue;
-    }
-    if (tool === "bash") {
+    if (tool === "bash" && !policy.parentShell) {
       denied.push({ tool, reason: "shell_cannot_enforce_child_scope" });
       continue;
     }
@@ -57,7 +58,7 @@ export function attenuateAgentCapabilities(definition = {}, request = {}, policy
     tools.push(tool);
   }
 
-  if (requestedTools.includes("bash")) {
+  if (requestedTools.includes("bash") && !tools.includes("bash")) {
     warnings.push("Removed bash because the unrestricted shell cannot enforce a child read/write scope.");
   }
   if (["writer", "full-access"].includes(permissionMode) && !uniqueStrings(request.writeScope ?? definition.writeScope).length) {

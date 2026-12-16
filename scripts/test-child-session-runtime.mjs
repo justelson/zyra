@@ -62,6 +62,36 @@ try {
   host.dispose();
   host = null;
 
+  const decisions = [];
+  const { createZyraPermissionGateExtension } = await import('../src/zyra-permission-gate.mjs');
+  let permissionMode = 'approval-required';
+  const parentGate = createZyraPermissionGateExtension({ project:directory,
+    getPermissionMode:() => permissionMode,
+    requestPermission: async value => { decisions.push(value); return 'decline'; } });
+  const guarded = new ChildSessionFactory({ project: directory, agentDir: directory,
+    transcriptDirectory:path.join(directory, 'guarded'), modelRuntime,
+    authorizeChild: async ({ name, input, toolCallId, label, agentRunId, signal }) => {
+      const result = await parentGate.handlers.get('tool_call')[0]({ toolName:name, input, toolCallId, childAgent:{ label, id:agentRunId }, signal });
+      if (result?.block) throw new Error(result.reason);
+    } });
+  const actor = await guarded.create({ model, tools:['read','edit','write','bash'], noSession:true,
+    agentRunId:'fixture-writer', label:'Check colors', permissionMode:'writer', inheritedPolicy:true, writeScope:['.'] });
+  try {
+    const write = actor.session.getToolDefinition('write');
+    const shell = actor.session.getToolDefinition('bash');
+    await assert.rejects(write.execute('deny-write',{path:'local.txt',content:'test'}),/declined/);
+    await assert.rejects(shell.execute('deny-shell',{command:'echo fixture'}),/declined/);
+    assert.deepEqual(decisions.map(item => item.agentRunId), ['fixture-writer','fixture-writer']);
+    assert.match(decisions[0].title,/Check colors/);
+    permissionMode = 'edits-only';
+    await write.execute('allow-write',{path:'local.txt',content:'test'});
+    await assert.rejects(write.execute('escape',{path:'../outside.txt',content:'test'}),/outside/);
+    assert.equal(decisions.length,2);
+    permissionMode = 'approval-required';
+    await assert.rejects(write.execute('deny-again',{path:'local.txt',content:'overwrite'}),/declined/);
+  } finally { actor.session.dispose(); }
+  console.log('PASS real child edit and shell tools respect parent decisions and scope changes');
+
   const readerCapability = attenuateAgentCapabilities({ permissionMode: 'read-only', tools: ['read'], readScope: ['.'] });
   assert(readerCapability.tools.includes('app'));
   const conversationCalls = [];
@@ -130,6 +160,12 @@ try {
   await fleet.send(spawned.agentRunId, 'Continue the evidence review.');
   assert.match(fleet.status(spawned.agentRunId).result.text, /Verified child result/);
   const previousHost = fleet.completedHosts.get(spawned.agentRunId);
+  const beforeInfo = requests;
+  await fleet.inform(spawned.agentRunId,'Check this later.');
+  fleet.completedHosts.evict(spawned.agentRunId);
+  await fleet.inform(spawned.agentRunId,'Cold context.');
+  assert.equal(requests,beforeInfo);
+  assert.ok((await fleet.getTranscript(spawned.agentRunId)).entries.some(entry => entry.details?.text === 'Cold context.'));
   expectedKey = 'synthetic-refreshed-parent-key';
   await modelRuntime.setRuntimeApiKey('fixture', expectedKey);
   await fleet.resume(spawned.agentRunId, 'Resume the persisted evidence review.');

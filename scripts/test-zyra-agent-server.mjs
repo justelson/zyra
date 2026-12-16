@@ -81,6 +81,12 @@ class FakeWorker extends EventEmitter {
       this.queue = { steering: [], followUp: [] }; this.emit('event', { type: 'queue_update', ...this.queue });
       return Promise.resolve(cleared);
     }
+    if (type === "managed_bash.list") return Promise.resolve({ jobs: [this.job], workerBytes: 1024 });
+    if (type === "managed_bash.stop") {
+      if (payload.expectedStartedAt !== this.job.startedAt) return Promise.reject(new Error("The command has changed."));
+      this.stopped = payload.jobId;
+      return Promise.resolve({ jobs: [] });
+    }
     if (type === "canonical_message.append") {
       const receipt = {
         receiptId: "zyra_entry_voice_test",
@@ -486,7 +492,18 @@ try {
   }), { code: "AGENT_SERVER_SESSION_BUSY" }, "an unfinished turn still rejects competing prompts");
   desktop.close();
   assert.equal(server.state().sessions[0].activeRequests, 1, "closing Desktop must not stop active work");
+  workers[0].job = { jobId:"cmd:server", startedAt:new Date().toISOString(), command:"fixture", status:"running", background:true };
   workers[0].emit("event", { type: "managed_bash_job_update", jobId: "cmd:server", status: "running", background: true });
+  await assert.rejects(tui.request("session.runningWork", {}), /verified Desktop/);
+  const live = await desktop.request("session.runningWork", {});
+  assert.equal(live.jobs.length, 1);
+  assert.equal(live.jobs[0].sessionKey, "chat:test");
+  assert.equal(live.jobs[0].workerBytes, 1024);
+  await assert.rejects(desktop.request("session.runningWork", { stop:{ ...live.jobs[0], startedAt:"2000-01-01" } }), /command has changed/);
+  assert.equal(workers[0].stopped, undefined);
+  await desktop.request("session.runningWork", { stop:live.jobs[0] });
+  assert.equal(workers[0].stopped, "cmd:server");
+  assert.equal(workers.length, 1);
   workers[0].emit("event", { type: "agent_end", willRetry: false });
   await waitUntil(() => tuiEvents.some(entry => entry.event?.type === 'agent_end' && entry.event?.willRetry === false));
   const agentEndCatalog = await tui.request("catalog.list", {});

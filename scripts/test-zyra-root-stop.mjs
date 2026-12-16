@@ -28,7 +28,7 @@ const stop = new Function('runtime', 'declinePendingPermissions', 'abandonPendin
 );
 await stop();
 assert.equal(foreground.abortController.signal.aborted, true);
-assert.equal(adopted.abortController.signal.aborted, false, 'Stop turn must preserve already-yielded jobs');
+assert.equal(adopted.abortController.signal.aborted, true, 'Stop turn must cancel ordinary jobs after yield');
 assert.equal(persistent.abortController.signal.aborted, false, 'Stop turn must preserve explicit background jobs');
 assert.equal(childStops, 1);
 assert.equal(agentStops, 1);
@@ -36,7 +36,7 @@ assert.equal(compactionStops, 1);
 assert.deepEqual(stopEvents[0].event.interruption, { kind: 'stopped', source: 'user' });
 
 // A never-ending background server cannot hold the Stop response open.
-adopted.done = new Promise(() => {});
+adopted.completedAt = Date.now();
 persistent.done = new Promise(() => {});
 let timer;
 try {

@@ -5,6 +5,7 @@ export class WorkspaceGuard {
   constructor(options = {}) {
     this.project = path.resolve(options.project ?? process.cwd());
     this.locks = new Map();
+    this.waiters = new Set();
     this.changedFiles = new Map();
   }
 
@@ -17,7 +18,7 @@ export class WorkspaceGuard {
   async acquire(runId, scopes = [], options = {}) {
     const normalized = await this.normalizeScopes(scopes);
     if (!normalized.length) throw new Error("Shared writer requires at least one declared write scope.");
-    const timeoutMs = Math.max(0, Number(options.timeoutMs) || 30_000);
+    const timeoutMs = options.timeoutMs == null ? Infinity : Math.max(0, Number(options.timeoutMs) || 0);
     const deadline = Date.now() + timeoutMs;
     while (true) {
       if (options.signal?.aborted) throw Object.assign(new Error('Write scope wait cancelled.'), { name: 'AbortError' });
@@ -29,14 +30,25 @@ export class WorkspaceGuard {
         error.conflicts = conflicts;
         throw error;
       }
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await new Promise(resolve => {
+        let timer;
+        const wake = () => {
+          this.waiters.delete(wake);
+          options.signal?.removeEventListener('abort', wake);
+          clearTimeout(timer);
+          resolve();
+        };
+        this.waiters.add(wake);
+        options.signal?.addEventListener('abort', wake, { once:true });
+        if (Number.isFinite(deadline)) timer = setTimeout(wake, Math.max(0, deadline - Date.now()));
+      });
     }
     this.locks.set(runId, normalized);
     return { runId, scopes: normalized, release: () => this.release(runId) };
   }
 
   release(runId) {
-    this.locks.delete(runId);
+    if (this.locks.delete(runId)) for (const wake of this.waiters) wake();
   }
 
   findConflicts(runId, scopes) {

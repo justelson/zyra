@@ -40,6 +40,7 @@ export const AGENT_SERVER_METHODS = Object.freeze([
   'server.prepareUpdate',
   'server.cancelUpdate',
   'desktop.app.validate',
+  'session.runningWork',
 ]);
 const METHOD_NAMES = new Set(AGENT_SERVER_METHODS);
 

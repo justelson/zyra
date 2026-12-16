@@ -349,6 +349,7 @@ const coreTests = [
   "scripts/test-visualization-terminal.mjs",
   "scripts/test-visualization-skill.mjs",
   "scripts/test-zyra-subagents.mjs",
+  "scripts/test-delegated-tasks.mjs",
   "scripts/test-thread-collaboration.mjs",
   "scripts/test-zyra-workflows.mjs",
   "scripts/test-zyra-fleet-ui.mjs",

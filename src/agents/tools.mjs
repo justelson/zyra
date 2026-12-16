@@ -5,11 +5,21 @@ export function createFleetTools(holder) {
   const agentTool = defineZyraTool({
     name: "agent",
     label: "Agent fleet",
-    description: "Manage supporting child agents without creating user-facing sidebar conversations. Use these for reviews, research and bounded implementation that the parent coordinates and integrates. Use thread:start only for a distinct ongoing conversation the user is likely to revisit or interact with directly; parallelism alone is not a reason. Before choosing a delegated model or effort, use action=models to read current delegation preferences and a small authenticated model/API-cost shortlist; choose suitable model and effort from that result. Respect explicit agent-model requirements and existing budgets/scopes. Children never receive this tool.",
+    description: "Delegate supporting work with action=spawn and task. Inherit model, effort and parent permissions by default. Specify a short label for display and assign different files to parallel writers. Use type=explorer for read-only research. Use models only to choose overrides. Use message for context without starting work, followup for more work, interrupt to stop work while preserving the agent, list or wait for results. Reserve thread:start for independent user-facing conversations. Respect custom agent, scope and workflow limits.",
     parameters: Type.Object({
-      action: Type.Union(["models", "spawn", "send", "wait", "status", "stop", "retry", "resume"].map((value) => Type.Literal(value))),
+      action: Type.Union(["models", "spawn", "message", "followup", "interrupt", "list", "send", "wait", "status", "stop", "retry", "resume"].map((value) => Type.Literal(value))),
       agentRunId: Type.Optional(Type.String()),
       agent: Type.Optional(Type.String()),
+      task: Type.Optional(Type.String({ description: 'Assignment for spawn or followup.' })),
+      type: Type.Optional(Type.Union(['default','explorer','worker'].map(value => Type.Literal(value)))),
+      name: Type.Optional(Type.String()),
+      task_name: Type.Optional(Type.String()),
+      taskName: Type.Optional(Type.String()),
+      displayName: Type.Optional(Type.String()),
+      message: Type.Optional(Type.String()),
+      maxTurns: Type.Optional(Type.Integer({ minimum:1, maximum:100 })),
+      maxTokens: Type.Optional(Type.Integer({ minimum:1 })),
+      contextFork: Type.Optional(Type.Boolean()),
       prompt: Type.Optional(Type.String()),
       label: Type.Optional(Type.String()),
       model: Type.Optional(Type.String()),
@@ -37,7 +47,7 @@ export function createFleetTools(holder) {
       background: Type.Optional(Type.Boolean()),
       timeoutMs: Type.Optional(Type.Number()),
     }),
-    execute: async (_id, params) => toolResult(await executeAgentAction(requireController(holder), params)),
+    execute: async (_id, params, signal) => toolResult(await executeAgentAction(requireController(holder), params, signal)),
   });
 
   const workflowTool = defineZyraTool({
@@ -57,18 +67,26 @@ export function createFleetTools(holder) {
   return [agentTool, workflowTool];
 }
 
-async function executeAgentAction(controller, params) {
+async function executeAgentAction(controller, params, signal) {
+  params = { ...params, prompt: params.task ?? params.prompt ?? params.message };
   switch (params.action) {
     case "models":
       return controller.delegationModelOptions(params);
     case "spawn":
-      if (!params.prompt) throw new Error("agent spawn requires prompt.");
-      return controller.spawn({ ...params, goal: params.prompt });
+      return controller.spawn({ ...params, goal: requiredPrompt(params) });
+    case "message":
+      return controller.inform(requiredId(params), requiredPrompt(params));
+    case "followup":
+      return controller.followup(requiredId(params), requiredPrompt(params));
+    case "list":
+      return Object.values(controller.status().agents).map(({ agentRunId, label, status, selectedModel, effort, outcome }) =>
+        ({ agentRunId, label, status, selectedModel, effort, outcome }));
+    case "interrupt": return controller.stop(requiredId(params), 'Interrupted by parent.', { kind:'interrupted', source:'agent', threadId:controller.rootThreadId });
     case "send":
       if (params.interrupt) return controller.interruptAndSend(requiredId(params), requiredPrompt(params));
       return controller.send(requiredId(params), requiredPrompt(params));
     case "wait":
-      return controller.wait(requiredId(params), { timeoutMs: params.timeoutMs });
+      return controller.wait(requiredId(params), { timeoutMs: params.timeoutMs, signal });
     case "status":
       return controller.status(params.agentRunId);
     case "stop":

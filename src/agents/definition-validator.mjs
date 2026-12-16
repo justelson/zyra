@@ -41,7 +41,7 @@ export function validateAgentDefinition(input = {}, options = {}) {
   if (!ROLES.has(role) && !options.allowCustomRole) warnings.push(`custom role: ${role}`);
   const isolation = String(input.isolation ?? "shared").toLowerCase();
   if (!ISOLATIONS.has(isolation)) errors.push(`unsupported isolation: ${isolation}`);
-  const maxTurns = Number(input.maxTurns ?? 12);
+  const maxTurns = Number(input.maxTurns ?? 40);
   if (!Number.isSafeInteger(maxTurns) || maxTurns < 1 || maxTurns > 100) errors.push("maxTurns must be an integer from 1 to 100");
 
   const definition = {

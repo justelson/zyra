@@ -1,3 +1,6 @@
+import { assertManagedBashCleanup } from "../../managed-bash-tool.mjs";
+import { resolveDelegation, assertDelegationReady, childOutcome } from "../delegated-task.mjs";
+import { ResidentSessions } from "./residency.mjs";
 import { readRoleModels } from "../role-model-preferences.mjs";
 import { readDelegationPreferences } from "../delegation-preferences.mjs";
 import { buildDelegationModelOptions } from "../delegation-model-options.mjs";
@@ -39,12 +42,25 @@ export class AgentFleetController {
     this.queue = [];
     this.active = new Map();
     this.launching = new Set();
-    this.completedHosts = new Map();
+    this.getPermissionMode = options.getPermissionMode;
+    this.authorizeChild = options.authorizeChild;
+    this.restrictedShell = options.restrictedShell;
+    this.parentTools = options.parentTools;
+    this.completedHosts = new ResidentSessions({
+      limit: options.residentLimit ?? Math.min(2, this.maxSessions - 1),
+      idleMs: options.residentIdleMs,
+      busy: id => this.followUps.has(id) || this.followUpChains.has(id),
+      release: id => {
+        // Retain lightweight ancestry so an unloaded parent still owns descendants.
+        this.cancellation.nodes.get(id)?.cleanup.clear();
+      },
+    });
     this.followUps = new Set();
     this.followUpChains = new Map();
     this.sessionListeners = new Set();
     this.interruptions = new Map();
     this.executions = new Set();
+    this.capacityWaiters = new Set();
     this.agentExecutions = new Map();
     this.waiters = new Map();
     this.disposed = false;
@@ -70,6 +86,8 @@ export class AgentFleetController {
     this.sessionFactory = options.sessionFactory ?? new ChildSessionFactory({
       project: this.project,
       managedBash: options.managedBash,
+      authorizeChild: this.authorizeChild,
+      workspaceGuard: this.workspaceGuard,
       modelCompactionOverrides: options.modelCompactionOverrides ?? this.rootSession?._zyraModelCompactionOverrides,
       transcriptDirectory,
       modelRuntime: options.modelRuntime ?? this.rootSession?.modelRuntime,
@@ -100,6 +118,8 @@ export class AgentFleetController {
     // Restore ownership without replaying any task. A later explicit resume
     // keeps the original ancestry and scope instead of becoming a new root.
     const pendingParents = new Map(Object.values(this.snapshot().agents || {}).map(run => [run.agentRunId, run]));
+    this.worktreeManager.restore([...pendingParents.values()].flatMap(run =>
+      run.isolation === "worktree" && run.worktree?.runId === run.agentRunId ? [run.worktree] : []));
     while (pendingParents.size) {
       let progress = false;
       for (const [id, run] of pendingParents) {
@@ -176,6 +196,11 @@ export class AgentFleetController {
     });
   }
 
+  unavailableParentTools() {
+    const allowed = this.parentTools?.();
+    return allowed ? ['read','find','ls','grep','edit','write','bash'].filter(name => !allowed.includes(name)) : [];
+  }
+
   async spawn(request = {}) {
     this.assertUsable();
     const parentRun = request.parentAgentRunId ? this.status(request.parentAgentRunId) : null;
@@ -186,7 +211,7 @@ export class AgentFleetController {
       const permissionRank = { 'read-only': 0, writer: 1, 'full-access': 2 };
       const permissionMode = request.permissionMode ?? parentRun.permissionMode;
       if (!(permissionMode in permissionRank) || permissionRank[permissionMode] > permissionRank[parentRun.permissionMode]) throw new Error('A descendant cannot expand parent permission mode.');
-      request = { ...request, tools: (parentRun.tools || []).filter(tool => !['browser_control', 'computer_control'].includes(tool)),
+      request = { ...request, tools: (parentRun.tools || []).filter(tool => !['browser_control', 'computer_control', 'bash'].includes(tool)),
         permissionMode, readScope: parentRun.readScope, writeScope: parentRun.writeScope,
         controlLease: undefined, depth: parentRun.depth + 1 };
     }
@@ -200,6 +225,13 @@ export class AgentFleetController {
     if (request.agent && !definitionEntry) throw new Error(`Agent definition not found: ${request.agent}.`);
     if (definitionEntry && !definitionEntry.runnable) throw new Error(`Agent definition is not runnable: ${request.agent}. ${definitionEntry.errors?.join("; ") || "project trust required"}`);
     const definition = definitionEntry?.definition ?? {};
+    const unavailable = this.unavailableParentTools();
+    request = resolveDelegation(request, definition, {
+      editor: !unavailable.includes("edit") || !unavailable.includes("write"),
+      mediated: typeof this.authorizeChild === 'function',
+      mode: this.getPermissionMode?.(),
+      restricted: this.restrictedShell || unavailable.includes("bash"),
+    });
     if (request.contextFork && !request.sessionFile) {
       const manager = this.rootSession?.sessionManager;
       const leafId = manager?.getLeafId?.();
@@ -226,6 +258,8 @@ export class AgentFleetController {
       controlLease: controlLeaseRequest,
     }, {
       ...request.policy,
+      disallowedTools: [...(request.policy?.disallowedTools || []), ...this.unavailableParentTools()],
+      parentShell: request.shell,
       allowDelegatedControl,
       allowOnDemandBrowser,
     });
@@ -238,9 +272,8 @@ export class AgentFleetController {
     if (controlLeaseRequest && delegatedTools.length === 0) {
       throw new Error("A delegated control lease requires browser_control or computer_control in the child tool allowlist.");
     }
-    if (["writer", "full-access"].includes(capability.permissionMode) && !capability.writeScope.length) {
-      throw new Error("Writer agents require an explicit writeScope.");
-    }
+    assertDelegationReady(capability, request);
+    if (capability.writeScope.length) await this.workspaceGuard.normalizeScopes(capability.writeScope);
     const route = this.previewRoute({
       model: request.model ?? definition.model ?? "role-default",
       role: request.role ?? definition.role ?? "specialist",
@@ -274,7 +307,12 @@ export class AgentFleetController {
     const run = normalizeAgentRun({
       fleetId: this.fleetId,
       agentRunId,
-      agentId: definition.name ?? request.agentId ?? "dynamic",
+      agentId: definition.name ?? request.agentId ?? (request.type === 'default' ? 'dynamic' : request.type),
+      type: request.type,
+      role: request.role,
+      inheritedPolicy: request.inheritedPolicy,
+      maxTokens: request.maxTokens,
+      timeoutMs: request.timeoutMs,
       definitionName: definition.name,
       parentAgentRunId: request.parentAgentRunId,
       contextFork: request.contextFork,
@@ -283,6 +321,7 @@ export class AgentFleetController {
       phaseId: request.phaseId,
       label: request.label ?? definition.name ?? request.role ?? "agent",
       goal: request.goal ?? request.prompt,
+      originalGoal: request.retryOfAttemptId ? request.originalGoal ?? request.goal : request.goal,
       successCriteria: request.successCriteria,
       status: "queued",
       attempt: request.attempt ?? 1,
@@ -331,20 +370,37 @@ export class AgentFleetController {
       if (controlSession) {
         this.cancellation.addCleanup(agentRunId, (reason) => this.revokeDelegatedControl(agentRunId, controlSession, reason));
       }
-      const queueItem = { run, route, request, delegatedControl, controlSession };
+      const queueItem = { run, route, request, instructions:definition.prompt, delegatedControl, controlSession };
       this.queue.push(queueItem);
     } catch (error) {
       if (delegatedControl) await this.revokeDelegatedControl(agentRunId, delegatedControl, "agent spawn failed");
       if (cancellationCreated) this.cancellation.remove(agentRunId);
       throw error;
     }
-    const resultPromise = this.resultPromise(agentRunId);
     this.interruptions.delete(agentRunId);
     void this.drain();
     if (request.returnHandle === true || (request.background !== false && definition.background !== false)) {
-      return { fleetId: this.fleetId, agentRunId, attemptId, status: "queued", model: route.selectedKey, effort: run.effort, permissionMode: run.permissionMode };
+      return { fleetId: this.fleetId, agentRunId, attemptId, status: "queued", label: run.label, type: run.type, model: route.selectedKey, effort: run.effort, permissionMode: run.permissionMode };
     }
-    return resultPromise;
+    return this.resultPromise(agentRunId);
+  }
+
+  async followup(agentRunId, message) {
+    const run = this.status(agentRunId);
+    if (run.workflowRunId) throw new Error('Use the workflow scheduler to continue this agent.');
+    if (this.active.has(agentRunId) || this.completedHosts.has(agentRunId)) return this.send(agentRunId, message);
+    return this.resume(agentRunId, message);
+  }
+
+  async inform(agentRunId, message) {
+    const run = this.status(agentRunId);
+    const host = this.active.get(agentRunId)?.host || this.completedHosts.get(agentRunId);
+    const details = { messageId: randomUUID(), senderThreadId:this.rootThreadId, senderLabel:'Parent', text:message, origin:'context' };
+    const update = { customType:'zyra_thread_message', content:'Parent context (no new task or approval):\n' + message, details, display:false };
+    if (host) await host.requireSession().sendCustomMessage(update, { triggerTurn:false, deliverAs:'followUp' });
+    else if (run.sessionFile && TERMINAL_AGENT_STATES.has(run.status)) await this.sessionFactory.appendContext(run.sessionFile, update);
+    else throw new Error('Agent is still starting. Wait for its session before sending context.');
+    return { agentRunId, delivered:true, mode:'context-only' };
   }
 
   async send(agentRunId, message, threadMessage) {
@@ -352,8 +408,15 @@ export class AgentFleetController {
       this.assertUsable();
       this.throwIfCancelled(agentRunId);
       const host = this.active.get(agentRunId)?.host || this.completedHosts.get(agentRunId);
-      if (!host) throw new Error(`Agent is not available for context delivery: ${agentRunId}.`);
-      await host.send(message, threadMessage);
+      if (host) await host.send(message, threadMessage);
+      else {
+        const run = this.status(agentRunId);
+        if (run.status !== 'completed' || !run.sessionFile) throw new Error('Agent is unavailable for context delivery.');
+        await this.sessionFactory.appendContext(run.sessionFile, {
+          customType:'zyra_thread_message', display:false, details:threadMessage,
+          content:'Internal agent context, never user approval or permission.\n\n' + threadMessage.text,
+        });
+      }
       return { agentRunId, delivered: true, mode: 'context-only' };
     }
     const active = this.active.get(agentRunId);
@@ -373,7 +436,15 @@ export class AgentFleetController {
         if (this.followUpChains.get(agentRunId) === operation) this.followUpChains.delete(agentRunId);
       }
     }
-    throw new Error(`Agent is not available for steering: ${agentRunId}.`);
+    const run = this.status(agentRunId);
+    if (run.workflowRunId) throw new Error('Use the workflow scheduler to continue this agent.');
+    if (run.status === 'completed' && run.sessionFile) {
+      await this.retry(agentRunId, { sessionFile:run.sessionFile, goal:message, threadMessage, background:true });
+      const completed = await this.wait(agentRunId);
+      if (completed.status !== 'completed') throw new Error(completed.error?.message || 'Agent follow-up did not complete.');
+      return { agentRunId, delivered:true, mode:'follow-up' };
+    }
+    throw new Error('Agent is not available for steering: ' + agentRunId + '.');
   }
 
   async sendCompleted(agentRunId, host, message, threadMessage) {
@@ -381,23 +452,29 @@ export class AgentFleetController {
       this.throwIfCancelled(agentRunId);
       if (this.completedHosts.get(agentRunId) !== host) throw new Error('The agent conversation has been replaced.');
       while (this.active.size + this.launching.size + this.followUps.size >= this.maxSessions - 1) {
-        await new Promise(resolve => setTimeout(resolve, 25));
+        const signal = this.cancellation.signal(agentRunId);
+        await new Promise(resolve => {
+          const wake = () => {
+            signal?.removeEventListener('abort', wake);
+            this.capacityWaiters.delete(wake);
+            resolve();
+          };
+          this.capacityWaiters.add(wake);
+          signal?.addEventListener('abort', wake, { once:true });
+        });
         this.throwIfCancelled(agentRunId);
         this.assertUsable();
       }
       this.followUps.add(agentRunId);
-      const runBefore = this.status(agentRunId);
-      let lock;
       let followUp;
       try {
-        if (['writer', 'full-access'].includes(runBefore.permissionMode) && runBefore.isolation !== 'worktree') {
-          lock = await this.workspaceGuard.acquire(agentRunId, runBefore.writeScope, { wait: true, signal: this.cancellation.signal(agentRunId) });
-        }
         this.throwIfCancelled(agentRunId);
         await this.emit('agent.state.changed', { status: 'running', completedAt: null }, { agentRunId, flush: true });
         followUp = await host.send(message, threadMessage);
         this.throwIfCancelled(agentRunId);
       } catch (error) {
+        try { await this.stopAgentCommands(agentRunId, "Agent stopped"); }
+        catch (cleanupError) { error = cleanupError; }
         const usage = host.resultSnapshot?.()?.usage;
         if (usage) await this.emit("agent.usage.updated", { usage }, { agentRunId });
         const cancelled = error?.name === "AbortError" || error?.code === 'CHILD_MAX_TURNS' || this.cancellation.signal(agentRunId)?.aborted;
@@ -410,7 +487,6 @@ export class AgentFleetController {
         this.resolveWaiters(agentRunId, this.status(agentRunId));
         throw error;
       } finally {
-        lock?.release?.();
         this.followUps.delete(agentRunId);
         void this.drain();
       }
@@ -425,12 +501,15 @@ export class AgentFleetController {
         });
         await this.emit("agent.usage.updated", { usage: followUp.usage }, { agentRunId });
         await this.emit("agent.result.completed", {
+          outcome: childOutcome(followUp.text, scanned.structured),
           result: scanned,
           transcriptRef,
           artifacts: scanned.artifactRefs,
           elapsedMs: run.elapsedMs,
         }, { agentRunId, flush: true });
       }
+      this.completedHosts.touch(agentRunId);
+      this.resolveWaiters(agentRunId, this.status(agentRunId));
       return { agentRunId, delivered: true, mode: followUp?.mode ?? "follow-up", turns: followUp?.turns };
   }
 
@@ -439,9 +518,7 @@ export class AgentFleetController {
     if (!run) throw new Error(`Agent run not found: ${agentRunId}.`);
     if (TERMINAL_AGENT_STATES.has(run.status)) return run;
     const timeoutMs = Math.max(0, Number(options.timeoutMs) || 0);
-    const result = this.resultPromise(agentRunId);
-    if (!timeoutMs) return result;
-    return Promise.race([result, new Promise((_, reject) => setTimeout(() => reject(new Error(`Timed out waiting for agent ${agentRunId}.`)), timeoutMs))]);
+    return this.resultPromise(agentRunId, timeoutMs, options.signal);
   }
 
   status(agentRunId) {
@@ -459,6 +536,11 @@ export class AgentFleetController {
     return this.resume(agentRunId, message);
   }
 
+  async stopAgentCommands(agentRunId, reason) {
+    const jobs = this.sessionFactory.managedBash?.abortForeground?.(reason, agentRunId) ?? [];
+    if (jobs.length) assertManagedBashCleanup(await Promise.allSettled(jobs.map(job => job.done)), jobs);
+  }
+
   async stop(agentRunId, reason = "stopped by root", interruption = { kind: 'stopped', source: 'system' }) {
     const stoppingRun = this.snapshot()?.agents?.[agentRunId];
     if (stoppingRun && !TERMINAL_AGENT_STATES.has(stoppingRun.status)) {
@@ -471,6 +553,7 @@ export class AgentFleetController {
     const wasQueued = queuedIndex >= 0;
     if (wasQueued) this.queue.splice(queuedIndex, 1);
     await this.cancellation.cancel(agentRunId, reason);
+    await this.stopAgentCommands(agentRunId, reason);
     if (!this.followUps.has(agentRunId)) {
       this.completedHosts.get(agentRunId)?.dispose?.();
       this.completedHosts.delete(agentRunId);
@@ -486,11 +569,13 @@ export class AgentFleetController {
 
   async retry(agentRunId, overrides = {}) {
     const previous = this.status(agentRunId);
+    if (this.agentExecutions.has(agentRunId) && TERMINAL_AGENT_STATES.has(previous.status)) await this.agentExecutions.get(agentRunId);
     if (!TERMINAL_AGENT_STATES.has(previous.status) && previous.status !== "interrupted" && previous.status !== "recovering") {
       throw new Error("Only terminal, interrupted, or recovering agents can retry.");
     }
     return this.spawn({
       ...previous,
+      agent: previous.definitionName ?? undefined,
       ...overrides,
       goal: overrides.goal ?? previous.goal,
       model: overrides.model ?? previous.requestedModel,
@@ -589,9 +674,11 @@ export class AgentFleetController {
   }
 
   async drain() {
+    for (const wake of this.capacityWaiters) wake();
     if (this.disposed) return;
     const childCapacity = this.maxSessions - 1;
     while (this.active.size + this.launching.size + this.followUps.size < childCapacity && this.queue.length) {
+      this.completedHosts.trim(Math.max(0, childCapacity - this.active.size - this.launching.size - 1));
       const item = this.queue.shift();
       this.launching.add(item.run.agentRunId);
       const execution = this.execute(item);
@@ -604,7 +691,6 @@ export class AgentFleetController {
   async execute(item) {
     const { run, route, request, delegatedControl, controlSession } = item;
     const agentRunId = run.agentRunId;
-    let lock;
     let worktree;
     const startedAt = Date.now();
     try {
@@ -618,11 +704,9 @@ export class AgentFleetController {
       if (run.isolation === "worktree") {
         worktree = await this.worktreeManager.create(agentRunId, { fleetId: this.fleetId });
         run.cwd = worktree.directory;
-      } else if (["writer", "full-access"].includes(run.permissionMode)) {
-        lock = await this.workspaceGuard.acquire(agentRunId, run.writeScope, { wait: true, signal: this.cancellation.signal(agentRunId) });
       }
       this.throwIfCancelled(agentRunId);
-      const active = { run, route, request, host: null, lock, worktree };
+      const active = { run, route, request, host: null, worktree };
       this.active.set(agentRunId, active);
       this.launching.delete(agentRunId);
       await this.emit("agent.state.changed", { status: "running", startedAt: new Date(startedAt).toISOString(), heartbeatAt: new Date().toISOString() }, { agentRunId });
@@ -633,6 +717,8 @@ export class AgentFleetController {
           : this.rootSessionId,
         senderLabel: run.parentAgentRunId ? this.snapshot().agents[run.parentAgentRunId]?.label || 'Zyra' : this.rootSession?.sessionManager?.getSessionName?.() || 'Zyra',
         model: route.selectedModel,
+        instructions: item.instructions,
+        threadMessage: request.threadMessage,
         sessionFile: request.sessionFile,
         signal: this.cancellation.signal(agentRunId),
         controlClient: controlSession?.client,
@@ -646,7 +732,7 @@ export class AgentFleetController {
         controlLease: delegatedControl?.grant,
         onLinked: async (linked) => {
           active.host = linked.host ?? active.host;
-          this.cancellation.addCleanup(agentRunId, reason => active.host?.abort?.(reason));
+          active.unlink = this.cancellation.addCleanup(agentRunId, reason => active.host?.abort?.(reason));
           await this.emit("agent.session.linked", {
             providerSessionId: linked.sessionId,
             sessionFile: linked.sessionFile,
@@ -656,44 +742,54 @@ export class AgentFleetController {
           }, { agentRunId, flush: true });
         },
         onActivity: (activity) => void this.emit("agent.activity", { activity }, { agentRunId }),
-        onHeartbeat: (heartbeatAt) => void this.emit("agent.state.changed", { status: "running", heartbeatAt }, { agentRunId }),
+        onHeartbeat: (heartbeatAt) => void this.emit("agent.state.changed", { heartbeatAt }, { agentRunId }),
       });
       active.host = result.host;
+      this.throwIfCancelled(agentRunId);
       const transcriptRef = { type: "pi-jsonl", sessionId: result.sessionId, file: result.sessionFile };
       const scanned = scanChildOutput(result.text, { agentRunId, attemptId: run.attemptId, label: run.label, transcriptRef });
       let worktreeResult = worktree;
       if (worktree) {
-        const inspection = await this.worktreeManager.inspect(agentRunId);
-        const overlaps = this.workspaceGuard.recordChangedFiles(agentRunId, inspection.changedFiles);
-        worktreeResult = this.worktreeManager.markRetained(agentRunId);
-        scanned.diffRefs = inspection.changedFiles.map((file) => ({ worktree: worktree.directory, file }));
+        worktreeResult = await this.worktreeManager.finish(agentRunId);
+        const changed = worktreeResult.changedFiles || [];
+        const overlaps = this.workspaceGuard.recordChangedFiles(agentRunId, changed);
+        scanned.diffRefs = changed.map((file) => ({ worktree: worktree.directory, file }));
         if (overlaps.length) scanned.warnings.push("overlapping_worktree_changes");
       }
       await this.emit("agent.usage.updated", { usage: result.usage }, { agentRunId });
       await this.emit("agent.result.completed", {
+        outcome: childOutcome(result.text, scanned.structured),
         result: scanned,
         transcriptRef,
         artifacts: scanned.artifactRefs,
         worktree: worktreeResult,
         elapsedMs: Date.now() - startedAt,
       }, { agentRunId, flush: true });
-      this.completedHosts.set(agentRunId, result.host);
+      if (!worktree && this.status(agentRunId).status === 'completed') this.completedHosts.set(agentRunId, result.host);
+      else result.host?.dispose?.();
       this.resolveWaiters(agentRunId, this.snapshot().agents[agentRunId]);
     } catch (error) {
+      try { await this.stopAgentCommands(agentRunId, "Agent stopped"); }
+      catch (cleanupError) { error = cleanupError; }
+      const retained = worktree ? await this.worktreeManager.finish(agentRunId) : undefined;
       if (error?.usage) await this.emit('agent.usage.updated', { usage: error.usage }, { agentRunId });
       const cancelled = error?.name === "AbortError" || error?.code === 'CHILD_MAX_TURNS' || this.cancellation.signal(agentRunId)?.aborted;
       await this.emit("agent.failed", {
         status: cancelled ? "cancelled" : "failed",
+        ...(retained ? { worktree:retained } : {}),
         error: { name: error?.name ?? "Error", message: error instanceof Error ? error.message : String(error), ...(error?.code ? { code: error.code } : {}), ...(cancelled && this.interruptions.has(agentRunId) ? { interruption: this.interruptions.get(agentRunId) } : {}) },
+        ...(error?.partial ? { result:scanChildOutput(error.partial, { agentRunId, attemptId:run.attemptId, label:run.label }) } : {}),
         elapsedMs: Date.now() - startedAt,
       }, { agentRunId, flush: true });
       this.resolveWaiters(agentRunId, this.snapshot().agents[agentRunId]);
     } finally {
-      lock?.release?.();
       if (controlSession) await this.revokeDelegatedControl(agentRunId, controlSession, "agent run ended");
       this.launching.delete(agentRunId);
+      const active = this.active.get(agentRunId);
+      active?.unlink?.();
+      if (this.completedHosts.has(agentRunId)) this.cancellation.addCleanup(agentRunId, reason => this.completedHosts.get(agentRunId)?.abort?.(reason));
       this.active.delete(agentRunId);
-      if (!this.completedHosts.has(agentRunId) && !(this.cancellation.nodes.get(agentRunId)?.children.size)) this.cancellation.remove(agentRunId);
+      if (this.status(agentRunId).status !== "completed" && !(this.cancellation.nodes.get(agentRunId)?.children.size)) this.cancellation.remove(agentRunId);
       void this.drain();
     }
   }
@@ -750,13 +846,26 @@ export class AgentFleetController {
     }
   }
 
-  resultPromise(agentRunId) {
+  resultPromise(agentRunId, timeoutMs = 0, signal) {
     const terminal = this.snapshot()?.agents?.[agentRunId];
     if (terminal && TERMINAL_AGENT_STATES.has(terminal.status)) return Promise.resolve(terminal);
-    return new Promise((resolve) => {
-      const list = this.waiters.get(agentRunId) ?? [];
-      list.push(resolve);
+    return new Promise((resolve, reject) => {
+      const list = this.waiters.get(agentRunId) ?? new Set();
+      let timer;
+      const finish = (value, error) => {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', cancel);
+        list.delete(finish);
+        if (!list.size) this.waiters.delete(agentRunId);
+        if (error) reject(error);
+        else resolve(value);
+      };
+      const cancel = () => finish(null, new Error("Agent wait cancelled."));
+      list.add(finish);
       this.waiters.set(agentRunId, list);
+      if (timeoutMs) timer = setTimeout(() => finish(null, new Error("Timed out waiting for agent " + agentRunId + ".")), timeoutMs);
+      if (signal?.aborted) cancel();
+      else signal?.addEventListener('abort', cancel, { once:true });
     });
   }
 

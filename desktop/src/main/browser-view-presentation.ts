@@ -40,8 +40,14 @@ export function subscribeManagedBrowserControlViewport(guest: WebContents, liste
     const entry = managedPresentations.get(guest.id)
     if (!entry) return () => {}
     entry.retainedForAgent = true
+    // Hidden control needs live animation frames only for the duration of a lease.
+    if (!entry.controlViewportListeners.size && !guest.isDestroyed()) guest.setBackgroundThrottling(false)
     entry.controlViewportListeners.add(listener)
-    return () => { entry.controlViewportListeners.delete(listener) }
+    return () => {
+        if (entry.controlViewportListeners.delete(listener) && !entry.controlViewportListeners.size && !guest.isDestroyed()) {
+            guest.setBackgroundThrottling(true)
+        }
+    }
 }
 
 export function isManagedBrowserRetainedForAgent(guest: WebContents): boolean {

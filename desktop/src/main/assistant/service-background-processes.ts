@@ -19,6 +19,19 @@ export async function requestAssistantBackgroundProcesses(
     const session = requireSession(deps.getSnapshot(), input.sessionId)
     const thread = session.threads.find(entry => matchesAssistantThreadId(entry, input.threadId))
     if (!thread) throw new Error('The thread does not belong to this session.')
+    if (input.allChats === true) {
+        if (!deps.runtime.runningWork) throw new Error('Running work across chats is unavailable.')
+        if (action === 'stop' && (!stop.target || stop.all || stop.jobId !== stop.target.jobId || !stop.target.sessionKey
+            || !Number.isFinite(Date.parse(stop.target.startedAt)))) throw new Error('Select a specific running task.')
+        const jobs = await deps.runtime.runningWork(action === 'stop' ? stop.target : undefined)
+        const titles = new Map<string, string>()
+        for (const chat of deps.getSnapshot().sessions) for (const item of chat.threads) {
+            if (chat.title) titles.set(getAssistantCanonicalThreadId(item), chat.title)
+        }
+        return { success: true as const, runtimeAvailable: true, jobs: jobs.map(job => ({
+            ...job, chatTitle: titles.get(job.sessionKey || '') || job.chatTitle
+        })) }
+    }
     const operation = deps.runtime.requestBackgroundProcessOperation
     if (!operation) throw new Error('This runtime does not support background process controls.')
     const runtimeThreadId = getAssistantCanonicalThreadId(thread)

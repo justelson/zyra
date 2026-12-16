@@ -162,6 +162,9 @@ function agentIntent(actionValue: string, subject: 'agent' | 'workflow', label: 
     const target = shortIntentTarget(label, 36)
     if (/spawn|start|run/.test(action)) return subject === 'agent' ? `Starting${target ? ` ${target}` : ' agent'}` : `Running${target ? ` ${target}` : ' workflow'}`
     if (/wait/.test(action)) return `Waiting for ${subject}`
+    if (action === 'message') return 'Sending context to agent'
+    if (action === 'followup') return 'Assigning follow-up'
+    if (action === 'interrupt') return 'Interrupting agent'
     if (/send|steer|input/.test(action)) return `Steering ${subject}`
     if (/resume/.test(action)) return `Resuming ${subject}`
     if (/stop|close/.test(action)) return `Stopping ${subject}`
@@ -358,8 +361,8 @@ export function getAssistantAgentActionEvidence(activity: AssistantActivity): As
         action,
         runId,
         definitionName: text(run?.definitionName) || text(activity.payload?.requestedAgent) || text(args.agent) || text(args.name),
-        label: text(run?.label) || text(activity.payload?.label) || text(args.label) || text(args.name),
-        goal: text(run?.goal) || text(activity.payload?.prompt) || text(args.prompt) || text(activity.detail),
+        label: text(run?.label) || text(activity.payload?.label) || text(args.label) || text(args.name) || text(args.taskName) || text(args.task_name) || text(args.displayName),
+        goal: text(run?.goal) || text(activity.payload?.prompt) || text(args.task) || text(args.prompt) || text(args.message) || text(activity.detail),
         status: text(run?.status) || text(activity.payload?.status),
         elapsedMs: numberValue(run?.elapsedMs) || numberValue(activity.payload?.durationMs),
         run

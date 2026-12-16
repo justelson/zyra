@@ -89,7 +89,7 @@ export function AssistantAgentDirectory({
                                         </span>
                                         <span>{formatAssistantAgentTokens(run.usage.totalTokens)} tokens · {formatAssistantAgentElapsed(run.elapsedMs)}</span>
                                     </span>
-                                    <span className="assistant-agent-directory__status"><AssistantAgentStatusBadge status={run.status} /></span>
+                                    <span className="assistant-agent-directory__status"><AssistantAgentStatusBadge status={run.status} outcome={run.outcome} /></span>
                                     <ChevronRight size={14} className="assistant-agent-directory__open" aria-hidden="true" />
                                 </button>
                             </li>

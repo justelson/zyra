@@ -843,7 +843,7 @@ function createAccessoryShellWindow(state: AccessoryWindowState): BrowserWindow 
             contextIsolation: true,
             nodeIntegration: false,
             webviewTag: false,
-            backgroundThrottling: false,
+            backgroundThrottling: true,
             devTools: is.dev
         }
     })
@@ -894,7 +894,7 @@ function createAssistantUtilityShellWindow(windowId: string, creationOptions: Ut
             contextIsolation: true,
             nodeIntegration: false,
             webviewTag: false,
-            backgroundThrottling: false,
+            backgroundThrottling: true,
             devTools: is.dev
         }
     })
@@ -967,7 +967,7 @@ function createBrowserPopupShellWindow(input: {
                 contextIsolation: true,
                 nodeIntegration: false,
                 webviewTag: false,
-                backgroundThrottling: false,
+                backgroundThrottling: true,
                 devTools: is.dev
             }
         })

@@ -645,7 +645,7 @@ assert(browserDriverSource.includes("await this.inputCommand(guest, 'Input.inser
 assert(browserDriverSource.includes('Click or focus an observed page element before sending target-local keyboard input.'))
 assert(browserDriverSource.includes('buildBrowserPointerPath'))
 assert(/finally \{[\s\S]{0,240}Input\.dispatchMouseEvent'[\s\S]{0,80}mouseReleased/.test(browserDriverSource), 'pressed pointer actions release even when cursor publication or cancellation fails')
-assert(browserViewManagerSource.includes('backgroundThrottling: false'))
+assert(browserViewManagerSource.includes('backgroundThrottling: true'))
 assert(runtimeSource.includes("'Root Browser control ended with its turn.'"))
 assert(protocolSource.includes("operation: 'open_tab'"))
 assert(protocolSource.includes("operation: 'reveal_tab'"))

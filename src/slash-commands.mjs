@@ -12,6 +12,12 @@ const slashCommands = [
     submitOnEnter: true,
   },
   {
+    name: "jobs",
+    description: "inspect or stop commands for this chat",
+    panelLabel: "/jobs [stop cmd-id]",
+    submitOnEnter: true,
+  },
+  {
     name: "agents",
     description: "inspect and manage child agents",
     panelLabel: "/agents [doctor|import claude]",

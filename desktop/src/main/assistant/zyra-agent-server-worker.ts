@@ -206,6 +206,12 @@ export class DesktopAgentServerConnection {
         await client.request('session.pluginAuthority', input, { timeoutMs: 20_000 })
     }
 
+    async runningWork(stop?: import('../../shared/assistant/contracts').AssistantStopBackgroundProcessesInput['target']) {
+        const client = await this.getClient()
+        if (!client.serverMethods?.includes('session.runningWork')) throw new Error('Restart the updated agent to see work across chats.')
+        return client.request('session.runningWork', stop ? { stop } : {})
+    }
+
     async reportChatView(session: string, input: Record<string, unknown>): Promise<void> {
         const client = await this.getClient()
         if (!client.serverMethods?.includes('session.view')) throw new Error('Restart the updated agent server to synchronize chat viewing state.')

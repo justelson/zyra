@@ -34,7 +34,8 @@ assert.equal(f.updates.at(-1).background, true, 'silent adoption is observable')
 assert.equal(f.state.jobs.get(yielded.details.jobId).persistent, false);
 assert.equal(managed.hasManagedBashAutoPollJobs(f.state), true, 'adopted finite work still polls');
 turn.abort();
-assert.equal(f.executions[0].execution.signal.aborted, false, 'yielded process is detached from turn abort');
+assert.equal(f.executions[0].execution.signal.aborted, true, 'yield never releases turn ownership');
+assert.equal(f.updates.at(-1).persistent, false);
 const persistentTurn = new AbortController();
 const persistentRun = f.tool.execute('call-server', { command: 'any name', background: true, wait: 60 }, persistentTurn.signal);
 const server = await Promise.race([persistentRun, new Promise((_, reject) => {
@@ -51,7 +52,7 @@ await managed.waitForManagedBashAutoUpdate(f.state, { waitMs: 0 });
 assert.equal(managed.hasManagedBashAutoPollJobs(f.state), false, 'persistent server cannot drive auto-poll');
 const listed = managed.listManagedBashJobs(f.state);
 assert.equal(listed.jobs.length, 2);
-assert.equal(listed.jobs[0].status, 'completed');
+assert.equal(listed.jobs[0].status, 'stopped');
 assert.equal(listed.jobs[1].command, 'any name');
 assert.equal(listed.jobs[1].toolCallId, 'call-server');
 assert.equal(listed.jobs[1].background, true);
@@ -71,6 +72,22 @@ assert.equal(stopped.jobs.find(job => job.jobId === server.details.jobId).status
 assert.ok(stopped.jobs.find(job => job.jobId === server.details.jobId).completedAt);
 assert.equal(f.executions[1].execution.signal.aborted, true);
 
+assert.equal(server.details.persistent, true);
+assert.equal(f.executions[0].execution.timeout, 3600);
+assert.equal(f.executions[1].execution.timeout, 14400);
+assert.equal(Date.parse(server.details.expiresAt) - Date.parse(server.details.startedAt), 14400000);
+const capped = fixture();
+for (let i = 0; i < 8; ++i) await capped.tool.execute('active'+i, { command:'cap', background:true, timeout:7 });
+assert.equal(capped.executions[0].execution.timeout, 7);
+await assert.rejects(capped.tool.execute('overflow', { command:'extra' }), /active command limit/i);
+assert.equal(capped.executions.length, 8);
+await capped.state.stop({all:true});
+const autopoll = fixture();
+const yielding = await autopoll.tool.execute('poll', {command:'until stopped',wait:0});
+await managed.waitForManagedBashAutoUpdate(autopoll.state, {waitMs:0,maxPolls:1});
+assert.equal(autopoll.state.abortForeground().length, 1);
+await autopoll.state.jobs.get(yielding.details.jobId).done;
+assert.equal(autopoll.state.list().jobs[0].status, 'stopped');
 const g = fixture();
 const foregroundTurn = new AbortController();
 const foregroundRun = g.tool.execute('call-fg', { command: 'finite work', wait: 1 }, foregroundTurn.signal);

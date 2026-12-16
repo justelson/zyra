@@ -76,7 +76,12 @@ function requestToolPermission(request = {}) {
   return new Promise((resolve) => {
     const timer = setTimeout(() => finishPermissionQuestion(requestId, {}, true, 'Approval timed out.'), 10 * 60 * 1000);
     timer.unref?.();
-    pendingPermissionRequests.set(requestId, { resolve, timer, question });
+    const cancel = () => {
+      if (pendingPermissionRequests.has(requestId)) finishPermissionQuestion(requestId, {}, true, 'Agent stopped.');
+    };
+    pendingPermissionRequests.set(requestId, { resolve, timer, question, unlink: () => request.signal?.removeEventListener('abort', cancel) });
+    if (request.signal?.aborted) return cancel();
+    request.signal?.addEventListener('abort', cancel, { once:true });
     publishUserInputRequest({ questions: [question], mode: 'async' }, requestId);
   });
 }
@@ -129,6 +134,7 @@ function finishPermissionQuestion(requestId, answers, cancelled, reason) {
   pendingPermissionRequests.delete(requestId);
   pendingUserInputRequests.delete(requestId);
   clearTimeout(pending.timer);
+  pending.unlink?.();
   const result = { answers, cancelled, permissionDecision: decision, continuationPrompt: null, mode: 'async' };
   send({ type: 'event', event: { type: 'user_input_resolved', requestId, answers, cancelled, reason } });
   pending.resolve(decision);
@@ -1030,7 +1036,9 @@ async function handleFleetOperation(type, payload = {}) {
     case "agents.get":
     case "agents.status": return agents.status(payload.agentRunId);
     case "agents.wait": return agents.wait(payload.agentRunId, payload);
-    case "agents.spawn": return agents.spawn({ ...payload, goal: payload.goal ?? payload.prompt });
+    case "agents.spawn": return agents.spawn({ ...payload, goal: payload.goal ?? payload.task ?? payload.prompt });
+    case "agents.inform": return agents.inform(payload.agentRunId, payload.message);
+    case "agents.followup": return agents.followup(payload.agentRunId, payload.message);
     case "agents.send": return agents.send(payload.agentRunId, payload.message ?? payload.prompt);
     case 'agents.inspectSession': {
       const result = await agents.inspectSession(payload.agentRunId);
@@ -1038,7 +1046,9 @@ async function handleFleetOperation(type, payload = {}) {
     }
     case 'agents.chatPrompt': return agents.chatPrompt(payload.agentRunId, String(payload.prompt || ''));
     case 'agents.receiveThreadMessage': return agents.send(payload.agentRunId, payload.message.text, payload.message);
-    case "agents.stop": return agents.stop(payload.agentRunId, payload.reason, payload.interruption || { kind: 'stopped', source: 'user' });
+    case "agents.stop":
+      if (payload.expectedAttemptId && agents.status(payload.agentRunId).attemptId !== payload.expectedAttemptId) throw new Error('The agent has started another attempt.');
+      return agents.stop(payload.agentRunId, payload.reason, payload.interruption || { kind: 'stopped', source: 'user' });
     case "agents.retry": return agents.retry(payload.agentRunId, payload.overrides ?? {});
     case "agents.resume": return agents.resume(payload.agentRunId, payload.message);
     case "agents.transcript":
@@ -1068,6 +1078,8 @@ function projectFleetSnapshot(snapshot) {
     version: run.version, rootSessionId: snapshot.rootSessionId,
     agentRunId: run.agentRunId, agentId: run.agentId, definitionName: run.definitionName, label: run.label,
     parentAgentRunId: run.parentAgentRunId, workflowRunId: run.workflowRunId, workflowPhaseId: run.phaseId, workflowCallId: null,
+    role: run.role, type: run.type, outcome:run.outcome, attemptId:run.attemptId, maxTurns:run.maxTurns,
+    originalGoal: String(run.originalGoal ?? run.goal ?? "").slice(0, 1000),
     goal: String(run.goal ?? "").slice(0, 1000), status: run.status, depth: run.depth, contextFork: run.contextFork, conversationKind: run.conversationKind,
     attempt: run.attempt, maxAttempts: 1, requestedModel: run.requestedModel, selectedModel: run.selectedModel, modelRoute: run.modelRoute,
     effort: run.effort, requestedTools: run.tools, grantedTools: run.tools, deniedTools: [], deniedCapabilities: [],
@@ -1245,7 +1257,10 @@ async function handleMessage(message) {
     }
     if (message?.type === "managed_bash.list") {
       if (!runtime?.managedBash) throw new Error("Managed command runtime is not connected.");
-      sendResponse(id, true, { result: listManagedBashJobs(runtime.managedBash, message.payload ?? {}) });
+      const { jobs } = listManagedBashJobs(runtime.managedBash, message.payload ?? {});
+      const agents = runtime.fleet?.snapshot?.()?.agents;
+      for (const job of jobs) if (job.ownerAgentRunId) job.ownerLabel = agents?.[job.ownerAgentRunId]?.label;
+      sendResponse(id, true, { result: { jobs, workerBytes: process.memoryUsage.rss() } });
       return;
     }
     if (message?.type === "managed_bash.stop") {

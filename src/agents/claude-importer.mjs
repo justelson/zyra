@@ -102,7 +102,7 @@ export async function previewClaudeAgentFile(file, options = {}) {
     permissionMode: claimedReadOnly ? "read-only" : mappedTools.some((tool) => ["edit", "write"].includes(tool)) ? "writer" : "read-only",
     background: metadata.background !== false,
     isolation: String(metadata.isolation ?? "shared"),
-    maxTurns: Number(metadata.maxTurns ?? 12),
+    maxTurns: Number(metadata.maxTurns ?? 40),
     skills,
     prompt: parsed.prompt,
   };

@@ -193,12 +193,16 @@ try {
   const persistedContext = new ThreadMailbox(server.threads.mailbox.directory).messages.get(contextReceipt.messageId);
   assert.equal(persistedContext.senderConversationKind, 'subagent', 'Restart retains trusted conversation intent');
   const beforePeerContext = structuredClone(fleet.status(b.agentRunId));
-  const beforeChildTurns = fleet.completedHosts.get(b.agentRunId).turnsStarted;
+  fleet.completedHosts.evict(b.agentRunId);
+  assert.equal(fleet.completedHosts.has(b.agentRunId), false);
   await server.threads.request(owner, { agentRunId: supporting.agentRunId,
     input: { action: 'send', threadId: b.threadId, prompt: 'Nested supporting context.', dedupeKey: 'supporting-to-child' } });
   await waitReceipts();
   assert.equal(calls, beforeContextCalls);
-  assert.equal(fleet.completedHosts.get(b.agentRunId).turnsStarted, beforeChildTurns);
+  assert.equal(fleet.completedHosts.has(b.agentRunId), false, 'Supporting evidence does not wake a cold recipient');
+  const coldContext = (await fleet.getTranscript(b.agentRunId)).entries.filter(entry => entry.details?.text === 'Nested supporting context.');
+  assert.equal(coldContext.length, 1);
+  assert.equal(coldContext[0].display, false);
   assert.deepEqual(fleet.status(b.agentRunId), beforePeerContext, 'Completed recipients retain outcome, result and accounting without a fake restart');
   const peerToRoot = await server.threads.request(owner, { agentRunId: a.agentRunId,
     input: { action: 'send', threadId: owner.sessionKey, prompt: 'A genuine independent peer request.', dedupeKey: 'peer-to-root' } });

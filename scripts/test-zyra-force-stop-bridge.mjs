@@ -32,7 +32,7 @@ export async function createZyraSession(value) {
       dispose() {}
     },
     managedBash: {
-      jobs: new Map([['foreground-job', job], ['persistent-job', { background: true, abortController: backgroundController, done: Promise.resolve() }]]),
+      jobs: new Map([['foreground-job', job], ['persistent-job', { background: true, persistent: true, abortController: backgroundController, done: Promise.resolve() }]]),
       abortAll() { record('abort-all'); abortController.abort(); backgroundController.abort(); }
     },
     fleet: { async cancelAll() { record('abort-fleet'); } }

@@ -1,3 +1,4 @@
+import { runningWork } from './running-work.mjs';
 import { readPermissionDecision } from '../permission-question.mjs';
 import { prepareAgentUpdate, cancelAgentUpdate, releaseAgentUpdate } from './update-maintenance.mjs';
 import { assertRuntimeStartAllowed, recordInstallHandoff } from './install-guard.mjs';
@@ -48,7 +49,9 @@ const BRIDGE_CONNECT_TIMEOUT_MS = 60_000;
 const DESKTOP_WORKSPACE_TIMEOUT_MS = 15_000;
 const DESKTOP_WORKSPACE_KINDS = new Set(["browser", "details", "explorer", "resources", "agents", "diff", "terminal"]);
 const DESKTOP_WORKSPACE_OPERATIONS = new Set(["open", "list", "show"]);
-const ACTIVE_FLEET_STATUSES = new Set(["queued", "starting", "running", "waiting", "blocked", "paused", "recovering"]);
+// Paused, blocked and recovered records are durable. Only live executions
+// or outstanding user decisions need to pin a detached worker.
+const ACTIVE_FLEET_STATUSES = new Set(["queued", "starting", "running", "waiting"]);
 const BRIDGE_REQUEST_PATTERN = /^(?:prompt|thread_message\.receive|configure|preferences\.get|memory\.configure|memory\.run|memory\.global\.configure|auth\.refresh|abort|bash\.abort|steer|model_ping|follow_up|compact|clear_queue|reload|canonical_message\.(?:append|find)|managed_bash\.(?:list|stop)|approval\.respond|user_input\.respond|agents\.[a-zA-Z0-9._-]+|workflows\.[a-zA-Z0-9._-]+)$/;
 
 function hashAuthorityProof(value) {
@@ -382,6 +385,7 @@ export class ZyraAgentServer extends EventEmitter {
   }
 
   async handleRequest(client, method, params) {
+    if (method === 'session.runningWork') return runningWork(this, client, params);
     if (method === 'server.prepareUpdate') return prepareAgentUpdate(this, client, params);
     if (method === 'server.cancelUpdate') return cancelAgentUpdate(this, client, params);
     if (method === 'tools.status') return this.externalTools.status();
@@ -1889,11 +1893,22 @@ class ServerOwnedSession {
     return !this.parentOwner && [...this.server.sessions.values()].some(view => view.parentOwner === this && !view.disposed && view.clients.size > 0);
   }
 
+  canIdle() {
+    return !this.disposed && !this.clients.size && !this.hasAttachedChildClients() && !this.activeRequests
+      && !this.hasBackgroundWork() && this.latestTurn?.state !== "running"
+      && !this.pendingApprovalRequestIds.size && !this.pendingUserInputRequestIds.size;
+  }
+
   scheduleIdleStop() {
-    if (this.disposed || this.clients.size > 0 || this.hasAttachedChildClients() || this.activeRequests > 0 || this.hasBackgroundWork() || this.idleTimer) return;
+    if (!this.canIdle()) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+      return;
+    }
+    if (this.idleTimer) return;
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null;
-      if (this.clients.size > 0 || this.hasAttachedChildClients() || this.activeRequests > 0 || this.hasBackgroundWork()) return;
+      if (!this.canIdle()) return;
       this.dispose("Detached session reached its idle timeout.");
       this.server.removeSession(this);
     }, this.idleTimeoutMs);

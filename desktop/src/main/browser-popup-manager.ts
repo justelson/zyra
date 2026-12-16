@@ -112,7 +112,7 @@ function hardenPopupWebPreferences(sourceContents: WebContents): Electron.WebPre
         allowRunningInsecureContent: false,
         navigateOnDragDrop: false,
         safeDialogs: true,
-        backgroundThrottling: false,
+        backgroundThrottling: true,
         devTools: false
     }
 }

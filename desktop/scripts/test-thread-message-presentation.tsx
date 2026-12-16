@@ -13,7 +13,6 @@ import { findAssistantThreadLink } from '../src/renderer/src/pages/assistant/ass
 mock.module('../src/renderer/src/pages/assistant/DeveloperWorkspaceMenu', () => ({ DeveloperWorkspaceMenu: () => null }))
 // Canvas-dependent Markdown is verified in the hidden renderer fixture.
 mock.module('../src/renderer/src/pages/assistant/AssistantTimelineText', () => ({ CollapsibleUserMessageBody: ({ content }: { content: string }) => <span>{content}</span> }))
-const { AssistantConversationHeader } = await import('../src/renderer/src/pages/assistant/AssistantConversationHeader')
 const { AssistantTimelineThreadMessage } = await import('../src/renderer/src/pages/assistant/AssistantTimelineThreadMessage')
 const { AssistantConversationHeader } = await import('../src/renderer/src/pages/assistant/AssistantConversationHeader')
 

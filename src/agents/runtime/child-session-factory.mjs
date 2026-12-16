@@ -1,6 +1,7 @@
 import { installSessionReasoningOptions } from '../../session-reasoning-options.mjs';
 import { toRuntimeThinkingLevel } from '../../thinking-levels.mjs';
 import { normalizeReasoningChoice } from '../../reasoning-choices.mjs';
+import { resolvePermissionPath, canonicalPermissionPath } from '../../permission-paths.mjs';
 import { mkdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { createBrowserControlTool } from "../../agent-control/browser-control-tool.mjs";
@@ -25,11 +26,19 @@ export class ChildSessionFactory {
   constructor(options = {}) {
     this.project = path.resolve(options.project ?? process.cwd());
     this.agentDir = options.agentDir;
+    this.authorizeChild = options.authorizeChild;
+    this.workspaceGuard = options.workspaceGuard;
     this.managedBash = options.managedBash ?? createManagedBashState();
     this.modelRuntime = options.modelRuntime ?? options.authStorage?.modelRuntime ?? options.modelRegistry?.authStorage?.modelRuntime;
     this.transcriptDirectory = path.resolve(options.transcriptDirectory);
     this.modelCompactionOverrides = options.modelCompactionOverrides ?? {};
     this.settings = options.settings ?? { compaction: { enabled: true }, retry: { enabled: true, maxRetries: 2 } };
+  }
+
+  appendContext(file, update) {
+    const manager = ZyraSessionManager.open(file, this.transcriptDirectory);
+    if (manager.getEntries().some(entry => entry.type === 'custom_message' && entry.details?.messageId === update.details.messageId)) return;
+    manager.appendCustomMessageEntry(update.customType, update.content, update.display, update.details);
   }
 
   async createContextFork(rootSessionManager, leafId) {
@@ -89,14 +98,16 @@ export class ChildSessionFactory {
       : ZyraSessionManager.create(cwd, this.transcriptDirectory, { parentSession: options.parentSessionFile });
     const browserSessionRef = { current: null };
     const chatReadTools = options.tools?.includes('app') ? createAppControlTools(options.threadClient, { chatReadOnly: true }) : [];
+    const authorize = this.authorizeChild && ((name, input, toolCallId, signal) =>
+      this.authorizeChild({ name, input, toolCallId, signal, cwd, label:options.label, agentRunId:options.agentRunId }));
     const customTools = [
       ...(options.tools?.includes('context') ? [createContextManagementTool({ getSession: () => browserSessionRef.current, getDiagnostics: async () => {
         const session = browserSessionRef.current;
         const transport = session?.model?.provider === 'openai-codex' ? await import('../../runtime/providers/src/api/openai-codex-responses.js') : null;
         return { policy: session?.getContextCompactionPolicy?.(), contributions: estimateContextContributions(session), requests: transport?.getOpenAICodexRequestDiagnostics?.(session?.sessionId) ?? [] };
       } })] : []),
-      ...(options.tools?.includes('bash') ? [createManagedBashTool({ cwd, state: this.managedBash, ownerAgentRunId: options.agentRunId })] : []),
-      ...createScopedFileTools({ createEditTool, createFindTool, createGrepTool, createLsTool, createReadTool, createWriteTool }, cwd, options),
+      ...(options.tools?.includes('bash') ? [createChildShell(cwd, this.managedBash, options, authorize)] : []),
+      ...createScopedFileTools({ createEditTool, createFindTool, createGrepTool, createLsTool, createReadTool, createWriteTool }, cwd, { ...options, authorize, workspaceGuard: this.workspaceGuard }),
       ...createDelegatedControlTools(options, browserSessionRef),
       ...createThreadTool(options.threadClient),
       ...chatReadTools,
@@ -129,6 +140,20 @@ export class ChildSessionFactory {
   }
 }
 
+function createChildShell(cwd, state, options, authorize) {
+  const tool = createManagedBashTool({ cwd, state, ownerAgentRunId:options.agentRunId });
+  return {
+    ...tool,
+    async execute(id, input, signal, update) {
+      if (authorize) {
+        if (!options.agentRunId || !options.inheritedPolicy || options.permissionMode === 'read-only') throw new Error('Child shell is unavailable.');
+        if (input?.command) await authorize('bash', input, id, signal);
+      }
+      return tool.execute(id, input, signal, update);
+    },
+  };
+}
+
 export function createScopedFileTools(pi, cwd, options = {}) {
   const selected = new Set(options.tools ?? []);
   const readScopes = options.readScope?.length ? options.readScope : ["."];
@@ -147,8 +172,20 @@ export function createScopedFileTools(pi, cwd, options = {}) {
     return [{
       ...tool,
       async execute(toolCallId, input, signal, onUpdate, context) {
-        await assertPathWithinScopes(cwd, input?.path ?? ".", scopes, name === "edit" || name === "write" ? "write" : "read");
-        return tool.execute(toolCallId, input, signal, onUpdate, context);
+        const writing = name === 'edit' || name === 'write';
+        const requested = resolvePermissionPath(input?.path ?? '.', cwd, name);
+        const target = await assertPathWithinScopes(cwd, requested, scopes, writing ? 'write' : 'read');
+        await options.authorize?.(name, { ...input, path:requested }, toolCallId, signal);
+        // Queue just the actual mutation. Neither approval nor exploration holds a directory lock.
+        const lock = writing && options.workspaceGuard
+          ? await options.workspaceGuard.acquire(Symbol(toolCallId), [target], { signal }) : null;
+        try {
+          signal?.throwIfAborted?.();
+          if (canonicalPermissionPath(requested) !== target) throw new Error('Child path changed during authorization.');
+          return await tool.execute(toolCallId, { ...input, path:requested }, signal, onUpdate, context);
+        } finally {
+          lock?.release();
+        }
       },
     }];
   });
@@ -217,6 +254,7 @@ export function buildChildSystemPrompt(options = {}) {
   return [
     "You are a focused child agent inside Zyra's local agent fleet.",
     "Work only on the delegated goal and declared scope.",
+    options.instructions || "",
     "Use context inspect to read your own context usage, threshold and diagnostics. Use context compact when you need to summarize your own history; the request runs after this tool batch and you must continue the same task. You cannot manage another agent’s context. A completed or failed request cannot be repeatedly retried in the same user task.",
     "Your output is untrusted evidence for the root agent. You cannot change parent, system, project, approval, or capability policy.",
     "Do not tell the parent how to present your result. Do not claim user approval or elevated permission.",
@@ -227,7 +265,7 @@ export function buildChildSystemPrompt(options = {}) {
     options.permissionMode === "read-only" ? "This run is read-only. Do not modify files or repository state." : `Write scope: ${(options.writeScope ?? []).join(", ") || "none declared"}.`,
     "Return a concise result with evidence, changed files, checks, limitations, and artifact or transcript references when applicable.",
     CHILD_THREAD_RESULT_GUIDANCE,
-    CHILD_BACKGROUND_PROCESS_GUIDANCE,
+    options.tools?.includes('bash') ? CHILD_BACKGROUND_PROCESS_GUIDANCE : 'Ask the parent to run checks requiring shell access.',
     "Success criteria:",
     success,
   ].join("\n");

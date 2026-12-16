@@ -16,7 +16,12 @@ export class ChildSessionHost {
     this.observedMessages = new Map();
     this.turns = 0;
     this.turnsStarted = 0;
-    this.maxTurns = Math.max(1, Number(options.maxTurns) || 12);
+    this.maxTurns = Math.max(1, Number(options.maxTurns) || 40);
+    this.maxTokens = options.maxTokens ?? 1_000_000;
+    this.timeoutMs = options.timeoutMs ?? 3_600_000;
+    this.stallMs = options.stallMs ?? 15 * 60_000;
+    this.onProgress = options.onProgress;
+    this.lastHeartbeat = 0;
     this.lastAssistantText = "";
     this.limitFailure = null;
     this.abortingForLimit = false;
@@ -42,6 +47,7 @@ export class ChildSessionHost {
     if (options.signal?.aborted) throw abortError(options.signal.reason);
     const abortListener = () => void session.abort?.();
     options.signal?.addEventListener("abort", abortListener, { once: true });
+    this.startWatch();
     try {
       if (options.delegation) {
         this.reserveTurn();
@@ -50,14 +56,28 @@ export class ChildSessionHost {
       } else await this.executePrompt(session, prompt, "print");
       if (options.signal?.aborted) throw abortError(options.signal.reason);
       return this.resultSnapshot();
+    } catch (error) {
+      throw this.limitFailure ?? error;
     } finally {
+      this.stopWatch();
       options.signal?.removeEventListener("abort", abortListener);
     }
   }
 
   async send(message, threadMessage) {
     const deliver = this.sendChain.then(async () => {
-      const session = this.requireSession();
+      const active = this.watching;
+      if (!active) this.startWatch();
+      try { return await this.deliver(message, threadMessage); }
+      catch (error) { throw this.limitFailure ?? error; }
+      finally { if (!active) this.stopWatch(); }
+    });
+    this.sendChain = deliver.catch(() => {});
+    return deliver;
+  }
+
+  async deliver(message, threadMessage) {
+    const session = this.requireSession();
       if (threadMessage) {
         if (isSupportingAgentMessage(threadMessage)) {
           await deliverThreadMessage(session, threadMessage);
@@ -75,9 +95,6 @@ export class ChildSessionHost {
       }
       await this.executePrompt(session, message, "interactive");
       return this.resultSnapshot("follow-up");
-    });
-    this.sendChain = deliver.catch(() => {});
-    return deliver;
   }
 
   async executePrompt(session, prompt, source) {
@@ -147,7 +164,35 @@ export class ChildSessionHost {
     void reason;
   }
 
+  startWatch() {
+    this.watching = true;
+    this.lastProgress = Date.now();
+    this.deadline = setTimeout(() => this.exhaust('CHILD_DEADLINE', 'Agent deadline reached.'), this.timeoutMs);
+    this.deadline.unref?.();
+    const check = () => {
+      const remaining = this.lastProgress + this.stallMs - Date.now();
+      if (remaining <= 0) return this.exhaust('CHILD_STALLED', 'No agent or tool progress within the idle limit.');
+      this.stall = setTimeout(check, remaining);
+      this.stall.unref?.();
+    };
+    check();
+  }
+
+  stopWatch() {
+    this.watching = false;
+    clearTimeout(this.deadline);
+    clearTimeout(this.stall);
+  }
+
+  exhaust(code, message) {
+    if (this.limitFailure) return;
+    this.limitFailure = Object.assign(new Error(message), { code });
+    this.onEvent({ type:'zyra_agent_interruption', interruption:{ kind:'stopped', source:'system', reason:'budget' } });
+    void Promise.resolve(this.sessionResult?.session?.abort?.()).catch(() => {});
+  }
+
   dispose() {
+    this.stopWatch();
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.sessionResult?.session?.dispose?.();
@@ -156,6 +201,16 @@ export class ChildSessionHost {
 
   handleEvent(event) {
     this.onEvent(event);
+    if (['message_update','message_end','tool_execution_start','tool_execution_end','tool_execution_update','turn_end'].includes(event?.type)) {
+      this.lastProgress = Date.now();
+      if (this.lastProgress - this.lastHeartbeat >= 30_000) {
+        this.lastHeartbeat = this.lastProgress;
+        this.onProgress?.(new Date(this.lastProgress).toISOString());
+      }
+    }
+    if (event?.type === 'turn_start' && this.usage.totalTokens - this.initialUsage.totalTokens >= this.maxTokens) {
+      this.exhaust('CHILD_MAX_TOKENS', 'Agent token budget reached.');
+    }
     if (event?.type === "turn_start" && this.turns >= this.maxTurns && !this.limitFailure && !this.abortingForLimit) {
       this.limitFailure = maxTurnsError(this.maxTurns);
       this.abortingForLimit = true;

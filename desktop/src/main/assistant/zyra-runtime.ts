@@ -906,7 +906,7 @@ export function classifyZyraToolActivity(input: {
             : null
     )
     const query = firstToolString(args, ['query', 'q', 'pattern', 'search'])
-    const prompt = firstToolString(args, ['prompt', 'message', 'input'])
+    const prompt = firstToolString(args, ['prompt', 'task', 'message', 'input'])
     const patch = firstToolString(args, ['patch', 'diff'])
     const patchStats = getPatchStats(patch)
     const resultDetails = asRecord(result?.['details']) || asRecord(asRecord(partialResult)?.['details'])
@@ -1029,7 +1029,7 @@ export function classifyZyraToolActivity(input: {
         return {
             kind: compact,
             summary: `${running ? 'Running' : failed ? 'Failed' : 'Completed'} ${compact} ${action}`,
-            detail: firstToolString(args, ['label', 'name', 'prompt']) || runId || output || toolName,
+            detail: firstToolString(parsedOutput, ['label']) || firstToolString(args, ['label', 'name', 'taskName', 'task_name', 'displayName', 'task', 'prompt', 'message']) || runId || output || toolName,
             data: {
                 ...baseData,
                 category: compact,
@@ -1038,7 +1038,7 @@ export function classifyZyraToolActivity(input: {
                 agentRunId: compact === 'agent' ? runId || undefined : undefined,
                 workflowRunId: compact === 'workflow' ? runId || undefined : undefined,
                 requestedAgent: firstToolString(args, ['agent']) || undefined,
-                label: firstToolString(args, ['label', 'name']) || undefined,
+                label: firstToolString(parsedOutput, ['label']) || firstToolString(args, ['label', 'name', 'taskName', 'task_name', 'displayName']) || undefined,
                 prompt: prompt || undefined,
                 run: parsedOutput || undefined
             }
@@ -2576,7 +2576,7 @@ export class ZyraRuntime extends EventEmitter {
             }
             if (context.runningManagedCommandJobIds.size > 0) {
                 const jobs = readAssistantBackgroundProcessList((await worker.request('managed_bash.list'))['jobs'])
-                const unfinished = jobs.filter(job => job.status === 'running' && !job.background)
+                const unfinished = jobs.filter(job => job.status === 'running' && !(job.persistent ?? job.background))
                 if (unfinished.length) {
                     for (const job of unfinished) await worker.request('managed_bash.stop', { jobId: job.jobId })
                     throw new Error('The agent returned before its foreground command finished. Verify its effects before retrying.')
@@ -2602,7 +2602,7 @@ export class ZyraRuntime extends EventEmitter {
             else if (worker.isAlive() && context.runningManagedCommandJobIds.size > 0) {
                 try {
                     const jobs = readAssistantBackgroundProcessList((await worker.request('managed_bash.list'))['jobs'])
-                    ownsBackgroundJobs = jobs.some(job => job.background && (job.status === 'running' || job.cleanupFailed))
+                    ownsBackgroundJobs = jobs.some(job => (job.persistent ?? job.background) && (job.status === 'running' || job.cleanupFailed))
                 } catch (error) {
                     // Preserve a live owner when its process state cannot be verified.
                     ownsBackgroundJobs = true
@@ -2659,6 +2659,31 @@ export class ZyraRuntime extends EventEmitter {
         return context.worker.request(`${namespace}.${action}`, payload)
     }
 
+    async runningWork(stop?: import('../../shared/assistant/contracts').AssistantStopBackgroundProcessesInput['target']) {
+        const voice = stop?.jobId.startsWith('voice-private:')
+        const response = await this.getAgentServerConnection(resolveZyraRoot()).runningWork(voice ? undefined : stop)
+        const jobs = readAssistantBackgroundProcessList(response['jobs'])
+        let found = false
+        for (const [id, owner] of this.privateVoiceBackgroundWorkers) {
+            const target = voice && stop && owner.localThreadId === stop.sessionKey && stop.jobId.startsWith(id + '/')
+            if (target) {
+                found = true
+                await owner.worker.request('managed_bash.stop', { jobId: stop.jobId.slice(id.length + 1), expectedStartedAt: stop.startedAt })
+            }
+            const result = await owner.worker.request('managed_bash.list')
+            const active = readAssistantBackgroundProcessList(result['jobs']).filter(job => job.status === 'running' || job.cleanupFailed)
+            if (!active.length) {
+                owner.unsubscribe()
+                owner.worker.dispose()
+                this.privateVoiceBackgroundWorkers.delete(id)
+                this.privateVoiceThreadTargets.delete(id)
+            }
+            for (const job of active) jobs.push({ ...job, jobId: id + '/' + job.jobId, sessionKey: owner.localThreadId, chatTitle: 'Voice' })
+        }
+        if (voice && !found) throw new Error('That Voice process is no longer available.')
+        return jobs
+    }
+
     async requestBackgroundProcessOperation(threadId: string, action: 'list' | 'stop', payload: { jobId?: string; all?: boolean } = {}) {
         const context = this.getSessionContext(threadId)
         const localThreadId = context?.localThreadId || threadId
@@ -2672,7 +2697,7 @@ export class ZyraRuntime extends EventEmitter {
             await this.ensureConnected(context)
             const canonicalAction = privateOwner ? 'list' : action
             const result = await context.worker.request(`managed_bash.${canonicalAction}`, privateOwner ? {} : payload)
-            jobs.push(...readAssistantBackgroundProcessList(result['jobs']))
+            jobs.push(...readAssistantBackgroundProcessList(result['jobs']).map(job => ({ ...job, workerBytes: typeof result['workerBytes'] === 'number' ? result['workerBytes'] : undefined })))
         } else if (!owners.length) {
             // Preserve the existing unavailable-session error when there is no private owner.
             this.requireSession(threadId)

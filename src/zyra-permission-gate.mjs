@@ -354,7 +354,10 @@ export function createZyraPermissionGateExtension(options = {}) {
       };
     }
 
-    const decision = await requestPermission({ ...approvalRequest, toolCallId: event?.toolCallId });
+    const actor = event?.childAgent;
+    const decision = await requestPermission({ ...approvalRequest, toolCallId: event?.toolCallId,
+      ...(actor ? { title: actor.label + ' · ' + approvalRequest.title, agentRunId: actor.id, signal:event.signal } : {}),
+    });
     if (decision === "acceptForSession") {
       sessionGrants.add(request.grantKey);
       return undefined;

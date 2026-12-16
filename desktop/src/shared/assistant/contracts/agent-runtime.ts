@@ -33,6 +33,12 @@ export interface AgentRunState {
     workflowPhaseId: string | null
     workflowCallId: string | null
     goal: string
+    originalGoal?: string
+    outcome?: string | null
+    type?: string
+    role?: string | null
+    maxTurns?: number
+    attemptId?: string
     status: AgentRunStatus
     depth: number
     contextFork: boolean

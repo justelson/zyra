@@ -52,12 +52,12 @@ const STATUS_STYLES: Record<AgentRunStatus, { badge: string; dot: string; pulse?
     recovering: { badge: 'bg-violet-400/[0.07] text-violet-100/75', dot: 'bg-violet-300', pulse: true }
 }
 
-export function AssistantAgentStatusBadge({ status }: { status: AgentRunStatus }) {
+export function AssistantAgentStatusBadge({ status, outcome }: { status: AgentRunStatus; outcome?: string | null }) {
     const style = STATUS_STYLES[status]
     return (
         <span className={cn('inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 text-[8px] font-semibold capitalize tracking-[0.02em]', style.badge)}>
             <span className={cn('size-1.5 rounded-full', style.dot, style.pulse && 'motion-safe:animate-pulse')} aria-hidden="true" />
-            {status}
+            {outcome || status}
         </span>
     )
 }

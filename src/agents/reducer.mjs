@@ -125,7 +125,11 @@ function applyEventMutation(state, event) {
     }
     case "agent.result.completed":
       patchAgent(state, event, {
-        status: "completed",
+        status: payload.outcome && payload.outcome !== 'completed' ? 'failed' : 'completed',
+        outcome: payload.outcome || 'completed',
+        error: payload.outcome && payload.outcome !== 'completed'
+          ? { code: 'CHILD_' + payload.outcome.toUpperCase(), message: payload.result?.text?.slice(0, 2000) } : null,
+        worktree: payload.worktree,
         result: payload.result,
         artifacts: payload.artifacts,
         transcriptRef: payload.transcriptRef,
@@ -137,6 +141,9 @@ function applyEventMutation(state, event) {
     case "agent.failed":
       patchAgent(state, event, {
         status: payload.status ?? "failed",
+        outcome: payload.outcome ?? (/^CHILD_(MAX_|DEADLINE|STALL)/.test(payload.error?.code) ? 'budget exhausted' : payload.status ?? 'failed'),
+        ...(payload.result ? { result:payload.result } : {}),
+        ...(payload.worktree ? { worktree:payload.worktree } : {}),
         error: payload.error ?? { message: "Agent failed." },
         completedAt: payload.completedAt ?? event.occurredAt,
         elapsedMs: payload.elapsedMs,

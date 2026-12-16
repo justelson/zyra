@@ -102,7 +102,7 @@ export class BrowserRecordingOverlayManager {
                 additionalArguments: [BROWSER_RECORDING_OVERLAY_PRELOAD_ARGUMENT],
                 partition: 'zyra-recording-controls',
                 sandbox: true, contextIsolation: true, nodeIntegration: false,
-                webSecurity: true, backgroundThrottling: false
+                webSecurity: true, backgroundThrottling: true
             } })
             view.setBackgroundColor('#00000000')
             view.setVisible(false)

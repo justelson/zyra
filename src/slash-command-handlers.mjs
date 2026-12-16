@@ -103,6 +103,8 @@ async function handleSlashCommand(runtime, ui, text, parsed, controls = {}) {
     case "commands":
       ui.commands();
       return true;
+    case "jobs":
+      return runJobs(runtime, ui, arg);
     case "agents":
       return runAgents(runtime, ui, arg);
     case "agent":
@@ -283,16 +285,41 @@ async function runAgents(runtime, ui, arg) {
   return true;
 }
 
+export async function runJobs(runtime, ui, arg) {
+  const input = String(arg ?? '').trim();
+  const stop = input.match(/^stop\s+(cmd-\d+)$/);
+  if (input && !stop) throw new Error('Usage: /jobs or /jobs stop cmd-1');
+  if (!runtime.managedBash?.list) throw new Error('Command controls are unavailable in this session.');
+  if (stop) await runtime.managedBash.stop({ jobId:stop[1] });
+  const { jobs, workerBytes } = await runtime.managedBash.list();
+  const active = jobs.filter(job => job.status === 'running' || job.cleanupFailed);
+  const lines = active.map(job => {
+    const owner = job.ownerLabel || (job.ownerAgentRunId && runtime.fleet?.snapshot?.()?.agents?.[job.ownerAgentRunId]?.label);
+    const mode = job.cleanupFailed ? 'cleanup unconfirmed' : job.persistent ? 'persistent' : 'turn';
+    const elapsed = Math.floor(Math.max(0, Date.now() - Date.parse(job.startedAt)) / 1000);
+    const expiry = job.expiresAt ? ' · expires ' + new Date(job.expiresAt).toLocaleTimeString() : '';
+    const command = job.command.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').slice(0, 200);
+    return [job.jobId, owner, mode, elapsed + 's' + expiry, command].filter(Boolean).join(' · ');
+  });
+  if (workerBytes && lines.length) lines.push('Chat worker memory ' + Math.round(workerBytes / 1048576) + ' MiB');
+  ui.info(lines.join('\n') || 'No running commands in this chat.');
+  return true;
+}
+
 async function runAgent(runtime, ui, arg) {
   if (!runtime.fleet) throw new Error("Agent fleet is unavailable in this session.");
   const [name, ...rest] = String(arg ?? "").trim().split(/\s+/).filter(Boolean);
   if (!name) { ui.info("Usage: /agent <name> <task>"); return true; }
-  if (["send", "stop", "retry", "resume", "status", "wait"].includes(name)) {
+  if (["send", "message", "followup", "interrupt", "stop", "retry", "resume", "status", "wait"].includes(name)) {
     const [agentRunId, ...messageParts] = rest;
     if (!agentRunId) throw new Error(`/agent ${name} requires an agent run id.`);
     let result;
     if (name === "send") result = await runtime.fleet.send(agentRunId, messageParts.join(" "));
-    if (name === "stop") result = await runtime.fleet.stop(agentRunId);
+    if (name === "message" || name === "followup") {
+      if (!messageParts.length) throw new Error('Include a message after the agent id.');
+      result = await runtime.fleet[name === 'message' ? 'inform' : 'followup'](agentRunId, messageParts.join(' '));
+    }
+    if (name === "stop" || name === "interrupt") result = await runtime.fleet.stop(agentRunId);
     if (name === "retry") result = await runtime.fleet.retry(agentRunId, messageParts.length ? { goal: messageParts.join(" ") } : {});
     if (name === "resume") result = await runtime.fleet.resume(agentRunId, messageParts.join(" ") || undefined);
     if (name === "status") result = runtime.fleet.status(agentRunId);
@@ -302,6 +329,11 @@ async function runAgent(runtime, ui, arg) {
   }
   const prompt = rest.join(" ");
   if (!prompt) throw new Error("Named agent invocation requires a task.");
+  if (name === 'spawn') {
+    const result = await runtime.fleet.spawn({ task:prompt, goal:prompt });
+    ui.info('Queued ' + result.label + ' · ' + result.agentRunId);
+    return true;
+  }
   const result = await runtime.fleet.spawn({ agent: name.replace(/^@agent-/, ""), prompt, goal: prompt, background: true });
   ui.info(`Agent queued: ${result.agentRunId} · ${result.model}. Keep chatting or open /agents.`);
   return true;
@@ -310,7 +342,7 @@ async function runAgent(runtime, ui, arg) {
 async function runSubtask(runtime, ui, arg) {
   const prompt = String(arg ?? "").trim();
   if (!prompt) throw new Error("Usage: /subtask <task>");
-  const result = await runtime.fleet.spawn({ prompt, goal: prompt, contextFork: true, label: "subtask", background: true });
+  const result = await runtime.fleet.spawn({ prompt, goal: prompt, contextFork: true, background: true });
   ui.info(`Context-forked subtask queued: ${result.agentRunId}.`);
   return true;
 }

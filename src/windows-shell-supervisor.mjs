@@ -82,9 +82,13 @@ public static class ZyraShellSupervisor {
       shell.StandardInput.Close();
       shell.WaitForExit();
       Accounting accounting;
+      int interval = 25;
       do {
         if (!QueryInformationJobObject(job, 1, out accounting, (uint)Marshal.SizeOf(typeof(Accounting)), IntPtr.Zero)) throw new InvalidOperationException("Could not track background command processes.");
-        if (accounting.activeProcesses > 0) Thread.Sleep(25);
+        if (accounting.activeProcesses > 0) {
+          Thread.Sleep(interval);
+          interval = Math.Min(interval * 2, 500);
+        }
       } while (accounting.activeProcesses > 0);
       Task.WaitAll(output, error);
       return shell.ExitCode;

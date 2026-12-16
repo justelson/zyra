@@ -26,13 +26,13 @@ export class AgentDockComponent {
     if (this.selectedIndex >= agents.length) this.selectedIndex = Math.max(0, agents.length - 1);
     const running = agents.filter((run) => ["starting", "running", "recovering"].includes(run.status)).length;
     const waiting = agents.filter((run) => ["queued", "waiting", "blocked"].includes(run.status)).length;
-    const lines = ["", `  ${this.theme.primary}Agents${reset}  ${this.theme.muted}${running} running${waiting ? ` · ${waiting} waiting` : ""}${workflows.length ? ` · ${workflows.length} workflow${workflows.length === 1 ? "" : "s"}` : ""}${reset}`];
+    const lines = ["", `  ${this.theme.primary}Agents${reset}  ${this.theme.muted}${running} running${waiting ? ` Â· ${waiting} waiting` : ""}${workflows.length ? ` Â· ${workflows.length} workflow${workflows.length === 1 ? "" : "s"}` : ""}${reset}`];
     for (const [index, run] of agents.slice(0, this.maxRows).entries()) {
       const selected = this.focused && index === this.selectedIndex;
-      const marker = selected ? `${this.theme.accent}›${reset}` : " ";
+      const marker = selected ? `${this.theme.accent}â€º${reset}` : " ";
       const label = truncatePlain(run.label ?? run.agentId ?? "agent", Math.max(8, Math.floor(width * 0.38)));
       const detail = truncatePlain(run.activity?.summary ?? run.goal ?? run.status, Math.max(8, width - label.length - 22));
-      lines.push(`  ${marker} ${this.theme.primary}${label}${reset}  ${this.theme.muted}${conciseModel(run.selectedModel)} · ${detail}${reset}`);
+      lines.push(`  ${marker} ${this.theme.primary}${label}${reset}  ${this.theme.muted}${conciseModel(run.selectedModel)} Â· ${detail}${reset}`);
     }
     return lines;
   }

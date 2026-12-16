@@ -2453,7 +2453,7 @@ export class AssistantService {
         }
         if (!this.disposeRequested) {
             this.modelCatalogTimer = setInterval(() => {
-                if (!this.disposeRequested) void this.listModels(false).catch(error => log.warn('[Assistant] Model catalog refresh failed', error))
+                if (!this.disposeRequested && isAssistantModelCatalogRefreshDue(this.modelCatalogLastAttemptAt, Date.now(), this.modelCatalogLastRefreshFailed)) void this.listModels(false).catch(error => log.warn('[Assistant] Model catalog refresh failed', error))
             }, 60_000)
             this.modelCatalogTimer.unref()
         }

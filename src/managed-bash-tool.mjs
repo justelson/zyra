@@ -12,11 +12,14 @@ const FINAL_OUTPUT_LINES = 2000;
 const STATUS_OUTPUT_CHARS = 24000;
 const FINAL_OUTPUT_CHARS = 50000;
 const LIVE_UPDATE_INTERVAL_MS = 500;
-const MAX_RETAINED_TERMINAL_JOBS = 64;
+const MAX_RETAINED_TERMINAL_JOBS = 16;
+const MAX_ACTIVE_JOBS = 8;
+const DEFAULT_TIMEOUT_SECONDS = 3600;
+const SERVER_TIMEOUT_SECONDS = 4 * 3600;
 
 const bashSchema = Type.Object({
   command: Type.Optional(Type.String({ description: "Bash command to execute. Required for action=run." })),
-  timeout: Type.Optional(Type.Number({ description: "Timeout in seconds for the command process." })),
+  timeout: Type.Optional(Type.Number({ description: "Lifetime in seconds, default 1 hour or 4 hours for an intentional server or watcher." })),
   background: Type.Optional(Type.Boolean({ description: MANAGED_BASH_BACKGROUND_DESCRIPTION })),
   action: Type.Optional(Type.Union([
     Type.Literal("run"),
@@ -37,8 +40,8 @@ export function createManagedBashState() {
         if (!job.completedAt) stopJob(job, reason);
       }
     },
-    abortForeground(reason = "Command aborted") {
-      return abortManagedBashForegroundJobs(state, reason);
+    abortForeground(reason = "Command aborted", ownerAgentRunId) {
+      return abortManagedBashForegroundJobs(state, reason, ownerAgentRunId);
     },
     list(input) {
       return listManagedBashJobs(state, input);
@@ -68,8 +71,8 @@ export function createManagedBashTool(options = {}) {
   return {
     name: "bash",
     label: "bash",
-    description: "Execute a bash command. Use background=true for persistent servers/watchers to return promptly without automatic polling. Any command that yields is adopted as a background job and survives Stop turn. Use action=status to inspect output or action=stop to stop a job.",
-    promptSnippet: "Use background=true for intentional persistent servers/watchers. Yielded commands survive Stop turn; inspect job output with action=status and explicitly stop unneeded jobs with action=stop.",
+    description: "Execute a bash command. Use background=true for persistent servers/watchers to return promptly without automatic polling. Only explicit background commands survive Stop turn. Use action=status to inspect output or action=stop to stop a job.",
+    promptSnippet: "Use background=true for intentional persistent servers/watchers. Stop cancels ordinary commands even after yielding; inspect job output with action=status and explicitly stop unneeded jobs with action=stop.",
     parameters: bashSchema,
     async execute(toolCallId, input = {}, signal, onUpdate) {
       const action = normalizeAction(input);
@@ -91,33 +94,28 @@ async function runAction({ state, operations, commandPrefix, cwd, toolCallId, in
   if (!command) throw new Error("bash command is required");
   if (signal?.aborted) throw new Error("Command aborted before start");
 
+  if ([...state.jobs.values()].filter(job => !job.completedAt || job.error?.code === "SHELL_CLEANUP_FAILED").length >= MAX_ACTIVE_JOBS) {
+    throw new Error("Active command limit reached. Finish or stop an existing job before starting another.");
+  }
   pruneRetainedTerminalJobs(state);
+  if (input.timeout != null && (!Number.isFinite(input.timeout) || input.timeout <= 0 || input.timeout > 2_147_483)) {
+    throw new Error("Provide a positive command lifetime in seconds within the timer range.");
+  }
   const executionCommand = prepareManagedBashCommand(command);
-  const job = startJob({ state, operations, commandPrefix, cwd, command, executionCommand, toolCallId, timeout: input.timeout, onUpdate, background: input.background === true, ownerAgentRunId });
+  const job = startJob({ state, operations, commandPrefix, cwd, command, executionCommand, toolCallId, timeout: input.timeout ?? (input.background === true ? SERVER_TIMEOUT_SECONDS : DEFAULT_TIMEOUT_SECONDS), onUpdate, background: input.background === true, ownerAgentRunId });
   const waitMs = secondsToMs(input.wait, DEFAULT_INITIAL_WAIT_MS);
-  const abortResult = job.background ? { unlink() {} } : linkAbort(signal, job);
-
-  try {
-    if (job.persistent) {
-      job.onUpdate = undefined;
-      return runningJobResult(job, { initial: true });
-    }
+  if (!job.persistent) {
+    const link = linkAbort(signal, job);
+    void job.done.then(link.unlink, link.unlink);
     const completed = await waitForJob(job, waitMs, signal);
-    // A cancelled foreground invocation must wait for verified cleanup, not adopt
-    // a process merely because its abort signal won the initial wait race.
-    if (signal?.aborted || job.abortController.signal.aborted) {
-      await job.done;
-      return finalJobResult(state, job);
-    }
-    if (completed) return finalJobResult(state, job);
-    abortResult.unlink();
+    if (signal?.aborted || job.abortController.signal.aborted) await job.done;
+    if (completed || job.completedAt) return finalJobResult(state, job);
+    // Visibility in the process list is independent of cancellation ownership.
     job.background = true;
     flushLiveUpdate(job, { force: true });
-    job.onUpdate = undefined;
-    return runningJobResult(job, { initial: true });
-  } finally {
-    abortResult.unlink();
   }
+  job.onUpdate = undefined;
+  return runningJobResult(job, { initial: true });
 }
 
 async function statusAction(state, input = {}, signal, ownerAgentRunId) {
@@ -148,6 +146,7 @@ function startJob({ state, operations, commandPrefix, cwd, command, executionCom
     ownerAgentRunId,
     command,
     startedAt,
+    expiresAt: startedAt + timeout * 1000,
     lastOutputAt: undefined,
     completedAt: undefined,
     exitCode: undefined,
@@ -162,6 +161,7 @@ function startJob({ state, operations, commandPrefix, cwd, command, executionCom
     onUpdate,
     lastLiveUpdateAt: 0,
     liveUpdateTimer: undefined,
+    waiters: new Set(),
     done: undefined,
     state,
   };
@@ -178,16 +178,14 @@ function startJob({ state, operations, commandPrefix, cwd, command, executionCom
     flushLiveUpdate(job);
     clearLiveUpdateTimer(job);
     job.exitCode = result.exitCode;
-    job.completedAt = Date.now();
-    emitManagedBashJobUpdate(job);
+    finishJob(job);
     return job;
   }).catch((error) => {
     flushLiveUpdate(job);
     clearLiveUpdateTimer(job);
     job.error = error instanceof Error ? error : new Error(String(error));
     if (job.error.code === "SHELL_CLEANUP_FAILED") job.stoppedReason = undefined;
-    job.completedAt = Date.now();
-    emitManagedBashJobUpdate(job);
+    finishJob(job);
     return job;
   });
 
@@ -237,6 +235,8 @@ function flushLiveUpdate(job, options = {}) {
       background: job.background === true,
       live: true,
       outputLineCount: countOutputLines(job.output),
+      persistent: job.persistent === true,
+      expiresAt: job.expiresAt ? new Date(job.expiresAt).toISOString() : undefined,
       startedAt: new Date(job.startedAt).toISOString(),
       lastOutputAt: job.lastOutputAt ? new Date(job.lastOutputAt).toISOString() : undefined,
     });
@@ -250,7 +250,11 @@ function flushLiveUpdate(job, options = {}) {
   notifyManagedBashListeners(job.state, createManagedBashJobSnapshot(job, "running", update.content[0].text));
 }
 
-function emitManagedBashJobUpdate(job) {
+function finishJob(job) {
+  job.completedAt = Date.now();
+  for (const wake of job.waiters ?? []) wake();
+  job.onUpdate = undefined;
+  if (job.output.length > FINAL_OUTPUT_CHARS) job.output = Buffer.from(job.output.slice(-FINAL_OUTPUT_CHARS)).toString("utf8");
   notifyManagedBashListeners(job.state, createManagedBashJobSnapshot(job));
 }
 
@@ -271,6 +275,8 @@ export function createManagedBashJobSnapshot(job, status = managedBashJobStatus(
     background: job.background === true,
     cleanupFailed: job.error?.code === "SHELL_CLEANUP_FAILED",
     output,
+    persistent: job.persistent === true,
+    expiresAt: job.expiresAt ? new Date(job.expiresAt).toISOString() : undefined,
     startedAt: new Date(job.startedAt).toISOString(),
     lastOutputAt: job.lastOutputAt ? new Date(job.lastOutputAt).toISOString() : undefined,
     completedAt: job.completedAt ? new Date(job.completedAt).toISOString() : undefined,
@@ -307,7 +313,7 @@ function countOutputLines(output) {
 }
 
 function stopJob(job, reason) {
-  if (job.completedAt) return;
+  if (job.completedAt || job.abortController.signal.aborted) return;
   job.stoppedReason = reason;
   job.abortController.abort();
 }
@@ -335,8 +341,9 @@ export function assertManagedBashCleanup(results, jobs = []) {
   if (failures.length) throw new AggregateError(failures, failures.map(error => error?.message || String(error)).join("; "));
 }
 
-export function abortManagedBashForegroundJobs(state, reason = "Command aborted") {
-  const jobs = [...(state?.jobs?.values?.() ?? [])].filter(job => !job.completedAt && !job.background);
+export function abortManagedBashForegroundJobs(state, reason = "Command aborted", ownerAgentRunId) {
+  const jobs = [...(state?.jobs?.values?.() ?? [])].filter(job => !job.completedAt && !job.persistent
+    && (ownerAgentRunId === undefined || job.ownerAgentRunId === ownerAgentRunId));
   for (const job of jobs) stopJob(job, reason);
   return jobs;
 }
@@ -351,6 +358,9 @@ export async function stopManagedBashJobs(state, input = {}) {
       && (input.ownerAgentRunId === undefined || job.ownerAgentRunId === input.ownerAgentRunId)
       && (!job.completedAt || job.error?.code === "SHELL_CLEANUP_FAILED"))
     : [getJob(state, input.jobId, input.ownerAgentRunId)];
+  if (input.expectedStartedAt && (jobs.length !== 1 || new Date(jobs[0].startedAt).toISOString() !== input.expectedStartedAt)) {
+    throw new Error("The command has changed. Refresh running work.");
+  }
   for (const job of jobs) stopJob(job, "Command stopped");
   await Promise.all(jobs.map(async job => {
     try { await job.done; }
@@ -359,8 +369,7 @@ export async function stopManagedBashJobs(state, input = {}) {
       job.error = error instanceof Error ? error : new Error(String(error));
       job.error.code = "SHELL_CLEANUP_FAILED";
       job.stoppedReason = undefined;
-      job.completedAt = Date.now();
-      emitManagedBashJobUpdate(job);
+      finishJob(job);
     }
     job.autoPollDone = true;
   }));
@@ -381,21 +390,19 @@ function getJob(state, jobId, ownerAgentRunId) {
 
 async function waitForJob(job, waitMs, signal) {
   if (job.completedAt) return true;
-  let timer;
-  let onAbort;
-  const timeout = new Promise(resolve => { timer = setTimeout(resolve, Math.max(0, waitMs)); });
-  const abort = new Promise(resolve => {
-    onAbort = resolve;
-    if (signal?.aborted) resolve();
-    else signal?.addEventListener?.("abort", onAbort, { once: true });
+  await new Promise(resolve => {
+    const wake = () => {
+      job.waiters.delete(wake);
+      signal?.removeEventListener?.("abort", wake);
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(wake, Math.max(0, waitMs));
+    job.waiters.add(wake);
+    if (signal?.aborted) wake();
+    else signal?.addEventListener?.("abort", wake, { once:true });
   });
-  try {
-    await Promise.race([job.done, timeout, abort]);
-    return Boolean(job.completedAt);
-  } finally {
-    clearTimeout(timer);
-    signal?.removeEventListener?.("abort", onAbort);
-  }
+  return Boolean(job.completedAt);
 }
 
 function linkAbort(signal, job) {
@@ -408,12 +415,6 @@ function linkAbort(signal, job) {
       signal.removeEventListener?.("abort", abort);
     },
   };
-}
-
-function abortPromise(signal) {
-  if (!signal) return new Promise(() => {});
-  if (signal.aborted) return Promise.resolve();
-  return new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
 }
 
 function finalJobResult(_state, job) {
@@ -434,6 +435,8 @@ function runningJobResult(job, options = {}) {
     status: "running",
     background: job.background === true,
     outputLineCount: countOutputLines(job.output),
+    persistent: job.persistent === true,
+    expiresAt: job.expiresAt ? new Date(job.expiresAt).toISOString() : undefined,
     startedAt: new Date(job.startedAt).toISOString(),
     lastOutputAt: job.lastOutputAt ? new Date(job.lastOutputAt).toISOString() : undefined,
   });
@@ -456,11 +459,20 @@ export async function waitForManagedBashAutoUpdate(state, options = {}) {
 
   const completed = jobs.some((job) => job.completedAt);
   if (!completed) {
-    await Promise.race([
-      Promise.any(jobs.map((job) => job.done)).catch(() => undefined),
-      sleep(options.waitMs ?? DEFAULT_AUTO_POLL_MS),
-      abortPromise(options.signal),
-    ]);
+    await new Promise(resolve => {
+      const finish = () => {
+        clearTimeout(timer);
+        unsubscribe();
+        options.signal?.removeEventListener("abort", finish);
+        resolve();
+      };
+      const unsubscribe = state.subscribe(update => {
+        if (update.status !== "running" && jobs.some(job => job.id === update.jobId)) finish();
+      });
+      const timer = setTimeout(finish, options.waitMs ?? DEFAULT_AUTO_POLL_MS);
+      if (options.signal?.aborted) finish();
+      else options.signal?.addEventListener("abort", finish, { once: true });
+    });
   }
 
   const maxPolls = Number.isFinite(Number(options.maxPolls)) ? Number(options.maxPolls) : DEFAULT_MAX_AUTO_POLLS;
@@ -492,6 +504,7 @@ function formatRunningJob(job, options = {}) {
   return [
     heading,
     `Background: ${job.background === true}${job.persistent ? " (persistent; automatic polling disabled)" : ""}`,
+    "Expires: " + new Date(job.expiresAt).toISOString(),
     `Last output: ${lastOutput}`,
     `Command: ${job.command}`,
     "",
@@ -580,11 +593,6 @@ function secondsToMs(value, fallbackMs) {
   const number = Number(value);
   if (!Number.isFinite(number) || number < 0) return fallbackMs;
   return Math.round(number * 1000);
-}
-
-function sleep(ms) {
-  const duration = Math.max(0, Number(ms) || 0);
-  return new Promise((resolve) => setTimeout(resolve, duration));
 }
 
 function formatDuration(ms) {

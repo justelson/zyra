@@ -30,29 +30,29 @@ export class AgentManagerComponent {
     if (this.selectedIndex >= agents.length) this.selectedIndex = Math.max(0, agents.length - 1);
     const selected = agents[this.selectedIndex];
     const counts = countStatuses(agents);
-    const title = `┌ Agents ${"─".repeat(Math.max(1, width - 10))}`.slice(0, width);
-    const footer = truncatePlain("↑↓ select · Enter inspect · l older transcript · s steer · x stop · r retry · Esc close", width);
-    const lines = [title, truncatePlain(`│ Active ${counts.active}   Waiting ${counts.waiting}   Completed ${counts.completed}   Failed ${counts.failed}`, width)];
+    const title = `â”Œ Agents ${"â”€".repeat(Math.max(1, width - 10))}`.slice(0, width);
+    const footer = truncatePlain("â†‘â†“ select Â· Enter inspect Â· l older transcript Â· s steer Â· x stop Â· r retry Â· Esc close", width);
+    const lines = [title, truncatePlain(`â”‚ Active ${counts.active}   Waiting ${counts.waiting}   Completed ${counts.completed}   Failed ${counts.failed}`, width)];
     if (width >= 72 && !this.detailMode) {
       const leftWidth = Math.max(24, Math.floor(width * 0.38));
-      lines.push(`├${"─".repeat(leftWidth)}┬${"─".repeat(Math.max(1, width - leftWidth - 2))}`);
+      lines.push(`â”œ${"â”€".repeat(leftWidth)}â”¬${"â”€".repeat(Math.max(1, width - leftWidth - 2))}`);
       const listRows = agents.slice(0, 12);
       for (let index = 0; index < Math.max(6, listRows.length); index += 1) {
         const run = listRows[index];
-        const left = run ? `${index === this.selectedIndex ? "›" : " "} ${run.label ?? run.agentId}  ${run.status}` : "";
+        const left = run ? `${index === this.selectedIndex ? "â€º" : " "} ${run.label ?? run.agentId}  ${run.outcome ?? run.status}` : "";
         const right = index === 0 && selected ? `Task  ${selected.goal}`
           : index === 2 && selected ? `Recent  ${selected.activity?.summary ?? "No recent activity"}`
-            : index === 4 && selected ? `${conciseModel(selected.selectedModel)} · ${selected.effort} · ${compactNumber(selected.usage?.totalTokens)} tokens`
+            : index === 4 && selected ? `${conciseModel(selected.selectedModel)} Â· ${selected.effort} Â· ${compactNumber(selected.usage?.totalTokens)} tokens`
               : "";
-        lines.push(`│${pad(left, leftWidth)}│ ${truncatePlain(right, Math.max(1, width - leftWidth - 4))}`);
+        lines.push(`â”‚${pad(left, leftWidth)}â”‚ ${truncatePlain(right, Math.max(1, width - leftWidth - 4))}`);
       }
     } else {
-      lines.push(`├${"─".repeat(Math.max(1, width - 1))}`);
-      if (!this.detailMode) for (const [index, run] of agents.slice(0, 12).entries()) lines.push(truncatePlain(`│ ${index === this.selectedIndex ? "›" : " "} ${run.label ?? run.agentId} · ${run.status} · ${conciseModel(run.selectedModel)}`, width));
+      lines.push(`â”œ${"â”€".repeat(Math.max(1, width - 1))}`);
+      if (!this.detailMode) for (const [index, run] of agents.slice(0, 12).entries()) lines.push(truncatePlain(`â”‚ ${index === this.selectedIndex ? "â€º" : " "} ${run.label ?? run.agentId} Â· ${run.outcome ?? run.status} Â· ${conciseModel(run.selectedModel)}`, width));
       else if (selected) lines.push(...detailLines(selected, width, this.transcript, this.transcriptLoading));
     }
-    if (this.message) lines.push(truncatePlain(`│ ${this.message}`, width));
-    lines.push(`└${"─".repeat(Math.max(1, width - 1))}`.slice(0, width), `${this.theme.muted}${footer}${reset}`);
+    if (this.message) lines.push(truncatePlain(`â”‚ ${this.message}`, width));
+    lines.push(`â””${"â”€".repeat(Math.max(1, width - 1))}`.slice(0, width), `${this.theme.muted}${footer}${reset}`);
     return lines;
   }
 
@@ -97,17 +97,17 @@ export class AgentManagerComponent {
 
 function detailLines(run, width, transcript, transcriptLoading) {
   return [
-    `│ ${run.label} · ${run.status}`,
-    `│ Task: ${run.goal}`,
-    `│ Model: ${run.selectedModel}${run.modelRoute?.fallbackReason ? ` (${run.modelRoute.fallbackReason})` : ""}`,
-    `│ Usage: ${compactNumber(run.usage?.totalTokens)} tokens · ${formatElapsed(run.elapsedMs)}`,
-    `│ Attempt: ${run.attempt} · Isolation: ${run.isolation}`,
-    `│ Worktree: ${run.worktree?.directory ?? "none"}`,
-    `│ Transcript: ${run.sessionFile ?? "not linked"}`,
-    `│ Result: ${run.result?.text ?? run.error?.message ?? "pending"}`,
-    ...(transcriptLoading ? ["│ Loading transcript…"] : []),
-    ...(transcript?.nextBefore != null ? ["│ Press l to load older transcript entries"] : []),
-    ...(transcript?.entries ?? []).slice(-12).map((entry) => `│ ${transcriptEntryText(entry)}`),
+    `â”‚ ${run.label} Â· ${run.outcome ?? run.status}`,
+    `â”‚ Task: ${run.goal}`,
+    `â”‚ Model: ${run.selectedModel}${run.modelRoute?.fallbackReason ? ` (${run.modelRoute.fallbackReason})` : ""}`,
+    `â”‚ Usage: ${compactNumber(run.usage?.totalTokens)} tokens Â· ${formatElapsed(run.elapsedMs)}`,
+    `â”‚ Attempt: ${run.attempt} Â· Isolation: ${run.isolation}`,
+    `â”‚ Worktree: ${run.worktree?.directory ?? "none"}`,
+    `â”‚ Transcript: ${run.sessionFile ?? "not linked"}`,
+    `â”‚ Result: ${run.result?.text ?? run.error?.message ?? "pending"}`,
+    ...(transcriptLoading ? ["â”‚ Loading transcriptâ€¦"] : []),
+    ...(transcript?.nextBefore != null ? ["â”‚ Press l to load older transcript entries"] : []),
+    ...(transcript?.entries ?? []).slice(-12).map((entry) => `â”‚ ${transcriptEntryText(entry)}`),
   ].flatMap((line) => wrapLine(line, width));
 }
 
@@ -127,4 +127,4 @@ function countStatuses(agents) {
   };
 }
 function pad(value, width) { return truncatePlain(value, width).padEnd(width); }
-function wrapLine(value, width) { const text = String(value); const max = Math.max(8, width - 2); return Array.from({ length: Math.ceil(text.length / max) || 1 }, (_, index) => truncatePlain(`${index ? "│   " : ""}${text.slice(index * max, (index + 1) * max)}`, width)); }
+function wrapLine(value, width) { const text = String(value); const max = Math.max(8, width - 2); return Array.from({ length: Math.ceil(text.length / max) || 1 }, (_, index) => truncatePlain(`${index ? "â”‚   " : ""}${text.slice(index * max, (index + 1) * max)}`, width)); }

@@ -15,17 +15,17 @@ export class SubagentMessageComponent {
     const run = this.run ?? {};
     const active = ["queued", "starting", "running", "waiting", "recovering"].includes(run.status);
     const failed = ["failed", "cancelled", "interrupted", "blocked"].includes(run.status);
-    const symbol = active ? "◆" : failed ? "!" : "✓";
+    const symbol = active ? "â—†" : failed ? "!" : "âœ“";
     const color = active ? this.theme.accent : failed ? this.theme.error : this.theme.success;
     const model = conciseModel(run.selectedModel);
     const tokens = compactNumber(run.usage?.totalTokens);
     const elapsed = formatElapsed(run.elapsedMs || elapsedFrom(run.startedAt, run.completedAt));
-    const fallback = run.modelRoute?.fallback ? " · fallback" : "";
+    const fallback = run.modelRoute?.fallback ? " Â· fallback" : "";
     return [
       "",
-      `  ${color}${symbol}${reset} ${this.theme.primary}${truncatePlain(run.label ?? run.agentId ?? "agent", Math.max(12, width - 24))}${reset}  ${this.theme.muted}${run.status ?? "queued"}${reset}`,
+      `  ${color}${symbol}${reset} ${this.theme.primary}${truncatePlain(run.label ?? run.agentId ?? "agent", Math.max(12, width - 24))}${reset}  ${this.theme.muted}${run.outcome ?? run.status ?? "queued"}${reset}`,
       `    ${this.theme.muted}${truncatePlain(run.goal ?? "", Math.max(12, width - 6))}${reset}`,
-      `    ${this.theme.muted}${[model, tokens ? `${tokens} tokens` : "", elapsed].filter(Boolean).join(" · ")}${fallback}${reset}`,
+      `    ${this.theme.muted}${[model, tokens ? `${tokens} tokens` : "", elapsed].filter(Boolean).join(" Â· ")}${fallback}${reset}`,
       ...(!active && run.sessionFile ? [`    ${this.theme.muted}Enter in /agents opens transcript${reset}`] : []),
     ];
   }

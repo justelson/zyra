@@ -69,7 +69,7 @@ function humanizeAgentLabel(value: string): string {
 }
 
 export function resolveAssistantAgentRoleTitle(run: AgentIdentitySource): string {
-    const task = run.goal.toLowerCase()
+    const task = (run.originalGoal || run.goal).toLowerCase()
     const definition = [run.agentId, run.definitionName, run.label].filter(Boolean).join(' ').toLowerCase()
 
     if (/\b(security|vulnerabilit|threat|permission|encryption|credential|secret)\w*\b/.test(task)) return 'Security Analyst'

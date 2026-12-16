@@ -76,7 +76,7 @@ export async function prepareBrowserExtensionPopup(owner: BrowserWindow, action:
     const popup = new BrowserWindow({
         parent: owner, ...fit({ width: 380, height: 510 }),
         show: false, frame: false, skipTaskbar: true, fullscreenable: false, resizable: false,
-        webPreferences: { session: action.session, sandbox: true, contextIsolation: true, nodeIntegration: false, enablePreferredSizeMode: true, backgroundThrottling: false }
+        webPreferences: { session: action.session, sandbox: true, contextIsolation: true, nodeIntegration: false, enablePreferredSizeMode: true, backgroundThrottling: true }
     })
     try {
         popup.webContents.on('preferred-size-changed', (_event, size) => {

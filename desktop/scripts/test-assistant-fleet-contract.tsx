@@ -29,6 +29,8 @@ import {
     resolveAssistantAgentLiveActivity
 } from '../src/renderer/src/pages/assistant/assistant-agent-presentation'
 
+import { getAssistantAgentActionEvidence } from '../src/renderer/src/pages/assistant/assistant-action-presentation'
+
 const serviceSource = await readFile(new URL('../src/main/assistant/service.ts', import.meta.url), 'utf8')
 const fleetOperationSource = serviceSource.split("async runFleetOperation")[1]?.split('async getAccountOverview')[0] || ''
 assert.ok(fleetOperationSource.indexOf('await this.runtime.connect') < fleetOperationSource.indexOf('await this.runtime.requestFleetOperation'), 'fleet controls attach the canonical runtime before stop/retry/resume operations')
@@ -126,8 +128,15 @@ globalThis.window = { devscope: { assistant: { agentAction: async () => ({ succe
 const agentRun = fleet.agents['agent-1']
 assert.ok(agentRun)
 const identity = resolveAssistantAgentIdentity(agentRun)
+for (const field of ['label','name','task_name','taskName','displayName']) {
+    const evidence = getAssistantAgentActionEvidence({ kind:'agent', payload:{ action:'spawn', args:{ [field]:'Sidebar reviewer', task:'Inspect the layout.' } } } as any)
+    assert.equal(evidence.label, 'Sidebar reviewer', field)
+    assert.equal(evidence.goal, 'Inspect the layout.')
+}
 assert.deepEqual(resolveAssistantAgentIdentity(agentRun), identity, 'agent identity remains deterministic for the stable run id')
 assert.equal(identity.roleTitle, 'Code Reviewer')
+assert.deepEqual(resolveAssistantAgentIdentity({ ...agentRun, originalGoal: agentRun.goal, goal: 'Write the regression tests' }), identity,
+    'cold follow-ups keep the original name, avatar and role even when the assignment changes')
 assert.doesNotMatch(identity.name, /\s/, 'agent identities use one evocative name rather than a generated first and surname')
 
 const directoryMarkup = renderToStaticMarkup(<AssistantFleetWorkspace threadId="thread-1" snapshot={fleet} selectedAgentRunId={null} selectedWorkflowRunId={null} onSelectAgent={() => {}} onSelectWorkflow={() => {}} />)

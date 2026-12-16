@@ -587,9 +587,9 @@ export class AgentFleetController {
     });
   }
 
-  async resume(agentRunId, message) {
+  async resume(agentRunId, message, budget = {}) {
     const previous = this.status(agentRunId);
-    return this.retry(agentRunId, { sessionFile: previous.sessionFile, goal: message ?? previous.goal, background: true });
+    return this.retry(agentRunId, { ...budget, sessionFile: previous.sessionFile, goal: message ?? previous.goal, background: true });
   }
 
   async getTranscript(agentRunId, options = {}) {

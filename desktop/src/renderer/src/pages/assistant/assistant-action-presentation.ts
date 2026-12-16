@@ -38,6 +38,8 @@ export type AssistantAgentActionEvidence = {
     definitionName: string | null
     label: string | null
     goal: string | null
+    originalGoal?: string | null
+    agentId?: string | null
     status: string | null
     elapsedMs: number | null
     run: Record<string, unknown> | null
@@ -360,7 +362,10 @@ export function getAssistantAgentActionEvidence(activity: AssistantActivity): As
     return {
         action,
         runId,
-        definitionName: text(run?.definitionName) || text(activity.payload?.requestedAgent) || text(args.agent) || text(args.name),
+        agentId: text(run?.agentId),
+        originalGoal: text(run?.originalGoal),
+        definitionName: text(run?.definitionName) || text(activity.payload?.requestedAgent) || text(args.agent)
+            || (getAssistantActionFamily(activity) === 'workflow' ? text(args.name) : null),
         label: text(run?.label) || text(activity.payload?.label) || text(args.label) || text(args.name) || text(args.taskName) || text(args.task_name) || text(args.displayName),
         goal: text(run?.goal) || text(activity.payload?.prompt) || text(args.task) || text(args.prompt) || text(args.message) || text(activity.detail),
         status: text(run?.status) || text(activity.payload?.status),

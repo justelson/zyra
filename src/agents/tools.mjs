@@ -47,7 +47,20 @@ export function createFleetTools(holder) {
       background: Type.Optional(Type.Boolean()),
       timeoutMs: Type.Optional(Type.Number()),
     }),
-    execute: async (_id, params, signal) => toolResult(await executeAgentAction(requireController(holder), params, signal)),
+    async execute(_id, params, signal) {
+      const controller = requireController(holder);
+      const value = await executeAgentAction(controller, params, signal);
+      const response = toolResult(value);
+      if (value?.agentRunId && controller.status) {
+        const run = controller.status(value.agentRunId);
+        // UI identity belongs in tool details, outside the model's result text.
+        if (run?.agentRunId) response.details.agentIdentity = {
+          agentRunId:run.agentRunId, agentId:run.agentId, label:run.label, type:run.type, role:run.role,
+          definitionName:run.definitionName, originalGoal:String(run.originalGoal || run.goal || '').slice(0,1000),
+        };
+      }
+      return response;
+    },
   });
 
   const workflowTool = defineZyraTool({
@@ -92,9 +105,9 @@ async function executeAgentAction(controller, params, signal) {
     case "stop":
       return controller.stop(requiredId(params), 'Stopped by another agent.', { kind: 'stopped', source: 'agent', threadId: controller.rootThreadId });
     case "retry":
-      return controller.retry(requiredId(params), params.prompt ? { goal: params.prompt } : {});
+      return controller.retry(requiredId(params), { ...budgetOverrides(params), ...(params.prompt ? { goal:params.prompt } : {}) });
     case "resume":
-      return controller.resume(requiredId(params), params.prompt);
+      return controller.resume(requiredId(params), params.prompt, budgetOverrides(params));
     default:
       throw new Error(`Unknown agent action: ${params.action}.`);
   }
@@ -123,6 +136,10 @@ function requireController(holder) {
 function requireWorkflow(holder) {
   if (!holder?.workflowRuntime) throw new Error("Workflow runtime is still initializing.");
   return holder.workflowRuntime;
+}
+
+function budgetOverrides({ maxTokens, maxTurns, timeoutMs }) {
+  return { ...(maxTokens ? { maxTokens } : {}), ...(maxTurns ? { maxTurns } : {}), ...(timeoutMs ? { timeoutMs } : {}) };
 }
 
 function requiredId(params) {

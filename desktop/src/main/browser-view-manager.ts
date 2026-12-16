@@ -1,4 +1,5 @@
 import { handleGuestAppShortcut, isRecordingShortcut } from './keybindings'
+import { observeHiddenPage, wakeBrowserPage } from './browser-page-idle'
 import { browserControlOverlayScript } from './browser-control-overlay'
 import { captureBrowserTabPreview } from './browser-page-capture'
 import { addNativeWindowView } from './native-view-layers'
@@ -224,6 +225,7 @@ export class BrowserViewManager implements BrowserViewTransferHost {
         }
         if (record.ownerWindow !== ownerWindow || record.threadId !== threadId) throw new Error('The Browser tab belongs to another owner.')
         record.agentOwned = true
+        await wakeBrowserPage(record.view.webContents)
         this.cancelRelease(record.tabId)
         await record.ready
         assertActive()
@@ -272,6 +274,9 @@ export class BrowserViewManager implements BrowserViewTransferHost {
     private publishPresentation(record: BrowserViewRecord): void {
         const presentation = this.readPresentation(record)
         const bounds = record.view.getBounds()
+        const page = record.view.webContents
+        if (presentation.visible || record.disposed || record.agentOwned || isManagedBrowserRetainedForAgent(page)) void wakeBrowserPage(page)
+        else observeHiddenPage(page)
         setManagedBrowserControlViewport(record.view.webContents, { width: bounds.width, height: bounds.height, visible: presentation.visible })
         for (const observer of this.presentationObservers) {
             try { observer(presentation) } catch (error) { log.warn('Browser presentation observer failed', error) }
@@ -685,6 +690,7 @@ export class BrowserViewManager implements BrowserViewTransferHost {
         page.on('will-navigate', (event, url) => this.guardPageNavigation(record, event, url))
         page.on('will-redirect', (event, url) => this.guardPageNavigation(record, event, url, true))
         page.once('destroyed', () => {
+            void wakeBrowserPage(page)
             const wasDisposed = record.disposed
             record.disposed = true
             if (this.records.get(record.tabId) === record) this.records.delete(record.tabId)
@@ -737,6 +743,7 @@ export class BrowserViewManager implements BrowserViewTransferHost {
         const tabId = String(command?.tabId || '')
         const record = this.requireOwnedRecord(tabId, window)
         const page = record.view.webContents
+        if (command.type !== 'blur') await wakeBrowserPage(page)
         let accepted = true
         let snapshotDataUrl: string | undefined
         if (command.type === 'navigate') {

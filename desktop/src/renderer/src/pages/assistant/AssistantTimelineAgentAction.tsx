@@ -22,8 +22,9 @@ export function AssistantTimelineAgentAction(props: {
     const workflow = family === 'workflow'
     const source = {
         agentRunId: evidence.runId || props.activity.id,
-        agentId: evidence.definitionName || 'agent',
-        definitionName: evidence.definitionName || 'agent',
+        agentId: evidence.agentId || evidence.definitionName || 'agent',
+        definitionName: evidence.definitionName,
+        originalGoal: evidence.originalGoal || undefined,
         label: evidence.label || evidence.definitionName || 'Agent',
         goal: evidence.goal || evidence.label || ''
     }

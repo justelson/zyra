@@ -1024,12 +1024,14 @@ export function classifyZyraToolActivity(input: {
 
     if (compact === 'agent' || compact === 'workflow') {
         const action = firstToolString(args, ['action', 'operation']) || 'status'
-        const runId = firstToolString(parsedOutput, compact === 'agent' ? ['agentRunId'] : ['workflowRunId'])
+        const identity = compact === 'agent' ? asRecord(resultDetails?.['agentIdentity']) : null
+        const run = identity ? { ...parsedOutput, ...identity } : parsedOutput
+        const runId = firstToolString(run, compact === 'agent' ? ['agentRunId'] : ['workflowRunId'])
             || firstToolString(args, compact === 'agent' ? ['agentRunId'] : ['workflowRunId'])
         return {
             kind: compact,
             summary: `${running ? 'Running' : failed ? 'Failed' : 'Completed'} ${compact} ${action}`,
-            detail: firstToolString(parsedOutput, ['label']) || firstToolString(args, ['label', 'name', 'taskName', 'task_name', 'displayName', 'task', 'prompt', 'message']) || runId || output || toolName,
+            detail: firstToolString(run, ['label']) || firstToolString(args, ['label', 'name', 'taskName', 'task_name', 'displayName', 'task', 'prompt', 'message']) || runId || output || toolName,
             data: {
                 ...baseData,
                 category: compact,
@@ -1038,9 +1040,9 @@ export function classifyZyraToolActivity(input: {
                 agentRunId: compact === 'agent' ? runId || undefined : undefined,
                 workflowRunId: compact === 'workflow' ? runId || undefined : undefined,
                 requestedAgent: firstToolString(args, ['agent']) || undefined,
-                label: firstToolString(parsedOutput, ['label']) || firstToolString(args, ['label', 'name', 'taskName', 'task_name', 'displayName']) || undefined,
+                label: firstToolString(run, ['label']) || firstToolString(args, ['label', 'name', 'taskName', 'task_name', 'displayName']) || undefined,
                 prompt: prompt || undefined,
-                run: parsedOutput || undefined
+                run: run || undefined
             }
         }
     }

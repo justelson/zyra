@@ -23,7 +23,7 @@ assert.equal(boundedResume[0].message.role, "user", "bounded resume starts from 
 const orderedHistory = projectHistoryEntries([
   { type: "message", id: "user-1", message: { role: "user", content: [{ type: "text", text: "Inspect this" }] } },
   { type: "message", id: "assistant-work", message: { role: "assistant", content: [
-    { type: "text", text: "I’ll inspect it." },
+    { type: "text", text: "Iâ€™ll inspect it." },
     { type: "toolCall", id: "tool-1", name: "read", arguments: { path: "src/a.mjs" } }
   ] } },
   { type: "message", id: "tool-result", message: { role: "toolResult", toolCallId: "tool-1", toolName: "read", content: [{ type: "text", text: "file body" }] } },
@@ -83,7 +83,7 @@ class FakeWorker extends EventEmitter {
     }
     if (type === "managed_bash.list") return Promise.resolve({ jobs: [this.job], workerBytes: 1024 });
     if (type === "managed_bash.stop") {
-      if (payload.expectedStartedAt !== this.job.startedAt) return Promise.reject(new Error("The command has changed."));
+      if (payload.expectedStartedAt && payload.expectedStartedAt !== this.job.startedAt) return Promise.reject(new Error("The command has changed."));
       this.stopped = payload.jobId;
       return Promise.resolve({ jobs: [] });
     }
@@ -636,6 +636,15 @@ try {
     agentServer: { stateDirectory, channel, autoStart: false }
   });
   assert.equal(tuiRuntime.session.sessionManager.getSessionName(), "Editable shared title");
+  const { runJobs } = await import("../src/slash-command-handlers.mjs");
+  let jobsReport;
+  const ui = { info(text) { jobsReport = text; } };
+  workers[0].job = { ...workers[0].job, jobId:"cmd-19", ownerLabel:"Layout assistant", persistent:true };
+  await runJobs(tuiRuntime, ui, "");
+  assert.match(jobsReport, /cmd-19.*Layout assistant.*persistent/);
+  assert.match(jobsReport, /Chat worker memory/);
+  await runJobs(tuiRuntime, ui, "stop cmd-19");
+  assert.equal(workers[0].stopped, "cmd-19");
   assert.equal(tuiRuntime.session.isStreaming, false, "historical post-completion events cannot resurrect a completed turn when canonical presence is ready");
   assert.equal(tuiRuntime.session.thinkingLevel, "max", "an explicit resumed-chat max setting must outrank the first client's stale config")
   assert.equal(tuiRuntime.session.getAvailableThinkingLevels().includes("max"), true)
@@ -866,6 +875,7 @@ try {
   };
   workers[0].emit("event", { type: "agent.state.changed", fleet: blockedJournalFleet });
   await waitUntil(() => server.state().sessions[0].backgroundWorkActive === true);
+  assert.equal(server.sessions.get("chat:test").idleTimer, null, "remaining TUI client keeps the session alive");
   const journalWatermark = server.state().sessions[0].latestSequence;
   await tui.request("session.stop", { sessionKey: "chat:test", reason: "test complete" });
   assert.equal(workers[0].disposed, true, "explicit Stop must dispose the runtime");
@@ -877,7 +887,12 @@ try {
   assert.equal(Object.keys(journalAttach.connected.fleet?.agents || {}).length, 1);
   assert.equal(journalAttach.connected.fleet?.agents["agent:test"]?.status, "blocked");
   assert.equal(journalAttach.presence.state, "background", "journal reconstruction restores background presence for active or blocked agents");
-  await journalObserver.request("session.stop", { sessionKey: "chat:test", reason: "journal test complete" });
+  const idle = server.sessions.get("chat:test");
+  idle.idleTimeoutMs = 120;
+  await journalObserver.detach("chat:test");
+  assert.ok(idle.idleTimer, "durable blocked status does not pin a detached worker");
+  await waitUntil(() => idle.disposed);
+  assert.equal(server.sessions.has("chat:test"),false,"the last idle worker is removed after its grace period");
   journalObserver.close();
   tui.close();
   process.stdout.write("zyra agent server tests passed\n");

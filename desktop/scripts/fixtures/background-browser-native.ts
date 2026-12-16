@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { createServer } from 'node:http'
-import { app, BrowserWindow } from 'electron'
+import { app, BrowserWindow, WebContentsView } from 'electron'
+import { observeHiddenPage, wakeBrowserPage } from '../../src/main/browser-page-idle'
 import { BrowserPopupManager } from '../../src/main/browser-popup-manager'
 import { BrowserViewManager } from '../../src/main/browser-view-manager'
 import { BrowserSurfaceHost } from '../../src/main/agent-control/browser-surface-host'
@@ -17,6 +18,7 @@ const trace = (phase: string) => { if (process.env.ZYRA_BACKGROUND_TEST_TRACE ==
 const server = createServer((request, response) => {
     if (request.url === '/pending') return
     response.setHeader('Content-Type', 'text/html; charset=utf-8')
+    if (request.url === '/passive') { response.end('<!doctype html><title>Static page</title><h1>Article</h1>'); return }
     response.end('<!doctype html><title>Background Browser fixture</title><style>body{background:#101419;color:#eef2f6;font:16px system-ui;padding:40px}button,input{font:inherit;margin:8px;padding:12px;border-radius:8px}</style><h2>Background Browser</h2><button onclick="window.clicks++">Continue</button><input placeholder="Draft"><script>window.clicks=0;window.keys=[];document.addEventListener("keydown",event=>keys.push(event.type));document.addEventListener("keyup",event=>keys.push(event.type));</script>')
 })
 let owner: BrowserWindow | undefined
@@ -28,7 +30,7 @@ app.whenReady().then(async () => {
     const address = server.address() as { port: number }
     const url = `http://127.0.0.1:${address.port}/`
     const backgrounded = process.env.ZYRA_BACKGROUND_TEST_SELECTED !== '1'
-    owner = new BrowserWindow({ show: false, webPreferences: { backgroundThrottling: false } })
+    owner = new BrowserWindow({ show: false, webPreferences: { backgroundThrottling: true } })
     // The owner needs no renderer document: control must work without a mounted
     // Inspector. Keep only the Browser guests running in this native fixture.
     trace(backgrounded ? 'Unselected chat, no inspector' : 'Selected chat, no inspector')
@@ -118,12 +120,24 @@ app.whenReady().then(async () => {
 
     if (!blankFirst) assert.equal(guest.getURL(), url)
     assert.equal(owner.isVisible(), false, 'background control does not reveal the user window')
+    const measure = async () => {
+        await guest.executeJavaScript('window.fixtureTicks=0; window.fixtureTimer=setInterval(()=>window.fixtureTicks++,16); void 0')
+        await new Promise(resolve => setTimeout(resolve, 1250))
+        return guest.executeJavaScript('clearInterval(window.fixtureTimer); ({ticks:window.fixtureTicks,state:document.visibilityState})')
+    }
+    const idle = !blankFirst ? await measure() : null
     const access = await broker.handleToolOperation(principal, {
         operation: 'request_grant', targetId: target.targetId,
         capabilities: ['observe.structure', 'pointer.click', 'keyboard.type', 'keyboard.key'], durationMs: 60000, maxActions: 20
     }, undefined, { backgrounded, permissionMode: 'full-access' }) as any
     const grant = access.grant
     trace('Access granted')
+    if (idle) {
+        const controlled = await measure()
+        console.log('Hidden timer callbacks over 1.25s', { idle, controlled })
+        assert.equal(guest.backgroundThrottling, false, 'live automation receives full background timing')
+        assert.ok(idle.ticks < controlled.ticks / 2, 'idle hidden pages shed repeated timer work')
+    }
     assert(access.observation, 'fresh access returns a structural observation without mounting an inspector')
     if (blankFirst) {
         console.log('PASS: fresh blank tab accepted its first control attachment')
@@ -212,6 +226,28 @@ app.whenReady().then(async () => {
     assert.deepEqual([...updated.toBitmap().subarray(updatedOffset, updatedOffset + 3)], [70, 55, 38], 'a second hidden capture shows fresh content rather than the preceding frame')
     console.log('PASS: real hidden Browser open, navigation, retained page, CDP input, cancellation and Lucide cursor')
     console.log('Screenshot: ' + screenshot)
+    broker.revokePrincipal(principal)
+    for (let attempt=0; attempt<50 && !guest.backgroundThrottling; ++attempt) await new Promise(resolve => setTimeout(resolve, 20))
+    assert.equal(guest.backgroundThrottling,true,'releasing browser control restores idle throttling')
+    if (!blankFirst) {
+        const passive = new WebContentsView({ webPreferences:{ sandbox:true, backgroundThrottling:true } })
+        owner.contentView.addChildView(passive)
+        passive.setVisible(false)
+        const page = passive.webContents
+        await page.loadURL(url + 'passive')
+        await page.executeJavaScript("window.probe=[];document.addEventListener('freeze',()=>probe.push('pause'));document.addEventListener('resume',()=>probe.push('resume'));void 0")
+        observeHiddenPage(page, 10, () => true)
+        await new Promise(resolve => setTimeout(resolve, 420))
+        await wakeBrowserPage(page)
+        assert.deepEqual(await page.executeJavaScript('window.probe'), ['pause','resume'], 'memory pressure suspends a passive page and waking preserves its document')
+        await page.executeJavaScript("document.body.append(document.createElement('input'))")
+        observeHiddenPage(page, 10, () => true)
+        await new Promise(resolve => setTimeout(resolve, 220))
+        await wakeBrowserPage(page)
+        assert.deepEqual(await page.executeJavaScript('window.probe'), ['pause','resume'], 'even a blank form excludes the page')
+        page.close()
+        console.log('PASS: pressure suspension, preserved state, form exemption and release throttling')
+    }
     surface.dispose()
     manager.dispose()
     broker.dispose()

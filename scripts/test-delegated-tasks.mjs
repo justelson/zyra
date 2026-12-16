@@ -54,6 +54,10 @@ try {
   const cold = disposed[0];
   assert.ok(cold);
   const firstGoal = fleet.status(cold).goal;
+  const details = (await agent.execute('label',{ action:'status', agentRunId:cold })).details.agentIdentity;
+  assert.equal(details.agentRunId,cold);
+  assert.equal(details.label,fleet.status(cold).label);
+  assert.equal(details.originalGoal,firstGoal);
   await call({action:'followup',agentRunId:cold,task:'Additional work'});
   assert.equal((await fleet.wait(cold)).attempt,2);
   assert.equal(fleet.status(cold).originalGoal, firstGoal);

@@ -5,6 +5,7 @@ import { nativeImage, type NativeImage, type WebContents } from 'electron'
 import type { ControlAction, ControlElement, ControlObservation } from '../../../shared/agent-control/contracts'
 import { CONTROL_BOUNDS, normalizedOrigin } from '../../../shared/agent-control/policy'
 import { browserCdpKeyDescriptor, buildBrowserPointerPath } from '../browser-input'
+import { wakeBrowserPage } from '../../browser-page-idle'
 import { getManagedBrowserControlViewport, subscribeManagedBrowserControlViewport } from '../../browser-view-presentation'
 import { AgentControlError } from '../control-errors'
 import type { RegisteredControlTarget } from '../target-registry'
@@ -362,6 +363,7 @@ export class ZyraBrowserDriver implements AgentControlDriver {
     }
 
     private async ensureAttached(guest: WebContents): Promise<void> {
+        await wakeBrowserPage(guest)
         if (guest.isDestroyed()) throw new AgentControlError('CONTROL_TARGET_NOT_FOUND', 'The Browser tab was closed.')
         if (this.attached.has(guest.id) && guest.debugger.isAttached()) {
             await this.syncControlPresentation(guest)

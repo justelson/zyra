@@ -41,9 +41,9 @@ export type AssistantThreadDetailsNowState = {
 }
 
 function formatThreadDetailsLastCompleted(value: string | null): string {
-    if (!value) return 'No work is running in this thread.'
+    if (!value) return 'No active turn in this thread.'
     const timestamp = Date.parse(value)
-    if (!Number.isFinite(timestamp)) return 'No work is running in this thread.'
+    if (!Number.isFinite(timestamp)) return 'No active turn in this thread.'
     const time = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(new Date(timestamp))
     return `Last turn finished at ${time}.`
 }

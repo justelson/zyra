@@ -51,7 +51,8 @@ const DESKTOP_WORKSPACE_KINDS = new Set(["browser", "details", "explorer", "reso
 const DESKTOP_WORKSPACE_OPERATIONS = new Set(["open", "list", "show"]);
 // Paused, blocked and recovered records are durable. Only live executions
 // or outstanding user decisions need to pin a detached worker.
-const ACTIVE_FLEET_STATUSES = new Set(["queued", "starting", "running", "waiting"]);
+const EXECUTING_FLEET_STATUSES = new Set(["queued", "starting", "running", "waiting"]);
+const ACTIVE_FLEET_STATUSES = new Set([...EXECUTING_FLEET_STATUSES, "blocked", "paused", "recovering"]);
 const BRIDGE_REQUEST_PATTERN = /^(?:prompt|thread_message\.receive|configure|preferences\.get|memory\.configure|memory\.run|memory\.global\.configure|auth\.refresh|abort|bash\.abort|steer|model_ping|follow_up|compact|clear_queue|reload|canonical_message\.(?:append|find)|managed_bash\.(?:list|stop)|approval\.respond|user_input\.respond|agents\.[a-zA-Z0-9._-]+|workflows\.[a-zA-Z0-9._-]+)$/;
 
 function hashAuthorityProof(value) {
@@ -1144,6 +1145,7 @@ class ServerOwnedSession {
       });
     this.userInputResponseStates = this.userInputResponses.states;
     this.backgroundFleetActive = false;
+    this.backgroundFleetExecuting = false;
     this.managedJobIds = new Set();
     this.connectPromise = null;
     this.connectedResult = null;
@@ -1839,7 +1841,9 @@ class ServerOwnedSession {
     if (fleet && typeof fleet === "object") {
       const agents = Object.values(fleet.agents || {});
       const workflows = Object.values(fleet.workflows || {});
-      this.backgroundFleetActive = [...agents, ...workflows].some((run) => ACTIVE_FLEET_STATUSES.has(String(run?.status || "")));
+      const runs = [...agents, ...workflows];
+      this.backgroundFleetActive = runs.some(run => ACTIVE_FLEET_STATUSES.has(run?.status));
+      this.backgroundFleetExecuting = runs.some(run => EXECUTING_FLEET_STATUSES.has(run?.status));
     }
   }
 
@@ -1849,8 +1853,8 @@ class ServerOwnedSession {
     this.server.memoryQueue.observe(this, busy, this.memoryEligible === true);
   }
 
-  hasBackgroundAgentWork() {
-    return this.backgroundFleetActive || !this.parentOwner && [...this.server.sessions.values()].some(view => view.parentOwner === this && !view.disposed && (
+  hasBackgroundAgentWork(liveOnly = false) {
+    return (liveOnly ? this.backgroundFleetExecuting : this.backgroundFleetActive) || !this.parentOwner && [...this.server.sessions.values()].some(view => view.parentOwner === this && !view.disposed && (
       view.latestTurn?.state === 'running' || view.pendingApprovalRequestIds.size > 0 || view.pendingUserInputRequestIds.size > 0
     ));
   }
@@ -1895,8 +1899,9 @@ class ServerOwnedSession {
 
   canIdle() {
     return !this.disposed && !this.clients.size && !this.hasAttachedChildClients() && !this.activeRequests
-      && !this.hasBackgroundWork() && this.latestTurn?.state !== "running"
-      && !this.pendingApprovalRequestIds.size && !this.pendingUserInputRequestIds.size;
+      && !this.managedJobIds.size && !this.hasBackgroundAgentWork(true) && this.latestTurn?.state !== "running"
+      && !this.pendingApprovalRequestIds.size
+      && ![...this.pendingUserInputRequestIds].some(id => this.pendingUserInputModes.get(id) !== "async");
   }
 
   scheduleIdleStop() {

@@ -54,13 +54,21 @@ function render() {
 }
 function row(id: string) { return document.querySelector<HTMLElement>(`[data-agent-inbox-layout-id="${id}"]`)! }
 function section(id: string) {
+    if (row(id)?.closest('#assistant-settled-chats')) return 'Settled'
     let sibling = row(id)?.previousElementSibling
     while (sibling?.hasAttribute('data-agent-inbox-layout-id')) sibling = sibling.previousElementSibling
     return sibling?.textContent?.trim()
 }
-function card(id: string) {
-    check(row(id)?.getBoundingClientRect().height > 60, `${id}: pinned thread must use the large card`)
-    check(section(id) === 'Priority', `${id}: large card belongs in Priority`)
+async function expandSettled() {
+    const button = document.querySelector<HTMLButtonElement>('[aria-controls="assistant-settled-chats"]')
+    if (button?.getAttribute('aria-expanded') === 'false') {
+        button.click()
+        await sleep(100)
+    }
+}
+function card(id: string, group = 'Pinned') {
+    check(row(id)?.getBoundingClientRect().height > 60, `${id}: thread must use the large card`)
+    check(section(id) === group, `${id}: large card belongs in ${group}`)
     check(document.querySelectorAll(`[data-agent-inbox-layout-id="${id}"]`).length === 1, `${id}: rendered once`)
 }
 async function move(x: number, y: number) {
@@ -98,21 +106,22 @@ async function run() {
     check(!showsPlugins(), 'disabling Plugins removes the entry immediately')
     if ((window as any).pluginEntryOnly) return ['Plugins hidden until enabled, removed on disable']
     check(!row('private-review'), 'Supporting subagents never become top-level sidebar cards')
-    check(section('independent') === 'Priority', 'An explicitly independent working conversation stays visible')
-    check(row('running').querySelector<HTMLButtonElement>('[aria-label="Working chat stays in Priority"]')?.disabled === true, 'Working chats cannot be manually hidden from Priority')
-    check(section('idle') === 'Recent' && row('idle').getBoundingClientRect().height > 60, 'Recent uses the same full-size cards as Priority')
-    check(row('idle').getBoundingClientRect().height === row('running').getBoundingClientRect().height, 'Recent and Priority share card geometry')
+    check(section('independent') === 'Chats', 'An explicitly independent working conversation stays visible')
+    check(row('running').querySelector<HTMLButtonElement>('[aria-label="Working chat cannot be settled"]')?.disabled === true, 'Working chats cannot be manually settled')
+    check(section('idle') === 'Chats' && row('idle').getBoundingClientRect().height > 60, 'Chats uses the same full-size cards as Pinned')
+    check(row('idle').getBoundingClientRect().height === row('running').getBoundingClientRect().height, 'Chats and Pinned share card geometry')
+    await expandSettled()
     check(section('old') === 'Settled' && section('manual') === 'Settled', 'Existing automatic and manual settlement respected')
     await action('idle', 'Pin chat')
     check(JSON.parse(localStorage.getItem(pinKey)!).includes('idle'), 'Actual pin action persists chat ID')
     card('idle') // Regression: saved pins previously never reached the card sidebar.
-    check(!document.getElementById('root')!.textContent?.includes('Active work'), 'Section is named Priority')
+    check(!document.getElementById('root')!.textContent?.includes('Active work'), 'Pinned section replaces Active work')
     const rows = Array.from(document.querySelectorAll<HTMLElement>('[data-agent-inbox-layout-id]'))
-    check(rows[0].dataset.agentInboxLayoutId === 'idle', 'Pinned cards precede other Priority cards')
+    check(rows[0].dataset.agentInboxLayoutId === 'idle', 'Pinned cards precede other Pinned cards')
     check(row('idle').querySelector('[aria-label="Pinned chat"]'), 'Pinned card has a small pin indicator')
     await menu('idle')
     check(menuButton('Unpin chat') && menuButton('Unpin chat').disabled === false, 'Unpin remains available')
-    check(menuButton('Unpin chat to settle').disabled, 'Settling cannot hide a pinned thread')
+    check(!menuButton('Settle chat'), 'Settling cannot hide a pinned thread')
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); await sleep()
     const settle = row('idle').querySelector<HTMLButtonElement>('[aria-label="Unpin chat to settle"]')!
     check(settle.disabled, 'Quick settle also communicates the pin constraint')
@@ -139,21 +148,21 @@ async function run() {
     collapsed = true; mount++; render(); await sleep(150)
     for (const id of ['idle', 'running', 'old', 'manual']) card(id)
     check(document.querySelector('.zyra-sidebar-floating-surface')?.getAttribute('aria-hidden') === 'false', 'Saved pins render in floating preview after rail remount')
-    await action('manual', 'Unpin chat'); check(section('manual') === 'Settled', 'Unpin restores previous manual settlement')
+    await action('manual', 'Unpin chat'); await expandSettled(); check(section('manual') === 'Settled', 'Unpin restores previous manual settlement')
     await action('old', 'Unpin chat'); check(section('old') === 'Settled', 'Unpin restores automatic settlement')
-    await action('running', 'Unpin chat'); check(section('running') === 'Recent', 'Read stopped unpinned thread returns to Recent')
-    await action('idle', 'Unpin chat'); check(section('idle') === 'Recent', 'Unpin immediately restores Recent while pointer remains inside sidebar')
+    await action('running', 'Unpin chat'); check(section('running') === 'Chats', 'Read stopped unpinned thread returns to Chats')
+    await action('idle', 'Unpin chat'); check(section('idle') === 'Chats', 'Unpin immediately restores Chats while pointer remains inside sidebar')
     await move(550, 650)
-    check(section('unread') === 'Recent' && row('unread').getBoundingClientRect().height > 60, 'Unpinned completed work stays readable in Recent without claiming Priority')
+    check(section('unread') === 'Chats' && row('unread').getBoundingClientRect().height > 60, 'Unpinned completed work stays readable in Chats without claiming Pinned')
     sessions[4].threads[0].lastSeenCompletedTurnId = sessions[4].threads[0].latestTurn!.id
     sessions = structuredClone(sessions); render(); await sleep(100)
-    check(section('unread') === 'Recent', 'Reading an unpinned completed turn still returns it to Recent')
+    check(section('unread') === 'Chats', 'Reading an unpinned completed turn still returns it to Chats')
     sessions[0].threads[0].canonicalPresence = { state: 'running', clients: [] } as any
     sessions[0].threads[0].latestTurn = { ...sessions[0].threads[0].latestTurn!, id: 'idle-next', state: 'running', completedAt: null }
     sessions = structuredClone(sessions); render(); await sleep(100)
-    check(section('idle') === 'Priority', 'Unpinned working threads still use large Priority cards')
-    await action('idle', 'Pin chat'); await action('idle', 'Unpin chat'); card('idle')
+    card('idle', 'Chats')
+    await action('idle', 'Pin chat'); card('idle'); await action('idle', 'Unpin chat'); card('idle', 'Chats')
     check(!JSON.parse(localStorage.getItem(pinKey)!).includes('idle'), 'Unpin removes the persisted ID')
-    return ['real chat menu -> saved pin -> Priority large cards; ready, read, completed, stopped, old and manually settled chats; immediate pin/unpin under hover hold; persisted rail remount and floating preview; unpinned grouping preserved']
+    return ['real chat menu -> saved pin -> Pinned large cards; ready, read, completed, stopped, old and manually settled chats; immediate pin/unpin under hover hold; persisted rail remount and floating preview; unpinned grouping preserved']
 }
 ;(window as any).sidebarEdgeCheck = run()

@@ -86,6 +86,7 @@ export class AgentFleetController {
     this.sessionFactory = options.sessionFactory ?? new ChildSessionFactory({
       project: this.project,
       managedBash: options.managedBash,
+      shellSettings: options.shellSettings,
       authorizeChild: this.authorizeChild,
       workspaceGuard: this.workspaceGuard,
       modelCompactionOverrides: options.modelCompactionOverrides ?? this.rootSession?._zyraModelCompactionOverrides,
@@ -250,7 +251,7 @@ export class AgentFleetController {
       throw new Error("Delegated control requires a connected desktop control broker.");
     }
     const allowDelegatedControl = Boolean(controlLeaseRequest && this.controlBridgeClient?.request);
-    const allowOnDemandBrowser = Boolean(this.controlBridgeClient?.request && !parentRun);
+    const allowOnDemandBrowser = Boolean(this.controlBridgeClient?.request && !parentRun && request.type !== "explorer");
     const requestedTools = request.tools ?? definition.tools ?? ["read", "grep", "find", "ls"];
     const capability = attenuateAgentCapabilities(definition, {
       ...request,

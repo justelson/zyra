@@ -29,6 +29,7 @@ export class ChildSessionFactory {
     this.authorizeChild = options.authorizeChild;
     this.workspaceGuard = options.workspaceGuard;
     this.managedBash = options.managedBash ?? createManagedBashState();
+    this.shellSettings = options.shellSettings;
     this.modelRuntime = options.modelRuntime ?? options.authStorage?.modelRuntime ?? options.modelRegistry?.authStorage?.modelRuntime;
     this.transcriptDirectory = path.resolve(options.transcriptDirectory);
     this.modelCompactionOverrides = options.modelCompactionOverrides ?? {};
@@ -106,7 +107,7 @@ export class ChildSessionFactory {
         const transport = session?.model?.provider === 'openai-codex' ? await import('../../runtime/providers/src/api/openai-codex-responses.js') : null;
         return { policy: session?.getContextCompactionPolicy?.(), contributions: estimateContextContributions(session), requests: transport?.getOpenAICodexRequestDiagnostics?.(session?.sessionId) ?? [] };
       } })] : []),
-      ...(options.tools?.includes('bash') ? [createChildShell(cwd, this.managedBash, options, authorize)] : []),
+      ...(options.tools?.includes('bash') ? [createChildShell(cwd, this.managedBash, options, authorize, this.shellSettings)] : []),
       ...createScopedFileTools({ createEditTool, createFindTool, createGrepTool, createLsTool, createReadTool, createWriteTool }, cwd, { ...options, authorize, workspaceGuard: this.workspaceGuard }),
       ...createDelegatedControlTools(options, browserSessionRef),
       ...createThreadTool(options.threadClient),
@@ -140,8 +141,8 @@ export class ChildSessionFactory {
   }
 }
 
-function createChildShell(cwd, state, options, authorize) {
-  const tool = createManagedBashTool({ cwd, state, ownerAgentRunId:options.agentRunId });
+function createChildShell(cwd, state, options, authorize, shellSettings) {
+  const tool = createManagedBashTool({ ...shellSettings, cwd, state, ownerAgentRunId:options.agentRunId });
   return {
     ...tool,
     async execute(id, input, signal, update) {

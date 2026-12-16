@@ -197,12 +197,24 @@ export function useAccessoryBrowserTabSync({
             externalRemote: null
         }
         pendingPublishRef.current = nextPending
-        void window.devscope.accessories.syncBrowserTabs(desired).then((result) => {
+        const synchronize = async () => {
+            try {
+                const result = await window.devscope.accessories.syncBrowserTabs(desired)
+                if (result.success || !/Error processing argument at index \d+, conversion failure from/i.test(result.error)) return result
+            } catch (error) {
+                if (!/Error processing argument at index \d+, conversion failure from/i.test(String(error))) throw error
+            }
+            // Only retry idempotent snapshots. Never replay a move, close or navigation.
+            console.warn('[Browser] Native argument conversion failed during tab synchronization.')
+            if (pendingPublishRef.current !== nextPending || nextPending.externalRemote || queuedPublishRef.current || sameSnapshot(desired, confirmedRemoteRef.current)) return null
+            return window.devscope.accessories.syncBrowserTabs(desired)
+        }
+        void synchronize().then((result) => {
             if (pendingPublishRef.current !== nextPending) return
             pendingPublishRef.current = null
-            if (!result.success) {
+            if (result && !result.success) {
                 onErrorRef.current(result.error)
-            } else {
+            } else if (result?.success) {
                 const response = result.state
                 const responseSnapshot = snapshotFromWindowState(response)
                 if (!sameSnapshot(nextPending.baseline, nextPending.desired)) {
@@ -216,7 +228,8 @@ export function useAccessoryBrowserTabSync({
             queuedPublishRef.current = null
             if (queued && !sameSnapshot(queued, confirmedRemoteRef.current)) publishRef.current(queued)
         }).catch((error: unknown) => {
-            if (pendingPublishRef.current === nextPending) pendingPublishRef.current = null
+            if (pendingPublishRef.current !== nextPending) return
+            pendingPublishRef.current = null
             onErrorRef.current(error instanceof Error ? error.message : 'Browser tabs could not be synchronized.')
             const queued = queuedPublishRef.current
             queuedPublishRef.current = null

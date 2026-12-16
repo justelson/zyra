@@ -51,6 +51,7 @@ export interface AssistantProjectMigrationCandidate {
 }
 
 export interface AssistantProjectCatalog {
+    supportsFolderReplacement?: boolean
     migrationVersion: number
     projects: AssistantProject[]
     candidates: AssistantProjectMigrationCandidate[]
@@ -75,6 +76,8 @@ export interface AssistantSetSessionProjectInput {
 }
 
 export interface AssistantAssociateProjectFolderInput {
+    /** Replace this unavailable association without changing its access or saved Chat scopes. */
+    replaceUnavailableFolderId?: string
     projectId: string
     path: string
     access: AssistantProjectFolderAccess

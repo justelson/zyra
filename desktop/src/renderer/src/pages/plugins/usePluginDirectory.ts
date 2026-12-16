@@ -3,6 +3,7 @@ import type { AssistantPluginCatalog, AssistantPluginInspection, AssistantProjec
 import { getPluginRelease, getPluginSet, getReviewedCatalogPluginSelection, togglePluginSetId } from './plugin-directory-state'
 import { assistantStore } from '@/lib/assistant/store'
 import { pluginDownloadController } from './plugin-download-controller'
+import { notifyPluginsEnabled } from './usePluginsEnabled'
 import storeCatalog from '@shared/plugins/openai-directory.json'
 
 export function usePluginDirectory(desktopHost: boolean, selectedSession: AssistantSession | null) {
@@ -199,6 +200,7 @@ export function usePluginDirectory(desktopHost: boolean, selectedSession: Assist
         const result = await window.devscope.assistant.setPluginAppViewSettings({ ...input, expectedCatalogRevision: catalog.revision })
         if (!result.success) throw new Error(result.error || 'Could not update app views.')
         setCatalog(result.catalog)
+        if (input.pluginsEnabled !== undefined) notifyPluginsEnabled(result.catalog.pluginsEnabled === true)
         setNotice('App view settings saved.')
     }), [catalog, mutate])
 

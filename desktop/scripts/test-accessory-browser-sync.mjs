@@ -1,4 +1,7 @@
 import { build } from 'esbuild'
+import postcss from 'postcss'
+import tailwind from 'tailwindcss'
+import config from '../tailwind.config.js'
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -29,10 +32,10 @@ const fixturePlugin = {
         context.onResolve({ filter: /FilePreviewModal$/ }, () => ({ path: 'file-preview-modal', namespace: 'sync-fixture' }))
         context.onResolve({ filter: /file-preview\/useFilePreview$/ }, () => ({ path: 'use-file-preview', namespace: 'sync-fixture' }))
         context.onResolve({ filter: /AssistantInspectorDeveloperToast$/ }, () => ({ path: 'developer-toast', namespace: 'sync-fixture' }))
+        context.onResolve({ filter: /^@\/lib\/useWindowChrome$/ }, () => ({ path: 'window-chrome', namespace: 'sync-fixture' }))
         context.onResolve({ filter: /^@\/lib\/settings$/ }, () => ({ path: 'tab-settings', namespace: 'sync-fixture' }))
         context.onResolve({ filter: /AccessoryHeaderContext$/ }, () => ({ path: 'header-context', namespace: 'sync-fixture' }))
         context.onResolve({ filter: /IncognitoIcon$/ }, () => ({ path: 'incognito-icon', namespace: 'sync-fixture' }))
-        context.onResolve({ filter: /AssistantBrowserPageIcon$/ }, () => ({ path: 'page-icon', namespace: 'sync-fixture' }))
         context.onResolve({ filter: /^@\// }, (args) => ({ path: resolveSource(rendererSource, args.path.slice(2)) }))
         context.onResolve({ filter: /^@shared\// }, (args) => ({ path: resolveSource(sharedSource, args.path.slice('@shared/'.length)) }))
         context.onResolve({ filter: /.*/, namespace: 'sync-fixture' }, (args) => {
@@ -40,6 +43,7 @@ const fixturePlugin = {
             return context.resolve(args.path, { kind: args.kind, resolveDir: desktop })
         })
         context.onLoad({ filter: /.*/, namespace: 'sync-fixture' }, (args) => {
+            if (args.path === 'window-chrome') return { loader: 'js', contents: 'export const useWindowChrome = () => ({ policy: { customWindowControls: true }, isMaximized: false })' }
             if (args.path === 'assistant-browser-workspace') return { loader: 'tsx', contents: `export { SyntheticAssistantBrowserWorkspace as AssistantBrowserWorkspace } from ${JSON.stringify(fixture)};` }
             if (args.path === 'file-preview-modal') return { loader: 'tsx', contents: 'export default function FilePreviewModal(){ return null }' }
             if (args.path === 'use-file-preview') return { loader: 'tsx', contents: `export function useFilePreview(){ const noop=()=>undefined; return { previewFile:null, previewTabs:[], activePreviewTabId:null, previewContent:'', loadingPreview:false, previewTruncated:false, previewSize:0, previewBytes:0, previewModifiedAt:null, previewMediaItems:[], openPreview:async()=>undefined, openPreviewInNewTab:async()=>undefined, setActivePreviewTab:noop, closePreviewTab:noop, reorderPreviewTabs:noop, closePreview:noop } }` }
@@ -63,18 +67,35 @@ try {
         plugins: [fixturePlugin],
         logLevel: 'silent'
     })
-    await writeFile(join(directory, 'index.html'), '<!doctype html><html><head><style>.flex{display:flex}.flex-1{flex:1 1 0%}.min-w-0{min-width:0}.shrink-0{flex-shrink:0}.overflow-x-auto{overflow-x:auto}.sticky{position:sticky}.right-0{right:0}.w-7{width:28px}.h-7{height:28px}.px-1{padding-inline:4px}.gap-1{gap:4px}</style></head><body><script src="./fixture.js"></script></body></html>')
+    const css = await postcss([tailwind({ ...config, content: [join(rendererSource, 'pages/accessories/*Browser*.tsx'), join(rendererSource, 'pages/accessories/AccessoryWindowHeader.tsx'), join(desktop, 'scripts/fixtures/accessory-browser-sync.tsx'), join(rendererSource, 'components/ui/FileActionsMenu.tsx'), join(rendererSource, 'components/ui/AnchoredMenuPopover.tsx'), join(rendererSource, 'pages/settings/appearance/ZyraColorPicker.tsx')] })]).process('@tailwind base;@tailwind utilities;', { from: undefined })
+    await writeFile(join(directory, 'index.html'), `<!doctype html><html><head><style>${css.css} :root{--surface-topbar:#0e1115;--surface-floating:#171c22;--settings-control:#14191f;--settings-text:#f4f7fc;--settings-text-muted:#939eac;--settings-border:#343940;--settings-border-strong:#535a63;--accent-primary:#84c2ff;--accent-contrast:#101318;--surface-divider:#26292e;--surface-hover:#1c232a;--surface-active:#22292f;--surface-inspector-tab:#15191e;--color-text:#f4f7fc;--color-text-secondary:#cad2de;--color-text-muted:#939eac;--color-card:#15191e;background:#0c1014;color:#eee;font:14px 'Segoe UI'} [data-synthetic-workspace]{flex:1;min-width:0;background:#20252b}</style><link rel="stylesheet" href="./fixture.css"></head><body><script src="./fixture.js"></script></body></html>`)
     const main = join(directory, 'main.cjs')
     await writeFile(main, `const { app, BrowserWindow } = require('electron');
+app.setPath('userData',${JSON.stringify(join(directory, 'profile'))});
+if(process.env.ZYRA_RAIL_CAPTURE) app.disableHardwareAcceleration();
 const deadline=setTimeout(()=>{console.error('Accessory Browser React synchronization test timed out');app.exit(1)},15000);
 app.whenReady().then(async()=>{
- const win=new BrowserWindow({show:false,width:900,height:650,webPreferences:{contextIsolation:true,nodeIntegration:false,sandbox:true}});
+ const win=new BrowserWindow({show:false,width:900,height:650,webPreferences:{offscreen:true,backgroundThrottling:false,contextIsolation:true,nodeIntegration:false,sandbox:true}});
+ win.webContents.setFrameRate(60);
+ win.webContents.on('paint',()=>{});
  win.webContents.on('console-message',(_event,_level,message)=>{
+   if(message.startsWith('rail-capture:') && process.env.ZYRA_RAIL_CAPTURE) {
+     const name=message.split(':')[1];
+     if(['compact','opening','open','menu','create','grouped','search','custom'].includes(name)) {
+       win.webContents.invalidate();
+       win.webContents.capturePage({x:0,y:34,width:['search','create','custom'].includes(name)?328:252,height:name==='custom'?565:375}).then(image=>{
+         if(image.isEmpty())throw Error('Empty frame: '+name);
+         require('node:fs').writeFileSync(require('node:path').join(process.env.ZYRA_RAIL_CAPTURE,name+'.png'),image.toPNG());
+       }).catch(error=>{console.error(error);app.exit(1)});
+     }
+   }
    console.log(message);
+   if(message.startsWith('rail-failed:'))app.exit(1);
    if(message.includes(${JSON.stringify(successMessage)})){clearTimeout(deadline);app.exit(0)}
  });
  await win.loadFile(${JSON.stringify(join(directory, 'index.html'))});
  setTimeout(async()=>{
+   if (win.isDestroyed()) return;
    const failure=await win.webContents.executeJavaScript('globalThis.__testFailed || null').catch(error=>String(error));
    if(failure){console.error(failure);clearTimeout(deadline);app.exit(1)}
  },2500);

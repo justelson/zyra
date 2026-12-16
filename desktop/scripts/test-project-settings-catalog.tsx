@@ -21,7 +21,7 @@ catalog.projects[2].folders.push({ ...catalog.projects[2].folders[0], associatio
 catalog.projects.push({ ...project(21), archived: true })
 const noop = async () => {}
 const props = { catalog, loading: false, error: null, creating: false,
-    onCreate: noop, onOpenHome: noop, onAddFolder: noop, onRemoveFolder: noop, onArchive: noop,
+    onCreate: noop, onOpenHome: noop, onAddFolder: noop, onLocateFolder: noop, onRemoveFolder: noop, onArchive: noop,
     onImport: noop, onDismiss: noop, hasCustomIcon: () => false, onChangeIcon: noop, onRemoveIcon: noop, onConfigureDiscovery: () => {} }
 const render = (overrides = {}) => renderToStaticMarkup(<ProjectSettingsCatalog {...props} {...overrides} />)
 const html = render()
@@ -29,16 +29,17 @@ assert.match(html, /aria-label="Projects"/, 'projects use one semantic list')
 assert.equal((html.match(/<li\b/g) || []).length, 12, 'only the current page is rendered')
 assert.doesNotMatch(html, /sm:grid-cols-2|rounded-lg border|associated folder/, 'the repeated card framing and metadata are removed')
 assert.doesNotMatch(html, /C:\/internal\/project-homes/, 'internal home paths stay out of the browse list')
-assert.match(html, /C:\/work\/harbor-0/, 'the actual associated folder is shown')
+assert.match(html, /work \/ harbor-2/, 'the parent and associated folder are shown')
 assert.match(html, /Project home/, 'projects without associated folders have an honest fallback')
 assert.match(html, /2 folders/, 'multiple folders remain discoverable')
-assert.match(html, /Folder unavailable/, 'unavailable state stays visible')
-assert.match(html, /aria-label="View folders for Harbor 0"/, 'the project identity opens folder details')
-assert.match(html, /aria-label="Manage Harbor 0"/, 'icon-only actions retain a name')
+assert.match(html, /1 project with unavailable folders/, 'unavailable projects share one disclosure')
+assert.doesNotMatch(html, /Harbor 0/, 'unavailable project is collapsed by default')
+assert.match(html, /aria-label="View folders for Harbor 2"/, 'the project identity opens folder details')
+assert.match(html, /aria-label="Manage Harbor 2"/, 'icon-only actions retain a name')
 assert.doesNotMatch(html, />Manage<|Harbor 21/, 'management text and archived entries do not clutter active rows')
 assert.match(html, /Active \(20\)/)
 assert.match(html, /Archived \(1\)/)
-assert.match(html, /1–12 of 20/)
+assert.match(html, /1–12 of 19/)
 assert.match(render({ catalog: { ...catalog, projects: [] } }), /No active projects\./)
 assert.doesNotMatch(render({ loading: true, catalog: { ...catalog, projects: [] } }), /No active projects\./)
 assert.match(render({ error: 'Catalog unavailable' }), /Catalog unavailable/)

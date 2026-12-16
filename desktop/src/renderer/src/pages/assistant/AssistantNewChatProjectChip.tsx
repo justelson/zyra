@@ -55,7 +55,7 @@ export function AssistantNewChatProjectChip(props: {
         || null
 
     return (
-        <div ref={rootRef} className="absolute right-3 top-0 z-[70] -translate-y-1/2" data-assistant-new-chat-project-chip="true">
+        <div ref={rootRef} className="absolute right-3 top-0 z-[70] flex max-w-[calc(100%-24px)] -translate-y-4" data-assistant-new-chat-project-chip="true">
             <button
                 type="button"
                 disabled={props.disabled}
@@ -67,7 +67,7 @@ export function AssistantNewChatProjectChip(props: {
                     setOpen((current) => !current)
                 }}
                 className={cn(
-                    'inline-flex h-7 max-w-[220px] items-center gap-1.5 rounded-full border border-[var(--surface-divider)] bg-[color-mix(in_srgb,var(--surface-floating)_96%,transparent)] px-2.5 text-[11px] font-medium text-sparkle-text-secondary shadow-[0_8px_24px_rgba(0,0,0,0.22),inset_0_1px_0_rgba(255,255,255,0.045)] backdrop-blur-xl transition-[border-color,color,box-shadow] hover:border-white/[0.14] hover:text-sparkle-text focus:outline-none focus-visible:border-[var(--accent-primary)]/55 disabled:cursor-not-allowed disabled:opacity-45',
+                    'inline-flex h-6 min-w-0 max-w-[220px] items-center gap-1.5 rounded-full border border-[var(--surface-divider)] bg-[color-mix(in_srgb,var(--surface-floating)_96%,transparent)] px-2.5 text-[11px] font-medium text-sparkle-text-secondary shadow-[0_8px_24px_rgba(0,0,0,0.22),inset_0_1px_0_rgba(255,255,255,0.045)] backdrop-blur-xl transition-[border-color,color,box-shadow] hover:border-white/[0.14] hover:text-sparkle-text focus:outline-none focus-visible:border-[var(--accent-primary)]/55 disabled:cursor-not-allowed disabled:opacity-45',
                     open && 'border-white/[0.14] text-sparkle-text shadow-[0_10px_28px_rgba(0,0,0,0.28),inset_0_1px_0_rgba(255,255,255,0.055)]'
                 )}
                 title={props.projectId ? projectLabel : 'This chat is not attached to a project'}

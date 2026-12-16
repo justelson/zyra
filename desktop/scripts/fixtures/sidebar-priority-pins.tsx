@@ -1,10 +1,17 @@
 import { createRoot } from 'react-dom/client'
 import { flushSync } from 'react-dom'
 import { MemoryRouter } from 'react-router-dom'
+import { SettingsProvider } from '../../src/renderer/src/lib/settings'
+import { notifyPluginsEnabled } from '../../src/renderer/src/pages/plugins/usePluginsEnabled'
 import { AssistantChatSessionsRail } from '../../src/renderer/src/pages/assistant/AssistantChatSessionsRail'
 import { setAssistantSettlementOverrides } from '../../src/renderer/src/pages/assistant/assistant-settlement-store'
 import type { AssistantSession, AssistantThread } from '../../src/shared/assistant/contracts'
 
+Object.assign(window, { devscope: {
+    preferences: { get: async () => ({ success: true, snapshot: { revision: 0, desktopLegacyMigrationComplete: true, settings: {} } }), onChanged: () => () => {} },
+    secrets: { migrateLegacyHostedAiKeys: async () => ({ success: false }) },
+    assistant: { getPluginCatalog: async () => ({ success: true, catalog: { pluginsEnabled: false } }) }
+} })
 const root = createRoot(document.getElementById('root')!)
 const pinKey = 'assistant:pinned-session-ids:v1'
 const settleKey = 'assistant:agent-inbox-settled-overrides:v1'
@@ -36,14 +43,14 @@ let selected = 'idle'
 let collapsed = false
 let mount = 0
 function render() {
-    flushSync(() => root.render(<MemoryRouter><div className="flex h-full pt-[34px]">
+    flushSync(() => root.render(<SettingsProvider><MemoryRouter><div className="flex h-full pt-[34px]">
         <AssistantChatSessionsRail key={mount} collapsed={collapsed} width={322} previewPinned={collapsed} agentInboxEnabled
             projectIconOverrides={{}} projects={[]} sessions={sessions} activeSessionId={selected} activeThreadId={`${selected}-thread`}
             commandPending={false} pendingControlThreadIds={new Set()} onCreateChat={() => {}} onCreateProjectChat={() => {}}
             onSelectSession={id => { selected = id; render() }} onSelectThread={() => {}} onRenameSession={() => {}}
             onArchiveSession={() => {}} onDeleteSession={async () => ({ success: true })} onPreviewPinnedChange={() => {}} onShowToast={() => {}} />
         <main className="h-full flex-1" data-chat-area />
-    </div></MemoryRouter>))
+    </div></MemoryRouter></SettingsProvider>))
 }
 function row(id: string) { return document.querySelector<HTMLElement>(`[data-agent-inbox-layout-id="${id}"]`)! }
 function section(id: string) {
@@ -83,6 +90,13 @@ async function run() {
     localStorage.removeItem(pinKey)
     setAssistantSettlementOverrides({ manual: { state: 'settled', activityAt: now } })
     render(); await sleep(150)
+    const showsPlugins = () => Array.from(document.querySelectorAll('button')).some(button => button.textContent?.includes('Plugins'))
+    check(!showsPlugins(), 'Plugins is hidden without a confirmed opt-in')
+    flushSync(() => notifyPluginsEnabled(true))
+    check(showsPlugins(), 'enabling Plugins reveals it in the sidebar')
+    flushSync(() => notifyPluginsEnabled(false))
+    check(!showsPlugins(), 'disabling Plugins removes the entry immediately')
+    if ((window as any).pluginEntryOnly) return ['Plugins hidden until enabled, removed on disable']
     check(!row('private-review'), 'Supporting subagents never become top-level sidebar cards')
     check(section('independent') === 'Priority', 'An explicitly independent working conversation stays visible')
     check(row('running').querySelector<HTMLButtonElement>('[aria-label="Working chat stays in Priority"]')?.disabled === true, 'Working chats cannot be manually hidden from Priority')

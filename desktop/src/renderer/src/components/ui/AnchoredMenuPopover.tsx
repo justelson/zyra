@@ -27,12 +27,14 @@ export function AnchoredMenuPopover({ anchorRef, contentRef, children, label, on
         const keyboard = addOverlayEventListener('keydown', event => {
             if (event.key !== 'Escape') return
             event.preventDefault(); event.stopImmediatePropagation()
+            const expanded = menu.current?.querySelector<HTMLButtonElement>('[data-inline-color-trigger][aria-expanded="true"]')
+            if (expanded) { expanded.click(); expanded.focus(); return }
             onClose(); anchorRef.current?.querySelector<HTMLElement>('button')?.focus()
             if (anchorRef.current?.tagName === 'BUTTON') anchorRef.current.focus()
         }, true)
         return () => { pointer(); keyboard() }
     }, [anchorRef, menu, onClose])
-    return <AnchoredNativeOverlay anchorRef={anchorRef} inputRegionRef={menu} browserZIndex={browserZIndex} autoFocus={false} onReady={root => {
+    return <AnchoredNativeOverlay anchorRef={anchorRef} inputRegionRef={menu} browserZIndex={browserZIndex} autoFocus={false} focusOnPresent={autoFocus && role === 'dialog'} onReady={root => {
         if (autoFocus) root.querySelector<HTMLElement>('input,button')?.focus({ preventScroll: true })
     }}><div ref={menu} data-anchored-menu-popover role={role} aria-label={label} style={bounds} className="absolute z-[170] overflow-auto rounded-lg border border-[var(--surface-divider)] bg-[var(--surface-floating)] p-1 text-sparkle-text shadow-xl">{children}</div></AnchoredNativeOverlay>
 }

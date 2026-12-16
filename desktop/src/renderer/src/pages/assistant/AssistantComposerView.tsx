@@ -200,6 +200,7 @@ function ComposerViewWithQueue({
     const [transcriptVisible, setTranscriptVisible] = useState(true)
     useEffect(() => { if (!showCodexRecorder) setTranscriptVisible(true) }, [showCodexRecorder])
     const hideDraft = showCodexRecorder && (!transcriptVisible || !controller.text.trim())
+    const showProjectChip = controller.placement === 'center' && controller.onSelectProject && controller.onCreateProject
     const draftBox = useRef<HTMLDivElement>(null)
     useLayoutEffect(() => {
         const box = draftBox.current
@@ -224,6 +225,19 @@ function ComposerViewWithQueue({
         if (showCodexRecorder && editor) editor.scrollTop = editor.scrollHeight
     }, [controller.text, controller.textareaRef, showCodexRecorder])
     const recorderInputRef = useRef<HTMLDivElement | null>(null)
+    const footerRef = useRef<HTMLDivElement | null>(null)
+    const wasRecording = useRef(showCodexRecorder)
+    useLayoutEffect(() => {
+        if (wasRecording.current === showCodexRecorder) return
+        wasRecording.current = showCodexRecorder
+        const row = footerRef.current
+        if (!row || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+        // Leave the persistent attachment/cancel button free to rotate in place.
+        const motions = Array.from(row.children).slice(1).map(child => child.animate([
+            { opacity: 0, translate: '0 4px' }, { opacity: 1, translate: '0 0' }
+        ], { duration: 220, easing: 'cubic-bezier(.22,1,.36,1)' }))
+        return () => motions.forEach(motion => motion.cancel())
+    }, [showCodexRecorder])
     useAssistantComposerFocus({
         sessionId: controller.loadedSessionId,
         inputRef: controller.textareaRef,
@@ -651,7 +665,7 @@ function ComposerViewWithQueue({
                             />
                 {controller.placement === 'center' && controller.isGitRepo && !slashMenuPresent && !controller.showMentionMenu && <NewChatGitDrawer branch={controller.branches.find(branch => branch.current)?.name || ''} selected={controller.startInNewWorktree} onChange={controller.setStartInNewWorktree} />}
                 <div ref={controller.composerRootRef} className="pointer-events-auto relative z-40">
-                    {controller.placement === 'center' && controller.onSelectProject && controller.onCreateProject ? (
+                    {showProjectChip && controller.onSelectProject && controller.onCreateProject ? (
                         <AssistantNewChatProjectChip
                             projectId={controller.projectId || null}
                             projectPath={controller.projectPath || null}
@@ -712,7 +726,7 @@ function ComposerViewWithQueue({
                                 hideDraft ? 'translate-y-1 opacity-0' : 'translate-y-0 opacity-100'
                             )}
                         >
-                            <div ref={draftBox} className={showCodexRecorder ? 'relative px-3.5 pt-2.5' : 'relative px-3 pb-1.5 pt-2.5 sm:px-3.5 sm:pt-3'}>
+                            <div ref={draftBox} className={showCodexRecorder ? cn('relative px-3.5', showProjectChip ? 'pt-4' : 'pt-2.5') : 'relative px-3 pb-1.5 pt-2.5 sm:px-3.5 sm:pt-3'}>
                             <div className={cn('flex items-start gap-2', !showCodexRecorder && 'min-h-[50px]')}>
                                 <div className="relative min-w-0 flex-1">
                                     <ComposerTextInput
@@ -728,7 +742,7 @@ function ComposerViewWithQueue({
                                         }}
                                         ref={textareaWheelRef}
                                         rows={showCodexRecorder ? 1 : 3}
-                                        liveDictation={showCodexRecorder && controller.voiceInput.isRecording}
+                                        liveDictation={showCodexRecorder}
                                         aria-live={showCodexRecorder ? 'polite' : undefined}
                                         value={controller.text}
                                         onChange={(event) => {
@@ -784,17 +798,28 @@ function ComposerViewWithQueue({
                         {showCodexRecorder && controller.voiceInput.liveUnavailable && controller.voiceInput.isRecording && (
                             <div role="status" className="px-4 pt-2 text-xs text-sparkle-text-muted">Live text unavailable. ChatGPT will transcribe when you stop.</div>
                         )}
-                        <div onPaste={showCodexRecorder && controller.voiceInput.isRecording ? controller.handlePaste : undefined} className={cn(
-                            'flex items-center justify-between [container-type:inline-size]',
+                        <div ref={footerRef} onPaste={showCodexRecorder && controller.voiceInput.isRecording ? controller.handlePaste : undefined} className={cn(
+                            'flex items-center justify-between [container-type:inline-size] transition-[padding] duration-200 motion-reduce:transition-none',
                             showCodexRecorder
-                                ? 'gap-2 px-1.5 py-1.5'
+                                ? 'gap-2 px-3 py-2.5'
                                 : controller.isCompactFooter
                                     ? 'gap-2 px-1.5 pb-1.5 sm:px-2 sm:pb-2'
                                     : 'flex-wrap gap-2.5 px-1.5 pb-1.5 sm:flex-nowrap sm:gap-3 sm:px-2 sm:pb-2'
                         )}>
+                            <button
+                                type="button"
+                                onClick={showCodexRecorder ? controller.voiceInput.cancelRecording : () => controller.filePickerRef.current?.click()}
+                                disabled={!showCodexRecorder && capabilities.attachDisabled}
+                                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-sparkle-text-muted transition-colors hover:bg-sparkle-card-hover hover:text-sparkle-text disabled:opacity-50"
+                                aria-label={showCodexRecorder ? (controller.voiceInput.isTranscribing ? 'Cancel transcription' : 'Cancel voice note') : 'Attach files'}
+                                title={showCodexRecorder ? 'Cancel dictation (Esc)' : capabilities.attachDisabled
+                                    ? capabilities.detailLabel || 'Attachments are unavailable right now' : 'Attach files'}
+                            >
+                                <Plus size={16} className={cn('transition-transform duration-200 ease-out motion-reduce:transition-none', showCodexRecorder && 'rotate-45 scale-125')} />
+                            </button>
                             {showCodexRecorder ? (
-                                <>
                                     <AssistantVoiceRecorderBar
+                                        externalCancel
                                         disabled={capabilities.voiceDisabled}
                                         durationLabel={controller.voiceInput.durationLabel}
                                         isTranscribing={controller.voiceInput.isTranscribing}
@@ -806,33 +831,8 @@ function ComposerViewWithQueue({
                                         onSend={controller.voiceInput.submitAndSendRecording}
                                         inputRef={recorderInputRef}
                                     />
-                                    {capabilities.canStop ? (
-                                        <ComposerSendButton
-                                            disabled={false}
-                                            isConnected={controller.isConnected}
-                                            isThinking={true}
-                                            canSend={false}
-                                            reconnectPending={controller.reconnectPending}
-                                            onStop={controller.onStop}
-                                            onReconnect={controller.onReconnect}
-                                            onSend={() => void controller.handleSend()}
-                                        />
-                                    ) : null}
-                                </>
                             ) : (
                                 <>
-                                    <button
-                                        type="button"
-                                        onClick={() => controller.filePickerRef.current?.click()}
-                                        disabled={capabilities.attachDisabled}
-                                        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-sparkle-text-muted transition-colors hover:bg-sparkle-card-hover hover:text-sparkle-text disabled:opacity-50"
-                                        aria-label="Attach files"
-                                        title={capabilities.attachDisabled
-                                            ? capabilities.detailLabel || 'Attachments are unavailable right now'
-                                            : 'Attach files'}
-                                    >
-                                        <Plus size={15} />
-                                    </button>
                                     <ComposerFooterControls
                                         isCompactFooter={controller.isCompactFooter}
                                         placement={controller.placement}

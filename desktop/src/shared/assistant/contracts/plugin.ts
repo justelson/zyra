@@ -162,6 +162,7 @@ export interface AssistantPluginCatalog {
     pluginSets: AssistantPluginSet[]
     chatScopes: AssistantChatPluginScope[]
     pluginsEnabled?: boolean
+    pluginsOptedIn?: boolean
     appViews: {
         enabled: boolean
         displayMode: 'manual' | 'automatic'

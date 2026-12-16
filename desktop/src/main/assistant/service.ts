@@ -304,6 +304,7 @@ type PendingCanonicalVoiceStart = {
 
 export type AssistantServiceOptions = {
     openNotificationChat?: (canonicalChatId: string) => Promise<void>
+    playNotificationSound?: () => void
     getDefaultProjectsFolder?: () => string | null
     getNewChatExecutionDefaults?: () => Promise<import('./service-state').AssistantNewChatExecutionDefaults>
     getNewChatPreparationModel?: () => Promise<string | null>
@@ -366,6 +367,7 @@ export class AssistantService {
     private readonly chatNotifications = new ChatNotifications({
         readChat: (id) => this.runtime.getCanonicalChat(id),
         create: (options) => electron.Notification.isSupported() ? new electron.Notification(options) : null,
+        playSound: () => this.options.playNotificationSound?.(),
         openChat: async (id) => { await this.options.openNotificationChat?.(id) },
         failed: (error) => log.warn('[Assistant] Chat notification failed', error)
     })

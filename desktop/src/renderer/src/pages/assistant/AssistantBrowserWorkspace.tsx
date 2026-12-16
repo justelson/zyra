@@ -20,7 +20,7 @@ import {
     Code2,
     Crosshair,
     Download,
-    Ellipsis,
+    EllipsisVertical,
     ExternalLink,
     FolderOpen,
     FolderX,
@@ -193,6 +193,8 @@ export type AssistantBrowserWorkspaceController = {
     closeTab: (tabId: string, options?: { transferred?: boolean }) => AssistantBrowserWorkspaceState
     activateTab: (tabId: string) => void
     reorderTabs: (tabIds: string[]) => void
+    getClosedTabs: () => AssistantBrowserTabState[]
+    reopenTab: (id: string) => void
 }
 
 export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace({
@@ -1305,6 +1307,13 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
         createTab,
         closeTab,
         activateTab,
+        getClosedTabs: () => closedTabsRef.current.slice().reverse(),
+        reopenTab: (id: string) => {
+            const index = closedTabsRef.current.findIndex(tab => tab.id === id)
+            if (index < 0) return
+            const [tab] = closedTabsRef.current.splice(index, 1)
+            createTab(tab.url)
+        },
         reorderTabs
     }), [activateTab, closeTab, createTab, reorderTabs])
 
@@ -2028,19 +2037,18 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
                     onOpenHere={openDownloadHere}
                 />
                 {activeTab?.sessionMode !== 'incognito' && <AssistantBrowserExtensionButton className={BROWSER_CHROME_BUTTON_CLASS} />}
-                <>
-                    {browserToolsEnabled ? <button
+                {browserToolsEnabled && activeTab?.url && <>
+                    <button
                         type="button"
                         onClick={() => void toggleAnnotation()}
-                        disabled={!activeTab?.url}
                         className={cn(BROWSER_CHROME_BUTTON_CLASS, annotationTabId === activeTab?.id && 'bg-[var(--surface-hover)] text-[var(--accent-primary)]')}
                         title={annotationTabId === activeTab?.id ? 'Cancel annotation' : 'Annotate page'}
                         aria-pressed={annotationTabId === activeTab?.id}
                     >
                         <Crosshair size={13} />
-                    </button> : null}
-                    {browserToolsEnabled ? <button type="button" onClick={() => void captureActiveScreenshot()} disabled={!activeTab?.url} className={BROWSER_CHROME_BUTTON_CLASS} title="Capture screenshot"><Camera size={13} /></button> : null}
-                </>
+                    </button>
+                    <button type="button" onClick={() => void captureActiveScreenshot()} className={BROWSER_CHROME_BUTTON_CLASS} title="Capture screenshot"><Camera size={13} /></button>
+                </>}
                 {activePendingGrant ? (
                     <div className="flex h-5 items-center gap-1 border border-sky-300/25 bg-sky-400/[0.08] px-1.5 text-[8px] text-sky-100" title="Review this Browser request in chat.">
                         <ShieldAlert size={9} />
@@ -2066,7 +2074,7 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
                         aria-label="Browser menu"
                         aria-expanded={profileMenuOpen}
                     >
-                        <Ellipsis size={14} />
+                        <EllipsisVertical size={15} />
                         {popupWindows.length > 0 ? <span className="absolute -right-0.5 -top-0.5 inline-flex min-w-3.5 items-center justify-center rounded-full bg-[var(--accent-primary)] px-0.5 text-[7px] font-semibold leading-3.5 text-white">{popupWindows.length}</span> : null}
                     </button>
                     {profileMenuOpen ? (

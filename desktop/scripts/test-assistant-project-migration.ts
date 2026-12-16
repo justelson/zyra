@@ -448,11 +448,25 @@ try {
         'existing Chat scopes do not silently gain later folder associations'
     )
 
+    const originalId = expandedProject.folders.find(folder => folder.path === associatedReadOnlyRoot)!.folderId
+    const moved = join(fixtureRoot, 'relocated-reference')
+    mkdirSync(moved)
+    const locate = { projectId: importedProject.id, replaceUnavailableFolderId: originalId, path: moved, access: 'read-only' as const }
+    assert.throws(() => associateAssistantProjectFolder(devDb, locate), /no longer missing/)
+    rmSync(associatedReadOnlyRoot, { recursive: true })
+    assert.throws(() => associateAssistantProjectFolder(devDb, { ...locate, path: detectedRoot }), /already attached/)
+    assert.throws(() => associateAssistantProjectFolder(devDb, { ...locate, access: 'read-write' }), /access has changed/)
+    const located = associateAssistantProjectFolder(devDb, locate)
+    assert.equal(located.revision, expandedProject.revision + 1)
+    assert.equal(located.folders.find(folder => folder.path === moved)?.access, 'read-only')
+    assert.ok(!located.folders.some(folder => folder.folderId === originalId))
+    assert.ok(!expandedScope.roots.some(root => root.path === moved))
+    mkdirSync(associatedReadOnlyRoot)
     const detachedProject = removeAssistantProjectFolder(devDb, {
         projectId: importedProject.id,
-        folderId: expandedProject.folders.find((folder) => folder.path === associatedReadOnlyRoot)?.folderId || ''
+        folderId: located.folders.find(folder => folder.path === moved)!.folderId
     })
-    assert.equal(detachedProject.folders.some((folder) => folder.path === associatedReadOnlyRoot), false)
+    assert.equal(detachedProject.folders.some((folder) => folder.path === moved), false)
     assert.equal(expandedScope.roots.some((root) => root.path === associatedReadOnlyRoot), true, 'saved Chat scopes survive later detachment')
 
     const prodDb = createLegacyDatabase([{ id: 'prod-chat', path: legacyRoot }])

@@ -90,6 +90,18 @@ function ProjectCatalogSettings() {
             onCreate={createProject}
             onOpenHome={async project => { const result = await window.devscope.openInExplorer(project.homePath); if (!result.success) throw new Error(result.error || 'Could not open the Project home.'); return result }}
             onAddFolder={addAssociatedFolder}
+            onLocateFolder={async (project, folder) => {
+                if (!catalog.supportsFolderReplacement) throw new Error('Restart the development app to load folder replacement support.')
+                const result = await window.devscope.selectFolder()
+                if (!result.success || !result.folderPath) return
+                const updated = await associateFolder({ projectId: project.id, path: result.folderPath, access: folder.access, replaceUnavailableFolderId: folder.folderId })
+                if (!updated || project.folders[0]?.folderId !== folder.folderId) return
+                const icon = iconOverrideKeys(project).find(key => normalizeProjectPath(key).toLowerCase() === normalizeProjectPath(folder.path).toLowerCase())
+                const nextPath = getAssistantProjectIconSourcePath(updated)
+                if (icon && nextPath && !iconOverrideKeys(updated).length) {
+                    updateSettings({ projectIconOverrides: { ...settings.projectIconOverrides, [nextPath]: settings.projectIconOverrides[icon] } })
+                }
+            }}
             onRemoveFolder={(projectId, folderId) => removeFolder({ projectId, folderId })}
             onArchive={(projectId, archived) => updateProject({ projectId, archived })}
             onImport={candidate => requestProjectCreation({ name: candidate.suggestedName, folderPaths: [candidate.path], candidateId: candidate.id, candidatePath: candidate.path })}

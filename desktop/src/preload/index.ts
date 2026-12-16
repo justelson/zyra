@@ -13,6 +13,7 @@ import { BROWSER_POPUP_PRELOAD_ARGUMENT, BROWSER_RECORDING_OVERLAY_PRELOAD_ARGUM
 import { installBrowserRecordingOverlayPreload } from './browser-recording-overlay'
 import { installDesktopAnalytics } from './analytics'
 import { installResponseTimingDiagnostics } from './response-timing'
+import { installChatNotificationSound } from './chat-notification-sound'
 
 if (process.argv.includes(BROWSER_RECORDING_OVERLAY_PRELOAD_ARGUMENT)) {
     installBrowserRecordingOverlayPreload()
@@ -21,6 +22,7 @@ if (process.argv.includes(BROWSER_RECORDING_OVERLAY_PRELOAD_ARGUMENT)) {
 } else {
     installRendererDiagnostics()
     installResponseTimingDiagnostics()
+    installChatNotificationSound()
     installDesktopAnalytics()
     const devscope = createDevScopeElectronAdapter()
     installBrowserDevscopeRelay(devscope)

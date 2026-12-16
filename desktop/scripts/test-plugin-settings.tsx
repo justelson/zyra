@@ -50,7 +50,9 @@ assert.match(html, /role="switch"[^>]*disabled=""/)
 assert.match(html, /<select[^>]*disabled=""/)
 
 directory.busy = false
-directory.catalog = catalog
+directory.catalog = { ...catalog, pluginsEnabled: true, pluginsOptedIn: false }
+assert.doesNotMatch(render(), /Browse store/, 'legacy installed plugins do not imply explicit opt-in')
+directory.catalog = { ...catalog, pluginsEnabled: true, pluginsOptedIn: true }
 html = render()
 assert.match(html, /aria-label="Installed Plugins"/)
 assert.match(html, /aria-label="Open Review Helper"/)

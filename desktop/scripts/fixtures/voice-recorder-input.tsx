@@ -128,7 +128,7 @@ export async function checkVoiceRecorderInput(root: Root): Promise<string[]> {
     await wait(() => getComputedStyle(frame).boxShadow !== unfocusedShadow, `Focused recording shows the composer focus ring (baseline: ${unfocusedShadow}; classes: ${frame.className})`)
     input.blur(); await focusStyle(false); await sleep()
     check(document.activeElement !== input, 'Recording input releases DOM focus')
-    const keepVoiceDraft = () => document.querySelector<HTMLElement>('[aria-label="Voice note recorder"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true }))
+    const keepVoiceDraft = () => action('Stop dictation and keep text').click()
     keepVoiceDraft()
     await wait(() => !voice.isRecording && !voice.isTranscribing, 'Stop finishes transcription')
     check(draft === 'typed draft spoken words' && sent.length === 0, `Stop leaves the transcript in the draft without sending: ${JSON.stringify({ draft, sent: sent.length, apiCalls, payloads: payloads.length, error: voice.speechError, starting: voice.isStarting, recording: voice.isRecording, transcribing: voice.isTranscribing, loadedSessionId: controller.loadedSessionId, stored: readAssistantComposerSessionState(scope), model: controller.selectedModel })}`)
@@ -172,8 +172,12 @@ export async function checkVoiceRecorderInput(root: Root): Promise<string[]> {
 
     deferred = true
     await start('keep cancelled draft')
+    const samples = () => Array.from(document.querySelectorAll<HTMLElement>('[data-state] [aria-hidden="true"] span[style]'), bar => bar.style.height)
+    await wait(() => samples().some(height => parseFloat(height) > 2), 'the microphone sample has reached the waveform')
+    const recorded = samples()
     action('Transcribe and send voice note').click()
     await wait(() => voice.isTranscribing && Boolean(release), 'Deferred transcription starts')
+    check(recorded.length > 0 && JSON.stringify(samples()) === JSON.stringify(recorded) && document.querySelector('.assistant-waveform-shimmer'), 'the same waveform stays in place and shimmers during transcription')
     action('Cancel transcription').click()
     release({ success: true, text: 'discard cancelled result' }); await sleep(); await sleep()
     check(sent.length === 3 && draft === 'keep cancelled draft', 'Cancellation suppresses late transcription and sending')
@@ -255,6 +259,47 @@ export async function checkVoiceRecorderInput(root: Root): Promise<string[]> {
     await wait(() => !voice.isTranscribing && sent.length === 5, 'Post-click edit send finishes')
     check(sent[4].prompt === 'clicked send text delayed speech', 'Transcribe-and-send dispatches the draft captured at the send gesture')
     check(draft === 'clicked send text plus newer typing delayed speech', 'Accepted send cannot clear edits made after clicking while transcription was pending')
+    let committed = false
+    const channel = { onmessage: null as any, bufferedAmount: 0, send(data: string) {
+        if (JSON.parse(data).type === 'input_audio_buffer.commit') committed = true
+    } }
+    const deliver = (type: string, fields: object) => channel.onmessage({ data: JSON.stringify({ type, ...fields }) })
+    ;(window as any).RTCPeerConnection = class {
+        localDescription = { sdp: 'synthetic' }
+        createDataChannel() { return channel }
+        addTransceiver() {}
+        createOffer() { return {} }
+        setLocalDescription() {}
+        setRemoteDescription() {}
+        close() {}
+    }
+    assistant.openDictation = async () => ({ success: true, sdp: 'synthetic' })
+    assistant.finishDictation = async () => ({ success: true })
+    for (const send of [false, true]) {
+        committed = false
+        release = undefined as any
+        await start('Notes:')
+        deliver('session.updated', { session: { type: 'transcription', audio: { input: { transcription: { model: 'gpt-live-transcribe' } } } } })
+        deliver('conversation.item.input_audio_transcription.delta', { delta: 'keep this' })
+        await wait(() => draft === 'Notes: keep this', 'Live transcript appears')
+        if (send) action('Transcribe and send voice note').click()
+        else keepVoiceDraft()
+        await wait(() => committed && voice.isTranscribing, 'Stop and Send both wait for the final transcript')
+        deliver('conversation.item.input_audio_transcription.delta', { delta: ' last sentence' })
+        await wait(() => draft === 'Notes: keep this last sentence', 'Late words remain visible while the mic is off')
+        check(!voice.isRecording && !!document.querySelector('.assistant-waveform-shimmer') && sent.length === 5, 'No early dispatch or premature return to idle')
+        deliver('conversation.item.input_audio_transcription.completed', { transcript: send ? 'Keep this.' : 'Keep this last sentence.' })
+        if (send) {
+            await wait(() => Boolean(release), 'Partial final retries the entire recording')
+            check(voice.isTranscribing && sent.length === 5, 'Send waits for recovery')
+            release({ success: true, text: 'Keep this last sentence.' })
+        }
+        await wait(() => !voice.isTranscribing, 'Final text settles')
+        check(send ? sent.length === 6 && sent[5].prompt === 'Notes: Keep this last sentence.' : sent.length === 5 && draft === 'Notes: Keep this last sentence.', 'Stop keeps and Send dispatches exactly one complete note')
+    }
+    window.RTCPeerConnection = Peer
+    delete assistant.openDictation
+    delete assistant.finishDictation
     root.unmount()
     delete (performance as any).now
     return ['actual composer controller + speech hook: long PCM capture, explicit Send/Enter with original configuration/files, delayed cross-chat completion without focus theft, navigation and unmount recording recovery, returned-owner typed edits, persistence debounce, failures and exact-request cancellation pass (synthetic microphone/API)']

@@ -30,7 +30,7 @@ export default function PluginsSettings() {
         return [entry.name, release?.manifest.interface.displayName, release?.manifest.description].join(' ').toLowerCase().includes(search.trim().toLowerCase())
     }) || []
 
-    const enabled = catalog?.pluginsEnabled ?? Boolean(catalog?.plugins.length)
+    const enabled = catalog?.pluginsEnabled === true && catalog.pluginsOptedIn !== false
     if (enabled && plugin && catalog) return <AssistantPluginDetail
         inline catalog={catalog} plugin={plugin} projects={directory.projects} selectedSession={selectedSession}
         busy={busy} error={error} notice={notice} onClose={() => setParams({})}

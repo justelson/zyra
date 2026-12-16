@@ -15,7 +15,9 @@ export function useAssistantComposerPlacementMotion(
     ownerKey: string
 ): boolean {
     const previousOwnerRef = useRef(ownerKey)
-    const sameOwner = previousOwnerRef.current === ownerKey
+    // New Chat goes from the outgoing owner to a local draft to a real ID.
+    // Keep one uninterrupted motion across both changes, including the width.
+    const animatePlacement = placement === 'center' || previousOwnerRef.current === ownerKey
     const previousPlacementRef = useRef<ComposerPlacement>(placement)
     const previousRectRef = useRef<DOMRect | null>(null)
     const animationRef = useRef<Animation | null>(null)
@@ -24,9 +26,8 @@ export function useAssistantComposerPlacementMotion(
         const element = paneRef?.current
         previousOwnerRef.current = ownerKey
         if (!element) return
-        // A change of chat is a cut. Only animate placement within one thread
-        // (e.g. the first send), never from the outgoing chat's geometry.
-        if (!sameOwner) {
+        // Opening history still goes straight to the docked position.
+        if (!animatePlacement) {
             animationRef.current?.cancel()
             animationRef.current = null
             previousPlacementRef.current = placement
@@ -76,5 +77,5 @@ export function useAssistantComposerPlacementMotion(
     })
 
     useLayoutEffect(() => () => animationRef.current?.cancel(), [])
-    return sameOwner
+    return animatePlacement
 }

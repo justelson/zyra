@@ -6,6 +6,19 @@ export type LiveDictation = {
     cancel(): void
 }
 
+// Count energetic frames after the last preview, not quiet time before Stop.
+function hasUnconfirmedAudio(chunks: Int16Array[], start: number) {
+    let samples = 0
+    for (let i = start; i < chunks.length; i++) {
+        const chunk = chunks[i]
+        let energy = 0
+        for (const sample of chunk) energy += sample * sample
+        if (energy > chunk.length * 300 ** 2) samples += chunk.length
+        if (samples >= 24000 * 0.2) return true
+    }
+    return false
+}
+
 /** The recording buffer is also the connection backlog. Never send a second RTP copy of the mic. */
 export function startLiveDictation(chunks: Int16Array[], preview: (words: string) => void, unavailable: () => void): LiveDictation | null {
     const { openDictation, finishDictation } = window.devscope.assistant
@@ -14,7 +27,7 @@ export function startLiveDictation(chunks: Int16Array[], preview: (words: string
     const peer = new RTCPeerConnection()
     const events = peer.createDataChannel('oai-events')
     let ready = false, closed = false, committed = false, opening = false
-    let cursor = 0, text = ''
+    let cursor = 0, text = '', lastDeltaCursor = 0
     let final: AssistantTranscribeVoiceInput | undefined
     let resolve!: (text: string | null) => void
     const result = new Promise<string | null>(done => { resolve = done })
@@ -65,11 +78,19 @@ export function startLiveDictation(chunks: Int16Array[], preview: (words: string
                 case 'conversation.item.input_audio_transcription.delta':
                     if (typeof message.delta !== 'string' || text.length + message.delta.length > 100_000) return fail()
                     text += message.delta
-                    if (!final) preview(text)
+                    lastDeltaCursor = cursor
+                    preview(text)
                     break
                 case 'conversation.item.input_audio_transcription.completed': {
                     const words = typeof message.transcript === 'string' && message.transcript.trim()
                     if (!committed || !words || words.length > 100_000) return fail()
+                    // A completion can lag behind the deltas, or echo the preview
+                    // even though more speech was queued. Recover from the full PCM.
+                    const normalize = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, '')
+                    const liveWords = normalize(text)
+                    const finalWords = normalize(words)
+                    if (liveWords.length > finalWords.length && liveWords.startsWith(finalWords)) return fail()
+                    if (liveWords && liveWords === finalWords && hasUnconfirmedAudio(chunks, lastDeltaCursor)) return fail()
                     close(words)
                     break
                 }

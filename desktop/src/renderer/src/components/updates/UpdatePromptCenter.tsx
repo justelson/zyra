@@ -1,16 +1,20 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
+import wordmark from '@/assets/branding/zyra-wordmark.svg'
+import { AnimatedHeight } from '@/components/ui/AnimatedHeight'
+import { buildMetadata } from '@shared/distribution-identity'
 import { addOverlayEventListener, createOverlayPortal as createPortal } from '@/components/ui/native-overlay-portal'
 import {
-    AlertTriangle,
+    ArrowUpRight,
     CheckCircle2,
-    Clock3,
+    ChevronDown,
+    Copy,
     Download,
     ExternalLink,
     RefreshCw,
     Rocket,
     X
 } from 'lucide-react'
-import type { DevScopeUpdateState, DevScopeUpdateStatus } from '@shared/contracts/devscope-api'
+import type { DevScopeUpdateState } from '@shared/contracts/devscope-api'
 import { getUpdateActionLabel, useAppUpdates } from '@/lib/app-updates'
 import { cn } from '@/lib/utils'
 
@@ -64,56 +68,40 @@ function resolveStatusOrb(statusTone: ReturnType<typeof useAppUpdates>['statusTo
     }
 }
 
-function resolveStatusSurface(status: DevScopeUpdateStatus): string {
-    switch (status) {
-        case 'checking':
-        case 'downloading':
-            return 'border-[color-mix(in_srgb,var(--status-info)_24%,transparent)] bg-[color-mix(in_srgb,var(--status-info)_10%,transparent)] text-[var(--status-info)]'
-        case 'available':
-            return 'border-[color-mix(in_srgb,var(--status-warning)_24%,transparent)] bg-[color-mix(in_srgb,var(--status-warning)_10%,transparent)] text-[var(--status-warning)]'
-        case 'downloaded':
-        case 'up-to-date':
-            return 'border-[color-mix(in_srgb,var(--status-success)_24%,transparent)] bg-[color-mix(in_srgb,var(--status-success)_10%,transparent)] text-[var(--status-success)]'
-        case 'error':
-            return 'border-[color-mix(in_srgb,var(--status-danger)_24%,transparent)] bg-[color-mix(in_srgb,var(--status-danger)_10%,transparent)] text-[var(--status-danger)]'
-        default:
-            return 'border-[var(--settings-border)] bg-[var(--settings-control)] text-[var(--settings-text-muted)]'
-    }
-}
+const preview = buildMetadata?.distribution === 'preview'
+const productName = preview ? 'Zyra Preview' : import.meta.env.DEV ? 'Zyra Dev' : 'Zyra'
 
-function resolveUpdateHeadline(updateState: DevScopeUpdateState): string {
-    switch (updateState.status) {
-        case 'disabled':
-            return 'Updates are unavailable'
-        case 'checking':
-            return 'Checking for updates'
-        case 'available':
-            return updateState.availableDisplayVersion ? `${updateState.availableDisplayVersion} is available` : 'An update is available'
-        case 'downloading':
-            return updateState.availableDisplayVersion ? `Downloading ${updateState.availableDisplayVersion}` : 'Downloading update'
-        case 'downloaded':
-            return updateState.downloadedDisplayVersion ? `${updateState.downloadedDisplayVersion} is ready` : 'Update ready to install'
-        case 'up-to-date':
-            return 'Zyra is up to date'
-        case 'error':
-            return 'Update failed'
-        default:
-            return 'Check for a newer version'
-    }
+function InstalledVersion({ version }: { version: string }) {
+    const [notice, setNotice] = useState('')
+    useEffect(() => {
+        if (!notice) return
+        const timer = window.setTimeout(() => setNotice(''), 1800)
+        return () => window.clearTimeout(timer)
+    }, [notice])
+    return <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[13px] text-[var(--settings-text-secondary)]">
+        <code className="select-text [overflow-wrap:anywhere]">{version}</code>
+        <button type="button" className="inline-flex h-6 w-7 items-center justify-center rounded hover:bg-[var(--settings-control-hover)]" title="Copy version" aria-label="Copy version"
+            onClick={async () => {
+                try { await navigator.clipboard.writeText(version); setNotice('Copied') }
+                catch { setNotice('Select the version to copy it') }
+            }}><Copy size={13} /></button>
+        <span role="status" className="text-xs">{notice}</span>
+    </div>
 }
 
 function resolveUpdateDescription(updateState: DevScopeUpdateState): string {
     switch (updateState.status) {
         case 'disabled':
-            return 'Use the release page to download updates manually.'
+            return preview ? 'Preview builds skip automatic updates. Install the next preview manually.'
+                : updateState.disabledReason || 'Use the release page to download updates manually.'
         case 'checking':
             return 'Looking for a newer build on the selected release channel.'
         case 'available':
-            return 'Download the update now, or keep working and install it later.'
+            return updateState.availableDisplayVersion ? `${updateState.availableDisplayVersion} is available to download.` : 'An update is available to download.'
         case 'downloading':
             return 'The update package is downloading in the background.'
         case 'downloaded':
-            return 'Restart Zyra when you are ready to finish the installation.'
+            return 'An update is ready. Zyra will restart to finish installing it.'
         case 'up-to-date':
             return 'This installation matches the latest published build.'
         case 'error':
@@ -123,18 +111,10 @@ function resolveUpdateDescription(updateState: DevScopeUpdateState): string {
     }
 }
 
-function UpdateStatusIcon({ status }: { status: DevScopeUpdateStatus }) {
-    if (status === 'error') return <AlertTriangle size={18} />
-    if (status === 'downloaded' || status === 'up-to-date') return <CheckCircle2 size={18} />
-    if (status === 'available') return <Download size={18} />
-    if (status === 'checking' || status === 'downloading') return <RefreshCw size={18} className="animate-spin" />
-    return <Clock3 size={18} />
-}
-
 const updateActionBase = 'inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-md px-3 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45'
 const updateActionSecondary = `${updateActionBase} border border-[var(--settings-border)] bg-[var(--settings-control)] text-[var(--settings-text-secondary)] hover:border-[var(--settings-border-strong)] hover:bg-[var(--settings-control-hover)] hover:text-[var(--settings-text)]`
 const updateActionGhost = `${updateActionBase} text-[var(--settings-text-muted)] hover:bg-[var(--settings-control-hover)] hover:text-[var(--settings-text)]`
-const updateActionPrimary = `${updateActionBase} border border-[color-mix(in_srgb,var(--accent-primary)_35%,transparent)] bg-[var(--accent-primary)] text-[var(--accent-on-primary)] hover:brightness-110`
+const updateActionPrimary = 'inline-flex min-h-[34px] items-center justify-center gap-1.5 rounded-[7px] bg-[var(--accent-primary)] px-3.5 text-[13px] font-semibold text-[var(--accent-on-primary)] hover:brightness-110 disabled:opacity-45 max-[460px]:px-3 max-[460px]:text-[13px] max-[355px]:w-full'
 
 function ExternalReleaseButton({
     href,
@@ -176,7 +156,7 @@ function UpdateActionRow() {
 
     switch (updateState.status) {
         case 'disabled':
-            return <ExternalReleaseButton href={updateState.releasePageUrl} label="Open latest release" />
+            return <a className={updateActionPrimary} href={updateState.releasePageUrl} target="_blank" rel="noopener noreferrer">View releases <ArrowUpRight size={16} /></a>
         case 'available':
             return (
                 <div className="flex flex-wrap items-center justify-end gap-2">
@@ -203,8 +183,7 @@ function UpdateActionRow() {
                 <div className="flex flex-wrap items-center justify-end gap-2">
                     <button type="button" onClick={remindLater} className={updateActionGhost}>Later</button>
                     <button type="button" disabled={isBusy} onClick={() => { void installUpdate() }} className={updateActionPrimary}>
-                        <Rocket size={13} />
-                        {pendingAction === 'install' ? 'Restarting…' : 'Restart and install'}
+                        {pendingAction === 'install' ? 'Preparing…' : 'Install update'}
                     </button>
                 </div>
             )
@@ -264,6 +243,7 @@ function UpdateActionRow() {
 }
 
 export function UpdatePromptCenter() {
+    const [detailsOpen, setDetailsOpen] = useState(false)
     const {
         updateState,
         actionError,
@@ -290,7 +270,7 @@ export function UpdatePromptCenter() {
     }, [isModalOpen, closeModal])
 
     useEffect(() => {
-        if (!isModalOpen) return
+        if (!isModalOpen) { setDetailsOpen(false); return }
         const originalOverflow = document.body.style.overflow
         document.body.style.overflow = 'hidden'
         return () => {
@@ -444,48 +424,39 @@ export function UpdatePromptCenter() {
     const modal = isModalOpen && typeof document !== 'undefined'
         ? createPortal(
             <div
-                className="fixed inset-0 z-[150] flex items-center justify-center bg-[color-mix(in_srgb,var(--color-bg)_68%,transparent)] p-5 backdrop-blur-[3px] animate-fadeIn"
+                className="fixed inset-0 z-[150] flex items-center justify-center bg-[color-mix(in_srgb,var(--color-bg)_68%,transparent)] p-4 backdrop-blur-[3px] animate-fadeIn max-[460px]:p-2.5"
                 onClick={closeModal}
             >
                 <section
                     role="dialog"
                     aria-modal="true"
                     aria-labelledby="update-center-title"
-                    className="flex max-h-[calc(100vh-40px)] w-full max-w-[600px] flex-col overflow-hidden rounded-xl border border-[var(--settings-border-strong)] bg-[var(--settings-popover)] text-[var(--settings-text)] shadow-[0_24px_80px_color-mix(in_srgb,var(--color-bg)_70%,transparent)]"
+                    className="flex max-h-[calc(100vh-40px)] w-full max-w-[448px] flex-col overflow-hidden rounded-xl border border-[var(--settings-border-strong)] bg-[var(--settings-popover)] text-[var(--settings-text)] shadow-[0_24px_80px_color-mix(in_srgb,var(--color-bg)_70%,transparent)]"
                     onClick={(event) => event.stopPropagation()}
                 >
-                    <header className="flex shrink-0 items-start justify-between gap-4 border-b border-[var(--settings-divider)] px-5 py-4">
-                        <div className="min-w-0">
-                            <h2 id="update-center-title" className="text-[15px] font-semibold tracking-[-0.01em]">Update Center</h2>
-                            <p className="mt-1 text-[12px] leading-5 text-[var(--settings-text-secondary)]">Updates for this Zyra installation.</p>
-                        </div>
+                    <header className="flex shrink-0 items-center justify-between pl-5 pr-3 pt-3">
+                        <h2 id="update-center-title" className="text-sm font-semibold">Update Center</h2>
                         <button
                             type="button"
                             onClick={closeModal}
                             aria-label="Close Update Center"
                             className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-[var(--settings-text-muted)] transition-colors hover:bg-[var(--settings-control-hover)] hover:text-[var(--settings-text)]"
                         >
-                            <X size={14} />
+                            <X size={17} />
                         </button>
                     </header>
 
-                    <div className="min-h-0 flex-1 overflow-y-auto">
-                        <div className="px-5 py-5">
-                            <div className="flex items-start gap-3.5">
-                                <div className={cn('flex size-10 shrink-0 items-center justify-center rounded-lg border', resolveStatusSurface(updateState.status))}>
-                                    <UpdateStatusIcon status={updateState.status} />
-                                </div>
-                                <div className="min-w-0 flex-1 pt-0.5">
-                                    <h3 className="text-[16px] font-semibold tracking-[-0.015em] text-[var(--settings-text)]">{resolveUpdateHeadline(updateState)}</h3>
-                                    <p className="mt-1 text-[12px] leading-5 text-[var(--settings-text-secondary)]">{resolveUpdateDescription(updateState)}</p>
+                    <div className="min-h-0 overflow-y-auto px-5 py-5">
+                        <div>
+                            <div className="flex items-center gap-3">
+                                <span aria-hidden="true" className="mx-[13px] my-[7px] h-[42px] w-[30px] shrink-0 bg-[var(--accent-primary)]"
+                                    style={{ mask: `url("${wordmark}") left center / auto 100% no-repeat` }} />
+                                <div className="min-w-0">
+                                    <h3 className="text-[19px] font-semibold leading-tight tracking-[-0.4px]">{productName}</h3>
+                                    <InstalledVersion version={updateState.currentDisplayVersion} />
                                 </div>
                             </div>
-
-                            {updateState.disabledReason ? (
-                                <div className="mt-4 border-l-2 border-[var(--status-warning)] bg-[color-mix(in_srgb,var(--status-warning)_7%,transparent)] px-3 py-2 text-[12px] leading-5 text-[color-mix(in_srgb,var(--status-warning)_78%,var(--settings-text))]">
-                                    {updateState.disabledReason}
-                                </div>
-                            ) : null}
+                            <p role="status" className="mt-3 text-pretty text-[13px] leading-5 text-[var(--settings-text-secondary)]">{resolveUpdateDescription(updateState)}</p>
 
                             {detailMessage ? (
                                 <div className={cn(
@@ -514,33 +485,22 @@ export function UpdatePromptCenter() {
                             ) : null}
                         </div>
 
-                        <dl className="border-y border-[var(--settings-divider)] bg-[color-mix(in_srgb,var(--settings-section)_70%,transparent)] px-5">
-                            <div className="flex min-h-11 items-center justify-between gap-5 border-b border-[var(--settings-row-divider)] py-2.5">
-                                <dt className="text-[11px] text-[var(--settings-text-muted)]">Installed version</dt>
-                                <dd className="font-mono text-[12px] font-medium text-[var(--settings-text)]">{updateState.currentDisplayVersion}</dd>
-                            </div>
-                            {offeredVersion ? (
-                                <div className="flex min-h-11 items-center justify-between gap-5 border-b border-[var(--settings-row-divider)] py-2.5">
-                                    <dt className="text-[11px] text-[var(--settings-text-muted)]">{offeredVersionLabel}</dt>
-                                    <dd className="font-mono text-[12px] font-medium text-[var(--settings-text)]">{offeredVersion}</dd>
-                                </div>
-                            ) : null}
-                            <div className="flex min-h-11 items-center justify-between gap-5 border-b border-[var(--settings-row-divider)] py-2.5">
-                                <dt className="text-[11px] text-[var(--settings-text-muted)]">Release channel</dt>
-                                <dd className="text-[12px] font-medium capitalize text-[var(--settings-text)]">{updateState.channel}</dd>
-                            </div>
-                            <div className="flex min-h-11 items-center justify-between gap-5 border-b border-[var(--settings-row-divider)] py-2.5">
-                                <dt className="text-[11px] text-[var(--settings-text-muted)]">Last checked</dt>
-                                <dd className="text-right text-[12px] text-[var(--settings-text-secondary)]">{checkedAtLabel || 'Not checked yet'}</dd>
-                            </div>
-                            <div className="flex min-h-11 items-center justify-between gap-5 py-2.5">
-                                <dt className="text-[11px] text-[var(--settings-text-muted)]">Release source</dt>
-                                <dd className="max-w-[70%] truncate text-right font-mono text-[11px] text-[var(--settings-text-secondary)]" title={updateState.repository}>{updateState.repository}</dd>
-                            </div>
+                        <AnimatedHeight isOpen={detailsOpen} duration={240}>
+                        <dl id="update-build-details" className="mt-4 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 border-t border-[var(--settings-divider)] pt-3.5 text-[13px] [&>dt]:text-[var(--settings-text-secondary)] [&>dd]:text-right [&>dd]:[overflow-wrap:anywhere]">
+                            {offeredVersion && <><dt>{offeredVersionLabel}</dt><dd className="font-mono">{offeredVersion}</dd></>}
+                            <dt>{updateState.enabled ? 'Release channel' : 'Configured channel'}</dt>
+                            <dd><span className="capitalize">{updateState.channel}</span>{!updateState.enabled && ' (inactive)'}</dd>
+                            <dt>Last checked</dt><dd>{checkedAtLabel || 'Never'}</dd>
+                            <dt>Release source</dt><dd className="font-mono text-xs">{updateState.repository}</dd>
                         </dl>
+                        </AnimatedHeight>
                     </div>
 
-                    <footer className="flex min-h-16 shrink-0 flex-wrap items-center justify-end gap-2 border-t border-[var(--settings-divider)] px-5 py-3.5">
+                    <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--settings-divider)] px-5 py-3 max-[355px]:flex-col-reverse">
+                        <button type="button" aria-expanded={detailsOpen} aria-controls="update-build-details" onClick={() => setDetailsOpen(open => !open)}
+                            className="inline-flex h-8 items-center gap-1 text-[13px] text-[var(--settings-text-secondary)] hover:text-[var(--settings-text)]">
+                            Build details <ChevronDown size={15} className={cn('transition-transform motion-reduce:transition-none', detailsOpen && 'rotate-180')} />
+                        </button>
                         <UpdateActionRow />
                     </footer>
                 </section>

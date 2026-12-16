@@ -21,7 +21,8 @@ export class ChatNotifications {
     private disposed = false
     constructor(private readonly dependencies: {
         readChat(id: string): Promise<NotificationChat | null>
-        create(options: { title: string; body: string }): Toast | null
+        create(options: { title: string; body: string; silent: boolean }): Toast | null
+        playSound?: () => void
         openChat(id: string): Promise<void>
         failed(error: unknown): void
     }) {}
@@ -34,7 +35,10 @@ export class ChatNotifications {
             const chat = await this.dependencies.readChat(notice.canonicalChatId)
             if (this.disposed || !chat || !this.actionable(notice, chat)) return
             this.close(notice.canonicalChatId)
+            // Deliver audio independently: the OS can suppress or reject a banner.
+            try { this.dependencies.playSound?.() } catch (error) { this.dependencies.failed(error) }
             const toast = this.dependencies.create({
+                silent: Boolean(this.dependencies.playSound),
                 title: notice.title?.trim().slice(0, 80) || (notice.kind === 'completed' ? 'Chat finished' : notice.kind === 'input' ? 'Input needed' : notice.kind === 'approval' ? 'Approval needed' : 'Work update'),
                 body: notice.body?.trim() ? `${notice.body.trim().slice(0, 400)}\n${chat.title || 'Chat'}` : chat.title || 'Chat'
             })

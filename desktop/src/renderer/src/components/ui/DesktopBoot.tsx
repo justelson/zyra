@@ -2,13 +2,11 @@ import { createContext, useContext, useLayoutEffect, useState, type ReactNode } 
 import { useLocation } from 'react-router-dom'
 import { useAssistantStoreSelector } from '@/lib/assistant/store'
 import { isElectronRendererRuntime } from '@/lib/browser-file-url'
-import appIcon from '../../../../../resources/icons/128x128.png'
 import { isChatLaunch } from './chat-launch'
 
 export function AppBootSplash() {
     return <div className="zyra-boot" role="status" aria-label="Opening Zyra">
-        <img src={appIcon} width={60} height={60} alt="" draggable={false} />
-        <span>Zyra</span>
+        <span className="zyra-wordmark" aria-hidden="true" />
     </div>
 }
 

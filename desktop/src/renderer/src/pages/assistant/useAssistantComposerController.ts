@@ -245,10 +245,6 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
         void updateSettings({ assistantDefaultFastMode: next })
         if (next !== fastModeEnabled) publishConfiguration({ codexServiceTier: next === 'ultrafast' ? next : next ? 'priority' : 'default' })
     }, [fastModeEnabled, publishConfiguration, updateSettings])
-    useEffect(() => {
-        if (useSettingsDefaults || !isConnected || !normalizedSessionId || !configurationThreadId || activeFastModeEnabled === undefined) return
-        if (!configurationPublisher.pending(normalizedSessionId, configurationThreadId).codexServiceTier) setFastModeEnabled(activeFastModeEnabled)
-    }, [activeFastModeEnabled, normalizedSessionId, configurationThreadId, configurationPublisher, isConnected, useSettingsDefaults])
     const chooseModel = useCallback((value: SetStateAction<string>) => {
         const next = typeof value === 'function' ? value(selectedModel) : value
         const option = availableModelOptions.find(model => model.id === next) || { id: next, label: next, supportedEfforts: [] }
@@ -309,33 +305,6 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
         [selectedModel, selectedModelSupportedEffortsSignature]
     )
     const effortOptionsSignature = effortOptions.join('\n')
-    useEffect(() => {
-        // New/offline composers own a local draft. Existing connected chats hydrate
-        // canonical values, including when old last-used values exist in storage.
-        if (useSettingsDefaults || !isConnected) {
-            canonicalConfigurationRef.current = null
-            return
-        }
-        const configuration: AssistantComposerCanonicalConfiguration = {
-            model: normalizeComposerDefaultModel(activeModel) || undefined,
-            runtimeMode,
-            interactionMode,
-            effort: activeEffort || undefined
-        }
-        const previous = canonicalConfigurationRef.current
-        const baseline = previous?.sessionId === normalizedSessionId && previous.threadId === configurationThreadId ? previous.configuration : undefined
-        const patch = reconcileAssistantComposerCanonicalConfiguration(
-            baseline,
-            configuration,
-            {},
-            normalizedSessionId && configurationThreadId ? configurationPublisher.pending(normalizedSessionId, configurationThreadId) : {}
-        )
-        canonicalConfigurationRef.current = { sessionId: normalizedSessionId, threadId: configurationThreadId, configuration: retainAssistantComposerCanonicalConfiguration(baseline, configuration) }
-        if (patch.model !== undefined) setSelectedModel(patch.model)
-        if (patch.runtimeMode !== undefined) setSelectedRuntimeMode(patch.runtimeMode)
-        if (patch.interactionMode !== undefined) setSelectedInteractionMode(patch.interactionMode)
-        if (patch.effort !== undefined && isAssistantReasoningEffort(patch.effort)) setSelectedEffort(patch.effort)
-    }, [activeModel, runtimeMode, interactionMode, activeEffort, normalizedSessionId, configurationThreadId, configurationPublisher, isConnected, useSettingsDefaults])
     useEffect(() => {
         if (typeof selectedModelOption === 'string') return
         // New drafts reconcile once capabilities arrive. Existing explicit choices
@@ -520,6 +489,38 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
         setMentionCanScrollDown,
         setIsCompactFooter
     })
+
+    // Restore the draft first, then apply the thread snapshot before paint.
+    // Its settings are available even while the runtime is reconnecting.
+    useLayoutEffect(() => {
+        if (useSettingsDefaults || (!isConnected && !(normalizedSessionId && configurationThreadId))) {
+            canonicalConfigurationRef.current = null
+            return
+        }
+        const configuration: AssistantComposerCanonicalConfiguration = {
+            model: normalizeComposerDefaultModel(activeModel) || undefined,
+            runtimeMode,
+            interactionMode,
+            effort: activeEffort || undefined
+        }
+        const previous = canonicalConfigurationRef.current
+        const baseline = previous?.sessionId === normalizedSessionId && previous.threadId === configurationThreadId ? previous.configuration : undefined
+        const patch = reconcileAssistantComposerCanonicalConfiguration(
+            baseline,
+            configuration,
+            {},
+            normalizedSessionId && configurationThreadId ? configurationPublisher.pending(normalizedSessionId, configurationThreadId) : {}
+        )
+        canonicalConfigurationRef.current = { sessionId: normalizedSessionId, threadId: configurationThreadId, configuration: retainAssistantComposerCanonicalConfiguration(baseline, configuration) }
+        if (patch.model !== undefined) setSelectedModel(patch.model)
+        if (patch.runtimeMode !== undefined) setSelectedRuntimeMode(patch.runtimeMode)
+        if (patch.interactionMode !== undefined) setSelectedInteractionMode(patch.interactionMode)
+        if (patch.effort !== undefined && isAssistantReasoningEffort(patch.effort)) setSelectedEffort(patch.effort)
+    }, [activeModel, runtimeMode, interactionMode, activeEffort, normalizedSessionId, configurationThreadId, configurationPublisher, isConnected, useSettingsDefaults])
+    useLayoutEffect(() => {
+        if (useSettingsDefaults || !normalizedSessionId || !configurationThreadId || activeFastModeEnabled === undefined) return
+        if (!configurationPublisher.pending(normalizedSessionId, configurationThreadId).codexServiceTier) setFastModeEnabled(activeFastModeEnabled)
+    }, [activeFastModeEnabled, normalizedSessionId, configurationThreadId, configurationPublisher, useSettingsDefaults])
 
     const updateContextFileText = useCallback(
         (fileId: string, nextText: string) => updateAssistantComposerContextFileText({ fileId, nextText, setContextFiles, setPreviewAttachment }),

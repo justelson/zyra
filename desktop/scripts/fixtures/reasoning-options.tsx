@@ -1,5 +1,7 @@
 import { ComposerSendButton } from '../../src/renderer/src/pages/assistant/ComposerSendButton'
 import { createRoot } from 'react-dom/client'
+import { useRef } from 'react'
+import { useAssistantComposerPlacementMotion } from '../../src/renderer/src/pages/assistant/useAssistantComposerPlacementMotion'
 import { flushSync } from 'react-dom'
 import { SettingsProvider, loadSettings } from '../../src/renderer/src/lib/settings'
 import { useAssistantComposerController } from '../../src/renderer/src/pages/assistant/useAssistantComposerController'
@@ -35,6 +37,9 @@ let activeModel = first
 let activeEffort: any = 'high'
 let sessionId = 'reasoning-fixture'
 let connected = true
+let threadId: string | undefined
+let mode: 'approval-required' | 'edits-only' = 'approval-required'
+let centered = false
 let latestTurnSpeed: boolean | 'ultrafast' | undefined
 let controller!: ReturnType<typeof useAssistantComposerController>
 const sent: any[] = []
@@ -44,12 +49,14 @@ const sent: any[] = []
 }
 rememberComposerChoices({ model: first, effort: 'high', runtimeMode: 'approval-required' })
 function Fixture() {
-    controller = useAssistantComposerController({ sessionId, useSettingsDefaults: defaults,
+    const pane = useRef<HTMLDivElement>(null)
+    useAssistantComposerPlacementMotion(pane, centered ? 'center' : 'bottom', sessionId)
+    controller = useAssistantComposerController({ sessionId, configurationThreadId: threadId, useSettingsDefaults: defaults,
         disabled: false, isConnected: connected, isSending: false, isThinking: working, onStop: () => { stopped++ },
-        activeModel, activeEffort, activeFastModeEnabled: latestTurnSpeed, runtimeMode: 'approval-required', modelOptions: models,
+        activeModel, activeEffort, activeFastModeEnabled: latestTurnSpeed, runtimeMode: mode, modelOptions: models,
         onSend: async (_text, _files, options) => { sent.push(options); return true },
     })
-    return <div style={{ padding: 24, marginTop: 220, boxSizing: 'border-box', width: 'min(100%, 650px)' }}>
+    return <div ref={pane} style={{ padding: 24, marginTop: centered ? 40 : 220, boxSizing: 'border-box', width: 'min(100%, 650px)' }}>
         <textarea ref={controller.textareaRef} value={controller.text} onChange={event => controller.setText(event.target.value)} />
         <ComposerFooterControls {...controller as any} placement="bottom" fastModeEnabled={controller.effectiveSpeed} serviceTiers={controller.selectedModelMetadata?.serviceTiers} />
         <ComposerSendButton disabled={controller.capabilities.sendDisabled || Boolean(controller.selectionUnavailableReason)}
@@ -138,7 +145,22 @@ const render = () => flushSync(() => root.render(<SettingsProvider><Fixture /></
     await chooseSpeed('Standard', false)
     latestTurnSpeed = true; render(); await sleep()
     check(controller.effectiveSpeed === false, 'a late Fast turn cannot re-enable speed after selecting Standard')
-    return ['working draft sends steer, empty draft stops, fresh settings default to steer', 'future models/native variants, per-model restore, exact submission, refresh invalidation/recovery, unknown capabilities', 'composer speed choices survive late history, reconnect and chat reopening; sends retain the chosen tier']
+    connected = false; threadId = 'speed-thread'; activeModel = unknown; activeEffort = 'default'; mode = 'edits-only'
+    render()
+    const readyBeforeConnection = controller.selectedModel === unknown && controller.selectedRuntimeMode === mode && controller.selectedEffort === 'default'
+    threadId = undefined; defaults = true; centered = true; sessionId = ''
+    activeModel = first; activeEffort = 'high'; mode = 'approval-required'; render()
+    const pane = document.querySelector('textarea')!.parentElement!
+    const motion = pane.getAnimations()[0]
+    sessionId = 'committed-draft'; render()
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        check(motion?.effect?.getTiming().duration === 460 && pane.getAnimations()[0] === motion, 'New Chat keeps the original 460ms motion through ID assignment')
+    }
+    centered = false; sessionId = 'other-history'; render()
+    check(!pane.getAnimations().length, 'opening saved history does not animate from the previous chat')
+    check(readyBeforeConnection, 'known thread settings appear without waiting for a connection')
+    connected = true; render()
+    return ['New Chat motion survives handoff and known settings render before connection', 'working draft sends steer, empty draft stops, fresh settings default to steer', 'future models/native variants, per-model restore, exact submission, refresh invalidation/recovery, unknown capabilities', 'composer speed choices survive late history, reconnect and chat reopening; sends retain the chosen tier']
 })()
 
 ;(window as any).showNativeChoices = async () => {

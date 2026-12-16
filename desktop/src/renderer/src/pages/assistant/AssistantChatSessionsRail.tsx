@@ -5,6 +5,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExterna
 import { createOverlayPortal as createPortal } from '@/components/ui/native-overlay-portal'
 import { ChevronDown, Copy, Folder, MoreHorizontal, PanelLeftOpen, Pin, Plug, Plus, Search, SquarePen, Trash2, X } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
+import { usePluginsEnabled } from '../plugins/usePluginsEnabled'
 import type { AssistantProject, AssistantSession, AssistantThread } from '@shared/assistant/contracts'
 import { useCommandPalette } from '@/lib/commandPalette'
 import { isAssistantUserFacingSession } from '@/lib/assistant/selectors'
@@ -225,6 +226,7 @@ export const AssistantChatSessionsRail = memo(function AssistantChatSessionsRail
         onShowToast
     } = props
     const navigate = useNavigate()
+    const pluginsEnabled = usePluginsEnabled()
     const { open } = useCommandPalette()
     const { openContextMenu, contextMenuPortal } = useAssistantRailContextMenu()
     const regenerateTitle = useAssistantRailTitleRegeneration(onShowToast)
@@ -784,7 +786,7 @@ export const AssistantChatSessionsRail = memo(function AssistantChatSessionsRail
                     <Search size={15} strokeWidth={1.7} />
                 </button>
             </div>
-            <RailButton icon={<Plug size={15} strokeWidth={1.7} />} shortcutCommand="app.plugins" label="Plugins" onClick={() => navigate('/plugins')} />
+            {pluginsEnabled && <RailButton icon={<Plug size={15} strokeWidth={1.7} />} shortcutCommand="app.plugins" label="Plugins" onClick={() => navigate('/plugins')} />}
             <RailButton
                 icon={<NewProjectIcon />}
                 label="New project"

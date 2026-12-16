@@ -1,6 +1,9 @@
 import { useSettings } from '@/lib/settings'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
-import { LoaderCircle, PanelLeftClose, PanelLeftOpen, Plus, X } from 'lucide-react'
+import { LoaderCircle, Plus, X } from 'lucide-react'
+import { addOverlayEventListener, getOverlayOwnerRect } from '@/components/ui/native-overlay-events'
+import { BrowserTabRail, BrowserTitleMenu } from './BrowserTabRail'
+import { assignGroup, groupedOrder, type BrowserTabGroup, type RenderTab } from './BrowserTabGroups'
 import type { AccessoryNavigationRequest } from '@shared/accessories'
 import type { BrowserSessionMode } from '@shared/browser-view'
 import FilePreviewModal from '@/components/ui/FilePreviewModal'
@@ -20,6 +23,7 @@ import {
 import { useAccessoryBrowserTabSync } from './useAccessoryBrowserTabSync'
 
 type ActiveTabDrag = {
+    destination?: HTMLElement | null
     pointerId: number
     tabId: string
     startClient: { x: number; y: number }
@@ -68,9 +72,28 @@ export function AccessoryBrowser({
     const preview = useFilePreview()
     const { settings, updateSettings } = useSettings()
     const vertical = settings.assistantBrowserVerticalTabs
-    const [railCollapsed, setRailCollapsed] = useState(false)
-    const [railHover, setRailHover] = useState(false)
-    const railCompact = vertical && railCollapsed && !railHover && !draggingTabId
+    const floatingStrip = useRef<HTMLDivElement | null>(null)
+    const [groups, setGroups] = useState<BrowserTabGroup[]>([])
+    const groupsRef = useRef(groups)
+    groupsRef.current = groups
+    const saveGroups = useCallback((next: BrowserTabGroup[]) => {
+        setGroups(next)
+        const tabs = workspaceStateRef.current.tabs
+        const order = groupedOrder(tabs, next).flatMap(row => 'ids' in row ? row.ids : [row.id])
+        if (order.some((id, index) => id !== tabs[index]?.id)) controllerRef.current?.reorderTabs(order)
+    }, [])
+    useEffect(() => {
+        const id = workspaceState.activeTabId
+        setGroups(current => current.some(group => group.collapsed && group.ids.includes(id))
+            ? current.map(group => group.ids.includes(id) ? { ...group, collapsed: false } : group) : current)
+    }, [workspaceState.activeTabId])
+    useEffect(() => {
+        if (!groups.length) return
+        const live = new Set(workspaceState.tabs.map(tab => tab.id))
+        if (groups.some(group => group.ids.some(id => !live.has(id)))) {
+            setGroups(groups.map(group => ({ ...group, ids: group.ids.filter(id => live.has(id)) })).filter(group => group.ids.length))
+        }
+    }, [groups, workspaceState.tabs])
     const { developerToast, showDeveloperToast, dismissDeveloperToast } = useAssistantInspectorDeveloperToast()
     const handledRequest = useRef<string | null>(null)
     const [navigationRequest, setNavigationRequest] = useState<{ id: string; tabId: string; url: string; sessionMode: BrowserSessionMode } | null>(null)
@@ -81,12 +104,12 @@ export function AccessoryBrowser({
     useEffect(() => { onPreviewOpenChange?.(hasPreview); return () => onPreviewOpenChange?.(false) }, [hasPreview, onPreviewOpenChange])
 
     const publishDropZone = useCallback(() => {
-        const strip = tabStripRef.current
+        const strip = floatingStrip.current || tabStripRef.current
         if (!strip || !initialized) return
-        const rect = (strip.closest<HTMLElement>('[data-accessory-header-slot]') || strip).getBoundingClientRect()
+        const rect = getOverlayOwnerRect(strip.closest<HTMLElement>('[data-accessory-header-slot]') || strip)
         if (rect.width < 1 || rect.height < 1) return
         const tabSlots = [...strip.querySelectorAll<HTMLElement>('[data-accessory-browser-tab-id]')].map((element, index) => {
-            const tabRect = element.getBoundingClientRect()
+            const tabRect = getOverlayOwnerRect(element)
             return {
                 tabId: element.dataset.accessoryBrowserTabId || '',
                 index,
@@ -107,6 +130,12 @@ export function AccessoryBrowser({
             vertical, tabSlots
         })
     }, [initialized, workspaceId, vertical])
+
+    const attachFloatingStrip = useCallback((node: HTMLDivElement | null) => {
+        floatingStrip.current = node
+        if (node && tabStripRef.current) node.scrollTop = tabStripRef.current.scrollTop
+        publishDropZone()
+    }, [publishDropZone])
 
     useLayoutEffect(() => {
         if (!initialized) return
@@ -139,7 +168,7 @@ export function AccessoryBrowser({
             window.removeEventListener('resize', measure)
             void window.devscope.accessories.registerBrowserDropZone(null)
         }
-    }, [initialized, publishDropZone, workspaceState.tabs, vertical])
+    }, [initialized, publishDropZone, workspaceState.tabs, vertical, groups])
 
     const clearDragPresentation = useCallback(() => {
         setDraggingTabId(null)
@@ -176,6 +205,11 @@ export function AccessoryBrowser({
         const move = (event: PointerEvent) => {
             const drag = dragRef.current
             if (!drag || event.pointerId !== drag.pointerId) return
+            // The floating strip can lose capture while the native overlay changes size.
+            if (!(event.buttons & 1) || !Number.isFinite(event.screenX) || !Number.isFinite(event.screenY)) {
+                cancel(event)
+                return
+            }
             drag.lastScreenPoint = { x: event.screenX, y: event.screenY }
             if (drag.tearingOff) {
                 event.preventDefault()
@@ -185,6 +219,19 @@ export function AccessoryBrowser({
                 x: event.clientX - drag.startClient.x,
                 y: event.clientY - drag.startClient.y
             })
+            if (vertical && Math.hypot(event.clientX - drag.startClient.x, event.clientY - drag.startClient.y) > 5) {
+                const doc = (event.target as Node)?.ownerDocument
+                const target = doc?.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('[data-group-target]')
+                if (target !== drag.destination) {
+                    drag.destination?.removeAttribute('data-dropping')
+                    drag.destination = target
+                    target?.setAttribute('data-dropping', '')
+                }
+                if (target) {
+                    setDraggingTabId(drag.tabId)
+                    return
+                }
+            }
             if (isAccessoryBrowserTabTearOff(moved, drag.stripBounds)) {
                 event.preventDefault()
                 beginTearOff(drag)
@@ -196,6 +243,14 @@ export function AccessoryBrowser({
             drag.lastScreenPoint = { x: event.screenX, y: event.screenY }
             dragRef.current = null
             clearDragPresentation()
+            if (drag.destination) {
+                drag.destination.removeAttribute('data-dropping')
+                const group = groupsRef.current.find(item => item.id === drag.destination?.dataset.groupTarget)
+                if (group && !group.ids.includes(drag.tabId)) {
+                    saveGroups(assignGroup(groupsRef.current, { ...group, ids: [...group.ids, drag.tabId], collapsed: false }))
+                }
+                return
+            }
             if (!drag.tearingOff || !drag.beginPromise) return
             event.preventDefault()
             void drag.beginPromise.then(async (sessionId) => {
@@ -212,6 +267,7 @@ export function AccessoryBrowser({
             if (!drag || (event && event.pointerId !== drag.pointerId)) return
             dragRef.current = null
             suppressClickRef.current = null
+            drag.destination?.removeAttribute('data-dropping')
             clearDragPresentation()
             if (!drag.tearingOff || !drag.beginPromise) return
             void drag.beginPromise.then(async (sessionId) => {
@@ -223,28 +279,27 @@ export function AccessoryBrowser({
         const keydown = (event: KeyboardEvent) => {
             if (event.key === 'Escape') cancel()
         }
-        window.addEventListener('pointermove', move, true)
-        window.addEventListener('pointerup', finish, true)
-        window.addEventListener('pointercancel', cancel, true)
-        window.addEventListener('keydown', keydown, true)
+        const offMove = addOverlayEventListener('pointermove', move, true)
+        const offFinish = addOverlayEventListener('pointerup', finish, true)
+        const offCancel = addOverlayEventListener('pointercancel', cancel, true)
+        const offLostCapture = addOverlayEventListener('lostpointercapture', cancel, true)
+        const offKey = addOverlayEventListener('keydown', keydown, true)
         return () => {
-            window.removeEventListener('pointermove', move, true)
-            window.removeEventListener('pointerup', finish, true)
-            window.removeEventListener('pointercancel', cancel, true)
-            window.removeEventListener('keydown', keydown, true)
+            offMove(); offFinish(); offCancel(); offLostCapture(); offKey()
             const drag = dragRef.current
             dragRef.current = null
             clearDragPresentation()
+            drag?.destination?.removeAttribute('data-dropping')
             if (drag?.beginPromise) void drag.beginPromise.then((sessionId) => sessionId ? window.devscope.accessories.cancelBrowserTabTearOff(sessionId) : undefined)
         }
-    }, [clearDragPresentation, onError, workspaceId])
+    }, [clearDragPresentation, onError, workspaceId, vertical, saveGroups])
 
     const startTabDrag = useCallback((event: ReactPointerEvent<HTMLDivElement>, tabId: string) => {
-        if (event.button !== 0 || !tabStripRef.current) return
+        if (event.button !== 0 || !tabStripRef.current || !Number.isFinite(event.screenX) || !Number.isFinite(event.screenY)) return
         const tabElement = event.currentTarget.closest<HTMLElement>('[data-accessory-browser-tab-id]')
         if (!tabElement) return
         const tabRect = tabElement.getBoundingClientRect()
-        const stripRect = (tabStripRef.current.closest<HTMLElement>('[data-accessory-header-slot]') || tabStripRef.current).getBoundingClientRect()
+        const stripRect = (tabElement.closest<HTMLElement>('[data-accessory-header-slot]') || tabElement.closest<HTMLElement>('[role="tablist"]')!).getBoundingClientRect()
         event.currentTarget.setPointerCapture(event.pointerId)
         setSelectedTabId(tabId)
         controllerRef.current?.activateTab(tabId)
@@ -322,21 +377,30 @@ export function AccessoryBrowser({
         return <div className="flex min-h-0 flex-1 items-center justify-center bg-sparkle-bg"><LoaderCircle size={18} className="animate-spin text-[var(--accent-primary)]/75" /></div>
     }
 
-    const newTab = <button type="button" aria-label="New Browser tab" title="New tab" style={{ WebkitAppRegion: 'no-drag' } as CSSProperties} onClick={() => {
-        const tabId = controller?.createTab('', { sessionMode })
+    const createTab = (url = '') => {
+        const tabId = controller?.createTab(url, { sessionMode })
         if (tabId) setSelectedTabId(tabId)
-    }} className={cn('sticky right-0 z-20 inline-flex size-7 shrink-0 items-center justify-center rounded-md bg-[var(--surface-topbar)] text-sparkle-text-muted hover:bg-[var(--surface-hover)] hover:text-sparkle-text', !vertical && tabRailOverflow && 'before:pointer-events-none before:absolute before:inset-y-0 before:-left-5 before:w-5 before:bg-gradient-to-r before:from-transparent before:to-[var(--surface-topbar)]')}><Plus size={13} /></button>
+    }
+    const closeTab = (id: string) => {
+        const next = controller?.closeTab(id)
+        if (next) setSelectedTabId(next.activeTabId)
+    }
+    const activeUrl = workspaceState.tabs.find(tab => tab.id === displayedActiveTabId)?.url
+    const menu = <BrowserTitleMenu vertical={vertical} incognito={sessionMode === 'incognito'}
+        changeLayout={value => updateSettings({ assistantBrowserVerticalTabs: value })}
+        create={() => createTab()} duplicate={activeUrl ? () => createTab(activeUrl) : undefined} close={() => closeTab(displayedActiveTabId)} />
+    const newTab = <button type="button" aria-label="New Browser tab" title="New tab" style={{ WebkitAppRegion: 'no-drag' } as CSSProperties} onClick={() => createTab()} className={cn('sticky right-0 z-20 inline-flex size-7 shrink-0 items-center justify-center rounded-md bg-[var(--surface-topbar)] text-sparkle-text-muted hover:bg-[var(--surface-hover)] hover:text-sparkle-text', !vertical && tabRailOverflow && 'before:pointer-events-none before:absolute before:inset-y-0 before:-left-5 before:w-5 before:bg-gradient-to-r before:from-transparent before:to-[var(--surface-topbar)]')}><Plus size={vertical ? 17 : 13} /></button>
 
-    const tabStrip = (
-            <div ref={tabStripRef} aria-orientation={vertical ? "vertical" : "horizontal"} role="tablist" aria-label="Browser tabs" style={{ WebkitAppRegion: vertical ? 'no-drag' : 'drag' } as CSSProperties} onWheel={(event) => {
+    const tabStrip = (railCompact = false, floating = false, rows: (render: RenderTab) => React.ReactNode = render => workspaceState.tabs.map(render)) => (
+            <div ref={floating ? attachFloatingStrip : tabStripRef} onScroll={floating ? publishDropZone : undefined} aria-orientation={vertical ? "vertical" : "horizontal"} role="tablist" aria-label="Browser tabs" style={{ WebkitAppRegion: vertical ? 'no-drag' : 'drag' } as CSSProperties} onWheel={(event) => {
                 const strip = event.currentTarget
                 if (vertical || strip.scrollWidth <= strip.clientWidth) return
                 const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY
                 if (!delta) return
                 event.preventDefault()
                 strip.scrollLeft += delta
-            }} className={vertical ? "no-scrollbar flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto p-1.5" : "no-scrollbar flex h-full min-w-0 flex-1 items-center gap-1 overflow-x-auto overscroll-x-contain px-1"}>
-                {workspaceState.tabs.map((tab) => {
+            }} className={vertical ? "no-scrollbar flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overflow-x-hidden pb-2" : "no-scrollbar flex h-full min-w-0 flex-1 items-center gap-1 overflow-x-auto overscroll-x-contain px-1"}>
+                {rows((tab) => {
                     const selected = tab.id === displayedActiveTabId
                     const moving = tab.id === draggingTabId
                     return (
@@ -354,40 +418,31 @@ export function AccessoryBrowser({
                                 className={cn('flex h-full min-w-0 flex-1 touch-none select-none items-center gap-1.5 text-left', railCompact && 'justify-center')}
                             >
                                 {tab.sessionMode === 'incognito'
-                                    ? <IncognitoIcon size={12} className="shrink-0 text-violet-300/85" />
-                                    : <AssistantBrowserPageIcon faviconUrl={tab.faviconUrl} pageUrl={tab.url} size={12} />}
-                                {!railCompact && <span className="truncate text-[10px]">{tab.title || 'New tab'}</span>}
+                                    ? <IncognitoIcon size={vertical ? 15 : 12} className="shrink-0 text-violet-300/85" />
+                                    : <AssistantBrowserPageIcon faviconUrl={tab.faviconUrl} pageUrl={tab.url} size={vertical ? 15 : 12} />}
+                                {!railCompact && <span className={vertical ? 'truncate' : 'truncate text-[10px]'}>{tab.title || 'New tab'}</span>}
                             </button>
                             {!railCompact && <button type="button" aria-label={`Close ${tab.title || 'tab'}`} onPointerDown={(event) => event.stopPropagation()} onClick={(event) => {
                                 event.stopPropagation()
-                                const next = controller?.closeTab(tab.id)
-                                if (next) setSelectedTabId(next.activeTabId)
-                            }} className="inline-flex size-4 shrink-0 items-center justify-center rounded opacity-55 hover:bg-[var(--surface-hover)] hover:opacity-100"><X size={10} /></button>}
+                                closeTab(tab.id)
+                            }} className={cn('inline-flex size-4 shrink-0 items-center justify-center rounded hover:bg-[var(--surface-hover)] hover:opacity-100', vertical && !selected ? 'opacity-0 group-hover:opacity-75 focus-visible:opacity-100' : 'opacity-70')}><X size={vertical ? 13 : 10} /></button>}
                         </div>
                     )
                 })}
-                {!vertical && newTab}
+                {newTab}
             </div>
     )
 
     return (
         <div className={cn("accessory-browser-workspace flex min-h-0 flex-1 overflow-hidden bg-sparkle-bg", vertical ? "flex-row" : "flex-col")}>
-            <AccessoryHeaderPortal>
-                <label className="no-drag flex h-full shrink-0 items-center px-1" style={{ WebkitAppRegion: 'no-drag' } as CSSProperties}>
-                    <select aria-label="Browser tab layout" title="Tab layout" value={vertical ? 'vertical' : 'horizontal'} onChange={(event) => updateSettings({ assistantBrowserVerticalTabs: event.currentTarget.value === 'vertical' })} className="w-[4.9rem] cursor-pointer rounded-md bg-[var(--surface-topbar)] px-1 py-1 text-[10px] text-sparkle-text-secondary hover:bg-[var(--surface-hover)]">
-                        <option value="horizontal">Horizontal</option>
-                        <option value="vertical">Vertical</option>
-                    </select>
-                </label>
-                {!vertical && tabStrip}
-            </AccessoryHeaderPortal>
-            {vertical && <aside aria-label="Vertical Browser tabs" onPointerEnter={(event) => { if (event.pointerType === 'mouse') setRailHover(true) }} onPointerLeave={() => setRailHover(false)} className={cn('flex shrink-0 flex-col border-r border-[var(--surface-divider)] bg-[var(--surface-topbar)]', railCompact ? 'w-[42px]' : 'w-[clamp(112px,18vw,200px)]')}>
-                <div className="flex shrink-0 flex-wrap items-center gap-0.5 p-1.5">
-                    <button type="button" aria-label={railCollapsed ? 'Pin vertical tabs open' : 'Collapse vertical tabs'} title={railCollapsed ? 'Pin vertical tabs open' : 'Collapse vertical tabs'} onClick={() => { setRailCollapsed(!railCollapsed); setRailHover(false) }} className="inline-flex size-7 items-center justify-center rounded-md text-sparkle-text-muted hover:bg-[var(--surface-hover)] hover:text-sparkle-text">{railCollapsed ? <PanelLeftOpen size={13} /> : <PanelLeftClose size={13} />}</button>
-                    {newTab}
-                </div>
-                {tabStrip}
-            </aside> }
+            {vertical ? <BrowserTabRail menu={menu} tabs={workspaceState.tabs} activeId={displayedActiveTabId} groups={groups} setGroups={saveGroups} dragging={!!draggingTabId} renderStrip={tabStrip}
+                getClosedTabs={() => controller?.getClosedTabs() ?? []} choose={(id, closed) => {
+                    if (closed) { controller?.reopenTab(id); return }
+                    setGroups(groups.map(group => group.ids.includes(id) ? { ...group, collapsed: false } : group))
+                    setSelectedTabId(id)
+                    controller?.activateTab(id)
+                }} />
+                : <AccessoryHeaderPortal>{menu}{tabStrip()}</AccessoryHeaderPortal>}
             <AssistantBrowserWorkspace
                 workspaceKey={`accessory:${workspaceId}`}
                 threadId={`accessory:${workspaceId}`}

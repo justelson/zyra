@@ -734,6 +734,21 @@ body:not(.light) .framework-badge {
   animation: assistantTextShimmer 2.8s linear infinite;
 }
 
+@keyframes assistantWaveformSweep {
+  from { mask-position: 100% 0; }
+  to { mask-position: 0% 0; }
+}
+
+.assistant-waveform-shimmer {
+  mask-image: linear-gradient(100deg, #0006 35%, #000 50%, #0006 65%);
+  mask-size: 240% 100%;
+  animation: assistantWaveformSweep 1.45s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .assistant-waveform-shimmer { animation: none; mask-position: center; }
+}
+
 .assistant-compaction-shimmer {
   animation-duration: 6.5s;
   animation-timing-function: ease-in-out;

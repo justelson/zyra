@@ -66,7 +66,7 @@ import { syncInstalledTerminalCommand } from './terminal-command-service'
 import { dispatchDesktopTui, isDesktopTuiDispatch } from './desktop-tui-dispatcher'
 import { createRendererHangRecorder } from './diagnostics/renderer-hang-recorder'
 import { reportHangIncident } from './diagnostics/hang-analytics'
-import { BROWSER_POPUP_PRELOAD_ARGUMENT } from '../shared/preload-surfaces'
+import { BROWSER_POPUP_PRELOAD_ARGUMENT, CHAT_NOTIFICATION_SOUND_CHANNEL } from '../shared/preload-surfaces'
 import { configureBrowserDownloadAnalytics } from './browser-download-service'
 import { inspectProjectAnalyticsCapabilities } from './analytics/project-capabilities'
 import { normalizeAnalyticsOnboardingStep } from '../shared/analytics/contracts'
@@ -1246,6 +1246,10 @@ app.whenReady().then(async () => {
         })
     }
     configureAssistantService({
+        playNotificationSound: () => {
+            if (BrowserWindow.getFocusedWindow() || !mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return
+            mainWindow.webContents.send(CHAT_NOTIFICATION_SOUND_CHANNEL)
+        },
         openNotificationChat: async (canonicalChatId) => {
             const chat = await resolveAssistantUtilityChat(canonicalChatId)
             if (!chat) return

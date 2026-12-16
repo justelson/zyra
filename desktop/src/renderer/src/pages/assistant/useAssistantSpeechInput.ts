@@ -367,7 +367,10 @@ export function useAssistantSpeechInput({
                     && availableRef.current.scopeKey === recordingScopeKey && availableRef.current.engine === recordingEngine && !job.cancelled
                 try {
                     live = startLiveDictation(chunks, words => {
-                        if (active() && recorderRuntimeRef.current?.chunks === chunks) job.transcript(words, true)
+                        const recording = active() && recorderRuntimeRef.current?.chunks === chunks
+                        const finishing = mountedRef.current && live && finishingLive.current === live
+                            && jobRef.current === job && availableRef.current.scopeKey === recordingScopeKey
+                        if (recording || finishing) job.transcript(words, true)
                     }, () => { if (active()) setLiveUnavailable(true) })
                 } catch { /* Keep recording for whole-note transcription. */ }
                 startingLive.current = live

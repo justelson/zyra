@@ -1,5 +1,6 @@
 import { act, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { AccessoryWindowHeader } from '../../src/renderer/src/pages/accessories/AccessoryWindowHeader'
 import { AccessoryBrowser } from '../../src/renderer/src/pages/accessories/AccessoryBrowser'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
@@ -99,14 +100,27 @@ const workspaceTab = (id: string, sessionMode = 'normal' as const, url = ''): Wo
     displayAddress: null
 })
 
+function samplePage(created: WorkspaceTab) {
+    const [title, color, letter] = ({
+        'unsplash.com': ['Forest · Unsplash', '#edeff2', 'U'],
+        'pexels.com': ['Mountains · Pexels', '#56dbc1', 'P'],
+        'youtube.com': ['Rain in the forest', '#fd595d', '▶'],
+        'notion.so': ['Design notes', '#f4f4f4', 'N'],
+        'dribbble.com': ['Forest illustrations', '#fba7bc', 'D']
+    } as Record<string, string[]>)[new URL(created.url).hostname]
+    created.title = title
+    return Object.assign(created, { faviconUrl: `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" rx="3" fill="${color}"/><text x="8" y="12" font-family="Arial" font-size="11" font-weight="bold" text-anchor="middle">${letter}</text></svg>`)}` })
+}
+
 export function SyntheticAssistantBrowserWorkspace(props: any) {
     const sequence = useRef(1)
+    const closed = useRef<WorkspaceTab[]>([])
     const [controllerVersion, setControllerVersion] = useState(0)
     const [workspace, setWorkspace] = useState<WorkspaceState>(() => ({
         version: 1,
         activeTabId: props.selectedTabId || `${props.tabIdPrefix}:0`,
         splitTabId: null,
-        tabs: [workspaceTab(props.selectedTabId || `${props.tabIdPrefix}:0`, props.defaultSessionMode)]
+        tabs: [props.tabIdPrefix.endsWith(':art') ? samplePage(workspaceTab('art:0', 'normal', 'https://unsplash.com/')) : workspaceTab(props.selectedTabId || `${props.tabIdPrefix}:0`, props.defaultSessionMode)]
     }))
     const workspaceRef = useRef(workspace)
     workspaceRef.current = workspace
@@ -124,6 +138,7 @@ export function SyntheticAssistantBrowserWorkspace(props: any) {
         }
         const id = options.tabId || `${props.tabIdPrefix}:${sequence.current++}`
         const created = workspaceTab(id, options.sessionMode || props.defaultSessionMode, url)
+        if (props.tabIdPrefix.endsWith(':art') && url) samplePage(created)
         const activate = options.activate !== false
         commit({ ...workspaceRef.current, tabs: [...workspaceRef.current.tabs, created], activeTabId: activate ? id : workspaceRef.current.activeTabId })
         return id
@@ -132,6 +147,8 @@ export function SyntheticAssistantBrowserWorkspace(props: any) {
         ;(globalThis as any).__transferredCloses.push({ id, transferred: options.transferred === true })
         const current = workspaceRef.current
         if (!current.tabs.some((entry) => entry.id === id)) return current
+        const closing = current.tabs.find(entry => entry.id === id)!
+        if (!options.transferred && closing.url) closed.current.unshift(closing)
         let tabs = current.tabs.filter((entry) => entry.id !== id)
         if (tabs.length === 0) tabs = [workspaceTab(`${props.tabIdPrefix}:${sequence.current++}`, props.defaultSessionMode)]
         const activeTabId = current.activeTabId === id ? tabs[0].id : current.activeTabId
@@ -148,7 +165,10 @@ export function SyntheticAssistantBrowserWorkspace(props: any) {
         if (current.tabs.every((entry, index) => entry.id === ids[index])) return
         commit({ ...current, tabs: ids.map(id => current.tabs.find(entry => entry.id === id)!) })
     }, [commit])
-    const controller = useMemo(() => ({ createTab, closeTab, activateTab, reorderTabs }), [activateTab, closeTab, createTab, reorderTabs, controllerVersion])
+    const controller = useMemo(() => ({ createTab, closeTab, activateTab, reorderTabs,
+        getClosedTabs: () => closed.current,
+        reopenTab: (id: string) => createTab(closed.current.splice(closed.current.findIndex(item => item.id === id), 1)[0].url)
+    }), [activateTab, closeTab, createTab, reorderTabs, controllerVersion])
     useEffect(() => {
         ;(globalThis as any).__workspaceController = controller
         ;(globalThis as any).__replaceWorkspaceController = () => setControllerVersion((value) => value + 1)
@@ -178,6 +198,7 @@ async function mount(api: SyntheticApi, workspaceId: string) {
     headerSlot.id = 'fixture-header-slot'
     headerSlot.style.cssText = 'display:flex;align-items:center;width:900px;height:34px;'
     host = document.createElement('div')
+    host.style.cssText = 'display:flex;height:500px;width:850px'
     document.body.append(headerSlot, host)
     root = createRoot(host)
     await act(async () => {
@@ -202,16 +223,46 @@ function renderedTabs() {
     return [...document.querySelectorAll<HTMLElement>('[data-accessory-browser-tab-id]')].map((element) => element.dataset.accessoryBrowserTabId)
 }
 
+async function checkWindowControls() {
+    const calls: string[] = []
+    ;(window as any).devscope = { window: { minimize: () => calls.push('minimize'), maximize: () => calls.push('maximize') } }
+    const container = document.createElement('div')
+    container.style.cssText = 'position:relative;width:720px;height:100px'
+    document.body.append(container)
+    const shell = createRoot(container)
+    await act(async () => shell.render(<>
+        <AccessoryWindowHeader title="Browser" browser vertical slotRef={null} onClose={() => calls.push('close')} />
+        <main className="relative"><div className="accessory-browser-workspace flex"><section className="flex flex-1 flex-col"><form className="relative z-30 flex h-10" /></section></div></main>
+    </>))
+    const toolbar = container.querySelector('form')!
+    const buttons = [...container.querySelectorAll('header button')]
+    assert.equal(buttons.length, 3)
+    for (const button of buttons) {
+        const rect = button.getBoundingClientRect()
+        assert.ok(toolbar.getBoundingClientRect().right <= rect.left, `draggable toolbar overlaps ${button.ariaLabel}`)
+        const target = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+        assert.equal(target?.closest('button'), button)
+        button.click()
+    }
+    assert.deepEqual(calls, ['minimize', 'maximize', 'close'])
+    await act(async () => shell.unmount())
+    container.remove()
+    console.log('Browser titlebar: all three controls clear the drag region and dispatch correctly')
+}
+
 async function run() {
+    await checkWindowControls()
     const loopId = 'browser-normal-loop'
     const loopApi = createSyntheticApi(state(loopId, [tab(`${loopId}:a`), tab(`${loopId}:b`)]), { echoLimit: 16 })
     await mount(loopApi, loopId)
     await settle()
     assert.ok(loopApi.syncInputs.length <= 2, `fresh onChanged arrays caused ${loopApi.syncInputs.length} syncBrowserTabs calls`)
     for (const vertical of [true, false]) {
-        const layout = headerSlot!.querySelector<HTMLSelectElement>('select[aria-label="Browser tab layout"]')!
-        assert.ok(layout, 'the header offers both layouts without double-clicking')
-        await act(async () => { layout.value = vertical ? 'vertical' : 'horizontal'; layout.dispatchEvent(new Event('change', { bubbles: true })); await tick() })
+        if (!vertical) await act(async () => { document.querySelector<HTMLButtonElement>('[aria-label="Pin vertical tabs open"]')!.click(); await tick() })
+        await act(async () => { document.querySelector<HTMLButtonElement>('[aria-label="Browser menu"]')!.click(); await tick() })
+        const layout = [...document.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]')].find(item => item.textContent?.includes(vertical ? 'Vertical tabs' : 'Horizontal tabs'))
+        assert.ok(layout, 'Browser title offers both layouts')
+        await act(async () => { layout!.click(); await tick() })
         await emit(loopApi, loopApi.current)
         const strip = document.querySelector('[role="tablist"]')!
         assert.equal(strip.getAttribute('aria-orientation'), vertical ? 'vertical' : 'horizontal')
@@ -223,16 +274,111 @@ async function run() {
     const rail = document.querySelector<HTMLElement>('aside[aria-label="Vertical Browser tabs"]')!
     const collapse = rail.querySelector<HTMLButtonElement>('[aria-label="Collapse vertical tabs"]')!
     await act(async () => { collapse.click(); await tick() })
+    const page = document.querySelector<HTMLElement>('[data-synthetic-workspace]')!
+    const checkWidthMotion = async () => {
+        const transition = rail.parentElement!.getAnimations().find(item => item instanceof CSSTransition && item.transitionProperty === 'flex-basis')!
+        assert.ok(transition, 'pin toggle animates the actual page inset')
+        transition.pause(); transition.currentTime = 100
+        const inset = page.getBoundingClientRect().left
+        assert.ok(inset > 54 && inset < 240, `expected an intermediate sidebar width, got ${inset}`)
+        await act(async () => { transition.finish(); await tick(); await tick() })
+    }
+    await checkWidthMotion()
+    const compact = page.getBoundingClientRect()
+    assert.equal(compact.left, 54)
     const firstTab = rail.querySelector<HTMLElement>('[role="tab"]')!
     assert.equal(firstTab.textContent, '', 'collapsed tabs are icon-only')
     assert.ok(firstTab.getAttribute('aria-label'), 'compact tabs retain accessible names')
+    const waitForPaint = (ms: number) => act(async () => { await new Promise(resolve => setTimeout(resolve, ms)) })
+    await waitForPaint(60)
+    console.log('rail-capture:compact')
     await act(async () => {
         rail.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }))
-        await tick()
+        await new Promise(resolve => setTimeout(resolve, 140))
     })
-    assert.ok(firstTab.textContent, 'entering the collapsed rail reveals tab names')
+    await settle()
+    const overlay = document.querySelector<HTMLElement>('[data-rail="open"]')!
+    assert.ok(overlay?.querySelector('[role="tab"]')?.textContent, 'hover reveals names')
+    assert.equal(overlay.getBoundingClientRect().width, 240)
+    assert.equal(page.getBoundingClientRect().left, compact.left, 'hover never moves the viewport')
+    assert.equal(page.getBoundingClientRect().width, compact.width, 'hover never resizes the page')
+    assert.ok(getComputedStyle(overlay).transitionProperty.includes('clip-path'))
+    assert.equal(getComputedStyle(overlay).transitionDuration, '0.46s')
+    const labels = [...overlay.querySelectorAll<HTMLElement>('.browser-rail-head > :last-child, .browser-rail-action > span, [role=tab] > span.truncate')]
+    const positions = labels.map(label => label.getBoundingClientRect().left)
+    const opening = overlay.getAnimations({ subtree: true }).filter(animation => animation instanceof CSSTransition)
+    for (const animation of opening) { animation.pause(); animation.currentTime = 135 }
+    assert.ok(labels.length >= 5 && labels.every(label => {
+        const { opacity, transform } = getComputedStyle(label)
+        return transform === 'none' && Number(opacity) > 0 && Number(opacity) < 1
+    }), 'title, actions and tab names fade together in place')
+    await waitForPaint(90)
+    console.log('rail-capture:opening')
+    await waitForPaint(100)
+    for (const animation of opening) animation.play()
+    await waitForPaint(500)
+    assert.deepEqual(labels.map(label => label.getBoundingClientRect().left), positions, 'labels never slide across the icons')
+    console.log('rail-capture:open')
+    await waitForPaint(70)
+    const clickRail = async (label: string) => act(async () => {
+        document.querySelector<HTMLButtonElement>(`[data-rail="open"] [aria-label="${label}"]`)!.click(); await tick()
+    })
+    await clickRail('Browser menu')
+    await waitForPaint(150)
+    console.log('rail-capture:menu')
+    await waitForPaint(70)
+    await clickRail('Browser menu')
+    await clickRail('Tab search')
+    assert.ok(document.querySelector('input[aria-label="Search open tabs"]'))
+    await clickRail('Tab search')
+    const hover = (type: 'pointerout' | 'pointerover') => act(async () => {
+        overlay.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: 'mouse' })); await tick()
+    })
+    await hover('pointerout'); await waitForPaint(130)
+    assert.equal(overlay.dataset.rail, 'open', 'leaving briefly does not close the rail')
+    await waitForPaint(90); await waitForPaint(50)
+    assert.equal(overlay.dataset.rail, 'closing', 'leaving animates closed')
+    const label = overlay.querySelector<HTMLElement>('.browser-rail-action > span')!
+    const opacity = Number(getComputedStyle(label).opacity)
+    assert.ok(opacity > 0 && opacity < 1, `label fades during exit (${opacity})`)
+    assert.equal(page.getBoundingClientRect().width, compact.width)
+    await hover('pointerover'); await waitForPaint(560)
+    assert.ok(overlay.isConnected && overlay.dataset.rail === 'open', 're-entry reverses the exit without remounting')
+    await hover('pointerout'); await waitForPaint(220); await waitForPaint(590)
+    assert.equal(document.querySelectorAll('[data-rail]').length, 1, 'overlay unmounts after the transition')
+    assert.equal(page.getBoundingClientRect().width, compact.width)
+    await act(async () => { rail.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' })); await new Promise(resolve => setTimeout(resolve, 145)) })
+    await settle()
+    await clickRail('Pin vertical tabs open')
+    await checkWidthMotion()
+    assert.equal(page.getBoundingClientRect().left, 240, 'pin reserves space')
+    assert.equal(getComputedStyle(rail.querySelector('.browser-rail-action > span')!).opacity, '1', 'docking does not replay the text entrance')
     const count = loopApi.current.browserTabs.length
+    const pinned = () => document.querySelector<HTMLElement>('[data-rail="pinned"]')!
+    const click = async (label: string) => act(async () => {
+        const button = document.querySelector<HTMLButtonElement>(`[data-anchored-menu-popover] [aria-label="${label}"], [data-rail="pinned"] [aria-label="${label}"]`)
+        if (!button) throw new Error(`Missing button: ${label}`)
+        button.click(); await tick()
+    })
+    const type = async (value: string) => act(async () => {
+        const input = document.querySelector<HTMLInputElement>('input')!
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
+        input.dispatchEvent(new Event('input', { bubbles: true })); await tick()
+    })
+    await click('New tab group')
+    await type('Reading')
+    assert.equal(document.querySelectorAll('.browser-group-choices [aria-pressed=true]').length, 1, 'starts with the current tab')
+    const submitGroup = () => act(async () => { document.querySelector<HTMLButtonElement>('[data-anchored-menu-popover] [type="submit"]')!.click(); await tick() })
+    await submitGroup()
+    assert.equal(renderedTabs().length, count, 'grouping leaves other tabs reachable')
+    await click('Reading')
+    assert.equal(renderedTabs().length, count - 1, 'only grouped tabs collapse')
     await act(async () => { rail.querySelector<HTMLButtonElement>('[aria-label="New Browser tab"]')!.click(); await tick(); await tick() })
+    assert.equal(pinned().querySelector('[aria-selected=true]')?.closest('[data-accessory-browser-tab-id]')?.getAttribute('data-accessory-browser-tab-id'), loopApi.current.browserTabs.at(-1)?.id, 'the newly created tab is visible while the group stays collapsed')
+    assert.equal(renderedTabs().length, count, 'only the grouped tab stays hidden')
+    await act(async () => { (window as any).fixtureSetTabOrientation(false); await tick() })
+    await act(async () => { (window as any).fixtureSetTabOrientation(true); await tick() })
+    assert.ok(pinned().textContent?.includes('Reading'), 'named groups survive switching layouts')
     assert.equal(loopApi.current.browserTabs.length, count + 1, 'the vertical plus creates a live tab')
     await act(async () => { (window as any).fixtureSetTabOrientation(false); await tick() })
     const callsAfterSettle = loopApi.syncInputs.length
@@ -242,6 +388,88 @@ async function run() {
     await act(async () => { (globalThis as any).__replaceWorkspaceController(); await tick(); await tick() })
     assert.equal(loopApi.syncInputs.length, callsAfterSettle, 'controller identity changes do not republish unchanged tabs')
 
+    const art = createSyntheticApi(state('art', ['unsplash.com', 'pexels.com', 'youtube.com', 'notion.so', 'dribbble.com'].map((host, i) => tab(`art:${i}`, `https://${host}/`))))
+    await mount(art, 'art'); await settle()
+    await act(async () => { (window as any).fixtureSetTabOrientation(true); await tick() })
+    await click('Close Forest illustrations')
+    await click('New tab group'); await type('Browser art'); await click('Add Mountains · Pexels')
+    const capture = async (name: string) => { await waitForPaint(220); console.log(`rail-capture:${name}`); await waitForPaint(100) }
+    const choices = () => [...document.querySelectorAll<HTMLElement>('.browser-group-choices > button')]
+    await capture('create')
+    assert.equal(choices().filter(row => row.ariaPressed === 'true').length, 2)
+    assert.ok(getComputedStyle(choices()[0]).backgroundColor !== getComputedStyle(choices()[2]).backgroundColor, 'selected rows are highlighted across the row')
+    const palette = document.querySelector<HTMLElement>('[aria-label="Group color"]')!
+    const swatches = palette.querySelectorAll('button')
+    assert.equal(swatches.length, 11)
+    assert.ok(swatches[10].getBoundingClientRect().right > palette.getBoundingClientRect().right - 12, 'palette uses the entire popup width')
+    await click('Tab group custom color picker')
+    await act(async () => {
+        const field = document.querySelector<HTMLInputElement>('[aria-label="Tab group hex value"]')!
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, '#BC7AF1')
+        field.dispatchEvent(new Event('input', { bubbles: true })); await tick()
+    })
+    await capture('custom')
+    const editor = document.querySelector<HTMLElement>('[data-anchored-menu-popover]')!
+    assert.ok(editor.scrollHeight <= editor.clientHeight + 1, 'custom palette fits the window without outer scrolling')
+    await act(async () => {
+        editor.querySelector('input[aria-label="Tab group hex value"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+        await tick()
+    })
+    assert.ok(!document.querySelector('[aria-label="Tab group hex value"]') && editor.isConnected, 'Escape closes just the color controls')
+    assert.equal(choices().filter(row => row.ariaPressed === 'true').length, 2, 'editing a custom color keeps selected tabs')
+    await submitGroup()
+    assert.equal(pinned().querySelector<HTMLElement>('[data-group-target]')!.style.getPropertyValue('--group-color').toLowerCase(), '#bc7af1', 'custom color reaches the group')
+    await capture('grouped')
+    await click('Browser art'); await click('Tab search'); await type('forest')
+    assert.equal(document.querySelectorAll('[role=option] mark').length, 3, 'matching open and closed pages are highlighted')
+    const press = async (key: string) => act(async () => {
+        const input = document.querySelector('input')!
+        input.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })); await tick()
+    })
+    await press('ArrowDown'); await capture('search')
+    await press('Enter'); await settle()
+    assert.equal(art.current.activeBrowserTabId, 'art:2', 'Enter activates the chosen tab')
+    await click('Tab search'); await type('unsplash'); await press('Enter'); await settle()
+    assert.equal(pinned().querySelector('[aria-label="Browser art"]')?.getAttribute('aria-expanded'), 'true', 'search reveals a collapsed result')
+    await click('Tab search'); await type('dribbble'); await press('Enter'); await settle()
+    assert.equal(art.current.browserTabs.length, 5, 'a recently closed tab reopens')
+    await click('Manage Browser art')
+    await act(async () => { [...document.querySelectorAll<HTMLButtonElement>('[role^=menuitem]')].find(button => button.textContent?.includes('Edit group'))!.click(); await tick() })
+    assert.equal(document.querySelector('[aria-label="Tab group custom color picker"]')?.getAttribute('aria-pressed'), 'true', 'custom color is selected when reopening')
+    await type('Inspiration'); await click('Mint')
+    await submitGroup()
+    assert.ok(pinned().querySelector('[aria-label="Inspiration"]'), 'group can be renamed')
+    const source = pinned().querySelector<HTMLElement>('[data-accessory-browser-tab-id="art:3"]')!
+    const target = pinned().querySelector<HTMLElement>('[data-group-target]')!
+    source.setPointerCapture = () => {}
+    const point = (node: HTMLElement) => ({ clientX: 70, clientY: node.getBoundingClientRect().top + 12, bubbles: true, pointerId: 17, buttons: 1 })
+    await act(async () => {
+        source.dispatchEvent(new PointerEvent('pointerdown', point(source)))
+        source.dispatchEvent(new PointerEvent('pointermove', { ...point(target), buttons: 0 }))
+        await tick()
+    })
+    assert.ok(!target.hasAttribute('data-dropping'), 'a stale pointer without a pressed button cannot drag a tab')
+    await act(async () => { source.dispatchEvent(new PointerEvent('pointerdown', point(source))); await tick() })
+    await act(async () => { source.dispatchEvent(new PointerEvent('pointermove', point(target))); await tick() })
+    assert.ok(target.hasAttribute('data-dropping'), 'drag highlights the destination group')
+    await act(async () => { source.dispatchEvent(new PointerEvent('pointerup', point(target))); await tick() })
+    assert.ok(target.querySelector('[data-accessory-browser-tab-id="art:3"]'), 'drop joins the group')
+    await click('Manage Inspiration')
+    await act(async () => { [...document.querySelectorAll<HTMLButtonElement>('[role^=menuitem]')].find(button => button.textContent?.includes('Ungroup tabs'))!.click(); await tick() })
+    assert.equal(pinned().querySelector('[data-group-target]'), null)
+    assert.equal(renderedTabs().length, 5, 'ungrouping preserves pages')
+
+    const recovery = createSyntheticApi(state('recovery', [tab('recovery:a'), tab('recovery:b')]))
+    await mount(recovery, 'recovery'); await settle()
+    const publish = recovery.api.syncBrowserTabs
+    let attempts = 0
+    recovery.api.syncBrowserTabs = async input => {
+        if (++attempts === 1) throw new Error('Error processing argument at index 1, conversion failure from ')
+        return publish(input)
+    }
+    await act(async () => { (globalThis as any).__workspaceController.activateTab('recovery:b'); await tick(); await tick() })
+    assert.equal(attempts, 2, 'conversion failure retries exactly once')
+    assert.equal(recovery.current.activeBrowserTabId, 'recovery:b', 'the failed sync recovers without an error banner')
     const localId = 'browser-normal-local'
     const localA = `${localId}:a`
     const localB = `${localId}:b`
@@ -345,6 +573,5 @@ async function run() {
 }
 
 run().catch((error) => {
-    console.error(error)
-    ;(globalThis as any).__testFailed = String(error?.stack || error)
+    console.error('rail-failed:' + String(error?.stack || error))
 })

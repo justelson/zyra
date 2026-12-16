@@ -31,6 +31,7 @@ function Fixture() {
     return <div className="h-screen bg-[var(--settings-bg)]"><SettingsPageContainer title="Projects" fillViewport navigation={<SettingsPageTabs family="projects" />}>
         <ProjectSettingsCatalog catalog={catalog} loading={false} error={null} creating={false}
             onCreate={async () => { calls.push('create') }} onOpenHome={async project => { calls.push(`home:${project.id}`) }}
+            onLocateFolder={async (project, folder) => { calls.push(`locate:${project.id}:${folder.folderId}`) }}
             onAddFolder={async (id, access) => { calls.push(`add:${id}:${access}`) }} onRemoveFolder={noop}
             onArchive={async (id, archived) => { calls.push(`archive:${id}:${archived}`); setCatalog(current => ({ ...current, projects: current.projects.map(project => project.id === id ? { ...project, archived } : project) })) }}
             onImport={async candidate => { calls.push(`import:${candidate.id}`) }} onDismiss={async id => { calls.push(`dismiss:${id}`) }}
@@ -72,12 +73,17 @@ const layout = () => {
 Object.assign(window, { catalogCheck: (async () => {
     await act(async () => { root.render(<MemoryRouter initialEntries={['/settings/workspace/projects']}><Fixture /></MemoryRouter>); await delay() })
     check(list().children.length === 12, 'first page shows 12 projects'); layout()
-    await click('Next page'); check(list().children.length === 8 && list().textContent?.includes('Sandbox'), 'next page shows remaining projects')
+    await click('Next page'); check(list().children.length === 7 && list().textContent?.includes('Ledger'), 'next page shows remaining projects')
     await search('Atlas'); check(list().children.length === 1 && list().textContent?.includes('Atlas'), 'search resets pagination')
     await search('no-match'); check(document.body.textContent?.includes('No matching projects.') && list().children.length === 0, 'search empty state is honest')
     await search('shared-assets'); check(list().textContent?.includes('Studio'), 'search includes secondary folders')
     await search('')
-    await click('View folders for Harbor'); check(document.querySelector('[role="dialog"]')?.textContent?.includes('C:/work/projects/harbor'), 'project name opens real folder details')
+    await click('1 project with unavailable folders'); await click('Locate folder')
+    check(calls.includes('locate:project-2:folder-2'), 'Locate targets the unavailable association')
+    await click('1 project with unavailable folders')
+    await click('View folders for Harbor'); check(list().textContent?.includes('C:/work/projects/harbor'), 'project name expands real paths inline')
+    await click('View folders for Harbor'); check(!list().textContent?.includes('C:/work/projects/harbor'), 'click again to collapse')
+    await click('Manage Harbor'); await click('View folders'); check(document.querySelector('[role="dialog"]')?.textContent?.includes('C:/work/projects/harbor'), 'menu still opens folder details')
     await click('Close dialog')
     await click('Manage Harbor'); check(button('Remove custom icon'), 'custom icon actions stay available')
     await click('Add read-only folder'); check(calls.includes('add:project-0:read-only'), 'folder access reaches the existing callback')

@@ -234,7 +234,7 @@ export class ZyraPluginRegistry {
   async getCatalog() {
     await this.initialize()
     await this.queue
-    return { ...clone(this.state), pluginsEnabled: this.state.pluginsEnabled ?? this.state.plugins.length > 0 }
+    return { ...clone(this.state), pluginsEnabled: this.state.pluginsEnabled ?? this.state.plugins.length > 0, pluginsOptedIn: this.state.pluginsEnabled === true }
   }
 
   async setAppViewSettings(input = {}) {

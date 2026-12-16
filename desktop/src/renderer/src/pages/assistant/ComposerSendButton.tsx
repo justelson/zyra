@@ -56,8 +56,8 @@ export const ComposerSendButton = memo(({
             }}
             title={isStopping ? 'Stopping… Your draft and queue stay saved.' : canStop ? 'Stop current turn and hold queued messages' : canReconnect ? 'Reconnect assistant' : canResume ? 'Continue response; queued messages stay held' : label}
             className={cn(
-                'relative inline-flex h-[36px] items-center justify-center overflow-hidden rounded-full border transition-all duration-150',
-                label === 'Send' || canReconnect ? 'w-[36px]' : 'gap-1.5 px-3.5',
+                'relative inline-flex h-[34px] shrink-0 items-center justify-center overflow-hidden rounded-full border transition-all duration-150',
+                label === 'Send' || canStop || canReconnect ? 'w-[34px]' : 'gap-1.5 px-3.5',
                 canStop
                     ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)] text-[var(--accent-contrast)] hover:scale-[1.03] hover:bg-[color-mix(in_srgb,var(--accent-primary)_88%,var(--color-text))]'
                     : canReconnect
@@ -73,7 +73,7 @@ export const ComposerSendButton = memo(({
                 {isStopping ? (
                     <Loader2 size={15} className="animate-spin motion-reduce:animate-none" />
                 ) : canStop ? (
-                    <Square size={15} fill="currentColor" />
+                    <Square size={14} fill="currentColor" />
                 ) : canReconnect ? (
                     reconnectPending ? <Loader2 size={17} className="animate-spin" /> : <RotateCw size={17} />
                 ) : canResume ? (

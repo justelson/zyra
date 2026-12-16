@@ -5,7 +5,7 @@ import { getOverlayOwnerRect } from './native-overlay-events'
 import { supportsNativeOverlay } from './native-overlay-host'
 
 /** Keeps an inline overlay's original containing block when it moves to the native layer. */
-export function AnchoredNativeOverlay({ children, anchorRef, inputRegionRef, enabled = true, passive = false, scoped = false, browserZIndex, autoFocus = true, onReady, onBoundsChange }: {
+export function AnchoredNativeOverlay({ children, anchorRef, inputRegionRef, enabled = true, passive = false, scoped = false, browserZIndex, autoFocus = true, focusOnPresent = false, onReady, onBoundsChange }: {
     children: ReactNode
     enabled?: boolean
     passive?: boolean
@@ -14,6 +14,7 @@ export function AnchoredNativeOverlay({ children, anchorRef, inputRegionRef, ena
     /** Stack the fixed containing block above its owner in ordinary browser clients. */
     browserZIndex?: number
     autoFocus?: boolean
+    focusOnPresent?: boolean
     onReady?: (container: HTMLElement) => void
     /** Notify dependent popup geometry after anchor bounds commit to the DOM. */
     onBoundsChange?: () => void
@@ -81,7 +82,7 @@ export function AnchoredNativeOverlay({ children, anchorRef, inputRegionRef, ena
     if (!enabled) return <>{children}</>
     return <>
         <span ref={marker} hidden aria-hidden="true" />
-        {bounds && <NativeOverlayPortal bounds={inputRegionRef ? inputBounds ?? { x: bounds.left, y: bounds.top, width: bounds.width, height: bounds.height } : scoped ? { x: bounds.left, y: bounds.top, width: bounds.width, height: bounds.height } : null} passive={passive} autoFocus={autoFocus} onReady={onReady}><div ref={portalRef} style={{ position: 'fixed', pointerEvents: 'none', ...bounds, zIndex: supportsNativeOverlay() ? undefined : browserZIndex }}><div style={{ display: 'contents', pointerEvents: 'auto' }}>{children}</div>{inputRegionRef && <MeasuredInputRegion regionRef={inputRegionRef} anchorBounds={bounds} onBounds={updateInputBounds} />}</div></NativeOverlayPortal>}
+        {bounds && <NativeOverlayPortal bounds={inputRegionRef ? inputBounds ?? { x: bounds.left, y: bounds.top, width: bounds.width, height: bounds.height } : scoped ? { x: bounds.left, y: bounds.top, width: bounds.width, height: bounds.height } : null} passive={passive} autoFocus={autoFocus} focusOnPresent={focusOnPresent} onReady={onReady}><div ref={portalRef} style={{ position: 'fixed', pointerEvents: 'none', ...bounds, zIndex: supportsNativeOverlay() ? undefined : browserZIndex }}><div style={{ display: 'contents', pointerEvents: 'auto' }}>{children}</div>{inputRegionRef && <MeasuredInputRegion regionRef={inputRegionRef} anchorBounds={bounds} onBounds={updateInputBounds} />}</div></NativeOverlayPortal>}
     </>
 }
 

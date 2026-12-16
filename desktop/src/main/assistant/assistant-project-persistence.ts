@@ -470,6 +470,7 @@ export function readAssistantProjectCatalog(db: SqlDatabase): AssistantProjectCa
     }))
     const migrationVersionValue = db.exec("SELECT value FROM assistant_meta WHERE key = 'projectMigrationVersion'")[0]?.values?.[0]?.[0]
     return {
+        supportsFolderReplacement: true,
         migrationVersion: Math.max(0, Number(migrationVersionValue) || 0),
         projects,
         candidates
@@ -668,9 +669,15 @@ export function associateAssistantProjectFolder(
     const canonicalPath = canonicalAssistantFolderKey(displayPath)
     const folderId = deterministicId('folder', canonicalPath)
     const associationId = deterministicId('association', `${project.id}\0${folderId}`)
-    const access = accessValue(input.access)
-    const occurredAt = nowIso(now)
     const existing = project.folders.find((folder) => folder.folderId === folderId)
+    const missing = project.folders.find(folder => folder.folderId === input.replaceUnavailableFolderId)
+    if (input.replaceUnavailableFolderId !== undefined) {
+        if (!missing || missing.available) throw new Error('This folder is no longer missing. Refresh Projects and try again.')
+        if (existing) throw new Error('That folder is already attached to this project.')
+        if (missing.access !== input.access) throw new Error('Folder access has changed. Refresh Projects and try again.')
+    }
+    const access = missing?.access ?? accessValue(input.access)
+    const occurredAt = nowIso(now)
     runTransaction(db, () => {
         db.run(`
             INSERT INTO assistant_folders (id, canonical_path, display_path, created_at, updated_at)
@@ -687,7 +694,10 @@ export function associateAssistantProjectFolder(
                 label = excluded.label,
                 access = excluded.access,
                 updated_at = excluded.updated_at
-        `, [associationId, project.id, folderId, projectName(displayPath), access, occurredAt, occurredAt])
+        `, [associationId, project.id, folderId, projectName(displayPath), access, missing?.createdAt ?? occurredAt, occurredAt])
+        if (missing) {
+            db.run('DELETE FROM assistant_project_folders WHERE project_id = ? AND folder_id = ?', [project.id, missing.folderId])
+        }
         if (!existing || existing.access !== access || existing.path !== displayPath) {
             db.run('UPDATE assistant_projects SET revision = revision + 1, updated_at = ? WHERE id = ?', [occurredAt, project.id])
         }

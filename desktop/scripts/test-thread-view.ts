@@ -36,7 +36,7 @@ harness.state = { snapshot: { ...createDefaultAssistantSnapshot(), selectedSessi
 harness.threadViews = new Map()
 harness.ensureReady = async () => undefined
 const canonical: any[] = []
-harness.runtime = { reportCanonicalChatView: async (...args: any[]) => { canonical.push(args) }, setNavigationBackgrounded: noop }
+harness.runtime = { hasSession: (id: string) => id === thread.id, reportCanonicalChatView: async (...args: any[]) => { canonical.push(args) }, setNavigationBackgrounded: noop }
 let sequence = 0
 harness.appendEvent = (type: any, occurredAt: string, payload: any, sessionId: string, threadId: string) => {
     harness.state.snapshot = applyAssistantDomainEvent(harness.state.snapshot, { eventId: `event-${++sequence}`, sequence, type, occurredAt, payload, sessionId, threadId })

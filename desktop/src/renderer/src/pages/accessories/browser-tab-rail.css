@@ -1,0 +1,84 @@
+/* The floating surface lives in a separate native overlay document. */
+.browser-rail-slot {
+    position: relative; flex: 0 0 54px; min-width: 0; min-height: 0; overflow: clip;
+    transition: flex-basis 460ms cubic-bezier(.22,1,.36,1);
+}
+.browser-rail-slot[data-resizing=true] > .browser-rail:not([data-rail=compact]) { width: 240px; }
+.browser-rail-slot[data-resizing=true] > .browser-rail[data-rail=compact] { width: 54px; }
+.browser-rail-slot[data-pinned=true] { flex-basis: 240px; }
+.browser-rail-anchor { position: absolute; inset: 0 auto 0 0; width: 240px; pointer-events: none; }
+.browser-rail {
+    display: flex; flex-direction: column; height: 100%; width: 100%; overflow: hidden;
+    padding: 0 10px; border-right: 1px solid var(--surface-divider);
+    background: var(--surface-topbar); color: var(--color-text); font-size: 12px;
+    -webkit-app-region: no-drag;
+}
+.browser-rail[data-rail=open], .browser-rail[data-rail=closing] {
+    border-radius: 0 9px 9px 0; box-shadow: 5px 0 18px #0002;
+    clip-path: inset(0 0 0 0 round 0 9px 9px 0);
+    --rail-motion: 460ms cubic-bezier(.22,1,.36,1);
+    --label-motion: 210ms ease-out 80ms;
+    transition: clip-path var(--rail-motion);
+}
+/* Give the edge a head start. Text stays on its final baseline beside the icons. */
+.browser-rail[data-rail=pinned] { --label-motion: 210ms ease-out 80ms; }
+.browser-rail:is([data-rail=open],[data-rail=closing],[data-rail=collapsing],[data-rail=pinned]) :is(
+    .browser-rail-head > :last-child, .browser-rail-action > span, [role=tab] > span.truncate,
+    .browser-group-heading > button:first-child > :not(.browser-group-dot), .browser-group-heading > :last-child:not(:first-child)
+) {
+    opacity: var(--rail-label-opacity, 1);
+    transition: opacity var(--label-motion);
+    @starting-style { opacity: var(--initial-label-opacity, 0); }
+}
+.browser-rail-slot[data-resizing=false] > [data-rail=pinned] { --initial-label-opacity: 1; }
+.browser-rail:is([data-rail=closing],[data-rail=collapsing]) {
+    --rail-label-opacity: 0;
+    --label-motion: 185ms ease-out;
+}
+.browser-rail[data-rail=closing] {
+    clip-path: inset(0 calc(100% - 54px) 0 0 round 0 9px 9px 0);
+}
+@starting-style {
+    .browser-rail[data-rail=open] { clip-path: inset(0 calc(100% - 54px) 0 0 round 0 9px 9px 0); }
+}
+.browser-rail-head { display: flex; flex: 0 0 40px; align-items: center; gap: 4px; white-space: nowrap; }
+.browser-rail[data-rail=pinned] .browser-rail-head { -webkit-app-region: drag; }
+.browser-rail-head button { -webkit-app-region: no-drag; }
+.browser-rail-tools { display: grid; gap: 2px; padding: 5px 0 8px; margin-bottom: 7px; border-bottom: 1px solid var(--surface-divider); }
+.browser-rail-action, .browser-rail [data-accessory-browser-tab-id] {
+    display: flex; height: 30px; align-items: center; gap: 8px; border-radius: 8px;
+    padding: 0 9px; white-space: nowrap; color: var(--color-text-secondary);
+}
+.browser-rail-action { width: 100%; min-width: 0; }
+.browser-rail-tools { grid-template-columns: minmax(0,1fr); }
+.browser-rail[data-rail=compact] .browser-rail-action { justify-content: center; padding: 0; }
+.browser-rail-head .browser-rail-action { width: 33px; padding: 0; justify-content: center; flex: none; }
+.browser-rail-action:hover, .browser-rail-action[aria-expanded=true] { color: var(--color-text); background: var(--surface-hover); }
+.browser-rail [data-accessory-browser-tab-id] { padding: 0 8px; height: 32px; }
+.browser-rail [role=tab] { font-size: 12px; gap: 8px; }
+.browser-rail [role=tab] > :first-child { flex-shrink: 0; }
+.browser-rail [role=tab][aria-selected=true] { color: var(--color-text); }
+.browser-rail [aria-label='New Browser tab'] { width: 100%; margin-top: 4px; height: 31px; border-radius: 9px; color: var(--color-text-secondary); background: var(--surface-hover); }
+.browser-rail [aria-label='New Browser tab']:hover { background: var(--surface-active); color: var(--color-text); }
+.browser-tab-group { flex: none; border-radius: 8px; }
+.browser-tab-group[data-dropping] { background: color-mix(in srgb, var(--group-color) 14%, transparent); outline: 1px solid var(--group-color); outline-offset: -1px; }
+.browser-group-heading, .browser-group-heading > button { display: flex; align-items: center; gap: 8px; }
+.browser-group-heading { height: 32px; border-radius: 7px; }
+.browser-group-heading:hover, .browser-group-heading[data-current=true] { background: var(--surface-hover); }
+.browser-group-heading > button:first-child { flex: 1; min-width: 0; height: 100%; padding-left: 10px; font-weight: 550; }
+.browser-group-heading small { margin-left: auto; color: var(--color-text-muted); font-size: 11px; }
+.browser-group-heading svg { flex: none; color: var(--color-text-muted); }
+.browser-group-dot { display: block; flex: none; width: 11px; height: 11px; border-radius: 50%; background: var(--group-color); }
+.browser-group-members { display: grid; grid-template-columns: minmax(0,1fr); gap: 2px; margin: 2px 0 4px 14px; padding-left: 5px; border-left: 2px solid var(--group-color); }
+.browser-rail[data-rail=compact] .browser-group-members { margin-left: -4px; padding-left: 2px; }
+[data-browser-toolbar] + main .accessory-browser-workspace > section > form { -webkit-app-region: drag; }
+[data-browser-toolbar] + main .accessory-browser-workspace > section > form > * { -webkit-app-region: no-drag; }
+/* Padding remains draggable in Electron. End the drag region before the three w-10 controls. */
+[data-browser-toolbar=custom] + main .accessory-browser-workspace > section > form { margin-right: 7.5rem; padding-right: 36px; }
+[data-browser-toolbar=custom] { -webkit-app-region: no-drag !important; }
+[data-browser-toolbar=mac] + main .accessory-browser-workspace { padding-left: 76px; }
+[data-browser-toolbar] + main:has([data-browser-fullscreen=true]) { z-index: 50; }
+body.zyra-reduce-motion .browser-rail-slot { transition: none; }
+@media (prefers-reduced-motion: reduce) { .browser-rail-slot { transition: none; } }
+body.zyra-reduce-motion .browser-rail[data-rail] { --rail-motion: 0s; --label-motion: 0s; }
+@media (prefers-reduced-motion: reduce) { .browser-rail[data-rail] { --rail-motion: 0s; --label-motion: 0s; } }

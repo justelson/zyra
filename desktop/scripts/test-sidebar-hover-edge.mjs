@@ -10,7 +10,8 @@ import { fileURLToPath } from 'node:url'
 import electronPath from 'electron'
 
 const desktop = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const priorityPins = process.argv.includes('--priority-pins')
+const pluginEntry = process.argv.includes('--plugin-entry')
+const priorityPins = pluginEntry || process.argv.includes('--priority-pins')
 const stopRecovery = process.argv.includes('--stop-recovery')
 const chatMenus = process.argv.includes('--chat-menus') || stopRecovery
 const screenshotDirectory = process.argv.find(arg => arg.startsWith('--screenshots='))?.slice('--screenshots='.length)
@@ -38,7 +39,7 @@ try {
     const html = join(directory, 'index.html')
     await writeFile(html, `<!doctype html><head><style>${css.css}
         :root{--color-text:#eee;--color-text-secondary:#aaa;--color-text-muted:#888;--color-bg:#10151a;--color-card:#171e26;--surface-hover:#252f38;--surface-divider:#39434d;--accent-primary:#ef9c45;--accent-secondary:#b59bdf}
-        html,body,#root{height:100%;margin:0}</style></head><body><div id="root"></div><script>window.stopRecoveryOnly=${stopRecovery};${bundle.outputFiles[0].text}</script></body>`)
+        html,body,#root{height:100%;margin:0}</style></head><body><div id="root"></div><script>window.pluginEntryOnly=${pluginEntry};window.stopRecoveryOnly=${stopRecovery};${bundle.outputFiles[0].text}</script></body>`)
     const harness = join(directory, 'run.cjs')
     await writeFile(harness, `const {app,BrowserWindow}=require('electron');app.setPath('userData',${JSON.stringify(join(directory, 'profile'))});
         const timer=setTimeout(()=>{console.error('Edge fixture timed out');app.exit(1)},30000);

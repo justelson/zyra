@@ -23,7 +23,9 @@ function parseChannel(value: string): number | null {
     return parsed >= 0 && parsed <= 255 ? parsed : null
 }
 
-export function ZyraColorPicker({ label, value, onChange, addSwatch = false, addSwatchBackground, selected = false, footer, onOpen }: {
+export function ZyraColorPicker({ label, value, onChange, addSwatch = false, addSwatchBackground, selected = false, footer, onOpen, inline = false }: {
+    /** Expand inside an existing picker instead of opening a second native surface. */
+    inline?: boolean
     label: string
     value: string
     onChange: (hex: string) => void
@@ -60,13 +62,14 @@ export function ZyraColorPicker({ label, value, onChange, addSwatch = false, add
         if (dragging.current) return
         const next = hexToHsv(value)
         if (next) setHsv(next)
-        if (document.activeElement !== hexInputRef.current) setHexDraft(value)
+        const active = triggerRef.current?.ownerDocument.activeElement
+        if (active !== hexInputRef.current) setHexDraft(value)
         const rgb = hexToRgb(value)
         if (rgb) {
             setRgbDrafts((previous) => {
                 const nextDrafts: [string, string, string] = [String(rgb.r), String(rgb.g), String(rgb.b)]
                 return previous.map((draft, index) =>
-                    document.activeElement === rgbInputRefs.current[index] ? draft : nextDrafts[index]
+                    active === rgbInputRefs.current[index] ? draft : nextDrafts[index]
                 ) as [string, string, string]
             })
         }
@@ -92,6 +95,7 @@ export function ZyraColorPicker({ label, value, onChange, addSwatch = false, add
 
     useEffect(() => {
         if (!open) return
+        if (inline) return
         positionPopover()
         const closeOnOutsidePointer = (event: globalThis.PointerEvent) => {
             if (!isOverlayEventInside(event, triggerRef.current) && !isOverlayEventInside(event, popoverRef.current)) setOpen(false)
@@ -113,7 +117,7 @@ export function ZyraColorPicker({ label, value, onChange, addSwatch = false, add
             window.removeEventListener('resize', updatePosition)
             window.removeEventListener('scroll', updatePosition, true)
         }
-    }, [open, positionPopover])
+    }, [open, positionPopover, inline])
 
     const commitHsv = (next: HsvColor) => {
         const rounded = { h: clamp(next.h, 0, 359.99), s: clamp(next.s, 0, 100), v: clamp(next.v, 0, 100) }
@@ -223,13 +227,12 @@ export function ZyraColorPicker({ label, value, onChange, addSwatch = false, add
     const saturation = hsv.s
     const brightness = hsv.v
 
-    return (
-        <>
-            <button
+    const trigger = <button
                 ref={triggerRef}
                 type="button"
                 aria-label={`${label} custom color picker`}
-                aria-haspopup="dialog"
+                aria-haspopup={inline ? undefined : 'dialog'}
+                data-inline-color-trigger={inline ? '' : undefined}
                 aria-expanded={open}
                 aria-pressed={addSwatch ? selected : undefined}
                 title="Pick a custom color"
@@ -242,7 +245,7 @@ export function ZyraColorPicker({ label, value, onChange, addSwatch = false, add
                 }}
                 className={cn(
                     'relative shrink-0 outline-none transition-[filter] hover:brightness-110 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/80',
-                    addSwatch ? cn('size-7 rounded-full border bg-[var(--settings-control)]', selected ? 'border-[var(--settings-text)]' : 'border-dashed border-[var(--settings-border-strong)]') : 'h-full w-11'
+                    addSwatch ? cn(inline ? 'size-5' : 'size-7', 'rounded-full border bg-[var(--settings-control)]', selected ? 'border-[var(--settings-text)]' : 'border-dashed border-[var(--settings-border-strong)]') : 'h-full w-11'
                 )}
                 style={addSwatchBackground ? { background: addSwatchBackground } : undefined}
             >
@@ -252,13 +255,16 @@ export function ZyraColorPicker({ label, value, onChange, addSwatch = false, add
                     style={{ backgroundColor: value }}
                 />}
             </button>
-            {open && popoverLayout ? createPortal(
-                <div
+    if (!open || (!inline && !popoverLayout)) return trigger
+    const panel = <div
                     ref={popoverRef}
-                    role="dialog"
+                    role={inline ? 'group' : 'dialog'}
                     aria-label={`${label} custom color picker`}
-                    className="fixed z-[120] max-h-[calc(100vh-16px)] overflow-y-auto rounded-xl border border-[var(--settings-border-strong)] bg-[var(--settings-popover)] p-3 shadow-[0_16px_48px_color-mix(in_srgb,var(--color-bg)_60%,transparent)]"
-                    style={{ left: popoverLayout.left, top: popoverLayout.top, width: POPOVER_WIDTH }}
+                    className={inline ? 'col-span-full w-full px-1.5 py-2' : 'fixed z-[120] max-h-[calc(100vh-16px)] overflow-y-auto rounded-xl border border-[var(--settings-border-strong)] bg-[var(--settings-popover)] p-3 shadow-[0_16px_48px_color-mix(in_srgb,var(--color-bg)_60%,transparent)]'}
+                    style={inline ? undefined : { ...popoverLayout, width: POPOVER_WIDTH }}
+                    onKeyDown={event => {
+                        if (inline && event.key === 'Enter' && (event.target as Element).tagName === 'INPUT') event.preventDefault()
+                    }}
                 >
                         <div className="flex items-center gap-2">
                             <span aria-hidden="true" className="size-6 shrink-0 rounded-full border border-black/30" style={{ backgroundColor: value }} />
@@ -309,7 +315,7 @@ export function ZyraColorPicker({ label, value, onChange, addSwatch = false, add
                             onPointerUp={endDrag}
                             onPointerCancel={endDrag}
                             onKeyDown={handleSvKeyDown}
-                            className="relative mt-3 h-[140px] w-full cursor-crosshair touch-none rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
+                            className={cn('relative mt-3 w-full cursor-crosshair touch-none rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]', inline ? 'h-[clamp(74px,14vh,112px)]' : 'h-[140px]')}
                             style={{ backgroundColor: `hsl(${Math.round(hue)}, 100%, 50%)` }}
                         >
                             <div className="absolute inset-0 rounded-lg" style={{ background: 'linear-gradient(90deg, #fff, transparent)' }} />
@@ -384,9 +390,6 @@ export function ZyraColorPicker({ label, value, onChange, addSwatch = false, add
                             ))}
                         </div>
                         {footer ? <div className="mt-3 border-t border-[var(--settings-divider)] pt-3">{footer}</div> : null}
-                    </div>,
-                document.body
-            ) : null}
-        </>
-    )
+                    </div>
+    return <>{trigger}{inline ? panel : createPortal(panel, document.body)}</>
 }

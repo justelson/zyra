@@ -6,6 +6,7 @@ import type { AssistantApprovalDecision, AssistantPendingApproval, AssistantPend
 import type { ControlPendingActionApproval, ControlPendingGrant, ControlTarget } from '@shared/agent-control/contracts'
 import type { PreviewOpenOptions } from '@/components/ui/file-preview/types'
 import { cn } from '@/lib/utils'
+import { AssistantWorkStatus } from './AssistantWorkStatus'
 import { AssistantComposer } from './AssistantComposer'
 import { useAssistantComposerQueueState } from './AssistantComposerQueue'
 import type { AssistantModelRequestProgress } from '@shared/assistant/model-progress'
@@ -26,10 +27,12 @@ import type { AssistantProjectChoice } from './assistant-project-choices'
 function syncAttentionShelfOffset(node: HTMLDivElement | null, bounds: AssistantElementBounds | null) {
     if (!node) return
     const offset = bounds && Number.isFinite(bounds.top) ? Math.max(0, node.getBoundingClientRect().top - bounds.top) : 0
-    node.style.setProperty('--assistant-attention-shelf-offset', `${offset}px`)
+    node.parentElement?.style.setProperty('--assistant-attention-shelf-offset', `${offset}px`)
 }
 
 export const AssistantConversationComposerPane = memo(function AssistantConversationComposerPane(props: {
+    workStartedAt?: string | null
+    showWorkStatus?: boolean
     placement?: 'bottom' | 'center'
     paneRef?: RefObject<HTMLDivElement | null>
     newChatPrompt?: string | null
@@ -53,6 +56,7 @@ export const AssistantConversationComposerPane = memo(function AssistantConversa
     onMoveQueuedMessage?: (messageId: string, targetMessageId: string) => boolean | Promise<void> | void
     selectedSessionId: string | null
     configurationThreadId?: string | null
+    configurationLoading?: boolean
     useSettingsDefaults: boolean
     resetComposerStateToken?: string | null
     selectedSessionMode: 'work' | 'playground'
@@ -129,6 +133,7 @@ export const AssistantConversationComposerPane = memo(function AssistantConversa
     const dockRef = useRef<HTMLDivElement | null>(null)
     const shelfBoundsRef = useRef<AssistantElementBounds | null>(null)
     const setDockRef = useCallback((node: HTMLDivElement | null) => {
+        if (!node) dockRef.current?.parentElement?.style.removeProperty('--assistant-attention-shelf-offset')
         dockRef.current = node
         syncAttentionShelfOffset(node, shelfBoundsRef.current)
     }, [])
@@ -180,6 +185,7 @@ export const AssistantConversationComposerPane = memo(function AssistantConversa
     return (
         <div
             ref={paneWheelRef}
+            data-composer-pane="true"
             className={cn(
                 'w-full px-4 will-change-transform',
                 placement === 'center'
@@ -188,6 +194,9 @@ export const AssistantConversationComposerPane = memo(function AssistantConversa
             )}
             style={placement === 'bottom' ? { paddingTop: ASSISTANT_COMPOSER_OVERLAY_TOP_PADDING_PX } : undefined}
         >
+            {placement === 'bottom' && props.showWorkStatus && <AssistantWorkStatus startedAt={props.workStartedAt}
+                label={props.isStopping ? 'Stopping' : isWaitingForControlApproval || isWaitingForApproval || pendingTerminalAccessRequest ? 'Waiting for approval'
+                    : hasPendingQuestions || hasPendingPlaygroundLabRequest ? 'Waiting for input' : props.activeStatusLabel || 'Working'} />}
             {isWaitingForControlApproval ? (
                 <AssistantPendingControlApprovalPanel
                     pendingActions={props.pendingControlActions}
@@ -284,6 +293,7 @@ export const AssistantConversationComposerPane = memo(function AssistantConversa
                             onStop: async () => { await props.onStop?.() }
                         } : undefined}
                         configurationThreadId={props.configurationThreadId}
+                        configurationLoading={props.configurationLoading}
                         useSettingsDefaults={props.useSettingsDefaults}
                         resetStateToken={props.resetComposerStateToken}
                         placement={placement}
@@ -297,8 +307,8 @@ export const AssistantConversationComposerPane = memo(function AssistantConversa
                         onForceQueuedMessage={props.onForceQueuedMessage}
                         onDeleteQueuedMessage={props.onDeleteQueuedMessage}
                         onMoveQueuedMessage={props.onMoveQueuedMessage}
-                        isConnected={props.assistantConnected}
-                        isConnecting={isConnecting}
+                        isConnected={props.assistantConnected && !props.configurationLoading}
+                        isConnecting={isConnecting || props.configurationLoading}
                         activeModel={props.activeModel}
                         activeEffort={props.activeEffort}
                         activeFastModeEnabled={props.activeFastModeEnabled}

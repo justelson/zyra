@@ -1,4 +1,4 @@
-import type { AssistantSpeedPreference } from './assistant-model-groups'
+import type { AssistantSpeedPreference, OpenCodeSpeeds } from './assistant-model-groups'
 import { useComposerDrawerMotion } from './useComposerDrawerMotion'
 import { reasoningChoiceLabel } from '@shared/assistant/reasoning-efforts'
 import { AssistantQuestionTransition as ComposerControlsTransition } from './AssistantQuestionTransition'
@@ -9,12 +9,13 @@ import { memo, useCallback, useEffect, useContext, useLayoutEffect, useRef, useS
 import { AnimatedHeight } from '@/components/ui/AnimatedHeight'
 import { FileEntryIcon } from '@/components/ui/FileEntryIcon'
 import { cn } from '@/lib/utils'
-import { AudioLines, Check, ChevronDown, ChevronUp, FilePenLine, GitBranch, Loader2, Lock, LockOpen, Mic, RotateCw, Search, ShieldCheck, Square, X, Zap } from 'lucide-react'
-import { RouteMark } from './RouteMark'
+import { TimerReset, AudioLines, Check, ChevronDown, ChevronUp, FilePenLine, GitBranch, Loader2, Lock, LockOpen, Mic, RotateCw, ShieldCheck, Square, X } from 'lucide-react'
+import { RouteMark, SpeedBolt } from './RouteMark'
 import type { AssistantRuntimeMode } from '@shared/assistant/contracts'
 import type { PreviewOpenOptions } from '@/components/ui/file-preview/types'
 import { formatAssistantModelLabel } from './assistant-model-labels'
-import { groupAssistantModels, supportsAssistantFastMode, pairOpenCodeModels } from './assistant-model-groups'
+import { supportsAssistantFastMode } from './assistant-model-groups'
+import { AssistantModelPicker } from './AssistantModelPicker'
 import { getContextFileMeta } from './assistant-composer-utils'
 import { useNonPassiveWheel } from '@/lib/useNonPassiveWheel'
 import type { ComposerContextFile } from './assistant-composer-types'
@@ -24,21 +25,6 @@ import { AssistantAttachmentPill } from './AssistantAttachmentCards'
 import { AssistantComposerAttachment } from './AssistantComposerAttachment'
 import { AssistantComposerMenuSurface, ComposerMenuContext } from './AssistantComposerMenuSurface'
 import { AssistantCitationChip } from './AssistantCitationChip'
-
-function getEffortTone(effort: string): { textClass: string } {
-    return effort === 'off' || effort === 'none'
-        ? { textClass: 'text-sparkle-text-dark' }
-        : { textClass: 'text-sparkle-text' }
-}
-
-function isLatestModel(model: { id: string; label?: string }, latestModelId: string | null): boolean {
-    return Boolean(latestModelId && model.id === latestModelId)
-}
-
-function isOpenCodeHarnessModel(model: { id: string; description?: string }): boolean {
-    return model.id.split('/')[0]?.toLowerCase() === 'opencode-harness'
-        || /opencode harness/i.test(model.description || '')
-}
 
 const ASSISTANT_ACCESS_OPTIONS: Array<{
     mode: AssistantRuntimeMode
@@ -296,17 +282,6 @@ export const ComposerVoiceButton = memo(({
     )
 })
 
-function SpeedBolt({ speed, size = 14 }: { speed: AssistantSpeedPreference; size?: number }) {
-    return <span aria-hidden="true" className="relative inline-flex shrink-0 items-center justify-center" style={{ width: size, height: size }}>
-        {speed === 'ultrafast' && <Zap size={size} strokeWidth={2.2} fill="currentColor" className="absolute -top-0.5 -right-0.5 opacity-50" />}
-        <Zap size={size} strokeWidth={2.2} fill={speed ? 'currentColor' : 'transparent'} className={cn(
-            'relative transition-[fill,transform] duration-200 ease-out motion-reduce:transition-none',
-            speed === 'ultrafast' && '-translate-x-0.5 translate-y-0.5',
-            !speed && 'scale-90 -rotate-[8deg]'
-        )} />
-    </span>
-}
-
 function speedLabel(speed: AssistantSpeedPreference) {
     return speed === 'ultrafast' ? 'Ultra Fast' : speed ? 'Fast' : 'Standard'
 }
@@ -316,17 +291,14 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
     forceSingleRow = false,
     placement = 'bottom',
     controlsLocked = false,
+    configurationLoading = false,
     lockedModelSummary,
     modelDropdownRef,
     setShowModelDropdown,
     modelsLoading,
     modelsError,
-    modelQuery,
-    setModelQuery,
-    setActiveModelIndex,
     modelListRef,
     filteredModelOptions,
-    activeModelIndex,
     selectedModel,
     selectedModelLabel,
     latestModelId,
@@ -339,7 +311,8 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
     selectedEffort,
     setSelectedEffort,
     EFFORT_LABELS,
-    fastModeEnabled,
+    fastModeEnabled: tierSpeed,
+    openCodeSpeeds,
     serviceTiers,
     setFastModeEnabled,
     selectedRuntimeMode,
@@ -353,6 +326,7 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
     forceSingleRow?: boolean
     placement?: 'bottom' | 'center'
     controlsLocked?: boolean
+    configurationLoading?: boolean
     lockedModelSummary?: string
     modelDropdownRef: RefObject<HTMLDivElement | null>
     showModelDropdown: boolean
@@ -368,7 +342,7 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
     selectedModel: string
     selectedModelLabel: string
     latestModelId: string | null
-    setSelectedModel: Dispatch<SetStateAction<string>>
+    setSelectedModel: (value: SetStateAction<string>, preserveEffort?: boolean) => void
     onRefreshModels?: () => void
     traitsDropdownRef: RefObject<HTMLDivElement | null>
     showTraitsDropdown: boolean
@@ -378,6 +352,7 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
     setSelectedEffort: Dispatch<SetStateAction<any>>
     EFFORT_LABELS: Record<string, string>
     fastModeEnabled: AssistantSpeedPreference
+    openCodeSpeeds?: OpenCodeSpeeds
     serviceTiers?: ('fast' | 'ultrafast')[]
     setFastModeEnabled: Dispatch<SetStateAction<AssistantSpeedPreference>>
     selectedInteractionMode: string
@@ -398,32 +373,41 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
     const handleControlsReady = useCallback(() => setControlsReady(true), [])
     const controlsVisible = showTraitsDropdown && controlsMotion.open && controlsReady
     const [showAccessMenu, setShowAccessMenu] = useState(false)
-    const [modelSearchOpen, setModelSearchOpen] = useState(false)
-    const [expandedModelGroup, setExpandedModelGroup] = useState<string | null>(null)
-    const modelSearchInputRef = useRef<HTMLInputElement | null>(null)
+    const [startWithSearch, setStartWithSearch] = useState(false)
+    const modelScrollPositions = useRef(new Map<string, number>())
+    const modelPanelRef = useRef<HTMLDivElement>(null)
     const modelRouteRef = useRef<HTMLButtonElement | null>(null)
     const accessMenuRef = useRef<HTMLDivElement | null>(null)
     const selectedModelText = formatAssistantModelLabel(selectedModelLabel)
-    const modelGroups = groupAssistantModels(filteredModelOptions).map(group => ({...group, models: pairOpenCodeModels(group.models, modelSearchOpen)}))
-    const visibleModelGroup = expandedModelGroup === '' ? null : expandedModelGroup && modelGroups.some(group => group.id === expandedModelGroup)
-        ? expandedModelGroup
-        : modelGroups.find(group => group.models.some(({ model, fast }) => model.id === selectedModel || fast?.model.id === selectedModel))?.id || modelGroups[0]?.id || null
-    const visibleModelGroups = modelQuery.trim() || !visibleModelGroup ? modelGroups : modelGroups.filter(group => group.id === visibleModelGroup)
-    const canChooseSpeed = supportsAssistantFastMode(selectedModel) && Boolean(serviceTiers?.length)
+    const pickerId = openCodeSpeeds?.standard ?? selectedModel
+    const fastModeEnabled = openCodeSpeeds
+        ? selectedModel === openCodeSpeeds.ultrafast ? 'ultrafast' : selectedModel === openCodeSpeeds.fast
+        : tierSpeed
     const speeds: AssistantSpeedPreference[] = [false]
-    if (serviceTiers?.includes('fast')) speeds.push(true)
-    if (serviceTiers?.includes('ultrafast')) speeds.push('ultrafast')
+    const tiers = supportsAssistantFastMode(selectedModel) ? serviceTiers : undefined
+    if (openCodeSpeeds?.fast || tiers?.includes('fast')) speeds.push(true)
+    if (openCodeSpeeds?.ultrafast || tiers?.includes('ultrafast')) speeds.push('ultrafast')
+    const canChooseSpeed = speeds.length > 1
     const nextSpeed = speeds[(speeds.indexOf(fastModeEnabled) + 1) % speeds.length]
     const speedAction = `Response speed: ${speedLabel(fastModeEnabled)}. Switch to ${speedLabel(nextSpeed)}.`
+    const persistent = 'variant:persistent'
+    const supportsPersistent = selectedModel.startsWith('openai-codex/') && EFFORT_OPTIONS.includes(persistent)
+    const persistentOn = supportsPersistent && selectedEffort === persistent
+    const sliderOptions = supportsPersistent ? EFFORT_OPTIONS.filter(value => value !== persistent) : EFFORT_OPTIONS
+    const previousEfforts = useRef(new Map<string, string>())
+    useEffect(() => {
+        if (supportsPersistent && !persistentOn && EFFORT_OPTIONS.includes(selectedEffort)) previousEfforts.current.set(selectedModel, selectedEffort)
+    }, [supportsPersistent, persistentOn, selectedModel, selectedEffort, EFFORT_OPTIONS])
+    const previousEffort = previousEfforts.current.get(selectedModel) || 'default'
+    const restoreEffort = sliderOptions.includes(previousEffort) ? previousEffort : 'default'
     const effortUnavailable = !EFFORT_OPTIONS.includes(selectedEffort)
     const canChooseEffort = EFFORT_OPTIONS.length > 1 || effortUnavailable
     const selectedEffortText = EFFORT_LABELS[selectedEffort] || reasoningChoiceLabel(selectedEffort)
-    const selectedEffortTone = getEffortTone(selectedEffort)
-    const selectedEffortIndex = Math.max(0, EFFORT_OPTIONS.indexOf(selectedEffort))
-    const effortSliderMax = Math.max(0, EFFORT_OPTIONS.length - 1)
-    const effortSliderPercent = effortSliderMax > 0 ? (selectedEffortIndex / effortSliderMax) * 100 : 0
-    const effortSliderTicks = buildEffortSliderTicks(EFFORT_OPTIONS.length)
-    const effortSliderColor = selectedEffort === 'off' || selectedEffort === 'none'
+    const selectedEffortIndex = Math.max(0, sliderOptions.indexOf(persistentOn ? restoreEffort : selectedEffort))
+    const effortSliderMax = Math.max(0, sliderOptions.length - 1)
+    const effortSliderPercent = persistentOn ? 100 : effortSliderMax > 0 ? (selectedEffortIndex / effortSliderMax) * 100 : 0
+    const effortSliderTicks = buildEffortSliderTicks(sliderOptions.length)
+    const effortSliderColor = persistentOn ? '#a78bfa' : selectedEffort === 'off' || selectedEffort === 'none'
         ? 'var(--color-text-dark)'
         : 'var(--accent-primary)'
     const traitsMenuOpensDown = placement === 'center'
@@ -431,7 +415,6 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
     const SelectedAccessIcon = selectedAccess.icon
 
     const menuPanelClass = 'overflow-hidden rounded-xl border border-[color-mix(in_srgb,var(--color-text)_16%,transparent)] bg-[var(--surface-floating)] p-1.5 text-[13px] text-sparkle-text shadow-[0_18px_48px_rgba(0,0,0,0.22),inset_0_1px_0_color-mix(in_srgb,var(--color-text)_5%,transparent)] backdrop-blur-xl'
-    const menuOptionClass = 'flex w-full items-center gap-2 rounded-lg px-2.5 text-left transition-colors hover:bg-[var(--surface-hover)] hover:text-sparkle-text focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-primary)]'
     const connectionPillState = isConnected || reconnectPending || isConnecting
         ? null
         : {
@@ -441,20 +424,17 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
             spinning: false
         }
 
-    const openSubmenu = () => {
-        setExpandedModelGroup(modelGroups.find(group => group.models.some(({ model, fast }) => model.id === selectedModel || fast?.model.id === selectedModel))?.id || null)
+    const openSubmenu = (search = false) => {
+        setStartWithSearch(search)
         setActiveSubmenu('model')
-        requestAnimationFrame(() => modelDropdownRef.current?.querySelector<HTMLButtonElement>('button')?.focus())
+        if (!search) requestAnimationFrame(() => modelDropdownRef.current?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"], [role="listbox"]')?.focus({ preventScroll: true }))
     }
     const returnToEffort = () => {
-        setModelSearchOpen(false)
-        setModelQuery('')
-        setActiveModelIndex(0)
         setActiveSubmenu(null)
-        requestAnimationFrame(() => modelRouteRef.current?.focus())
+        requestAnimationFrame(() => modelRouteRef.current?.focus({ preventScroll: true }))
     }
     const chooseModel = (id: string) => {
-        setSelectedModel(id)
+        if (id !== pickerId) setSelectedModel(id)
         setShowModelDropdown(false)
         returnToEffort()
     }
@@ -476,24 +456,24 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
         setControlsReady(false)
     }, [controlsMotion.present])
 
-    useEffect(() => {
-        if (modelSearchOpen) modelSearchInputRef.current?.focus()
-    }, [modelSearchOpen])
-
-    useEffect(() => {
-        if (!controlsMotion.present && modelSearchOpen) {
-            setModelSearchOpen(false)
-            setModelQuery('')
-            setActiveModelIndex(0)
-        }
-    }, [controlsMotion.present, modelSearchOpen, setModelQuery, setActiveModelIndex])
-
-    const closeModelSearch = () => {
-        setModelSearchOpen(false)
-        setModelQuery('')
-        setActiveModelIndex(0)
-        requestAnimationFrame(() => modelDropdownRef.current?.querySelector<HTMLButtonElement>('button[aria-label="Search models"]')?.focus())
-    }
+    const fitModelPanel = useCallback(() => {
+        const panel = modelPanelRef.current
+        const anchor = traitsDropdownRef.current
+        const viewport = anchor?.ownerDocument.defaultView
+        if (!panel || !anchor || !viewport) return
+        const rect = getOverlayOwnerRect(anchor)
+        const right = Math.min(viewport.innerWidth - 16, Math.max(panel.offsetWidth + 16, rect.right))
+        panel.style.left = `${right - rect.right}px`
+        const room = traitsMenuOpensDown ? viewport.innerHeight - rect.top - 36 : rect.bottom - 36
+        // Header, tab strip, padding and border take 95px; leave an 8px viewport gutter.
+        panel.style.setProperty('--picker-list-room', `${Math.max(84, Math.floor(room) - 103)}px`)
+    }, [traitsDropdownRef, traitsMenuOpensDown])
+    useLayoutEffect(() => {
+        if (!controlsReady) return
+        fitModelPanel()
+        window.addEventListener('resize', fitModelPanel)
+        return () => window.removeEventListener('resize', fitModelPanel)
+    }, [activeSubmenu, controlsReady, fitModelPanel])
 
     useEffect(() => {
         if (!showAccessMenu) return
@@ -511,6 +491,12 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
         }
     }, [showAccessMenu])
 
+    if (configurationLoading) return (
+        <div role="status" aria-label="Loading chat settings" className="flex h-7 min-w-0 flex-1 items-center justify-between gap-3 motion-safe:animate-pulse">
+            <span className="h-5 w-20 rounded-full bg-[var(--surface-hover)]" />
+            <span className="h-3 w-36 rounded bg-[var(--surface-hover)]" />
+        </div>
+    )
     return (
         <div className={cn('flex min-w-0 flex-1 flex-nowrap items-center justify-start text-[14px]', forceSingleRow ? 'gap-1' : 'gap-1.5 max-[520px]:gap-1', isCompactFooter ? 'overflow-visible' : 'overflow-visible')}>
             <div ref={accessMenuRef} className="relative shrink-0">
@@ -572,7 +558,7 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
                 </button>
             </div>
             <div className="relative ml-auto flex min-w-0 max-w-full justify-end" ref={traitsDropdownRef}>
-                {controlsMotion.present ? <AnchoredNativeOverlay browserZIndex={170} autoFocus={showTraitsDropdown} onReady={handleControlsReady}><div
+                {controlsMotion.present ? <AnchoredNativeOverlay browserZIndex={170} autoFocus={showTraitsDropdown} onReady={handleControlsReady} onBoundsChange={fitModelPanel}><div
                     data-composer-controls-motion
                     aria-hidden={!showTraitsDropdown}
                     inert={!showTraitsDropdown}
@@ -582,13 +568,21 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
                         controlsVisible ? 'pointer-events-auto translate-y-0 opacity-100' : cn('pointer-events-none opacity-0', traitsMenuOpensDown ? '-translate-y-1' : 'translate-y-1')
                     )}
                 >
-                        <div data-model-controls-panel className={cn('relative w-[256px] max-w-[calc(100vw-32px)]', menuPanelClass)} role="dialog" aria-label="Model controls" onKeyDown={(event) => {
+                        <div ref={modelPanelRef} data-model-controls-panel className={cn('relative max-w-[calc(100vw-32px)]', menuPanelClass, activeSubmenu === 'model' ? 'w-[304px] rounded-[14px] p-[7px]' : 'w-[256px]')} role="dialog" aria-label="Model controls" onKeyDown={(event) => {
+                            if (!activeSubmenu && event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+                                event.preventDefault()
+                                event.stopPropagation()
+                                openSubmenu(true)
+                                return
+                            }
                             if (event.key !== 'Escape') return
                             event.preventDefault()
                             event.stopPropagation()
-                            if (modelSearchOpen) closeModelSearch()
-                            else if (activeSubmenu === 'model') returnToEffort()
-                            else setShowTraitsDropdown(false)
+                            if (activeSubmenu === 'model') returnToEffort()
+                            else {
+                                setShowTraitsDropdown(false)
+                                traitsDropdownRef.current?.querySelector('button')?.focus({ preventScroll: true })
+                            }
                         }}>
                             <ComposerControlsTransition sectionKey={activeSubmenu || 'effort'}>
                             <div hidden={activeSubmenu === 'model'} data-effort-card className="w-full">
@@ -596,7 +590,11 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
                                     <div className="flex items-start gap-1">
                                         {canChooseSpeed ? <button
                                             type="button"
-                                            onClick={() => setFastModeEnabled(nextSpeed)}
+                                            onClick={() => {
+                                                if (!openCodeSpeeds) return setFastModeEnabled(nextSpeed)
+                                                const route = openCodeSpeeds[nextSpeed === 'ultrafast' ? 'ultrafast' : nextSpeed ? 'fast' : 'standard']
+                                                if (route) setSelectedModel(route, true)
+                                            }}
                                             aria-label={speedAction}
                                             title={speedAction}
                                             className={cn(
@@ -609,20 +607,21 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
                                             <SpeedBolt speed={fastModeEnabled} />
                                         </button> : <span className="w-6 shrink-0" />}
                                         <div className="min-w-0 flex-1 text-center">
-                                            {canChooseEffort ? <div className="text-[14px] font-semibold leading-6 text-[var(--accent-primary)]" aria-live="polite">{selectedEffortText}</div> : null}
-                                            <button ref={modelRouteRef} type="button" onClick={openSubmenu} aria-label="Choose model" aria-haspopup="dialog" className="inline-flex h-6 max-w-full items-center justify-center gap-0.5 rounded-md px-1 text-[12px] font-medium text-sparkle-text-secondary transition-colors hover:text-sparkle-text focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-primary)]"><RouteMark id={selectedModel} /><span className="truncate">{selectedModelText || 'Select model'}</span><ChevronDown size={12} className="shrink-0 -rotate-90 text-sparkle-text-muted" /></button>
+                                            {canChooseEffort ? <div className="text-[14px] font-semibold leading-6 text-[var(--accent-primary)]" style={persistentOn ? { color: '#a78bfa' } : undefined} aria-live="polite">{selectedEffortText}</div> : null}
+                                            <button ref={modelRouteRef} type="button" onClick={() => openSubmenu()} aria-label="Choose model" aria-haspopup="dialog" className="inline-flex h-6 max-w-full items-center justify-center gap-0.5 rounded-md px-1 text-[12px] font-medium text-sparkle-text-secondary transition-colors hover:text-sparkle-text focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-primary)]"><RouteMark id={selectedModel} /><span className="truncate">{selectedModelText || 'Select model'}</span><ChevronDown size={12} className="shrink-0 -rotate-90 text-sparkle-text-muted" /></button>
                                         </div>
                                         {onRefreshModels ? <button type="button" onClick={onRefreshModels} disabled={modelsLoading} aria-label="Refresh models" title="Refresh models" className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-sparkle-text-muted transition-colors hover:bg-[var(--surface-hover)] hover:text-sparkle-text disabled:opacity-45 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-primary)]"><RotateCw size={14} className={modelsLoading ? 'animate-spin' : ''} /></button> : <span className="w-6 shrink-0" />}
                                     </div>
-                                    {effortUnavailable ? <button type="button" onClick={() => setSelectedEffort('default')} className="mt-1.5 w-full rounded px-2 py-1 text-xs text-[var(--accent-primary)] hover:bg-[var(--surface-hover)]">Use provider default</button> : canChooseEffort ? <div className="relative mt-1.5 py-1">
+                                    {effortUnavailable ? <button type="button" onClick={() => setSelectedEffort('default')} className="mt-1.5 w-full rounded px-2 py-1 text-xs text-[var(--accent-primary)] hover:bg-[var(--surface-hover)]">Use provider default</button> : canChooseEffort ? <div className="relative mt-1.5 flex items-center gap-2 py-1">
                                         <input
                                             type="range"
                                             min={0}
                                             max={effortSliderMax}
                                             step={1}
                                             value={selectedEffortIndex}
-                                            onChange={(event) => setSelectedEffort(EFFORT_OPTIONS[Number(event.currentTarget.value)] || selectedEffort)}
-                                            className="zyra-effort-slider relative h-6 w-full cursor-pointer"
+                                            onChange={(event) => setSelectedEffort(sliderOptions[Number(event.currentTarget.value)] || selectedEffort)}
+                                            className="zyra-effort-slider relative h-6 min-w-0 flex-1 cursor-pointer"
+                                            disabled={persistentOn}
                                             style={{
                                                 ['--zyra-effort-color' as string]: effortSliderColor,
                                                 ['--zyra-effort-progress' as string]: `${effortSliderPercent}%`,
@@ -631,6 +630,14 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
                                             aria-label="Reasoning effort"
                                             aria-valuetext={`${selectedEffortText} reasoning`}
                                         />
+                                        {supportsPersistent && <button type="button" aria-pressed={persistentOn} aria-label="Persistent mode"
+                                            style={persistentOn ? { backgroundColor: '#a78bfa', color: '#211442' } : undefined}
+                                            title={persistentOn ? 'Turn off Persistent and restore reasoning effort' : 'Persistent mode for extended tasks'}
+                                            onClick={() => setSelectedEffort(persistentOn ? restoreEffort : persistent)}
+                                            className={cn('inline-flex size-6 shrink-0 items-center justify-center rounded-full transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet-400',
+                                                persistentOn ? 'bg-violet-400 text-violet-950 hover:bg-violet-300' : 'bg-[var(--surface-active)] text-sparkle-text-secondary hover:bg-[var(--surface-hover)] hover:text-sparkle-text')}>
+                                            <TimerReset size={15} color={persistentOn ? '#211442' : 'currentColor'} aria-hidden="true" />
+                                        </button>}
                                     </div> : null}
                                 </div>
                                 {modelsError ? <p className="px-3 py-1 text-[12px] font-medium text-rose-300">{modelsError}</p> : null}
@@ -642,131 +649,17 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
                                 data-model-chooser
                                 className="w-full"
                             >
-                                    <div className="relative flex h-[32px] items-center px-1.5">
-                                        <div inert={modelSearchOpen} className={cn('flex w-full items-center transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none', modelSearchOpen ? 'pointer-events-none translate-x-1 opacity-0' : 'translate-x-0 opacity-100')}>
-                                            <button type="button" onClick={returnToEffort} aria-label="Back to effort" className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-sparkle-text-muted hover:bg-[var(--surface-hover)] hover:text-sparkle-text"><ChevronDown size={13} className="rotate-90" /></button>
-                                            <div className="min-w-0 flex-1 truncate px-1 text-[12px] font-medium text-sparkle-text-dark">Select model</div>
-                                            <button
-                                                type="button"
-                                                onClick={() => {
-                                                    setModelSearchOpen(true)
-                                                }}
-                                                aria-label="Search models"
-                                                title="Search models"
-                                                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-sparkle-text-muted transition-colors hover:bg-[var(--surface-hover)] hover:text-sparkle-text focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-primary)]"
-                                            >
-                                                <Search size={13} />
-                                            </button>
-                                        </div>
-                                        <div inert={!modelSearchOpen} className={cn('absolute inset-x-1.5 flex items-center gap-1 transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none', modelSearchOpen ? 'translate-x-0 opacity-100' : 'pointer-events-none -translate-x-1 opacity-0')}>
-                                            <div className="flex h-[26px] min-w-0 flex-1 items-center gap-1.5 rounded-md bg-white/[0.04] px-1.5 ring-1 ring-white/10 transition-colors focus-within:ring-[var(--accent-primary)]">
-                                                <Search size={12} className="shrink-0 text-sparkle-text-muted" aria-hidden="true" />
-                                                <input
-                                                    ref={modelSearchInputRef}
-                                                    value={modelQuery}
-                                                    onChange={(event) => {
-                                                        setModelQuery(event.currentTarget.value)
-                                                        setActiveModelIndex(0)
-                                                    }}
-                                                    onKeyDown={(event) => {
-                                                        if (event.key === 'Escape') {
-                                                            event.preventDefault()
-                                                            event.stopPropagation()
-                                                            closeModelSearch()
-                                                        } else if (event.key === 'ArrowDown') {
-                                                            event.preventDefault()
-                                                            setActiveModelIndex((current) => filteredModelOptions.length > 0 ? (current + 1) % filteredModelOptions.length : 0)
-                                                        } else if (event.key === 'ArrowUp') {
-                                                            event.preventDefault()
-                                                            setActiveModelIndex((current) => filteredModelOptions.length > 0 ? (current - 1 + filteredModelOptions.length) % filteredModelOptions.length : 0)
-                                                        } else if (event.key === 'Enter') {
-                                                            const pick = filteredModelOptions[activeModelIndex] || filteredModelOptions[0]
-                                                            if (!pick) return
-                                                            event.preventDefault()
-                                                            event.stopPropagation()
-                                                            chooseModel(pick.id)
-                                                        }
-                                                    }}
-                                                    placeholder="Search models"
-                                                    aria-label="Search models"
-                                                    className="h-full w-full min-w-0 bg-transparent text-[12px] text-sparkle-text outline-none placeholder:text-sparkle-text-muted/60"
-                                                />
-                                                {modelQuery ? (
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => {
-                                                            setModelQuery('')
-                                                            setActiveModelIndex(0)
-                                                            modelSearchInputRef.current?.focus()
-                                                        }}
-                                                        aria-label="Clear model search"
-                                                        className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-sparkle-text-muted transition-colors hover:text-sparkle-text"
-                                                    >
-                                                        <X size={12} />
-                                                    </button>
-                                                ) : null}
-                                            </div>
-                                            <button
-                                                type="button"
-                                                onClick={closeModelSearch}
-                                                aria-label="Close model search"
-                                                title="Close search"
-                                                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-sparkle-text-muted transition-colors hover:bg-[var(--surface-hover)] hover:text-sparkle-text focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-primary)]"
-                                            >
-                                                <X size={13} />
-                                            </button>
-                                        </div>
-                                    </div>
-                                    <div
-                                        ref={modelListRef}
-                                        className="assistant-chat-scrollbar relative max-h-[min(196px,calc(100vh-136px))] overflow-y-auto"
-                                        onWheel={(event) => {
-                                            const list = event.currentTarget
-                                            const canScroll = event.deltaY < 0
-                                                ? list.scrollTop > 0
-                                                : list.scrollTop + list.clientHeight < list.scrollHeight - 1
-                                            if (canScroll) event.stopPropagation()
-                                        }}
-                                    >
-                                        {filteredModelOptions.length === 0 ? (
-                                            <div className="px-2.5 py-2.5 text-[12px] text-sparkle-text-dark">No models found.</div>
-                                        ) : visibleModelGroups.map((group) => <div key={group.id}>
-                                            <button
-                                                type="button"
-                                                aria-expanded={Boolean(modelQuery.trim()) || visibleModelGroup === group.id}
-                                                onClick={() => setExpandedModelGroup(visibleModelGroup === group.id ? '' : group.id)}
-                                                className={cn(menuOptionClass, 'h-[30px] text-[12px] font-medium text-sparkle-text-secondary')}
-                                            >{group.label}<span className="ml-auto text-[10px] text-sparkle-text-muted">{group.models.length}</span><ChevronDown size={13} className={cn('text-sparkle-text-muted transition-transform', (modelQuery.trim() || visibleModelGroup === group.id) && 'rotate-180')} /></button>
-                                            {(modelQuery.trim() || visibleModelGroup === group.id) ? group.models.map(({ model, index, fast }) => {
-                                            const isActive = model.id === selectedModel
-                                            const isHighlighted = modelSearchOpen && index === activeModelIndex
-                                            const isLatest = isLatestModel(model, latestModelId)
-                                            const isHarnessModel = isOpenCodeHarnessModel(model)
-                                            return (
-                                                <div key={model.id} className="flex items-center gap-1">
-                                                <button
-                                                    style={{flex:1, minWidth:0}}
-                                                    type="button"
-                                                    data-model-index={index}
-                                                    onClick={() => chooseModel(model.id)}
-                                                    className={cn(
-                                                        menuOptionClass,
-                                                        'h-[32px] text-[12px]',
-                                                        isActive || isHighlighted ? 'bg-[var(--surface-active)] text-sparkle-text' : 'text-sparkle-text-dark'
-                                                    )}
-                                                    title={isHarnessModel ? 'OpenCode harness route' : undefined}
-                                                >
-                                                    <RouteMark id={model.id} />
-                                                    <span className="min-w-0 flex-1 truncate">{formatAssistantModelLabel(model.label || model.id)}</span>
-                                                    {isLatest ? <span className="rounded-md bg-emerald-400/12 px-1.5 py-0.5 text-[10px] font-medium text-emerald-200">Latest</span> : null}
-                                                    {isActive ? <Check size={16} className="text-sparkle-text-secondary" /> : null}
-                                                </button>
-                                                {fast ? <button type="button" aria-pressed={fast.model.id === selectedModel} aria-label={fast.model.label || fast.model.id} title={fast.model.label || fast.model.id}
-                                                    onClick={() => chooseModel(fast.model.id)} className="mr-1 shrink-0 rounded px-1.5 py-1 text-[11px] text-sparkle-text-muted hover:bg-[var(--surface-hover)] aria-pressed:bg-[var(--surface-active)] aria-pressed:text-sparkle-text">Fast</button> : null}
-                                                </div>
-                                            )
-                                        }) : null}</div>)}
-                                    </div>
+                                {activeSubmenu === 'model' && <AssistantModelPicker
+                                    models={filteredModelOptions}
+                                    selectedId={pickerId}
+                                    latestModelId={latestModelId}
+                                    speed={canChooseSpeed && fastModeEnabled}
+                                    listRef={modelListRef}
+                                    positions={modelScrollPositions}
+                                    startWithSearch={startWithSearch}
+                                    onBack={returnToEffort}
+                                    onChoose={chooseModel}
+                                />}
                             </div>
                             </ComposerControlsTransition>
                         </div>
@@ -775,32 +668,27 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
                     type="button"
                     disabled={controlsLocked}
                     onClick={toggleTraitsDropdown}
+                    aria-haspopup="dialog"
+                    onKeyDown={event => {
+                        if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey) return
+                        event.preventDefault()
+                        event.stopPropagation()
+                        if (!showTraitsDropdown) toggleTraitsDropdown()
+                        openSubmenu(true)
+                    }}
+                    aria-expanded={showTraitsDropdown}
                     className={cn(
-                        'relative inline-flex h-7 w-fit min-w-0 max-w-full items-center overflow-hidden whitespace-nowrap rounded-md px-1 text-[12px] font-medium text-sparkle-text-secondary transition-colors hover:text-sparkle-text sm:px-1.5',
-                        controlsLocked && 'cursor-not-allowed opacity-45 hover:text-sparkle-text-secondary'
+                        'relative inline-flex h-7 w-fit min-w-0 max-w-full items-center overflow-hidden whitespace-nowrap rounded-md px-1 text-[12px] font-medium text-sparkle-text transition-colors duration-150 motion-reduce:transition-none sm:px-1.5',
+                        controlsLocked ? 'cursor-not-allowed opacity-45' : 'hover:bg-[var(--surface-hover)] focus-visible:bg-[var(--surface-hover)] aria-expanded:bg-[var(--surface-hover)]'
                     )}
                     aria-label={controlsLocked && lockedModelSummary ? `${lockedModelSummary}: ${[selectedModelText, selectedEffortText, speedLabel(fastModeEnabled)].filter(Boolean).join(', ')}` : undefined}
                     title={controlsLocked && lockedModelSummary || (showModelRefreshState ? 'Refreshing controls...' : `Model${canChooseEffort ? ', reasoning' : ''}${canChooseSpeed ? ', speed' : ''}`)}
                 >
-                    <span
-                        className={cn(
-                            'pointer-events-none absolute left-1 top-1/2 inline-flex -translate-y-1/2 items-center justify-center text-amber-200 transition-opacity duration-150 sm:left-1.5',
-                            canChooseSpeed && fastModeEnabled ? 'opacity-100' : 'opacity-0'
-                        )}
-                        aria-hidden="true"
-                    >
-                        <SpeedBolt speed={fastModeEnabled} size={13} />
-                    </span>
-                    <span
-                        className={cn(
-                            'assistant-composer-footer-model-summary inline-flex min-w-0 max-w-full items-center gap-1.5 transition-[transform,gap] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]',
-                            canChooseSpeed && fastModeEnabled && 'translate-x-[18px]'
-                        )}
-                    >
-                        <RouteMark id={selectedModel} />
-                        <span className="assistant-composer-footer-model-label min-w-0 truncate rounded px-0.5">{selectedModelText}</span>
-                        {canChooseEffort ? <span className={cn('shrink-0', selectedEffortTone.textClass)}>{selectedEffortText}</span> : null}
-                        <ChevronDown size={12} className="-mr-0.5 ml-0.5 shrink-0 text-sparkle-text-muted" />
+                    <span className="assistant-composer-footer-model-summary inline-flex min-w-0 max-w-full items-center gap-1.5">
+                        <RouteMark id={selectedModel} summary speed={canChooseSpeed && fastModeEnabled} />
+                        <span className="assistant-composer-footer-model-label min-w-0 truncate px-0.5">{selectedModelText}</span>
+                        {canChooseEffort ? <span className="shrink-0 font-semibold">{selectedEffortText}</span> : null}
+                        <ChevronDown size={12} className="-mr-0.5 ml-0.5 shrink-0 opacity-70" />
                     </span>
                 </button>
             </div>

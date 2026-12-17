@@ -30,7 +30,7 @@ assert.ok(narration.some(row => row.kind === 'turn-work-summary' && !row.termina
 const markup = renderToStaticMarkup(<TimelineTurnWorkSummary startedAt={at} completedAt={null} running collapseForTerminalResponse renderChildren={() => <div>Checks</div>} />)
 assert.match(markup, /aria-expanded="false"/, 'the ongoing-work preference allows the final-response collapse')
 assert.doesNotMatch(markup, /disabled=""/, 'the collapsed work can be reopened while the response streams')
-assert.doesNotMatch(markup, /data-assistant-working-dots="true"/, 'a final response keeps the quiet disclosure presentation')
+assert.doesNotMatch(markup, /data-assistant-working-spinner="true"/, 'a final response keeps the quiet disclosure presentation')
 assert.match(markup, />Working for /, 'the active turn retains a timed status while its final response streams')
 assert.equal(renderToStaticMarkup(<TimelineTurnWorkSummary startedAt={at} completedAt={null} running collapseForTerminalResponse hasWork={false} renderChildren={() => null} />), '', 'final-only replies have no empty disclosure')
 for (const text of ['', 'Here is the answer.']) {
@@ -53,10 +53,12 @@ for (const working of [true, false]) {
     assert.deepEqual(rows.map(row => row.kind), ['message', 'turn-work-summary', 'message'], 'the trailing phase-less response survives a stale pointer after compaction')
     assert.equal(rows.at(-1)?.id, postCompact.id)
     const work = rows[1]
-    assert.ok(work?.kind === 'turn-work-summary' && work.running === working && work.terminalResponseVisible === working)
+    assert.ok(work?.kind === 'turn-work-summary' && work.running === working && !work.terminalResponseVisible, 'unmarked streamed text remains visible without folding ongoing work')
     assert.ok(work.rows.some(row => row.id === completedCompaction.id), 'maintenance stays available inside Work')
 }
 assert.equal(postCompact.phase, undefined, 'presentation never fabricates provider metadata')
+const unmarkedProgress = project({ ...postCompact, streaming: false, turnId: user.turnId, text: 'I found two causes. I will check the catalog.' }, [completedCompaction, beforeCompact])
+assert.ok(unmarkedProgress.some(row => row.kind === 'turn-work-summary' && row.running && !row.terminalResponseVisible), 'finishing an unmarked progress message after compaction must not fold a running turn')
 const phaseDuringMaintenance = project({ ...postCompact, phase: 'final_answer' }, [compaction, beforeCompact])
 assert.ok(phaseDuringMaintenance.some(row => row.kind === 'turn-work-summary' && row.terminalResponseVisible), 'an explicit answer overrides a lingering compaction spinner')
 assert.equal(phaseDuringMaintenance.at(-1)?.id, postCompact.id)

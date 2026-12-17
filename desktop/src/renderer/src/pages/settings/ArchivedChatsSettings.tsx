@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ArchiveRestore, ExternalLink, MessageSquare, MoreHorizontal, Trash2 } from 'lucide-react'
+import { ArchiveRestore, ExternalLink, MessageSquare, MoreVertical, Trash2 } from 'lucide-react'
 import type { AssistantSession } from '@shared/assistant/contracts'
 import { FileActionsMenu } from '@/components/ui/FileActionsMenu'
 import { SettingsListPagination } from './SettingsListPagination'
@@ -111,7 +111,7 @@ export default function ArchivedChatsSettings() {
                                         <td className="pr-2 py-2">
                                             <div className="flex items-center justify-end">
                                                 <SettingsButton variant="ghost" className="!h-8 !w-8 !px-0" aria-label={`Restore ${title}`} title={pending ? 'Working…' : 'Restore chat'} onClick={() => void restore(session, false)} disabled={Boolean(pendingSessionId)}><ArchiveRestore size={14} className={pending ? 'animate-pulse motion-reduce:animate-none' : ''} /></SettingsButton>
-                                                <FileActionsMenu title={`Actions for ${title}`} density="compact" menuWidth={224} triggerIcon={<MoreHorizontal size={15} />} buttonClassName="!h-8 !w-8 !text-[var(--settings-text-secondary)] hover:!bg-[var(--settings-row-hover)] hover:!text-[var(--settings-text)] disabled:opacity-45" disabled={Boolean(pendingSessionId)} items={[
+                                                <FileActionsMenu title={`Actions for ${title}`} density="compact" menuWidth={224} triggerIcon={<MoreVertical size={15} />} buttonClassName="!h-8 !w-8 !text-[var(--settings-text-secondary)] hover:!bg-[var(--settings-row-hover)] hover:!text-[var(--settings-text)] disabled:opacity-45" disabled={Boolean(pendingSessionId)} items={[
                                                     { id: 'restore', label: 'Restore chat', icon: <ArchiveRestore size={13} />, onSelect: () => restore(session, false) },
                                                     { id: 'open', label: 'Restore and open', icon: <ExternalLink size={13} />, onSelect: () => restore(session, true) },
                                                     { id: 'delete', label: 'Delete chat', icon: <Trash2 size={13} />, danger: true, separatorBefore: true, onSelect: () => deleteSession(session) }

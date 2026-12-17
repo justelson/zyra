@@ -11,6 +11,7 @@ import { type SessionEntry } from "../session-manager.js";
 import { type FileOperations } from "./utils.js";
 /** Details stored in CompactionEntry.details for file tracking */
 export interface CompactionDetails {
+    activeRequests?: string[];
     readFiles: string[];
     modifiedFiles: string[];
 }
@@ -124,6 +125,7 @@ export interface CompactionPreparation {
     previousSummary?: string;
     /** File operations extracted from messagesToSummarize */
     fileOps: FileOperations;
+    activeRequests?: string[];
     /** Compaction settions from settings.jsonl	*/
     settings: CompactionSettings;
 }

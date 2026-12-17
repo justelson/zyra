@@ -9,7 +9,7 @@ export function useAssistantComposerFocus({ sessionId, inputRef, inputDisabled, 
     recorderRef: RefObject<HTMLElement | null>
     recorderActive: boolean
 }) {
-    useEffect(() => subscribeAssistantComposerFocus(() => {
+    useEffect(() => subscribeAssistantComposerFocus(caret => {
         if (recorderActive) {
             const recorder = recorderRef.current
             if (!recorder) return false
@@ -19,6 +19,10 @@ export function useAssistantComposerFocus({ sessionId, inputRef, inputDisabled, 
         const textarea = inputRef.current
         if (!textarea || inputDisabled || !textarea.getClientRects().length) return false
         textarea.focus()
+        if (caret === 'end' && textarea instanceof HTMLTextAreaElement) {
+            textarea.setSelectionRange(textarea.value.length, textarea.value.length)
+            textarea.scrollTop = textarea.scrollHeight
+        }
         return textarea.ownerDocument.activeElement === textarea
     }, sessionId), [sessionId, inputRef, inputDisabled, recorderRef, recorderActive])
 }

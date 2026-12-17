@@ -103,12 +103,20 @@ export async function handleAssistantBootstrap() {
     return getAssistantService().getBootstrap()
 }
 
+export function handleAssistantSelectedConfigurationSequence(_event: Electron.IpcMainInvokeEvent, sessionId: string, threadId: string) {
+    return getAssistantService().selectedConfigurationSequence(sessionId, threadId)
+}
+
 export async function handleAssistantGetSnapshot() {
     return getAssistantService().getSnapshot()
 }
 
 export function handleAssistantListVisualizations(_event: Electron.IpcMainInvokeEvent, input: import('../../../shared/visualization-resources').ListVisualizationsInput) {
     return withAssistantResult(() => getAssistantService().listVisualizations(input))
+}
+
+export function handleAssistantReviseVisualization(_event: Electron.IpcMainInvokeEvent, input: import('../../../shared/visualization-resources').ReviseVisualizationInput) {
+    return withAssistantResult(() => getAssistantService().reviseVisualization(input))
 }
 
 export function handleAssistantGetVisualization(_event: Electron.IpcMainInvokeEvent, input: import('../../../shared/visualization-resources').GetVisualizationInput) {

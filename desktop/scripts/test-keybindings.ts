@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { COMMANDS, bindingConflicts, configureShortcutOverrides, effectiveBindings, inputBinding, isAppNavigationCommand, normalizeBinding, resolveShortcut, sanitizeShortcutOverrides, shortcutAccelerator, shortcutLabel, suspendShortcuts, type ShortcutOverrides } from '../src/shared/keybindings'
+import { COMMANDS, bindingConflicts, conflictingCommands, configureShortcutOverrides, effectiveBindings, inputBinding, isAppNavigationCommand, normalizeBinding, resolveShortcut, sanitizeShortcutOverrides, shortcutAccelerator, shortcutLabel, suspendShortcuts, type ShortcutOverrides } from '../src/shared/keybindings'
 import { resolveBrowserShortcut } from '../src/shared/browser-shortcuts'
 import { canRunAppShortcut, isBrowserShortcutContext, isProtectedShortcutTarget } from '../src/shared/keybinding-context'
 
@@ -60,6 +60,15 @@ assert.equal(shortcutLabel('app.search', 'win32', changed), 'Ctrl+Alt+Q')
 assert.equal(shortcutLabel('app.search', 'darwin', changed), '⌘⌥Q')
 assert.equal(shortcutLabel('browser.closeTab', 'win32', changed), '')
 const ambiguous: ShortcutOverrides = { 'app.search': ['Mod+T'] }
+for (const platform of ['win32', 'darwin', 'linux'] as const) {
+    for (const overrides of [{}, changed, ambiguous]) {
+        const indexed = conflictingCommands(platform, overrides)
+        for (const { id } of COMMANDS) {
+            const expected = effectiveBindings(id, platform, overrides).some(binding => bindingConflicts(id, binding, platform, overrides).length > 0)
+            assert.equal(indexed.has(id), expected, `${platform} conflict index: ${id}`)
+        }
+    }
+}
 assert.equal(resolveShortcut(ctrl('t'), 'win32', 'app', ambiguous), null)
 assert.equal(resolveBrowserShortcut(ctrl('t'), 'win32', ambiguous), null)
 assert.deepEqual(sanitizeShortcutOverrides({ unknown: ['Ctrl+K'], 'app.search': ['k'], 'browser.closeTab': [], 'app.settings': null }), { 'browser.closeTab': [] })

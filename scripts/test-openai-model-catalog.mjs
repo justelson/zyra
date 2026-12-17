@@ -120,6 +120,16 @@ try {
   let catalog = await syncOpenAIModelCatalog({ ...options, forceRefresh: true });
   assert.deepEqual(catalog.get('openai-codex').map(m => m.id), ['future-new-model'], 'Provider discovery must add models absent from Pi.');
   assert.deepEqual(catalog.get('openai-codex')[0].supportedEfforts, ['high', 'max']);
+  const consulted = [];
+  const checkOptions = { ...options, codexCapabilitiesOnly: true,
+    authStorage: { ...authStorage, hasAuth(provider) { consulted.push(provider); return authStorage.hasAuth(provider); } },
+    pricingFetchImpl: async () => { consulted.push('pricing'); return { ok: false }; } };
+  const tiers = await syncOpenAIModelCatalog(checkOptions);
+  assert.deepEqual(consulted, ['openai-codex']);
+  assert.deepEqual(tiers.get('openai-codex')[0].serviceTiers, catalog.get('openai-codex')[0].serviceTiers);
+  account = 'different-account';
+  assert.deepEqual((await syncOpenAIModelCatalog({ ...checkOptions, cacheOnly: true })).get('openai-codex'), []);
+  account = 'account-one';
   const modelRequest = requests.find(request => request.url.includes('/codex/models'));
   assert.equal(modelRequest.headers['ChatGPT-Account-Id'], 'account-one');
   assert.match(modelRequest.url, /backend-api\/codex\/models\?client_version=/);

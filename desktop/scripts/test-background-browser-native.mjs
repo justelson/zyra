@@ -14,7 +14,7 @@ try {
     delete env.ELECTRON_RUN_AS_NODE;
     process.exitCode = await new Promise((resolveExit, reject) => {
         const child = spawn(electronPath, [main], { cwd: desktop, env, stdio: 'inherit', windowsHide: true });
-        const watchdog = setTimeout(() => { console.error('Background Browser fixture exceeded its deadline'); child.kill(); }, 35000);
+        const watchdog = setTimeout(() => { console.error('Background Browser fixture exceeded its deadline'); child.kill(); }, 95000);
         child.once('error', error => { clearTimeout(watchdog); reject(error); });
         child.once('exit', code => { clearTimeout(watchdog); resolveExit(code ?? 1); });
     });

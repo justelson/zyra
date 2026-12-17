@@ -65,6 +65,7 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
         sessionId,
         configurationThreadId,
         useSettingsDefaults = false,
+        configurationLoading = false,
         resetStateToken = null,
         placement = 'bottom',
         onSend,
@@ -245,10 +246,10 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
         void updateSettings({ assistantDefaultFastMode: next })
         if (next !== fastModeEnabled) publishConfiguration({ codexServiceTier: next === 'ultrafast' ? next : next ? 'priority' : 'default' })
     }, [fastModeEnabled, publishConfiguration, updateSettings])
-    const chooseModel = useCallback((value: SetStateAction<string>) => {
+    const chooseModel = useCallback((value: SetStateAction<string>, preserveEffort = false) => {
         const next = typeof value === 'function' ? value(selectedModel) : value
         const option = availableModelOptions.find(model => model.id === next) || { id: next, label: next, supportedEfforts: [] }
-        const effort = coerceAssistantReasoningEffortForModel(readRememberedModelEffort(next) ?? selectedEffort, option)
+        const effort = coerceAssistantReasoningEffortForModel(preserveEffort ? selectedEffort : readRememberedModelEffort(next) ?? selectedEffort, option)
         setSelectedModel(next)
         setSelectedEffort(effort)
         try {
@@ -285,7 +286,8 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
         latestModelId,
         mentionCandidates,
         mentionState,
-        selectedModelLabel
+        selectedModelLabel,
+        openCodeSpeeds
     } = useAssistantComposerDerivedOptions({
         text, composerCursor, inlineMentionTags, projectNodes, mentionChangedStateByPath, mentionRecentModifiedAtByPath,
         modelQuery, availableModelOptions, branchQuery, branches, activeMentionIndex, activeModelIndex, activeBranchIndex,
@@ -493,7 +495,7 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
     // Restore the draft first, then apply the thread snapshot before paint.
     // Its settings are available even while the runtime is reconnecting.
     useLayoutEffect(() => {
-        if (useSettingsDefaults || (!isConnected && !(normalizedSessionId && configurationThreadId))) {
+        if (configurationLoading || useSettingsDefaults || (!isConnected && !(normalizedSessionId && configurationThreadId))) {
             canonicalConfigurationRef.current = null
             return
         }
@@ -516,11 +518,11 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
         if (patch.runtimeMode !== undefined) setSelectedRuntimeMode(patch.runtimeMode)
         if (patch.interactionMode !== undefined) setSelectedInteractionMode(patch.interactionMode)
         if (patch.effort !== undefined && isAssistantReasoningEffort(patch.effort)) setSelectedEffort(patch.effort)
-    }, [activeModel, runtimeMode, interactionMode, activeEffort, normalizedSessionId, configurationThreadId, configurationPublisher, isConnected, useSettingsDefaults])
+    }, [activeModel, runtimeMode, interactionMode, activeEffort, normalizedSessionId, configurationThreadId, configurationPublisher, isConnected, useSettingsDefaults, configurationLoading])
     useLayoutEffect(() => {
-        if (useSettingsDefaults || !normalizedSessionId || !configurationThreadId || activeFastModeEnabled === undefined) return
+        if (configurationLoading || useSettingsDefaults || !normalizedSessionId || !configurationThreadId || activeFastModeEnabled === undefined) return
         if (!configurationPublisher.pending(normalizedSessionId, configurationThreadId).codexServiceTier) setFastModeEnabled(activeFastModeEnabled)
-    }, [activeFastModeEnabled, normalizedSessionId, configurationThreadId, configurationPublisher, useSettingsDefaults])
+    }, [activeFastModeEnabled, normalizedSessionId, configurationThreadId, configurationPublisher, useSettingsDefaults, configurationLoading])
 
     const updateContextFileText = useCallback(
         (fileId: string, nextText: string) => updateAssistantComposerContextFileText({ fileId, nextText, setContextFiles, setPreviewAttachment }),
@@ -841,6 +843,8 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
         selectedModel,
         setSelectedModel: chooseModel,
         selectedModelLabel,
+        configurationLoading,
+        openCodeSpeeds,
         selectedModelInputModes: typeof selectedModelOption === 'string' ? undefined : selectedModelOption.inputModes,
         selectedModelContextWindow: availableModelOptions.find((model) => model.id === selectedModel)?.contextWindow ?? null,
         selectedModelMetadata,

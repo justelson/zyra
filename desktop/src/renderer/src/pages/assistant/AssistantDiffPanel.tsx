@@ -50,6 +50,7 @@ import {
     restoreAssistantInspectorWorkspaceState,
     type AssistantInspectorWorkspaceTab
 } from './assistant-inspector-workspace-state'
+import { leaveVisualization } from '../../components/ui/visualization-resource/visualization-leave'
 import { AssistantInspectorSidebar, type AssistantInspectorTab } from './AssistantInspectorSidebar'
 import { useInspectorBrowserState } from './useInspectorBrowserState'
 import {
@@ -221,6 +222,7 @@ export const AssistantDiffPanel = memo(function AssistantDiffPanel(props: {
     const [selectedWorkflowRunId, setSelectedWorkflowRunId] = useState<string | null>(null)
     const [fleetSelectionRequestId, setFleetSelectionRequestId] = useState(0)
     const [hydrationCapsules, setHydrationCapsules] = useState<Record<string, AssistantUtilityStateCapsule | undefined>>({})
+    const [visualizationTarget, setVisualizationTarget] = useState<{ id: string; version: number; threadId?: string }>()
     const [resourceDrillDownTurnId, setResourceDrillDownTurnId] = useState<string | null>(null)
     const [resourceDrillDownDiff, setResourceDrillDownDiff] = useState<AssistantDiffTarget | null>(null)
     const [explorerViewCapsule, setExplorerViewCapsule] = useState<AssistantUtilityExplorerStateCapsule | null>(null)
@@ -902,6 +904,11 @@ export const AssistantDiffPanel = memo(function AssistantDiffPanel(props: {
                 handleCloseTab(existing.id)
                 return
             }
+            // A deep link must update the selection even if the tab is already active.
+            if (request.workspace === 'resources' && request.visualization) {
+                setResourceDrillDownTurnId(null)
+                setVisualizationTarget({ ...request.visualization, threadId: request.threadId })
+            }
             if (existing) {
                 handleSelectTab(existing.id)
                 return
@@ -1230,8 +1237,8 @@ export const AssistantDiffPanel = memo(function AssistantDiffPanel(props: {
             tabs={tabs}
             activeTabId={activeTabId}
             onWidthChange={onWidthChange}
-            onSelectTab={handleSelectTab}
-            onCloseTab={handleCloseTab}
+            onSelectTab={id => { if (id !== activeTabId) leaveVisualization(() => handleSelectTab(id)) }}
+            onCloseTab={id => id === activeTabId ? leaveVisualization(() => handleCloseTab(id)) : handleCloseTab(id)}
             onReorderTab={handleReorderTab}
             tabTearOff={mainTabTearOff}
             dropZoneCanonicalChatId={canonicalChatId || threadId}
@@ -1340,6 +1347,9 @@ export const AssistantDiffPanel = memo(function AssistantDiffPanel(props: {
 
                 <InspectorWorkspaceSurface kind="explorer" mounted={filesOpen} open={open} active={activeWorkspaceTab?.kind === 'explorer'} fallback={<PreviewTreeSkeleton />}>
                     <AssistantFilesWorkspace
+                                sessionId={sessionId || undefined}
+                                turns={turns}
+                                onOpenChange={handleOpenResourceDiff}
                                 projectPath={filesProjectPath}
                                 projectRoots={projectRoots}
                                 active={open && activeWorkspaceTab?.kind === 'explorer'}
@@ -1406,6 +1416,8 @@ export const AssistantDiffPanel = memo(function AssistantDiffPanel(props: {
                                     onOpenUrl={handleOpenResourceUrl}
                                     onOpenDiff={handleOpenResourceDiff}
                                     onOpenTurn={handleOpenResourceTurn}
+                                    visualizationTarget={visualizationTarget?.threadId === threadId ? visualizationTarget : undefined}
+                                    onTargetHandled={() => setVisualizationTarget(undefined)}
                                     stateCapsule={resourcesHydrationCapsule?.workspace === 'resources' ? resourcesHydrationCapsule : undefined}
                                     onStateCapsuleChange={handleMainResourcesCapsule}
                                 />

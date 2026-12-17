@@ -225,6 +225,13 @@ export class VisualizationLibrary {
         return null
     }
 
+    async revise(context: VisualizationLibraryContext, input: import('../../shared/visualization-resources').ReviseVisualizationInput) {
+        if (context.canImport === false) throw new Error('The visualization folder is read-only.')
+        // Associated roots are read-only lookup locations, never save destinations.
+        const { id, baseVersion, expectedVersion, source, changeNote } = input
+        return createVisualizationStore(context).revise({ id, baseVersion, expectedVersion, source, changeNote })
+    }
+
     async get(
         context: VisualizationLibraryContext,
         id: string,

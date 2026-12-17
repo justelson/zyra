@@ -14,10 +14,13 @@ const listeners = new Set<(state: RuntimeActivationStatus) => void>()
 const publish = (patch: Partial<RuntimeActivationStatus>) => { state = { ...state, ...patch }; listeners.forEach(listener => listener(state)) }
 let calls = 0, refreshes = 0, failRefresh = false
 let release!: (success: boolean) => void
+let refreshGate: Promise<void> | undefined
+const server = () => document.querySelector<HTMLElement>('.zyra-settings-row h3 [role=status]')!
+const color = (tone: string) => server().style.color === `var(--status-${tone})`
 const api = {
     getState: async () => state,
     onStateChange: (listener: (next: RuntimeActivationStatus) => void) => { listeners.add(listener); return () => listeners.delete(listener) },
-    refresh: async () => { refreshes++; if (failRefresh) throw new Error('Synthetic disconnected status'); publish({ phase: 'waiting', connection: 'connected', lastConfirmedAt: new Date().toISOString() }); return state },
+    refresh: async () => { refreshes++; await refreshGate; if (failRefresh) throw new Error('Synthetic disconnected status'); publish({ phase: 'waiting', connection: 'connected', lastConfirmedAt: new Date().toISOString() }); return state },
     activateUpdate: async () => {
         calls++
         const success = await new Promise<boolean>(resolve => { release = resolve })
@@ -31,7 +34,9 @@ const flush = () => act(async () => { await new Promise(resolve => setTimeout(re
 const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('button')].find(node => node.textContent?.trim() === label)!
 Object.assign(window, { runRuntimeLifecycle: async () => {
     await act(async () => root.render(<RuntimeLifecycleSection />)); await flush()
-    check(document.body.textContent?.includes('Update ready'), 'pending activation is distinguished from installation')
+    check(server().textContent === 'Agent background server' && color('success') && server().title.includes('Connected'), 'connected server stays green even with a pending update')
+    check(document.querySelectorAll('.zyra-settings-row').length === 1 && document.querySelectorAll('details').length === 1, 'one summary and one disclosure include connection, update and work')
+    check(document.querySelector('details')?.textContent?.includes('Background work'), 'running work is included in agent details')
     check(!button('Review update').disabled, 'running work can be reviewed without being cancelled')
     await act(async () => button('Review update').click()); await flush()
     check(calls === 0 && document.querySelector('dialog')?.textContent?.includes('Background work'), 'review lists real blocker counts without cancelling work')
@@ -50,8 +55,21 @@ Object.assign(window, { runRuntimeLifecycle: async () => {
     await act(async () => button('Update agent').click()); await flush()
     await act(async () => release(true)); await flush()
     check(calls === 2 && document.body.textContent?.includes('Installed code is running.'), 'successful response reflects the verified replacement')
+    check(!button('Review update') && button('Refresh') && color('success') && !/Connected|Up to date/.test(document.querySelector('.zyra-settings-row')!.textContent!), 'healthy row has no redundant status')
+    let finish!: () => void
+    refreshGate = new Promise(resolve => { finish = resolve })
+    const prior = refreshes
+    await act(async () => button('Refresh').click())
+    check(button('Refreshing…').disabled && color('info'), 'pending refresh is visible and disabled')
+    button('Refreshing…').click()
+    await act(async () => finish()); await flush()
+    check(refreshes === prior + 1 && !button('Refresh').disabled && color('success'), 'refresh recovers without duplicate requests')
+    await act(async () => publish({ errorCode: 'AGENT_SERVER_HEARTBEAT_DELAYED' }))
+    check(color('warning'), 'delayed heartbeat uses warning')
+    await act(async () => publish({ errorCode: undefined, connection: 'connecting', phase: 'checking' }))
+    check(color('info') && button('Connecting…').disabled, 'connecting uses info')
     await act(async () => publish({ connection: 'disconnected', phase: 'failed' }))
-    check(document.body.textContent?.includes('Active code is not confirmed.'), 'retained old identity is not current while disconnected')
+    check(color('danger') && document.body.textContent?.includes('Active code is not confirmed.'), 'retained old identity is not current while disconnected')
     failRefresh = true
     await act(async () => button('Reconnect').click()); await flush()
     check(document.querySelector('[role=alert]')?.textContent?.includes('Agent check failed'), 'reconnect failure stays visible with details on request')

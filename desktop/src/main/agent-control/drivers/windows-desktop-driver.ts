@@ -108,6 +108,9 @@ export class WindowsDesktopDriver implements AgentControlDriver {
 
     async act(target: RegisteredControlTarget, action: ControlAction, context: DriverActionContext): Promise<{ changed: boolean }> {
         const trusted = target.trustedIdentity as SidecarTarget
+        if (action.type === 'focus' && Number(trusted.processId) === process.pid) {
+            throw new AgentControlError('CONTROL_CAPABILITY_DENIED', 'Use the in-app Browser or app tools without activating the Zyra window.')
+        }
         if (action.type === 'navigate' || action.type === 'select') throw new AgentControlError('CONTROL_CAPABILITY_DENIED', `${action.type} is unavailable for Windows targets.`)
         if (action.type === 'wait') {
             await delay(Math.min(action.timeoutMs, action.condition.type === 'delay' ? action.condition.durationMs : 100), context.signal)

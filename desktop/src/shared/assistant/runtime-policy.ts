@@ -9,6 +9,7 @@ export type AssistantRuntimePolicy = {
     /** Retained for legacy storage only; never applied to every model. */
     contextCompactionThresholdTokens: number
     modelCompactionOverrides: Record<string, number>
+    backgroundCompactionEnabled?: boolean
 }
 
 export const DEFAULT_ASSISTANT_REASONING_SUMMARY: AssistantReasoningSummaryMode = 'detailed'
@@ -54,6 +55,7 @@ export function normalizeAssistantRuntimePolicy(value: Partial<AssistantRuntimeP
     return {
         reasoningSummary: normalizeAssistantReasoningSummaryMode(value?.reasoningSummary),
         modelCompactionOverrides: normalizeModelCompactionOverrides(value?.modelCompactionOverrides),
+        backgroundCompactionEnabled: value?.backgroundCompactionEnabled === true,
         contextCompactionThresholdTokens: normalizeAssistantContextCompactionThresholdTokens(
             value?.contextCompactionThresholdTokens
         )

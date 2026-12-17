@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Ellipsis, Puzzle, RefreshCw, Shield, Trash2, X } from 'lucide-react'
+import { MoreVertical, Puzzle, RefreshCw, Shield, Trash2, X } from 'lucide-react'
 import type { BrowserExtensionRecord } from '@shared/browser-extensions'
 import { FileActionsMenu } from '@/components/ui/FileActionsMenu'
 import { SettingsSwitch } from './settings-layout'
@@ -25,7 +25,7 @@ export function BrowserExtensionRow({ extension, busy, onToggle, onReload, onRem
             <div className="flex shrink-0 items-center gap-2">
                 <SettingsSwitch checked={extension.enabled} disabled={busy} onCheckedChange={onToggle} label={`${extension.enabled ? 'Disable' : 'Enable'} ${extension.name}`} />
                 <FileActionsMenu presentation="portal" density="compact" menuWidth={166} disabled={busy} title={`Options for ${extension.name}`}
-                    triggerIcon={<Ellipsis size={16} />} items={[
+                    triggerIcon={<MoreVertical size={16} />} items={[
                         { id: 'permissions', label: 'Permissions', icon: <Shield size={14} />, onSelect: () => setPermissionsOpen(true) },
                         { id: 'reload', label: 'Reload', icon: <RefreshCw size={14} />, onSelect: onReload },
                         { id: 'remove', label: 'Remove', icon: <Trash2 size={14} />, danger: true, onSelect: onRemove }

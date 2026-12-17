@@ -64,6 +64,7 @@ export type AssistantComposerProps = {
     sessionId?: string | null
     configurationThreadId?: string | null
     useSettingsDefaults?: boolean
+    configurationLoading?: boolean
     resetStateToken?: string | null
     placement?: 'bottom' | 'center'
     onSend: (prompt: string, contextFiles: ComposerContextFile[], options: AssistantComposerSendOptions) => Promise<boolean>

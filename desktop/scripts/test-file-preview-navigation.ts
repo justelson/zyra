@@ -11,6 +11,20 @@ import {
     type PreviewNavigationEntry
 } from '../src/renderer/src/components/ui/file-preview/preview-navigation-history'
 
+import { fileSystemRoots } from '../src/shared/filesystem-volumes'
+
+assert.equal(getPreviewNavigatorFolderPath('C:\\', true), 'C:\\')
+assert.equal(getPreviewNavigatorFolderPath('C:\\notes.txt'), 'C:/')
+assert.equal(getPreviewNavigatorFolderPath('/', true), '/')
+assert.equal(getPreviewNavigatorFolderPath('/notes.txt'), '/')
+const storage = fileSystemRoots([
+    {mount:'D:', size:256, available:0}, {mount:'D:\\', size:256, available:0},
+    {mount:'C:', size:512, available:234}, {mount:'E:', size:0, available:0}
+], true)
+assert.deepEqual(storage.roots, ['C:\\','D:\\','E:\\'])
+assert.deepEqual(storage.volumes, [{path:'D:\\',total:256,free:0},{path:'C:\\',total:512,free:234}])
+assert.deepEqual(fileSystemRoots([],false), {roots:['/'],volumes:[]})
+
 function entry(name: string): PreviewNavigationEntry {
     return {
         file: { name, path: `C:/project/${name}`, type: 'md' },
@@ -220,7 +234,8 @@ assert.equal(virtualTreeSource.includes('group-hover/tree-row:opacity-100'), tru
 assert.equal(virtualTreeSource.includes("presentation === 'workspace' || presentation === 'navigation' ? 32 : 24"), true, 'workspace, navigation and compact trees keep known fixed row heights')
 assert.equal(virtualTreeSource.includes("presentation === 'navigation'"), true, 'full-screen Files can reuse the virtual tree as a folder navigation pane')
 assert.equal(virtualTreeSource.includes("nameLayout === 'horizontal' ? 'overflow-auto'"), true, 'full names can use a horizontally scrollable tree')
-assert.equal(settingsSource.includes("filePreviewExplorerNameLayout: 'wrap'"), true, 'the legacy filename-layout default stays readable by existing settings')
+const sharedDefaults = readFileSync(new URL('../src/shared/preferences/default-settings.ts', import.meta.url), 'utf8')
+assert.equal(sharedDefaults.includes("filePreviewExplorerNameLayout: 'wrap'"), true, 'the shared preferences retain the legacy filename-layout default')
 assert.equal(virtualTreeSource.includes("scrollToIndex(targetIndex, 'center')"), true, 'an externally opened file or folder is aligned at the center of the tree viewport')
 assert.equal(virtualTreeSource.includes("scrollToIndex(targetIndex, 'top')"), false, 'revealed targets are never pinned awkwardly against the top edge')
 assert.equal(virtualWindowSource.includes('type PreviewTreeScrollAlignment'), true, 'the virtual tree owns deterministic centered reveal geometry')

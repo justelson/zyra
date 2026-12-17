@@ -44,7 +44,7 @@ async function run() {
         await render(mode, 'final_answer')
         assert(!button().disabled && button().getAttribute('aria-expanded') === 'false', 'final phase immediately collapses Work before text exists')
         assert(panel().getAttribute('data-state') === 'closed' && panel().getAttribute('aria-hidden') === 'true', 'real disclosure switches to its collapsed state')
-        assert(!document.querySelector('[data-assistant-working-dots]') && /^Working for \d/.test(button().textContent?.trim() || ''), 'final-response header retains elapsed time without activity dots while the owning turn remains live')
+        assert(!document.querySelector('[data-assistant-working-spinner]') && /^Working for \d/.test(button().textContent?.trim() || ''), 'final-response header retains elapsed time without spinner while the owning turn remains live')
         await act(async () => { await wait(350) })
         assert(panel().getBoundingClientRect().height < 1, 'closed Work has zero rendered height after its animation')
         assert(!document.querySelector('[data-action-evidence]'), 'collapsed action content unmounts after the existing animation')
@@ -56,7 +56,7 @@ async function run() {
         assert(button().getAttribute('aria-expanded') === 'true', 'later final deltas preserve a manual reopen')
         await render(mode, 'final_answer', 'Startup is ready and titles now persist. Checks passed.', false)
         assert(button().getAttribute('aria-expanded') === 'true', 'settlement preserves a manual reopen during the final response')
-        assert(!document.querySelector('[data-assistant-working-dots]'), 'only actual completion clears the turn activity indicator')
+        assert(!document.querySelector('[data-assistant-working-spinner]'), 'only actual completion clears the turn activity indicator')
     }
     for (const text of ['', 'Here is the direct answer.']) {
         const messages = [user, { ...response, phase: 'final_answer' as const, text }]
@@ -69,7 +69,7 @@ async function run() {
                         running={row.running} collapseForTerminalResponse={row.terminalResponseVisible} hasWork={row.rows.length > 0} renderChildren={() => null} /> : null)}</>)
             await wait()
         })
-        assert(!document.querySelector('[data-assistant-working-indicator], [data-assistant-work-summary-shell], [data-assistant-working-dots]'), 'final-only replies render without waiting chrome or an empty Work disclosure')
+        assert(!document.querySelector('[data-assistant-working-indicator], [data-assistant-work-summary-shell], [data-assistant-working-spinner]'), 'final-only replies render without waiting chrome or an empty Work disclosure')
         if (text) assert(container.textContent?.includes(text), 'the direct answer is visible while its owning turn is still running')
     }
     await act(async () => { await wait(350) })

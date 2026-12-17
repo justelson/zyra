@@ -26,6 +26,8 @@ export function toAssistantThreadShell(thread: AssistantThread): AssistantThread
         agentNickname: thread.agentNickname,
         agentRole: thread.agentRole,
         model: thread.model,
+        thinking: thread.thinking,
+        codexServiceTier: thread.codexServiceTier,
         cwd: thread.cwd,
         messageCount: thread.messageCount,
         lastMessageAt: latestAssistantMessageAt(thread.messages, thread.lastMessageAt),

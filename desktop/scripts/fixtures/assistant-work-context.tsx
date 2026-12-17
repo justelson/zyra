@@ -15,7 +15,7 @@ Object.assign(window, { devscope: { getProjectDetails: async (path: string) => {
     return { success: true, project: { name: path.split('/').pop(), type: 'unknown', frameworks: [], markers: [], projectIconPath: path.endsWith('/zyra') ? artwork : path.endsWith('/broken') ? 'data:image/png;base64,notanimage' : null } }
 } } })
 const make = (id: string, title: string, cwd: string) => {
-    const thread = { id: 'thread-' + id, source: 'root', state: 'ready', cwd, model: 'openai/gpt-6.1-sol', lastError: null, messages: [{ id: 'answer-' + id, role: 'assistant', text: 'Saved answer', createdAt: now, updatedAt: now }], activities: [], pendingApprovals: [], pendingUserInputs: [], messageCount: 1, activityCount: 0, hasPendingApprovals: false, hasPendingUserInputs: false, latestTurn: null, createdAt: now, updatedAt: now } as unknown as AssistantThread
+    const thread = { id: 'thread-' + id, source: 'root', state: 'ready', cwd, model: id === 'b' ? 'openai-codex/gpt-6.1-sol' : id === 'c' ? 'opencode-harness/openai/gpt-6.1-sol-ultrafast' : 'openai/gpt-6.1-sol', codexServiceTier: id === 'b' ? 'priority' : 'default', lastError: null, messages: [{ id: 'answer-' + id, role: 'assistant', text: 'Saved answer', createdAt: now, updatedAt: now }], activities: [], pendingApprovals: [], pendingUserInputs: [], messageCount: 1, activityCount: 0, hasPendingApprovals: false, hasPendingUserInputs: false, latestTurn: null, createdAt: now, updatedAt: now } as unknown as AssistantThread
     return { id, title, mode: 'work', projectPath: null, workingRoot: cwd, projectId: null, chatScope: null, threads: [thread], threadIds: [thread.id], activeThreadId: thread.id, archived: false, createdAt: now, updatedAt: now } as AssistantSession
 }
 let sessions = [make('a', 'Investigate transcription and voice chat', 'C:/workspace'), make('b', 'Make latest MIDI piano-only and slower', 'C:/workspace/Music'), make('c', 'Compare model usage', 'C:/workspace/Research')]
@@ -59,6 +59,11 @@ Object.assign(window, { sidebarContinuityCheck: (async () => {
         check(metadata.textContent?.includes('gpt-6.1-sol') && metadata.querySelector('[role="img"][aria-label="OpenAI API"] svg'), 'actual thread model and provider icon are visible in the third row')
         check(subtitle.getBoundingClientRect().top >= heading.getBoundingClientRect().bottom && metadata.getBoundingClientRect().top >= subtitle.getBoundingClientRect().bottom, 'context, title and metadata form three distinct rows')
         check(card.getBoundingClientRect().height === 80, `ordinary three-row card has breathing room at ${width}px`)
+    }
+    check(!row('a').querySelector('[data-model-speed]'), 'Standard has no badge')
+    for (const [id, speed, count] of [['b', 'Fast', 1], ['c', 'Ultra Fast', 2]] as const) {
+        const badge = row(id).querySelector<HTMLElement>(`[data-model-speed="${speed}"]`)
+        check(badge && badge.querySelectorAll('svg').length === count && getComputedStyle(badge).zIndex === '10' && getComputedStyle(badge).opacity === '1', `foreground ${speed} on its own chat`)
     }
     fixture.style.width = '330px'
     update('a', 'C:/workspace/Tracks', 'music')

@@ -21,9 +21,13 @@ try {
         // closed throughout this fixture. Avoid bundling its Monaco editor.
         build.onResolve({ filter: /AssistantAttachmentPreviewModal$/ }, () => ({ path: 'attachment-modal', namespace: 'unrelated-attachment-modal' }))
         build.onLoad({ filter: /.*/, namespace: 'unrelated-attachment-modal' }, () => ({ contents: 'export default function AttachmentModal(){ return null }', loader: 'js' }))
-    } }, { name: 'unrelated-editor-workers', setup(build) {
-        build.onResolve({ filter: /\?worker$/ }, args => ({ path: args.path, namespace: 'unrelated-worker' }))
-        build.onLoad({ filter: /.*/, namespace: 'unrelated-worker' }, () => ({ contents: 'export default class Worker { constructor() { throw new Error("Monaco workers are outside this visualization fixture"); } }', loader: 'js' }))
+    } }, { name: 'local-editor-workers', setup(plugin) {
+        plugin.onResolve({ filter: /\?worker$/ }, args => ({ path: resolve(args.resolveDir, args.path.slice(0, -7)), namespace: 'editor-worker' }))
+        plugin.onLoad({ filter: /.*/, namespace: 'editor-worker' }, async args => {
+            const file = args.path.split(/[\\/]/).pop()
+            await build({ entryPoints:[args.path], bundle:true, outfile:join(temporary, file), platform:'browser' })
+            return { contents: `export default class extends Worker { constructor() { super(new URL('./${file}', import.meta.url)) } }`, loader:'js' }
+        })
     } }], entryPoints: [join(desktop, 'scripts/fixtures/visualization-resources-review.tsx')], outdir: temporary, bundle: true, splitting: true, write: true, format: 'esm', platform: 'browser', jsx: 'automatic', loader: { '.woff2': 'dataurl', '.woff': 'dataurl', '.ttf': 'dataurl', '.png': 'dataurl' }, define: { 'import.meta.hot': 'undefined', 'import.meta.env': '{}', '__ZYRA_DESKTOP_VERSION__': '"0.0.0-test"' }, alias: { '@': join(desktop, 'src/renderer/src'), '@shared': join(desktop, 'src/shared') } })
     console.log('Resource fixture bundled; starting isolated rendering check')
     const shell = await readFile(join(desktop, 'src/renderer/index.html'), 'utf8')
@@ -31,7 +35,7 @@ try {
     if (!policy) throw new Error('Missing actual renderer CSP')
     const css = await postcss([tailwind({ ...config, content: [join(desktop, 'src/renderer/src/components/ui/visualization*/**/*.tsx'), join(desktop, 'src/renderer/src/pages/assistant/AssistantResources*.tsx'), join(desktop, 'scripts/fixtures/visualization-resources-review.tsx')] })]).process('@tailwind base; @tailwind utilities;', { from: undefined })
     await writeFile(join(temporary, 'visualization-frame.html'), visualizationFrameDocument())
-    await writeFile(join(temporary, 'index.html'), `<!doctype html><html><head>${policy}<style>${css.css}\n:root{--color-bg:#101318;--color-card:#181c22;--color-text:#eef1f6;--color-text-secondary:#c3cad5;--color-text-muted:#a8b0bd;--accent-primary:#a58aff;--surface-divider:#343b46;--surface-hover:#2b323d;--surface-active:#25213a;--settings-text-muted:#a8b0bd}body{margin:0;background:var(--color-bg);color:var(--color-text);font:14px system-ui}.text-sparkle-text{color:var(--color-text)}.text-sparkle-text-muted{color:var(--color-text-muted)}.text-sparkle-text-secondary{color:var(--color-text-secondary)}button:disabled{opacity:.4}button:focus-visible,select:focus-visible{outline:2px solid var(--accent-primary)}</style></head><body><div id="root"></div><script type="module" src="./visualization-resources-review.js"></script></body></html>`)
+    await writeFile(join(temporary, 'index.html'), `<!doctype html><html><head>${policy}<link rel="stylesheet" href="./visualization-resources-review.css"><style>${css.css}\n:root{--color-bg:#101318;--color-card:#181c22;--color-text:#eef1f6;--color-text-secondary:#c3cad5;--color-text-muted:#a8b0bd;--accent-primary:#a58aff;--surface-divider:#343b46;--surface-hover:#2b323d;--surface-active:#25213a;--settings-text-muted:#a8b0bd}body{margin:0;background:var(--color-bg);color:var(--color-text);font:14px system-ui}.text-sparkle-text{color:var(--color-text)}.text-sparkle-text-muted{color:var(--color-text-muted)}.text-sparkle-text-secondary{color:var(--color-text-secondary)}button:disabled{opacity:.4}button:focus-visible,select:focus-visible{outline:2px solid var(--accent-primary)}</style></head><body><div id="root"></div><script type="module" src="./visualization-resources-review.js"></script></body></html>`)
     if (process.argv.includes('--serve')) {
         server = createServer(async (request, response) => {
             const pathname = new URL(request.url || '/', 'http://localhost').pathname

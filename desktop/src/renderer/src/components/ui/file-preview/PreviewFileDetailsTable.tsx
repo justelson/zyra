@@ -9,7 +9,7 @@ import { PreviewTreeContextMenu, type PreviewTreeMenuAnchor } from './PreviewTre
 import { usePreviewVirtualWindow } from './usePreviewVirtualWindow'
 import { handleFileSelectionShortcut } from './previewFileSelectionKeyboard'
 
-const DETAILS_ROW_HEIGHT = 34
+const DETAILS_ROW_HEIGHT = 29
 type SortColumn = 'name' | 'modified' | 'type' | 'size'
 type SortDirection = 'asc' | 'desc'
 
@@ -60,8 +60,10 @@ const DetailsRow = memo(function DetailsRow({
     onOpen,
     onPrefetch,
     onKeyDown,
-    onOpenMenu
+    onOpenMenu,
+    singleOpen
 }: {
+    singleOpen?: boolean
     node: DevScopeFileTreeNode
     index: number
     selected: boolean
@@ -82,14 +84,17 @@ const DetailsRow = memo(function DetailsRow({
             aria-selected={selected}
             data-explorer-details-row={node.path}
             className={cn(
-                'group absolute inset-x-0 grid cursor-default grid-cols-[minmax(240px,1fr)_170px_130px_88px] items-center border-b border-white/[0.035] px-2 text-[10px] outline-none',
+                'files-detail-line group absolute inset-x-0 grid cursor-default items-center rounded-md px-2 text-[11px] outline-none',
                 selected
                     ? 'bg-[color-mix(in_srgb,var(--accent-primary)_14%,transparent)] text-sparkle-text shadow-[inset_2px_0_0_var(--accent-primary)]'
                     : 'text-sparkle-text-secondary hover:bg-white/[0.035] focus:bg-white/[0.045]'
             )}
             style={{ height: DETAILS_ROW_HEIGHT, transform: `translateY(${index * DETAILS_ROW_HEIGHT}px)` }}
-            onClick={(event) => onSelect(event, node, index)}
-            onDoubleClick={() => onOpen(node)}
+            onClick={(event) => {
+                onSelect(event, node, index)
+                if (singleOpen && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.detail < 2) onOpen(node)
+            }}
+            onDoubleClick={() => { if (!singleOpen) onOpen(node) }}
             onPointerEnter={() => {
                 if (node.type === 'file') onPrefetch?.(node)
             }}
@@ -97,8 +102,8 @@ const DetailsRow = memo(function DetailsRow({
             onContextMenu={(event) => onOpenMenu(event, node, index)}
         >
             <div role="cell" className="flex min-w-0 items-center gap-2 pr-3">
-                <FileSystemEntryIcon path={node.path} kind={node.type} light={light} size={16} />
-                <span className="min-w-0 flex-1 truncate" title={node.name}>{node.name}</span>
+                <FileSystemEntryIcon path={node.path} kind={node.type} light={light} size={18} />
+                <span className={cn('min-w-0 flex-1 truncate text-[12px]', node.type === 'directory' && 'font-medium text-sparkle-text')} title={node.name}>{node.name}</span>
             </div>
             <div role="cell" className="truncate pr-3 text-sparkle-text-muted/65">
                 {typeof node.modifiedAt === 'number' ? dateFormatter.format(node.modifiedAt) : '—'}
@@ -118,8 +123,10 @@ export function PreviewFileDetailsTable({
     onOpenDirectory,
     onSelectionCountChange,
     getNodeActions,
-    getSelectionActions
+    getSelectionActions,
+    singleOpen
 }: {
+    singleOpen?: boolean
     nodes: DevScopeFileTreeNode[]
     selectedPath?: string
     light?: boolean
@@ -262,15 +269,15 @@ export function PreviewFileDetailsTable({
     }, [sortColumn])
 
     return (
-        <div tabIndex={0} onPointerDown={(event) => { if (!(event.target as HTMLElement).closest('[data-explorer-details-row], button, input')) event.currentTarget.focus({ preventScroll: true }) }} onKeyDownCapture={(event) => handleFileSelectionShortcut(event, sortedNodes, selectedPathsRef.current, replaceSelection, getNodeActions, getSelectionActions)} className="flex min-h-0 min-w-[680px] flex-1 flex-col overflow-hidden" role="table" aria-label="Workspace details view" aria-colcount={4} aria-rowcount={sortedNodes.length}>
-            <div role="row" className="grid h-8 shrink-0 grid-cols-[minmax(240px,1fr)_170px_130px_88px] items-center border-b border-white/[0.065] bg-[color-mix(in_srgb,var(--color-bg)_97%,black)] px-2 text-[8px] font-semibold text-sparkle-text-muted/55">
+        <div tabIndex={0} onPointerDown={(event) => { if (!(event.target as HTMLElement).closest('[data-explorer-details-row], button, input')) event.currentTarget.focus({ preventScroll: true }) }} onKeyDownCapture={(event) => handleFileSelectionShortcut(event, sortedNodes, selectedPathsRef.current, replaceSelection, getNodeActions, getSelectionActions)} className="files-details flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden px-1" role="table" aria-label="Workspace details view" aria-colcount={4} aria-rowcount={sortedNodes.length}>
+            <div role="row" className="files-detail-line grid h-7 shrink-0 items-center border-b border-[var(--surface-divider)] px-2 text-[10px] font-medium text-sparkle-text-muted">
                 <DetailsHeader label="Name" column="name" activeColumn={sortColumn} direction={sortDirection} onSort={toggleSort} />
                 <DetailsHeader label="Date modified" column="modified" activeColumn={sortColumn} direction={sortDirection} onSort={toggleSort} />
                 <DetailsHeader label="Type" column="type" activeColumn={sortColumn} direction={sortDirection} onSort={toggleSort} />
                 <DetailsHeader label="Size" column="size" activeColumn={sortColumn} direction={sortDirection} onSort={toggleSort} align="right" />
             </div>
             <div ref={scrollElementRef} role="rowgroup" className="project-surface-scrollbar relative min-h-0 flex-1 overflow-auto">
-                <div className="relative min-w-[680px]" style={{ height: sortedNodes.length * DETAILS_ROW_HEIGHT }}>
+                <div className="relative min-w-0" style={{ height: sortedNodes.length * DETAILS_ROW_HEIGHT }}>
                     {visibleNodes.map((node, visibleIndex) => {
                         const index = range.start + visibleIndex
                         return (
@@ -287,6 +294,7 @@ export function PreviewFileDetailsTable({
                                 onPrefetch={onPrefetchFile}
                                 onKeyDown={handleKeyDown}
                                 onOpenMenu={openMenu}
+                                singleOpen={singleOpen}
                             />
                         )
                     })}

@@ -40,12 +40,15 @@ try {
             }
         }
     }
-    const pending = sendAssistantPromptAction(deps, 'Synthetic task', { sessionId: session.id }, [])
+    const pending = sendAssistantPromptAction(deps, 'Synthetic task', { sessionId: session.id, effort: 'high', serviceTier: 'ultrafast' }, [])
     const preparing = (await recorder.read()).records
     assert.equal(preparing.length, 1, 'a cold/preparing submission is locally recorded before attachment can hang')
     assert.equal(preparing[0].dispatchMs, null)
     release(); const result = await pending
     assert.equal(result.turnId, preparing[0].turnId, 'one identity follows preparation, runtime and trace')
+    const launched = snapshot.sessions[0].threads[0]
+    assert.equal(launched.codexServiceTier, 'ultrafast', 'launch preserves speed before provider events')
+    assert.equal(launched.thinking, 'high', 'launch preserves reasoning effort')
     const sent = (await recorder.read()).records[0]
     assert.equal(sent.model, 'gpt-6.1-sol')
     assert.notEqual(sent.acceptedMs, null)

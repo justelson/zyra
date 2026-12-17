@@ -9,6 +9,8 @@ export type InspectorExplorerPreferences = {
 }
 
 type StoredProjectPreferences = {
+    view?: InspectorExplorerView
+    showHiddenFiles?: boolean
     currentFolderPath?: string
     expandedPathKeys?: string[]
     updatedAt: number
@@ -56,10 +58,10 @@ function getDefaultStorage(): PreferenceStorage | null {
     }
 }
 
-function readStoredPreferences(storage: PreferenceStorage | null): StoredInspectorExplorerPreferences {
+function readStoredPreferences(storage: PreferenceStorage | null, namespace: string): StoredInspectorExplorerPreferences {
     if (!storage) return { version: 1 }
     try {
-        const parsed = JSON.parse(storage.getItem(STORAGE_KEY) || '') as StoredInspectorExplorerPreferences
+        const parsed = JSON.parse(storage.getItem(STORAGE_KEY + namespace) || '') as StoredInspectorExplorerPreferences
         return parsed?.version === 1 && typeof parsed === 'object' ? parsed : { version: 1 }
     } catch {
         return { version: 1 }
@@ -74,9 +76,10 @@ function isInsideProject(pathValue: string, projectPath: string): boolean {
 
 export function readInspectorExplorerPreferences(
     projectPath: string,
-    storage: PreferenceStorage | null = getDefaultStorage()
+    storage: PreferenceStorage | null = getDefaultStorage(),
+    namespace = ''
 ): InspectorExplorerPreferences {
-    const stored = readStoredPreferences(storage)
+    const stored = readStoredPreferences(storage, namespace)
     const project = stored.projects?.[pathKey(projectPath)]
     const currentFolderPath = project?.currentFolderPath && isInsideProject(project.currentFolderPath, projectPath)
         ? project.currentFolderPath
@@ -85,8 +88,8 @@ export function readInspectorExplorerPreferences(
         ? project.expandedPathKeys.filter((path) => isInsideProject(path, projectPath)).slice(0, MAX_EXPANDED_PATHS)
         : []
     return {
-        view: stored.view === 'icons' ? 'icons' : 'list',
-        showHiddenFiles: stored.showHiddenFiles === true,
+        view: (project?.view ?? stored.view) === 'icons' ? 'icons' : 'list',
+        showHiddenFiles: (project?.showHiddenFiles ?? stored.showHiddenFiles) === true,
         navigationPaneWidth: normalizeNavigationPaneWidth(stored.navigationPaneWidth),
         currentFolderPath,
         expandedPathKeys
@@ -96,13 +99,16 @@ export function readInspectorExplorerPreferences(
 export function writeInspectorExplorerPreferences(
     projectPath: string,
     patch: Partial<InspectorExplorerPreferences>,
-    storage: PreferenceStorage | null = getDefaultStorage()
+    storage: PreferenceStorage | null = getDefaultStorage(),
+    namespace = ''
 ): void {
     if (!storage || !normalizePath(projectPath)) return
-    const stored = readStoredPreferences(storage)
+    const stored = readStoredPreferences(storage, namespace)
     const projectKey = pathKey(projectPath)
     const previousProject = stored.projects?.[projectKey]
     const nextProject: StoredProjectPreferences = {
+        view: patch.view ?? previousProject?.view,
+        showHiddenFiles: patch.showHiddenFiles ?? previousProject?.showHiddenFiles,
         currentFolderPath: patch.currentFolderPath && isInsideProject(patch.currentFolderPath, projectPath)
             ? normalizePath(patch.currentFolderPath)
             : previousProject?.currentFolderPath,
@@ -119,15 +125,15 @@ export function writeInspectorExplorerPreferences(
     )
     const next: StoredInspectorExplorerPreferences = {
         version: 1,
-        view: patch.view || stored.view,
-        showHiddenFiles: typeof patch.showHiddenFiles === 'boolean' ? patch.showHiddenFiles : stored.showHiddenFiles,
+        view: stored.view,
+        showHiddenFiles: stored.showHiddenFiles,
         navigationPaneWidth: patch.navigationPaneWidth === undefined
             ? stored.navigationPaneWidth
             : normalizeNavigationPaneWidth(patch.navigationPaneWidth),
         projects: retainedProjects
     }
     try {
-        storage.setItem(STORAGE_KEY, JSON.stringify(next))
+        storage.setItem(STORAGE_KEY + namespace, JSON.stringify(next))
     } catch {
         // Persistence is a convenience; Explorer remains functional if storage is unavailable.
     }

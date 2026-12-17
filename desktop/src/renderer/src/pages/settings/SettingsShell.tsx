@@ -2,6 +2,7 @@ import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import { ArrowLeft, PanelLeftOpen, Pin, Search, X } from 'lucide-react'
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useSettings } from '@/lib/settings'
+import { usePluginsEnabled } from '../plugins/usePluginsEnabled'
 import { cn } from '@/lib/utils'
 import { captureProductEventOnce } from '@/lib/product-analytics'
 import type { AnalyticsEventPropertiesMap } from '@shared/analytics/contracts'
@@ -44,9 +45,9 @@ type SettingsSearchResultGroup = {
     targets: SettingsSearchTarget[]
 }
 
-function groupSettingsSearchMatches(query: string): SettingsSearchResultGroup[] {
+function groupSettingsSearchMatches(query: string, pluginsEnabled: boolean): SettingsSearchResultGroup[] {
     const groups = new Map<string, SettingsSearchResultGroup>()
-    for (const match of findAllSettingsSearchMatches(query)) {
+    for (const match of findAllSettingsSearchMatches(query, pluginsEnabled)) {
         const group = groups.get(match.destination.id) || {
             destination: match.destination,
             pageMatched: false,
@@ -89,6 +90,7 @@ export default function SettingsShell() {
     const location = useLocation()
     const navigate = useNavigate()
     const { settings, updateSettings } = useSettings()
+    const pluginsEnabled = usePluginsEnabled()
     const [query, setQuery] = useState('')
     const searchInputRef = useRef<HTMLInputElement | null>(null)
     const searchResultsRef = useRef<HTMLDivElement | null>(null)
@@ -102,7 +104,8 @@ export default function SettingsShell() {
     const [previewOpen, setPreviewOpen] = useState(previewPinned)
     const normalizedQuery = query.trim().toLowerCase()
     const activeItem = findSettingsNavigationItem(location.pathname)
-    const activeDestination = findSettingsDestination(location.pathname)
+    const destination = findSettingsDestination(location.pathname)
+    const activeDestination = destination?.id === 'plugins' && !pluginsEnabled ? null : destination
     const handleSearchKeyDown = (event: ReactKeyboardEvent, fromInput: boolean) => {
         if (!normalizedQuery || event.metaKey || event.ctrlKey || event.altKey) return
         const links = [...(searchResultsRef.current?.querySelectorAll<HTMLAnchorElement>('[data-settings-search-result]') || [])]
@@ -128,8 +131,8 @@ export default function SettingsShell() {
         return isSettingsSearchTargetId(value) ? value : null
     }, [location.search])
     const searchResultGroups = useMemo(
-        () => normalizedQuery ? groupSettingsSearchMatches(normalizedQuery) : [],
-        [normalizedQuery]
+        () => normalizedQuery ? groupSettingsSearchMatches(normalizedQuery, pluginsEnabled) : [],
+        [normalizedQuery, pluginsEnabled]
     )
 
     useEffect(() => {
@@ -521,7 +524,7 @@ export default function SettingsShell() {
                             <div className="px-2 py-6 text-center text-[12px] text-[var(--settings-text-muted)]">No matching settings</div>
                         )
                     ) : null}
-                    <SettingsSidebarNavigation hidden={Boolean(normalizedQuery)} preloadRoute={preloadSettingsRoute} />
+                    <SettingsSidebarNavigation hidden={Boolean(normalizedQuery)} pluginsEnabled={pluginsEnabled} preloadRoute={preloadSettingsRoute} />
                 </nav>
 
                 <div className="mx-2 mt-auto shrink-0 border-t border-[var(--surface-divider)] pb-2.5 pt-2">

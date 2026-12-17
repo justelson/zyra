@@ -1,6 +1,7 @@
 import { refreshModelPricing } from './model-pricing/refresh.mjs';
 import { getModelPricing, runtimeModelCost } from './model-pricing/index.mjs';
 import { createHash } from 'node:crypto';
+import { codexModePolicy } from './persistent-mode.mjs';
 import { reasoningChoiceForNativeId, nativeReasoningValue } from './reasoning-choices.mjs';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -133,7 +134,9 @@ export function normalizeOpenAIManifest(body, provider, now = Date.now()) {
       max_context_window: tokens(model.max_context_window),
       effective_context_window_percent: tokens(model.effective_context_window_percent),
       description: typeof model.description === 'string' ? model.description : provider,
-      supportedEfforts: efforts,
+      supportedEfforts: provider === 'openai-codex' && !codexModePolicy(model, efforts).persistentBudget
+        ? efforts.filter(effort => effort !== 'variant:persistent') : efforts,
+      ...(provider === 'openai-codex' ? codexModePolicy(model, efforts) : {}),
       ...(provider === 'openai-codex' ? { serviceTiers: advertisedServiceTiers(model) } : {}),
       inputModes: mediaModes(model.input_modalities, ['text','image']),
       outputModes: mediaModes(model.output_modalities),
@@ -234,18 +237,21 @@ async function readOrRefreshCatalog(options, cacheFailure) {
   const authPath = options.authPath ?? resolveZyraAuthPath(options);
   const fileRoot = options.catalogDirectory ?? catalogRoot(authPath);
   const offline = /^(?:1|true|yes)$/i.test(String((options.env ?? process.env).ZYRA_OFFLINE ?? ""));
-  const pricingTask = refreshModelPricing({ ...options, directory: fileRoot, fetchImpl: options.pricingFetchImpl ?? options.fetchImpl });
+  // A prompt needs current account capabilities, not pricing or another provider's credentials.
+  const capabilitiesOnly = options.codexCapabilitiesOnly === true;
+  const pricingTask = capabilitiesOnly ? null : refreshModelPricing({ ...options, directory: fileRoot, fetchImpl: options.pricingFetchImpl ?? options.fetchImpl });
   const catalog = new Map();
   const errors = [];
   let missingCacheOnFailure = false;
-  await Promise.all(PROVIDERS.map(async provider => {
+  await Promise.all((capabilitiesOnly ? ['openai-codex'] : PROVIDERS).map(async provider => {
     const identity = await identityFor(options.authStorage, provider, options.signal);
     if (!identity) { catalog.set(provider, []); return; }
     const file = join(fileRoot, `${provider}.json`);
     const cached = await readAccountCache(file, identity);
     const valid = cached !== null;
     const currentCapabilities = valid && (provider !== 'openai-codex' || (cached.clientVersion === newerStableVersion(cached.clientVersion, BUNDLED_CLIENT_VERSION)
-      && cached.models.every(model => Array.isArray(model.serviceTiers))));
+      && cached.models.every(model => Array.isArray(model.serviceTiers)
+        && (!model.supportedEfforts?.includes('variant:persistent') || model.persistentBudget))));
     if (cacheFailure && !valid) throw cacheFailure;
     if (options.cacheOnly || offline || (currentCapabilities && !options.forceRefresh && Date.now() - cached.updatedAt < TTL_MS)) {
       catalog.set(provider, valid ? cached.models : []);
@@ -275,6 +281,7 @@ async function readOrRefreshCatalog(options, cacheFailure) {
   }));
   const pricingSnapshot = await pricingTask;
   if (errors.length && (!options.allowStale || missingCacheOnFailure)) throw new Error(errors.map(error => error.message).join(' '));
+  if (capabilitiesOnly) return catalog;
   for (const [provider, models] of catalog) catalog.set(provider, models.map(model => ({ ...model, pricing: getModelPricing(model.id, pricingSnapshot), pricingFetchedAt: pricingSnapshot.fetchedAt, pricingSource: pricingSnapshot.source })));
   return catalog;
 }

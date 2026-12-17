@@ -1,0 +1,33 @@
+.visualization-detail { container: detail / inline-size; }
+.visualization-heading { display:flex; flex-wrap:wrap; align-items:center; border-bottom:1px solid var(--surface-divider); }
+.visualization-heading > header { flex:1 1 100%; min-width:0; height:32px; }
+.visualization-tabs { flex:1 1 100%; min-height:30px; }
+.visualization-tabs { justify-content:flex-end; gap:6px; }
+.visualization-heading [role=tablist] { flex-shrink:0; }
+.visualization-heading [role=tab] { padding-inline:7px; }
+@container detail (min-width: 580px) {
+    .visualization-heading > header { flex:1 1 0; height:36px; }
+    .visualization-tabs { flex:0 0 auto; min-height:36px; gap:12px; }
+    .visualization-heading header [aria-label="Close visualization details"] { position:absolute; right:6px; }
+    .visualization-heading:has([aria-label="Close visualization details"]) { padding-right:32px; position:relative; }
+    .visualization-heading [role=tab] { padding-inline:10px; }
+}
+@container detail (max-width: 360px) {
+    .visualization-heading [role=tab] { padding-inline:5px; }
+    .visualization-detail footer { column-gap:3px; }
+}
+/* Monaco themes are shared with file previews. Let just this editor show its host surface. */
+.visualization-code .monaco-editor,
+.visualization-code .monaco-editor .margin,
+.visualization-code .monaco-editor .monaco-editor-background,
+.visualization-code .monaco-editor .overflow-guard { background-color:transparent !important; }
+.visualization-code .monaco-editor .current-line,
+.visualization-code .monaco-editor .current-line-margin {
+    background:color-mix(in srgb, var(--color-text) 4%, transparent) !important;
+    border:0 !important;
+}
+@media (prefers-reduced-motion: no-preference) {
+    .visualization-history-row { animation: visualization-row-in 180ms ease-out backwards; }
+    @keyframes visualization-row-in { from { opacity:0; transform:translateY(3px); } }
+}
+.visualization-detail dialog::backdrop { background:rgb(0 0 0 / 40%); }

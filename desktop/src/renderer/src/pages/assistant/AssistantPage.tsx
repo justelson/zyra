@@ -27,6 +27,7 @@ import { subscribeAssistantConversationFind, cancelAssistantConversationFind } f
 import { matchAssistantConversationMessages } from './assistant-conversation-find-matches'
 import { AssistantConversationFindBar } from './AssistantConversationFindBar'
 import { mergeAssistantReviewIndex } from './assistant-review-index'
+import { leaveVisualization } from '../../components/ui/visualization-resource/visualization-leave'
 import { AssistantTransientToast, DeleteHistoryConfirm, useAssistantTransientToast } from './AssistantPageHelpers'
 import { useAssistantBrowserSurfaceRequests } from './useAssistantBrowserSurfaceRequests'
 import { useAssistantWorkspaceLayout } from './assistant-workspace-context'
@@ -526,7 +527,7 @@ export default function AssistantPage() {
     }, [])
     const handleToggleInspector = useCallback(() => {
         if (rightPanelMode === 'review') {
-            setRightPanelMode('none')
+            leaveVisualization(() => setRightPanelMode('none'))
             return
         }
         setSelectedDiffTarget(null)
@@ -534,12 +535,12 @@ export default function AssistantPage() {
         setDiffRevealRequest(null)
         setRightPanelMode('review')
     }, [rightPanelMode, setRightPanelMode])
-    const handleCloseDiff = useCallback(() => {
+    const handleCloseDiff = useCallback(() => leaveVisualization(() => {
         setSelectedDiffTarget(null)
         setSelectedDiffTurnId(null)
         setDiffRevealRequest(null)
         setRightPanelMode('none')
-    }, [setRightPanelMode])
+    }), [setRightPanelMode])
     const noop = useCallback(() => undefined, [])
     const previewResourceTurns = useMemo(() => preview.previewFile ? buildAssistantChatResourceTurns({
         messages: reviewDiffSource.messages, activities: reviewDiffSource.activities, projectPath: diffSource.projectRootPath

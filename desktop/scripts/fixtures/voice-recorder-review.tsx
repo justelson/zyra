@@ -41,19 +41,26 @@ async function checkLayout() {
             const chip = bounds('[data-assistant-new-chat-project-chip]')
             if (Math.abs(frame.right - chip.right - 12) > 1 || Math.abs(chip.bottom - frame.top - 8) > 1) throw Error(`Project chip left the right seam: ${width} ${stage}`)
             if (stage === 'idle') continue
+            if (stage === 'processing') {
+                const spinner = document.querySelector('button[aria-label="Transcribing"]:disabled')
+                const send = document.querySelector('button[aria-label="Transcribe and send voice note"]:disabled')
+                if (!spinner?.querySelector('svg.animate-spin') || !send || getComputedStyle(spinner.parentElement!).opacity !== '1') throw Error('Missing visible processing controls')
+                const opacity = Number(getComputedStyle(send).opacity)
+                if (opacity <= 0 || opacity >= 1) throw Error(`Send should be dimmed, got opacity ${opacity}`)
+                if (getComputedStyle(document.querySelector('.assistant-waveform-shimmer')!).animationDuration !== '2.8s' && !matchMedia('(prefers-reduced-motion: reduce)').matches) throw Error('Expected a slow shimmer')
+            }
             if (stage === 'empty' && frame.height > 57) throw Error(`Excess recorder padding: ${frame.height}`)
             if (document.querySelector('[aria-label="Stop current turn"]')) throw Error('Thread stop appeared during dictation')
-            for (const label of ['Stop dictation and keep text', 'Transcribe and send voice note']) {
+            for (const label of [stage === 'processing' ? 'Transcribing' : 'Stop dictation and keep text', 'Transcribe and send voice note']) {
                 const action = bounds(`[aria-label="${label}"]`)
-                if (stage === 'processing') {
-                    if (!document.querySelector(`[aria-label="${label}"][disabled][aria-hidden="true"]`)) throw Error('Processing action still interactive')
-                    continue
-                }
                 if (action.top < chip.bottom + 3 || Math.abs(action.width - 34) > .1 || Math.abs(action.height - 34) > .1 || frame.right - action.right < 12) throw Error(`Overlapping or mis-sized action: ${width} ${stage} ${label}: ${JSON.stringify({frame, chip, action})}`)
                 if (stage === 'empty' && Math.abs((action.top - frame.top) - (frame.bottom - action.bottom)) > 1) throw Error('Recorder is not centered')
             }
         }
     }
-    return [...results, 'Project pill stays on the right seam at 340 and 672px, recording actions stay clear']
+    // Leave the two processing layouts available for the offscreen QA capture.
+    flushSync(() => root.render(<MemoryRouter><Composer stage="processing" width={340} /><Composer stage="processing" width={672} /></MemoryRouter>))
+    await new Promise(resolve => setTimeout(resolve, 550))
+    return [...results, 'Project pill, Stop spinner, dimmed Send and frozen waveform fit at 340 and 672px']
 }
 ;(window as any).sidebarContinuityCheck = checkLayout()

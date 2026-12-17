@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState, type RefObject } from 'react'
-import { ArrowUp, Square, X } from 'lucide-react'
+import { ArrowUp, Loader2, Square, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 const BAR_WIDTH_PX = 2
@@ -141,29 +141,22 @@ export const AssistantVoiceRecorderBar = memo(function AssistantVoiceRecorderBar
             </div>
             <span className="sr-only" role="status">{isTranscribing ? 'Transcribing…' : ''}</span>
 
-            <div className={cn(
-                'flex shrink-0 items-center gap-1 transition-[opacity,transform] duration-200 ease-out motion-reduce:transform-none motion-reduce:transition-none',
-                isTranscribing && 'pointer-events-none scale-90 opacity-0'
-            )}>
+            <div className="flex shrink-0 items-center gap-1">
                 <button
                     type="button"
                     onClick={onSubmit}
                     disabled={disabled || isTranscribing}
-                    tabIndex={isTranscribing ? -1 : 0}
-                    aria-hidden={isTranscribing}
-                    className="inline-flex size-[34px] shrink-0 items-center justify-center rounded-full border border-[var(--settings-border-strong)] bg-[var(--settings-control)] text-sparkle-text-secondary transition-colors hover:bg-sparkle-card-hover hover:text-sparkle-text disabled:opacity-45"
-                    title="Stop dictation and keep text (Shift+Enter)"
-                    aria-label="Stop dictation and keep text"
+                    className="inline-flex size-[34px] shrink-0 items-center justify-center rounded-full border border-[var(--settings-border-strong)] bg-[var(--settings-control)] text-sparkle-text-secondary transition-colors enabled:hover:bg-sparkle-card-hover enabled:hover:text-sparkle-text"
+                    title={isTranscribing ? 'Transcribing…' : 'Stop dictation and keep text (Shift+Enter)'}
+                    aria-label={isTranscribing ? 'Transcribing' : 'Stop dictation and keep text'}
                 >
-                    <Square size={14} fill="currentColor" />
+                    {isTranscribing ? <Loader2 size={17} className="animate-spin motion-reduce:animate-none" /> : <Square size={14} fill="currentColor" />}
                 </button>
                 <button
                     type="button"
                     onClick={onSend}
                     disabled={disabled || isTranscribing}
-                    tabIndex={isTranscribing ? -1 : 0}
-                    aria-hidden={isTranscribing}
-                    className="inline-flex size-[34px] shrink-0 items-center justify-center rounded-full bg-[var(--accent-primary)] text-[var(--accent-contrast)] transition-colors hover:bg-[color-mix(in_srgb,var(--accent-primary)_88%,var(--color-text))] disabled:cursor-not-allowed disabled:opacity-45 motion-reduce:transition-none"
+                    className="inline-flex size-[34px] shrink-0 items-center justify-center rounded-full bg-[var(--accent-primary)] text-[var(--accent-contrast)] transition-[opacity,background-color] duration-200 motion-reduce:transition-none enabled:hover:bg-[color-mix(in_srgb,var(--accent-primary)_88%,var(--color-text))] disabled:cursor-not-allowed disabled:opacity-[0.45]"
                     title="Transcribe and send voice note (Shift+Enter to keep as draft)"
                     aria-label="Transcribe and send voice note"
                 >

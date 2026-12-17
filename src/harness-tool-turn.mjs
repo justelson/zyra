@@ -23,6 +23,26 @@ export class HarnessToolConversation {
     return response?.output;
   }
 
+  async bind(record, input, signal) {
+    // Only the first bind is safe to repeat. Never replay a result or an active turn.
+    if (record.permissionKey !== undefined || record.active || input.results) return this.rpc(record, 'bind', input, signal);
+    const deadline = performance.now() + Math.min(this.timeoutMs, 10_000);
+    for (let delay = 75; ; delay = Math.min(delay * 2, 600)) {
+      signal?.throwIfAborted();
+      if (this.record !== record || this.disposed) throw new Error('OpenCode tool conversation closed during binding.');
+      try {
+        return await this.rpc(record, 'bind', input, signal, Math.max(1, Math.ceil(deadline - performance.now())));
+      } catch (error) {
+        if (error.code !== 'ZYRA_TOOLS_UNAVAILABLE') throw error;
+        if (performance.now() + delay >= deadline) {
+          throw Object.assign(new Error('OpenCode could not load Zyra tools. Your prompt was not sent. Try again.'),
+            { code: 'ZYRA_TOOL_STARTUP_TIMEOUT', retryable: false });
+        }
+        await this.delay(signal, delay);
+      }
+    }
+  }
+
   async step({ client, modelId, variant, context, signal, onProgress, onDelta, onMetric }) {
     if (this.busy || this.disposed) throw new Error('OpenCode tool conversation is unavailable.');
     this.busy = true; clearTimeout(this.timer);
@@ -76,7 +96,7 @@ export class HarnessToolConversation {
       } });
       // Subscribe before bind: an inline resume can generate events before
       // the RPC returns. Always bind the exact current schemas and history.
-      record.binding = this.rpc(record, 'bind', resume ? { ...binding, results } : binding, signal);
+      record.binding = this.bind(record, resume ? { ...binding, results } : binding, signal);
       const bound = await record.binding;
       record.binding = undefined;
       if (this.record !== record) throw new Error('OpenCode tool conversation closed during binding.');
@@ -184,6 +204,7 @@ export class HarnessToolConversation {
     } catch (error) {
       await this.clear();
       if (signal?.aborted) throw error;
+      if (error?.code === 'ZYRA_TOOL_STARTUP_TIMEOUT') throw error;
       // Do not classify a failed observation as a fresh, retryable user turn.
       throw Object.assign(new Error(`OpenCode response interrupted; completed tools were kept. ${error?.message ?? error}`), { retryable: false });
     } finally { finished = true; events?.close(); wake?.(); this.busy = false; metric('finished'); }

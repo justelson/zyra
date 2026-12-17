@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict'
 import { pairOpenCodeModels, modelRouteLabel } from '../src/renderer/src/pages/assistant/assistant-model-groups'
 const prefix = 'opencode-harness/openai/gpt-6.3-astra'
-const rows = [prefix + '-fast', prefix, 'openai-codex/gpt-6.3-astra', 'other/model-fast', 'opencode-harness/provider/solo-fast'].map((id, index) => ({model:{id}, index}))
-const paired = pairOpenCodeModels(rows,false)
-assert.equal(paired.length,4)
-assert.equal(paired[0].fast?.model.id,prefix+'-fast')
-assert.equal(paired[0].model.id,prefix)
+const fast = prefix + '-fast'
+const ultra = prefix + '-ultrafast'
+const other = ['openai-codex/gpt-6.3-astra', 'other/model-fast', 'opencode-harness/provider/solo-fast', 'opencode-harness/another-provider/gpt-6.3-astra-fast']
+const { models, routes } = pairOpenCodeModels([fast, prefix, ...other, ultra].map(id => ({id})))
+assert.deepEqual(models.map(model => model.id), [prefix, ...other])
+for (const id of [prefix, fast, ultra]) assert.deepEqual(routes.get(id), {standard: prefix, fast, ultrafast: ultra})
+for (const id of other) assert.equal(routes.has(id), false)
+const ultraOnly = pairOpenCodeModels([{id: prefix}, {id: prefix + '-ultra-fast'}])
+assert.deepEqual(ultraOnly.routes.get(prefix), {standard: prefix, ultrafast: prefix + '-ultra-fast'})
 assert.equal(modelRouteLabel(prefix),'OpenCode')
-assert.equal(modelRouteLabel(rows[2].model.id),'ChatGPT')
-assert.deepEqual(pairOpenCodeModels(rows,true).map(item => item.index),[0,1,2,3,4])
-console.log('Model route pairing, unpaired Fast, provider labels and search indexes OK')
+assert.equal(modelRouteLabel(other[0]),'ChatGPT')
+console.log('OpenCode speed routes: Fast, Ultra Fast, missing tiers, unpaired models and provider separation OK')

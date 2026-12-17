@@ -1,3 +1,4 @@
+import { mayActivateBrowserShell } from './browser-input-ownership'
 import { handleGuestAppShortcut, isRecordingShortcut } from './keybindings'
 import { randomUUID } from 'node:crypto'
 import { addNativeWindowView } from './native-view-layers'
@@ -519,8 +520,7 @@ export class BrowserPopupManager {
         // Nested popups have their own physical window; ownership of the chat
         // alone does not grant permission to activate a new native window.
         const sourceWindow = BrowserWindow.fromWebContents(sourceContents) || fallback
-        return !sourceWindow.isDestroyed() && sourceWindow.isFocused() && sourceWindow.isVisible()
-            && !sourceWindow.isMinimized() && sourceContents.isFocused()
+        return mayActivateBrowserShell(sourceWindow, sourceContents) && sourceContents.isFocused()
     }
 
     private configurePopupLifecycle(popup: ManagedBrowserPopup, sourceContents: WebContents): void {
@@ -655,6 +655,7 @@ export class BrowserPopupManager {
     }
 
     private handlePageShortcut(event: Electron.Event, input: Input, popup: ManagedBrowserPopup): void {
+        if (!mayActivateBrowserShell(popup.shellWindow, popup.pageContents)) return
         if (isRecordingShortcut(popup.ownerWindow.webContents)) return
         if (handleGuestAppShortcut(input, popup.ownerWindow.webContents)) { event.preventDefault(); return }
         if (input.type === 'keyDown' && input.key === 'Escape' && popup.shellWindow.isFullScreen()) {
@@ -678,6 +679,7 @@ export class BrowserPopupManager {
         } else if (action.type === 'focus-address') {
             const focusAddress = () => {
                 if (popup.shellWindow.isDestroyed() || popup.shellWindow.webContents.isDestroyed()) return
+                if (!mayActivateBrowserShell(popup.shellWindow, popup.pageContents)) return
                 popup.shellWindow.webContents.focus()
                 popup.shellWindow.webContents.send(BROWSER_POPUP_FOCUS_ADDRESS_CHANNEL)
             }

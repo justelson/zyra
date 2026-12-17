@@ -63,7 +63,7 @@ const signal = new AbortController().signal;
 const controller = Object.create(AgentFleetController.prototype);
 Object.assign(controller, {
   active: new Map(), launching: new Set(['run']), completedHosts: new Map(), interruptions: new Map(),
-  rootThreadId: 'root', rootSessionId: 'root', rootSession: {},
+  rootThreadId: 'root', rootSessionId: 'root', rootSession: {}, sessionFactory: {},
   cancellation: { signal: () => signal, nodes: new Map(), remove() {}, addCleanup() {} },
   runner: { async run() { throw failure; } },
   emit: async (type, payload) => { events.push({ type, payload }); },

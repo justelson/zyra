@@ -236,7 +236,7 @@ export class WindowsControlOverlayManager {
         const entering = !window.isVisible()
         void (overlayWindowReady.get(window) || Promise.resolve()).then(async () => {
             if (window.isDestroyed() || this.activeTargetId !== expectedTargetId) return
-            await window.webContents.executeJavaScript(`globalThis.updateZyraSafety?.(${payloadKey}, ${entering})`, true)
+            await window.webContents.executeJavaScript(`globalThis.updateZyraSafety?.(${payloadKey}, ${entering})`, false)
             if (window.isDestroyed() || this.activeTargetId !== expectedTargetId) return
             this.safetyPayloadKey = payloadKey
             if (!window.isVisible()) window.showInactive()
@@ -277,7 +277,7 @@ export class WindowsControlOverlayManager {
         })
         void (overlayWindowReady.get(window) || Promise.resolve()).then(async () => {
             if (window.isDestroyed() || this.activeTargetId !== cursor.targetId || sequence !== this.cursorSequence) return
-            await window.webContents.executeJavaScript(`globalThis.updateZyraCursor?.(${payload})`, true)
+            await window.webContents.executeJavaScript(`globalThis.updateZyraCursor?.(${payload})`, false)
             if (window.isDestroyed() || this.activeTargetId !== cursor.targetId || sequence !== this.cursorSequence) return
             if (!window.isVisible()) window.showInactive()
         }).catch(() => undefined)
@@ -322,7 +322,7 @@ function createOverlayWindow(title: string, html: string, captureProtected: bool
         }
     })
     overlayWindows.add(window)
-    window.setIgnoreMouseEvents(true, { forward: true })
+    window.setIgnoreMouseEvents(true)
     window.setAlwaysOnTop(true, 'screen-saver', 1)
     window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
     if (captureProtected) window.setContentProtection(true)

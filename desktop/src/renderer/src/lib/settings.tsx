@@ -321,6 +321,7 @@ export interface Settings {
     assistantReasoningSummary: AssistantReasoningSummary
     assistantContextCompactionThresholdTokens: number
     assistantModelCompactionOverrides: Record<string, number>
+    assistantBackgroundCompactionEnabled: boolean
     assistantDefaultWebSearch: boolean
     assistantDefaultWebFetch: boolean
     assistantBusyMessageMode: AssistantBusyMessageMode
@@ -718,6 +719,7 @@ export function loadSettings(source?: Record<string, unknown>): Settings {
                 assistantDefaultFastMode: candidate.assistantDefaultFastMode === 'ultrafast' ? 'ultrafast' : !!candidate.assistantDefaultFastMode,
                 assistantReasoningSummary: normalizeAssistantReasoningSummaryMode(candidate.assistantReasoningSummary),
                 assistantModelCompactionOverrides: normalizeModelCompactionOverrides(candidate.assistantModelCompactionOverrides),
+                assistantBackgroundCompactionEnabled: candidate.assistantBackgroundCompactionEnabled === true,
                 assistantContextCompactionThresholdTokens: normalizeAssistantContextCompactionThresholdTokens(
                     candidate.assistantContextCompactionThresholdTokens
                 ),

@@ -93,6 +93,7 @@ function areAssistantThreadsEqual(
         && left.agentRole === right.agentRole
         && left.model === right.model
         && left.thinking === right.thinking
+        && left.codexServiceTier === right.codexServiceTier
         && left.profile === right.profile
         && left.cwd === right.cwd
         && left.messageCount === right.messageCount

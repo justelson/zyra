@@ -7,7 +7,17 @@ export async function requestV2(client, route, { method = 'GET', body, signal, t
     headers: { Authorization: `Basic ${Buffer.from(`opencode:${client.password}`).toString('base64')}`,
       ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
-  if (!response.ok) throw Object.assign(new Error(`OpenCode 2 request ${method} ${route} failed (${response.status}).`), { status: response.status });
+  if (!response.ok) {
+    // A cold server can accept sessions before its plugin registry is populated.
+    // Keep the response body private; only this exact rejection proves bind never ran.
+    if (response.status === 400 && route === '/rpc/zyra.tools/bind') {
+      const detail = await response.json().catch(() => null);
+      if (detail?._tag === 'RpcError' && detail.type === 'rpc.unavailable') {
+        throw Object.assign(new Error('OpenCode has not finished loading Zyra tools.'), { status: 400, code: 'ZYRA_TOOLS_UNAVAILABLE' });
+      }
+    }
+    throw Object.assign(new Error(`OpenCode 2 request ${method} ${route} failed (${response.status}).`), { status: response.status });
+  }
   return response.status === 204 ? undefined : response.json();
 }
 

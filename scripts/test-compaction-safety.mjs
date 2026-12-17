@@ -15,7 +15,7 @@ const result = await compact(preparation(), model, undefined, undefined, undefin
   return { result: async () => answer() };
 });
 assert.equal(calls, 1, 'No history call is needed when only an earlier checkpoint exists');
-assert.ok(result.summary.startsWith(preparation().previousSummary), 'Empty history must preserve previous summary verbatim');
+assert.ok(result.summary.includes(preparation().previousSummary) && result.summary.indexOf('Continue the same synthetic task.') < result.summary.indexOf(preparation().previousSummary), 'Empty history must preserve previous summary verbatim');
 assert.match(result.summary, /Turn Context/);
 
 for (const response of [

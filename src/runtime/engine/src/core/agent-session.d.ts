@@ -236,6 +236,9 @@ export declare class AgentSession {
     /** One agent-requested attempt per user task, including failures. */
     private _contextCompactionAttempted;
     private _safePointAutoCompactionAttempted;
+    private readonly _background;
+    setBackgroundCompactionEnabled(enabled: boolean): void;
+    private _backgroundKey;
     private _branchSummaryAbortController;
     private _retryAbortController;
     private _retryAttempt;

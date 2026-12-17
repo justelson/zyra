@@ -101,6 +101,7 @@ import type { ModelRuntime } from "./model-runtime.ts";
 import { expandPromptTemplate, type PromptTemplate } from "./prompt-templates.ts";
 import type { ResourceExtensionPaths, ResourceLoader } from "./resource-loader.ts";
 import { exportSessionToJsonl } from "./session-export.ts";
+import { BackgroundCompaction } from "./compaction/background.ts";
 import type { BranchSummaryEntry, CompactionEntry, SessionEntry, SessionManager } from "./session-manager.ts";
 import { getLatestCompactionEntry } from "./session-manager.ts";
 import type { SettingsManager } from "./settings-manager.ts";
@@ -357,6 +358,16 @@ export class AgentSession {
 	/** One agent-requested attempt per user task, including failures. */
 	private _contextCompactionAttempted = false;
 	private _safePointAutoCompactionAttempted = false;
+	private readonly _background = new BackgroundCompaction();
+
+	setBackgroundCompactionEnabled(enabled: boolean): void {
+		this._background.setEnabled(enabled === true);
+	}
+
+	private _backgroundKey(): string {
+		return JSON.stringify([this.sessionId, this.model?.provider, this.model?.id, this.model?.baseUrl,
+			this.thinkingLevel, this.getContextCompactionPolicy?.()?.thresholdTokens, this.settingsManager.getCompactionSettings()]);
+	}
 
 	// Branch summarization state
 	private _branchSummaryAbortController: AbortController | undefined = undefined;
@@ -1629,6 +1640,7 @@ export class AgentSession {
 	 * Abort current operation and wait for agent to become idle.
 	 */
 	async abort(): Promise<void> {
+		this._background.discard();
 		this._agentRunAbortEpoch++;
 		this.abortRetry();
 		this.agent.abort();
@@ -1667,6 +1679,7 @@ export class AgentSession {
 	 * @throws Error if no auth is configured for the model
 	 */
 	async setModel(model: Model<any>, options: ModelMutationOptions = {}): Promise<void> {
+		this._background.discard();
 		if (!(await this._modelRuntime.checkAuth(model.provider))) {
 			throw new Error(`No API key for ${model.provider}/${model.id}`);
 		}
@@ -2027,6 +2040,13 @@ export class AgentSession {
 		env: Record<string, string> | undefined,
 		reason: "manual" | "threshold" | "overflow",
 	): Promise<CompactionResult> {
+		if (this._background.enabled && !customInstructions && reason !== "overflow" &&
+			!this._extensionRunner.hasHandlers("session_before_compact")) {
+			const threshold = this.getContextCompactionPolicy?.()?.thresholdTokens ?? 0;
+			const ready = this._background.take(this._backgroundKey(), this.sessionManager.getBranch(),
+				preparation.tokensBefore, threshold - preparation.settings.keepRecentTokens);
+			if (ready) return ready;
+		} else this._background.discard();
 		return compact(
 			preparation,
 			requestModel,
@@ -2059,7 +2079,8 @@ export class AgentSession {
 	 * @param customInstructions Optional instructions for the compaction summary
 	 */
 	async compact(customInstructions?: string): Promise<CompactionResult> {
-		await this.abort();
+		// Idle prompt preflight can consume a prepared prefix. A real interruption still cancels it.
+		if (!this.isIdle || !this._background.enabled || customInstructions) await this.abort();
 		return this._compactContext(customInstructions);
 	}
 
@@ -2228,6 +2249,7 @@ export class AgentSession {
 	 * Cancel in-progress compaction (manual or auto).
 	 */
 	abortCompaction(): void {
+		this._background.discard();
 		this._compactionAbortController?.abort();
 		this._autoCompactionAbortController?.abort();
 	}
@@ -2279,7 +2301,8 @@ export class AgentSession {
 		// Skip compaction checks if this assistant message is older than the latest
 		// compaction boundary. This prevents a stale pre-compaction usage/error
 		// from retriggering compaction on the first prompt after compaction.
-		const compactionEntry = getLatestCompactionEntry(this.sessionManager.getBranch());
+		const branch = this.sessionManager.getBranch();
+		const compactionEntry = getLatestCompactionEntry(branch);
 		const assistantIsFromBeforeCompaction =
 			compactionEntry !== null && assistantMessage.timestamp <= new Date(compactionEntry.timestamp).getTime();
 		if (assistantIsFromBeforeCompaction) {
@@ -2371,6 +2394,18 @@ export class AgentSession {
 			: shouldCompact(contextTokens, contextWindow, settings);
 		if (thresholdReached) {
 			return await this._runAutoCompaction("threshold", false);
+		}
+		const model = this.model;
+		if (this._background.enabled && model && sameModel && policy?.thresholdTokens && assistantMessage.stopReason !== "error" &&
+			assistantMessage.stopReason !== "aborted" && !this._extensionRunner.hasHandlers("session_before_compact")) {
+			this._background.prepare(this._backgroundKey(), branch, contextTokens, policy.thresholdTokens, async signal => {
+				const preparation = prepareCompaction(branch, settings);
+				if (!preparation) return;
+				const auth = await this._getSummarizationRequestAuth(model);
+				signal.throwIfAborted();
+				return compact(preparation, auth.model, auth.apiKey, auth.headers, undefined, signal,
+					this.thinkingLevel, this.agent.streamFunction, auth.env);
+			});
 		}
 		return false;
 	}
@@ -2968,6 +3003,7 @@ export class AgentSession {
 	}
 
 	async reload(options?: { beforeSessionStart?: () => void | Promise<void> }): Promise<void> {
+		this._background.discard();
 		const oldRunner = this._extensionRunner;
 		const previousFlagValues = oldRunner.getFlagValues();
 		await emitSessionShutdownEvent(oldRunner, { type: "session_shutdown", reason: "reload" });

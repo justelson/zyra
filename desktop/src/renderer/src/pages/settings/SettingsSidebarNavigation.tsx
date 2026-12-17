@@ -5,22 +5,24 @@ import { findSettingsDestination, getSettingsCategoryDestinations, SETTINGS_NAVI
 
 type SettingsSidebarNavigationProps = {
     hidden?: boolean
+    pluginsEnabled?: boolean
     preloadRoute: (path: string) => void
 }
 
-export function SettingsSidebarNavigation({ hidden = false, preloadRoute }: SettingsSidebarNavigationProps) {
+export function SettingsSidebarNavigation({ hidden = false, pluginsEnabled = false, preloadRoute }: SettingsSidebarNavigationProps) {
     const { pathname } = useLocation()
     const activeDestination = findSettingsDestination(pathname)
     const activeLinkRef = useRef<HTMLAnchorElement | null>(null)
     useEffect(() => {
         if (!hidden) activeLinkRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-    }, [pathname, hidden])
+    }, [pathname, hidden, pluginsEnabled])
 
     return <div hidden={hidden} className="space-y-3 pb-1">
         {SETTINGS_NAVIGATION_ITEMS.map(category => <section key={category.id} aria-label={`${category.label} settings`}>
             <h3 className="px-2 pb-1 pt-1 text-[11px] font-medium text-[var(--settings-text-faint)]">{category.label}</h3>
             <div className="space-y-px">
                 {getSettingsCategoryDestinations(category.id).map(destination => {
+                    if (destination.id === 'plugins' && !pluginsEnabled) return null
                     const Icon = destination.icon
                     const active = (activeDestination?.parentId || activeDestination?.id) === destination.id
                     return <Link key={destination.id}

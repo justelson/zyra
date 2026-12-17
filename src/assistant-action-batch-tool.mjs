@@ -19,7 +19,7 @@ export function createAssistantActionBatchTool() {
   return {
     name: ASSISTANT_ACTION_BATCH_TOOL_NAME,
     label: 'Begin Action batch',
-    description: 'Declare the short intent shown after the next consecutive group of Actions settles. Call immediately before the Actions, after any user-facing narration. This marker is hidden from the Work timeline.',
+    description: 'Declare the short intent shown after the next consecutive group of Actions settles. Optional. Use only alongside substantive actions in the same response. This marker is hidden from the Work timeline.',
     parameters: Type.Object({
       title: Type.String({
         description: 'A concise present-participle phrase describing the shared intent, such as “Reviewing timeline behavior”. Display is shortened to 72 characters.',

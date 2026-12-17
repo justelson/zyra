@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import './assistant-model-inactivity.css'
+import { inactivityShelfRef } from './assistant-work-shelf'
 import { AssistantComposerMenuSurface, ComposerMenuContext } from './AssistantComposerMenuSurface'
 
 export interface AssistantModelInactivityProgress {
@@ -95,7 +96,7 @@ function ModelInactivityRequestPanel({ progress, onPing, onStop, suppressed }:  
 
     if (now < deadline || suppressed) return null
     return (
-        <div className="pointer-events-none absolute inset-x-0 bottom-full z-30 -mb-[17px]" data-model-inactivity-drawer="true">
+        <div ref={inactivityShelfRef} className="pointer-events-none absolute inset-x-0 bottom-full z-30 -mb-[17px]" data-model-inactivity-drawer="true">
         <ComposerMenuContext.Provider value={{ below: false }}>
         <AssistantComposerMenuSurface title="Model inactivity">
         <section className="assistant-model-inactivity" aria-label="Model inactivity"

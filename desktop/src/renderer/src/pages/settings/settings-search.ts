@@ -260,6 +260,12 @@ const PREVIOUS_SETTINGS_SEARCH_TARGETS: Readonly<Record<string, readonly Setting
         'Archived chats': 'hidden conversations restore delete count',
         Search: 'filter title project canonical id'
     }),
+    'keyboard-shortcuts': [sectionTarget('Application', 'Keyboard shortcuts', 'keybindings commands remap keys')],
+    'browser-captures': [sectionTarget('Saved captures', 'Saved captures', 'browser screenshots')],
+    beta: [
+        row('Beta features', 'Plugins', 'enable plugins opt in sidebar store'),
+        row('Beta features', 'Background compaction', 'context chat summary early summarize tokens')
+    ],
     plugins: [sectionTarget('Installed plugins', 'Installed plugins', 'mcp connections connect disconnect enabled availability plugin settings')],
     diagnostics: rows('Diagnostics', ['AI debug logs', 'Provider filter', 'Clear logs'], {
         'AI debug logs': 'provider requests responses troubleshooting',
@@ -284,13 +290,17 @@ const PREVIOUS_SETTINGS_SEARCH_TARGETS: Readonly<Record<string, readonly Setting
         }),
         row('Terminal', 'zyra command', 'install remove bundled tui terminal path'),
         ...rows('Updates', ['Update status', 'Available version', 'Downloaded version', 'Download progress', 'Skipped version', 'Update actions', 'Defer this update'], {
-            'Update status': 'check updater service',
+            'Update status': 'check updater service manual automatic releases',
             'Available version': 'release offered',
             'Downloaded version': 'ready install restart',
             'Download progress': 'update percentage',
             'Skipped version': 'hidden release clear skip',
             'Update actions': 'check download install update center',
             'Defer this update': 'remind later skip'
+        }),
+        ...rows('Background agent', ['Connection', 'Agent update'], {
+            Connection: 'runtime live refresh reconnect',
+            'Agent update': 'review running work installed active code'
         }),
         ...rows('Links', ['Creator GitHub', 'Source code', 'Report an issue'], {
             'Creator GitHub': 'profile justelson',
@@ -315,12 +325,12 @@ function reorganizeSearchTargets(): Record<string, SettingsSearchTarget[]> {
     move('providers', 'provider-writing', () => true)
     move('account', 'providers', labels('ChatGPT subscription', 'OpenAI API key'), 'Connections')
     move('account', 'providers', target => target.section === 'ChatGPT accounts', 'Connections')
-    result.providers = result.providers.map(target => target.label === 'ChatGPT accounts' ? sectionTarget('Connections', 'ChatGPT accounts', 'multiple accounts add provider sign in reconnect disconnect subscription') : target)
+    result.providers = result.providers.filter(target => target.label !== 'ChatGPT accounts')
     result.account = result.account.filter(target => !['Other model providers', 'ChatGPT account', 'Usage limits', 'Banked resets'].includes(target.section))
     result.account.unshift(sectionTarget('ChatGPT usage', 'ChatGPT usage', 'accounts quota remaining used rate limits weekly five hour reset credits pause enable'))
     result.skills = result.skills.filter(target => target.section !== 'When changes apply').map(target => target.label === 'Resolution order' ? { ...target, keywords: `${target.keywords} reload new chats apply existing chats` } : target)
     result['skill-conflicts'] = [sectionTarget('Names to review', 'Skill name conflicts', 'overlapping duplicate skills unresolved resolved preferred source automatic priority')]
-    result.providers.push(sectionTarget('Connections', 'Provider connections', 'opencode zen anthropic claude custom endpoint connect api key'))
+    result.providers.push(sectionTarget('Connections', 'Provider connections', 'ChatGPT accounts multiple accounts add provider sign in reconnect disconnect subscription opencode zen anthropic claude custom endpoint connect api key'))
     move('assistant', 'chat-defaults', labels('Model', 'Reasoning effort', 'Fast service tier'), 'Chat models')
     move('assistant', 'chat-defaults', labels('Default prompt', 'Permission mode', 'Busy send behavior'), 'New chat setup')
     move('assistant', 'provider-models', labels('Chat title model', 'Refresh chat titles', 'Title refresh interval'), 'Automatic titles')
@@ -463,14 +473,14 @@ function destinationMatchScore(destination: SettingsDestination, query: string, 
     return 6
 }
 
-export function findAllSettingsSearchMatches(rawQuery: string): SettingsSearchMatch[] {
+export function findAllSettingsSearchMatches(rawQuery: string, pluginsEnabled = false): SettingsSearchMatch[] {
     const query = normalizeSearchText(rawQuery)
     if (!query) return []
     const tokens = query.split(/\s+/).filter(Boolean)
     const matches: SettingsSearchMatch[] = []
 
     for (const destination of SETTINGS_DESTINATIONS) {
-        if (destination.contextual) continue
+        if (destination.contextual || (destination.id === 'plugins' && !pluginsEnabled)) continue
         const pageScore = destinationMatchScore(destination, query, tokens)
         if (pageScore !== null) matches.push({ destination, target: null, score: pageScore })
         for (const target of SETTINGS_SEARCH_TARGETS[destination.id] || []) {

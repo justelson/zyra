@@ -63,6 +63,12 @@ const layout = () => {
     const rows = [...list().children].map(row => row.getBoundingClientRect())
     check(rows.every(row => Math.abs(row.left - rows[0].left) < 1), 'rows share one left edge')
     check(rows.every(row => row.right <= innerWidth), 'rows stay inside the viewport')
+    for (const row of list().children) {
+        const menu = row.querySelector<HTMLButtonElement>('button[aria-label^="Manage "]')!
+        const chevron = row.querySelector('button:last-child > svg.lucide-chevron-right')?.closest('button')
+        check(chevron && menu.getBoundingClientRect().right <= chevron.getBoundingClientRect().left, 'the menu precedes the rightmost clickable chevron')
+        check(menu.querySelector('.lucide-ellipsis-vertical, .lucide-more-vertical'), 'project menu dots are vertical')
+    }
     const next = button('Next page')
     check(!next || next.getBoundingClientRect().bottom <= innerHeight, 'pagination stays visible')
     const scroller = list().parentElement!
@@ -82,14 +88,16 @@ Object.assign(window, { catalogCheck: (async () => {
     check(calls.includes('locate:project-2:folder-2'), 'Locate targets the unavailable association')
     await click('1 project with unavailable folders')
     await click('View folders for Harbor'); check(list().textContent?.includes('C:/work/projects/harbor'), 'project name expands real paths inline')
-    await click('View folders for Harbor'); check(!list().textContent?.includes('C:/work/projects/harbor'), 'click again to collapse')
+    await click('Hide paths for Harbor'); check(!list().textContent?.includes('C:/work/projects/harbor'), 'rightmost chevron collapses the same paths')
+    await click('Open folder details for Compass'); check(document.querySelector('[role="dialog"]')?.textContent?.includes('uses its home folder'), 'the home-only chevron opens folder details')
+    await click('Close dialog')
     await click('Manage Harbor'); await click('View folders'); check(document.querySelector('[role="dialog"]')?.textContent?.includes('C:/work/projects/harbor'), 'menu still opens folder details')
     await click('Close dialog')
     await click('Manage Harbor'); check(button('Remove custom icon'), 'custom icon actions stay available')
     await click('Add read-only folder'); check(calls.includes('add:project-0:read-only'), 'folder access reaches the existing callback')
     await click('Manage Harbor'); await click('Open project home'); check(calls.includes('home:project-0'), 'project home action keeps its existing callback')
     await click('Manage Harbor'); await click('Archive project'); check(!list().textContent?.includes('Harbor'), 'archive updates active rows')
-    await view('archived'); check(list().children.length === 2, 'archived view reads updated catalog')
+    await view('archived'); check(list().children.length === 2, 'archived view reads updated catalog'); layout()
     await click('Manage Harbor'); check(!button('Add read-only folder'), 'archived projects do not expose add-folder actions')
     await click('Restore project'); await view('active'); check(list().textContent?.includes('Harbor'), 'restore returns the project to active')
     await view('detected'); check(list().children.length === 1 && list().textContent?.includes('Discovered'), 'detected view shows the candidate')
@@ -98,4 +106,10 @@ Object.assign(window, { catalogCheck: (async () => {
     await view('active'); await click('New project'); check(calls.includes('create'), 'new project invokes creation')
     await search(''); layout()
     return ['search and pagination', 'project-name folder details', 'real action callbacks and folder access', 'archive and restore', 'detected review and dismissal', 'wide layout and visible pagination']
-})(), catalogNarrowCheck: async () => { await act(async () => { await delay() }); layout(); await click('Next page'); layout(); await click('Previous page'); check(list().textContent?.includes('Harbor'), 'previous page returns to the first projects'); return ['narrow layout and long names without horizontal overflow'] } })
+})(), catalogNarrowCheck: async () => {
+    await act(async () => { await delay() }); layout()
+    await click('Show paths for Harbor'); check(button('Hide paths for Harbor').getAttribute('aria-expanded') === 'true', 'narrow chevron expands')
+    await click('Hide paths for Harbor'); await click('Next page'); layout(); await click('Previous page')
+    check(list().textContent?.includes('Harbor'), 'previous page returns to the first projects')
+    return ['narrow layout, menu before clickable chevron and long names without horizontal overflow']
+} })

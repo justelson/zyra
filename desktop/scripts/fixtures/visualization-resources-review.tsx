@@ -1,4 +1,6 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useState, useRef } from 'react'
+import { useAssistantComposerFocus } from '../../src/renderer/src/pages/assistant/useAssistantComposerFocus'
+import { requestAssistantInspectorNavigation, subscribeAssistantInspectorNavigation, acknowledgeAssistantInspectorNavigation } from '../../src/renderer/src/pages/assistant/assistant-inspector-navigation'
 import { assistantStore } from '../../src/renderer/src/lib/assistant/assistant-store-core'
 import { subscribeCodeContext } from '../../src/renderer/src/pages/assistant/assistant-code-context'
 import { subscribeVisualizationContextRouting, useSavedVisualization } from '../../src/renderer/src/pages/assistant/visualization-context'
@@ -36,6 +38,14 @@ const listVisualizations = async ({ scope }: { scope: string }) => { (window as 
 Object.assign(window, { devscope: {
     assistant: {
         listVisualizations,
+        reviseVisualization: async (input: {baseVersion:number; expectedVersion:number; source:string; changeNote:string}) => {
+            const version = input.expectedVersion + 1
+            const previous = (window as any).fixtureSaved || html
+            const base = previous.versions.find((item: {version:number}) => item.version === input.baseVersion)
+            const resource = { ...previous, latestVersion:version, versions:[...previous.versions, { ...base, version, parentVersion:input.baseVersion, source:input.source, changeNote:input.changeNote }] }
+            ;(window as any).fixtureSaved = resource
+            return { success:true, resource }
+        },
         getVisualization: async ({ id }: { id: string }) => { (window as any).fixtureGetCalls = ((window as any).fixtureGetCalls || 0) + 1; if ((window as any).fixtureFailNextGet) { (window as any).fixtureFailNextGet = false; return { success: false, error: 'Fixture detail failure' } }; if ((window as any).fixturePauseNextGet) { (window as any).fixturePauseNextGet = false; return await new Promise(resolve => { (window as any).fixtureReleaseGet = () => { (window as any).fixtureReleaseGet = null; resolve({ success: true, resource: detailResources.find(resource => resource.id === id) }) } }) }; return { success: true, resource: detailResources.find(resource => resource.id === id) } },
     },
     copyToClipboard: async (text: string) => { (window as any).fixtureCopied = text; return { success: true } },
@@ -59,6 +69,17 @@ Object.assign(window, { fixtureRouted: routedContext, fixtureSubscribeOther: () 
 function Fixture() {
     useEffect(() => subscribeVisualizationContextRouting(), [])
     const [mode, setMode] = useState('library')
+    const [target,setTarget] = useState<{id:string; version:number}>()
+    Object.assign(window, { fixtureReveal: (scene: boolean) => requestAssistantInspectorNavigation({
+        workspace:'resources', threadId:'fixture-local', visualization:{ id:scene ? shapes.id : id, version:1 }
+    }) })
+    const input = useRef<HTMLTextAreaElement>(null)
+    useAssistantComposerFocus({ sessionId:'fixture-session', inputRef:input, inputDisabled:false, recorderRef:useRef(null), recorderActive:false })
+    useEffect(() => subscribeAssistantInspectorNavigation(request => {
+        if (request.workspace !== 'resources' || request.threadId !== 'fixture-local' || !request.visualization) return
+        acknowledgeAssistantInspectorNavigation(request)
+        setTarget(request.visualization); setMode('library-narrow')
+    }), [])
     const [revision, setRevision] = useState(0)
     const [streaming, setStreaming] = useState(true)
     const [prompt, setPrompt] = useState(0)
@@ -66,8 +87,9 @@ function Fixture() {
     const source = revision ? scene.replace('"#a58aff"', '"#ff6633"') : scene
     return <main className="flex h-screen min-h-0 flex-col">
         <nav className="flex shrink-0 gap-3 border-b p-3">{['library', 'library-narrow', 'library-unavailable', 'details', 'scene', 'embed', 'embed-tall', 'embed-diagram-tall', 'embed-diagram-wide', 'narrow', 'continuity', 'loading'].map(name => <button key={name} onClick={() => { window.devscope.assistant.listVisualizations = name === 'library-unavailable' ? undefined : listVisualizations as typeof window.devscope.assistant.listVisualizations; if (name === 'loading') { setStreaming(true); setComplete(false) }; setMode(name) }} data-fixture-mode={name}>{name}</button>)}<button onClick={() => setRevision(value => value + 1)} data-fixture-revise>Revise cube color</button><button data-fixture-settle onClick={() => setStreaming(false)}>Settle stream</button><button data-fixture-prompt onClick={() => setPrompt(value => value + 1)}>New prompt</button><button data-fixture-complete onClick={() => setComplete(true)}>Complete reference</button></nav>
+        <textarea data-draft ref={input} defaultValue="existing text" className="fixed bottom-0 right-0 size-1 opacity-0" />
         <div className="flex min-h-0 flex-1" id="fixture-content">
-        {mode.startsWith('library') ? <div className="flex min-h-0 flex-col" style={{ width: mode === 'library' ? '100%' : 320, maxWidth: '100%' }}><AssistantResourcesWorkspace key={mode} threadId="fixture-local" turns={prompt ? [{ id: `turn-${prompt}`, number: prompt, state: 'completed', reviewStatus: null, prompt: 'A new prompt', promptAvailable: true, promptAttachments: [], response: '', responseAvailable: true, historyUnavailable: false, searchText: '', createdAt: '2026-01-03T12:00:00.000Z', updatedAt: '2026-01-03T12:00:00.000Z', files: [], changes: [], additions: 0, deletions: 0 }] : []} projectPath={null} onOpenPreview={async () => {}} onOpenPreviewInNewTab={async () => {}} onOpenUrl={() => {}} onOpenDiff={() => {}} onOpenTurn={() => {}}/></div> : mode === 'details' || mode === 'narrow' ? <div data-fixture-narrow={mode === 'narrow' ? 'true' : undefined} className="flex min-h-0 flex-col" style={{ width: mode === 'narrow' ? 320 : '100%', maxWidth: '100%' }}><VisualizationResourceView resource={html} threadId="fixture-local" onOpenTurn={turnId => { (window as any).fixtureOpenedTurn = turnId }} onUseVersion={detail => { (window as any).fixtureUsed = detail; useSavedVisualization(detail) }}/></div> : mode === 'scene' ? <Scene3DViewer source={source} expanded/> : mode === 'continuity' || mode === 'loading' ? <VisualizationThreadContext.Provider value="fixture-local"><div className="w-full overflow-auto p-4"><AssistantMessageMarkdown cacheKey="stable-artifact-message" streaming={streaming} content={mode === 'loading' && !complete ? '<visualization-ref id="' + shapes.id + '" version="' : `<visualization-ref id="${shapes.id}" version="1" />\n<visualization-ref id="${id}" version="1" />`} /><div data-fixture-new-prompt>{prompt ? `User prompt ${prompt}` : ''}</div></div></VisualizationThreadContext.Provider> : <VisualizationThreadContext.Provider value="fixture-local"><div className="w-full p-4"><VisualizationMessage content={`Pinned original\n<visualization-ref id="${mode === 'embed-tall' ? tallHtml.id : mode === 'embed-diagram-tall' ? tallDiagram.id : mode === 'embed-diagram-wide' ? wideDiagram.id : id}" version="1" />\nThis message must stay on version one.`} streaming={false} renderMarkdown={text => <p>{text}</p>}/></div></VisualizationThreadContext.Provider>}
+        {mode.startsWith('library') ? <div className="flex min-h-0 flex-col" style={{ width: mode === 'library' ? '100%' : 320, maxWidth: '100%' }}><AssistantResourcesWorkspace key={mode} visualizationTarget={target} onTargetHandled={() => setTarget(undefined)} threadId="fixture-local" turns={prompt ? [{ id: `turn-${prompt}`, number: prompt, state: 'completed', reviewStatus: null, prompt: 'A new prompt', promptAvailable: true, promptAttachments: [], response: '', responseAvailable: true, historyUnavailable: false, searchText: '', createdAt: '2026-01-03T12:00:00.000Z', updatedAt: '2026-01-03T12:00:00.000Z', files: [], changes: [], additions: 0, deletions: 0 }] : []} projectPath={null} onOpenPreview={async () => {}} onOpenPreviewInNewTab={async () => {}} onOpenUrl={() => {}} onOpenDiff={() => {}} onOpenTurn={() => {}}/></div> : mode === 'details' || mode === 'narrow' ? <div data-fixture-narrow={mode === 'narrow' ? 'true' : undefined} className="flex min-h-0 flex-col" style={{ width: mode === 'narrow' ? 320 : '100%', maxWidth: '100%' }}><VisualizationResourceView resource={html} threadId="fixture-local" onOpenTurn={turnId => { (window as any).fixtureOpenedTurn = turnId }} onUseVersion={detail => { (window as any).fixtureUsed = detail; useSavedVisualization(detail) }}/></div> : mode === 'scene' ? <Scene3DViewer source={source} expanded/> : mode === 'continuity' || mode === 'loading' ? <VisualizationThreadContext.Provider value="fixture-local"><div className="w-full overflow-auto p-4"><AssistantMessageMarkdown cacheKey="stable-artifact-message" streaming={streaming} content={mode === 'loading' && !complete ? '<visualization-ref id="' + shapes.id + '" version="' : `<visualization-ref id="${shapes.id}" version="1" />\n<visualization-ref id="${id}" version="1" />`} /><div data-fixture-new-prompt>{prompt ? `User prompt ${prompt}` : ''}</div></div></VisualizationThreadContext.Provider> : <VisualizationThreadContext.Provider value="fixture-local"><div className="w-full p-4"><VisualizationMessage content={`Pinned original\n<visualization-ref id="${mode === 'embed-tall' ? tallHtml.id : mode === 'embed-diagram-tall' ? tallDiagram.id : mode === 'embed-diagram-wide' ? wideDiagram.id : id}" version="1" />\nThis message must stay on version one.`} streaming={false} renderMarkdown={text => <p>{text}</p>}/></div></VisualizationThreadContext.Provider>}
         </div>
     </main>
 }

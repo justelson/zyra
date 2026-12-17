@@ -1,10 +1,34 @@
 import { OpenAiLogo } from '@/components/ui/OpenAiLogo'
 import { OpenCodeLogo } from '@/components/ui/OpenCodeLogo'
 import { cn } from '@/lib/utils'
-import { modelRouteLabel } from './assistant-model-groups'
+import { Zap } from 'lucide-react'
+import { modelRouteLabel, type AssistantSpeedPreference } from './assistant-model-groups'
 import { SettingsProviderIcon } from '../settings/SettingsProviderIcon'
 
-export function RouteMark({ id }: { id: string }) {
+export function SpeedBolt({ speed, size = 14 }: { speed: AssistantSpeedPreference; size?: number }) {
+    return <span aria-hidden="true" className="relative inline-flex shrink-0 items-center justify-center" style={{ width: size, height: size }}>
+        {speed === 'ultrafast' && <Zap size={size} strokeWidth={2.2} fill="currentColor" className="absolute -top-0.5 -right-0.5" />}
+        <Zap size={size} strokeWidth={2.2} fill={speed ? 'currentColor' : 'transparent'} className={cn(
+            'relative transition-[fill,transform] duration-200 ease-out motion-reduce:transition-none',
+            speed === 'ultrafast' && '-translate-x-0.5 translate-y-0.5 [filter:drop-shadow(1px_-1px_0_var(--color-bg))]',
+            !speed && 'scale-90 -rotate-[8deg]'
+        )} />
+    </span>
+}
+
+export function RouteMark({ id, speed, summary }: { id: string; speed?: AssistantSpeedPreference; summary?: boolean }) {
+    if (!speed && !summary) return <ProviderMark id={id} />
+    const label = speed === 'ultrafast' ? 'Ultra Fast' : 'Fast'
+    return <span className="relative isolate inline-flex shrink-0 items-center pr-1">
+        <span className={cn('inline-flex', summary && 'opacity-80')}><ProviderMark id={id} /></span>
+        {speed && <span data-model-speed={label} title={label} className={cn('absolute right-0 z-10 inline-flex text-[#ffb000] [filter:drop-shadow(-1px_0_0_var(--color-bg))_drop-shadow(0_-1px_0_var(--color-bg))]', id.startsWith('opencode-harness/') ? '-top-0.5' : '-bottom-0.5')}>
+            <SpeedBolt speed={speed} size={11} />
+            <span className="sr-only">{label}</span>
+        </span>}
+    </span>
+}
+
+function ProviderMark({ id }: { id: string }) {
     const harness = id.startsWith('opencode-harness/')
     const maker = /gemini|gemma/i.test(id) ? 'gemini' : /claude|anthropic/i.test(id) ? 'claude' : null
     const openai = isGptFamilyModel({id}) || /openai[/-]|\/gpt-/i.test(id)

@@ -93,7 +93,8 @@ export function normalizeAgentRun(input = {}) {
     type: input.type ?? 'default',
     role: input.role ?? null,
     outcome: input.outcome ?? null,
-    maxTokens: Math.max(1, finiteInteger(input.maxTokens, 1_000_000)),
+    // Repeated cached input is usage, not an implicit spending limit.
+    ...(input.maxTokens != null ? { maxTokens: finitePositiveInteger(input.maxTokens, 'maxTokens') } : {}),
     timeoutMs: Math.min(86_400_000, Math.max(1, finiteInteger(input.timeoutMs, 3600_000))),
     conversationKind: getAgentConversationKind(input),
     workflowRunId: optionalString(input.workflowRunId) ?? null,

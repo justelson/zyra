@@ -50,8 +50,10 @@ try {
   await server.start();
   desktop = new ZyraAgentServerClient({ stateDirectory: dir, autoStart: false, clientId: 'parity:desktop', surface: 'desktop' });
   mobile = new ZyraAgentServerClient({ stateDirectory: dir, autoStart: false, clientId: 'parity:mobile', surface: 'mobile' });
-  await desktop.attach({ project: dir, session: canonical });
-  await mobile.request('session.join', { session: canonical, lastSequence: 0 });
+  await mobile.attach({ project: dir, session: canonical });
+  const firstView = (await desktop.request('catalog.list', {})).chats[0];
+  assert.deepEqual(firstView.config, { model: fixtureModel, thinking: 'high', runtimeMode: 'approval-required', codexServiceTier: 'default' }, 'Desktop receives only the live composer fields before attaching');
+  await desktop.request('session.join', { session: canonical, lastSequence: 0 });
   process.env.ZYRA_TERMINAL_HOST = 'preview';
   tui = await createZyraTuiClientRuntime({ project: dir, session: canonical, agentServer: { stateDirectory: dir, autoStart: true, verifyRuntimeRevision: true } });
   assert.equal(tui.agentServer.client.autoStart, false, 'Explicit host must not start or replace a server');
@@ -128,6 +130,9 @@ try {
 
   setCodexMode(tui, 'fast');
   await until(() => worker.config.codexServiceTier === 'priority');
+  const catalogConfig = (await desktop.request('catalog.get', { session: canonical })).chat.config;
+  assert.equal(catalogConfig.codexServiceTier, 'priority', 'a speed-only update reaches the next catalog read');
+  assert.equal(catalogConfig.runtimeMode, worker.config.runtimeMode);
   await until(() => mobileEvents.some(event => event.codexServiceTier === 'priority'));
   assert.ok(desktopEvents.some(event => event.codexServiceTier === 'priority'));
   await desktop.request('session.request', { sessionKey: canonical, type: 'configure', payload: { codexServiceTier: 'flex' } });

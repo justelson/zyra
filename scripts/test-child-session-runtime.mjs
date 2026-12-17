@@ -148,7 +148,7 @@ try {
   fleet = new AgentFleetController({ project: directory, rootSessionId: 'fixture-root', rootSession: { model, modelRuntime, modelRegistry },
     modelCatalog: [{ key: 'fixture/child-fixture', provider: model.provider, id: model.id, model, eligible: true, authenticated: true, availability: 'available', rejectionReasons: [], reasoning: true, toolUse: true, contextWindow: 8192 }] });
   await fleet.initialize({ installRoot: path.resolve('.') });
-  const spawned = await fleet.spawn({ prompt: 'Read the evidence.', model: 'inherit', tools: ['read'], readScope: ['.'], maxTurns: 8, background: true });
+  const spawned = await fleet.spawn({ prompt: 'Read the evidence.', model: 'inherit', tools: ['read'], readScope: ['.'], maxTurns: 2, background: true });
   const completed = await fleet.wait(spawned.agentRunId);
   assert.equal(completed.status, 'completed', completed.error?.message);
   const delegatedSession = fleet.completedHosts.get(spawned.agentRunId).requireSession();
@@ -157,7 +157,9 @@ try {
   assert.equal(delegatedEntry?.details?.text, 'Read the evidence.');
   assert.equal(delegatedSession.messages.some(message => message.role === 'user' && JSON.stringify(message.content).includes('Delegated goal:')), false);
   assert.ok(fleet.completedHosts.get(spawned.agentRunId).requireSession().modelRuntime === modelRuntime);
-  await fleet.send(spawned.agentRunId, 'Continue the evidence review.');
+  assert.ok(delegatedSession.messages.some(message => message.customType === 'zyra_agent_handoff'), 'the final tool continuation receives the handoff reminder');
+  await fleet.followup(spawned.agentRunId, 'Continue the evidence review.');
+  assert.equal(fleet.status(spawned.agentRunId).usage.requests, 3, 'a new task has a fresh turn allowance but keeps lifetime usage');
   assert.match(fleet.status(spawned.agentRunId).result.text, /Verified child result/);
   const previousHost = fleet.completedHosts.get(spawned.agentRunId);
   const beforeInfo = requests;

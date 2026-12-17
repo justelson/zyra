@@ -1076,6 +1076,9 @@ export class AssistantService {
     async listModels(forceRefresh = false) {
         await this.ensureReady()
         const knownModels = this.state.snapshot.knownModels
+        if (this.modelCatalogRefreshPromise && !forceRefresh && knownModels.length) {
+            return { success: true as const, models: structuredClone(knownModels) }
+        }
         if (this.modelCatalogRefreshPromise) {
             const result = await this.modelCatalogRefreshPromise
             if (forceRefresh || result.success) return result
@@ -1106,6 +1109,12 @@ export class AssistantService {
             }
         })()
         this.modelCatalogRefreshPromise = refreshPromise
+        if (!forceRefresh && knownModels.length) {
+            void refreshPromise.catch(() => { this.modelCatalogLastRefreshFailed = true }).finally(() => {
+                if (this.modelCatalogRefreshPromise === refreshPromise) this.modelCatalogRefreshPromise = null
+            })
+            return { success: true as const, models: structuredClone(knownModels) }
+        }
         try {
             const result = await refreshPromise
             if (forceRefresh || result.success) return result
@@ -3176,21 +3185,28 @@ export class AssistantService {
         return this.canonicalTypedVoiceCommitter
     }
 
-    private readonly pendingSelectionSyncs = new Set<string>()
+    private readonly pendingSelectionSyncs = new Map<string, Promise<void>>()
+
+    // Selection returns immediately. Only the composer needs to wait for the
+    // attachment's ordered updates, and never for a different selection.
+    async selectedConfigurationSequence(sessionId: string, threadId: string): Promise<number | null> {
+        const generation = this.navigationSelectionGeneration
+        await this.pendingSelectionSyncs.get(`${generation}:${sessionId}`)
+        const session = getSelectedSession(this.state.snapshot)
+        if (generation !== this.navigationSelectionGeneration || session?.id !== sessionId || getActiveThread(session)?.id !== threadId) return null
+        return this.state.snapshot.snapshotSequence
+    }
 
     private scheduleSelectedCanonicalSessionSynchronization(sessionId: string, generation: number): void {
         const key = `${generation}:${sessionId}`
         if (this.pendingSelectionSyncs.has(key)) return
-        this.pendingSelectionSyncs.add(key)
-        setImmediate(() => {
-            if (this.disposeRequested || generation !== this.navigationSelectionGeneration || this.state.snapshot.selectedSessionId !== sessionId) {
-                this.pendingSelectionSyncs.delete(key)
-                return
-            }
-            void this.synchronizeSelectedCanonicalSession(sessionId, generation).catch((error) => {
-                log.warn('[Assistant] Failed to synchronize the selected canonical chat after navigation', error)
-            }).finally(() => this.pendingSelectionSyncs.delete(key))
-        })
+        const sync = new Promise<void>(resolve => setImmediate(resolve)).then(async () => {
+            if (this.disposeRequested || generation !== this.navigationSelectionGeneration || this.state.snapshot.selectedSessionId !== sessionId) return
+            await this.synchronizeSelectedCanonicalSession(sessionId, generation)
+        }).catch(error => {
+            log.warn('[Assistant] Failed to synchronize the selected canonical chat after navigation', error)
+        }).finally(() => this.pendingSelectionSyncs.delete(key))
+        this.pendingSelectionSyncs.set(key, sync)
     }
 
     private async synchronizeSelectedCanonicalSession(sessionId: string, generation: number) {
@@ -4054,6 +4070,15 @@ export class AssistantService {
         return { success: true as const, resources, ...status,
             indexingOlder: status.indexingOlder || Boolean(canonicalChatId && (this.canonicalHistoryState.get(canonicalChatId)?.hasOlder ?? true))
         }
+    }
+
+    async reviseVisualization(input: import('../../shared/visualization-resources').ReviseVisualizationInput) {
+        await this.ensureReady()
+        const record = findThreadRecord(this.state.snapshot, String(input?.threadId || ''))
+        if (!record) throw new Error('Open the owning chat before saving a revision.')
+        const context = await this.getVisualizationContext(record.session, record.thread)
+        const resource = await this.visualizationLibrary.revise(context, input)
+        return { success: true as const, resource }
     }
 
     async getVisualization(input: GetVisualizationInput) {

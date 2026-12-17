@@ -6,6 +6,11 @@ import FilePreviewModal from '@/components/ui/FilePreviewModal'
 import { useFilePreview, type UseFilePreviewReturn } from '@/components/ui/file-preview/useFilePreview'
 import type { PreviewNavigationWorkspaceState } from '@/components/ui/file-preview/PreviewNavigationSidebar'
 import type { FilePreviewPresentationState } from '@/components/ui/file-preview/modalTypes'
+import { getFileExtension } from '@/lib/utils'
+import { getPathName, normalizePathKey } from '@/components/ui/file-preview/previewNavigationSidebar.tree'
+import type { AssistantDiffTarget, AssistantDiffTurn } from './assistant-diff-types'
+import { owningRoot, recentChanges, type Shortcut, type WorkingFile } from './assistant-files-priorities'
+import { FileScope } from './ProjectFileShortcuts'
 import { AssistantExplorerWorkspace } from './AssistantExplorerWorkspace'
 import { captureAssistantUtilityScrollAnchor, restoreAssistantUtilityScrollAnchor } from './assistant-utility-state-capsules'
 import { captureProductEvent } from '@/lib/product-analytics'
@@ -14,6 +19,11 @@ import { assistantFilesRootContext, buildAssistantFilesRoots, filesRootPathsEqua
 export const AssistantFilesWorkspace = memo(function AssistantFilesWorkspace({
     projectPath,
     projectRoots = [],
+    general = false,
+    onFolderChange,
+    sessionId,
+    turns,
+    onOpenChange,
     active = true,
     stateCapsule,
     onStateCapsuleChange,
@@ -22,6 +32,11 @@ export const AssistantFilesWorkspace = memo(function AssistantFilesWorkspace({
 }: {
     projectPath: string | null
     projectRoots?: AssistantChatScopeRoot[]
+    general?: boolean
+    onFolderChange?: (path: string) => void
+    sessionId?: string
+    turns?: AssistantDiffTurn[]
+    onOpenChange?: (target: AssistantDiffTarget) => void
     active?: boolean
     stateCapsule?: AssistantUtilityExplorerStateCapsule
     onStateCapsuleChange?: (capsule: AssistantUtilityExplorerStateCapsule) => void
@@ -48,11 +63,12 @@ export const AssistantFilesWorkspace = memo(function AssistantFilesWorkspace({
     }, [selectionContext, activeProjectPath])
     const modeOpenCapturedRef = useRef(false)
     const rootRef = useRef<HTMLElement | null>(null)
-    const initialNavigationState = useMemo<PreviewNavigationWorkspaceState>(() => capsuleMatchesActiveRoot ? ({
+    const [destination, setDestination] = useState<string>()
+    const initialNavigationState = useMemo<PreviewNavigationWorkspaceState>(() => destination && filesRootPathsEqual(owningRoot(roots, destination)?.path, activeProjectPath) ? { currentFolderPath: destination } : capsuleMatchesActiveRoot ? ({
         currentFolderPath: stateCapsule?.currentFolderPath,
         expandedPathKeys: stateCapsule?.expandedPaths,
         selectedPath: stateCapsule?.selectedPath
-    }) : ({}), [capsuleMatchesActiveRoot, stateCapsule])
+    }) : ({}), [destination, roots, activeProjectPath, capsuleMatchesActiveRoot, stateCapsule])
     const [navigationState, setNavigationState] = useState<PreviewNavigationWorkspaceState>(initialNavigationState)
     const [scrollAnchor, setScrollAnchor] = useState(stateCapsule?.scrollAnchor)
     const [previewPresentation, setPreviewPresentation] = useState<FilePreviewPresentationState | null>(() => (
@@ -145,7 +161,22 @@ export const AssistantFilesWorkspace = memo(function AssistantFilesWorkspace({
         if (!preview.previewFile) setPreviewPresentation(null)
     }, [preview.previewFile])
 
-    const handleRootChange = useCallback((path: string) => {
+    useEffect(() => {
+        if (active && navigationState.currentFolderPath) onFolderChange?.(navigationState.currentFolderPath)
+    }, [active, navigationState.currentFolderPath, onFolderChange])
+    const [recent, setRecent] = useState<{session?:string; paths:string[]}>({paths:[]})
+    useEffect(() => {
+        const path = preview.previewFile?.path
+        if (!path || general) return
+        setRecent(previous => ({ session:sessionId, paths:[path, ...(previous.session === sessionId ? previous.paths : []).filter(entry => !filesRootPathsEqual(entry, path)).slice(0,4)] }))
+    }, [preview.previewFile?.path, general, sessionId])
+    const working = useMemo(() => {
+        const items = new Map<string, WorkingFile>()
+        for (const path of recent.session === sessionId ? recent.paths : []) if (owningRoot(roots,path)) items.set(normalizePathKey(path), {path,type:'file'})
+        for (const [key,item] of recentChanges(turns || [], roots, projectPath)) items.set(key,item)
+        return items
+    }, [recent, roots, turns, projectPath, sessionId])
+    const handleRootChange = useCallback((path: string, item?: Shortcut) => {
         pendingHydrationRef.current = undefined
         hydratedPreviewPathRef.current = null
         setRootSelection({ context: selectionContext, path })
@@ -153,7 +184,13 @@ export const AssistantFilesWorkspace = memo(function AssistantFilesWorkspace({
         setScrollAnchor(undefined)
         setPreviewPresentation(null)
         closePreviewRef.current()
+        setDestination(item?.type === 'directory' ? item.path : undefined)
+        if (item?.type === 'file') {
+            const name = getPathName(item.path)
+            void openPreviewRef.current({ name, path:item.path }, getFileExtension(name))
+        }
     }, [selectionContext])
+    const fileScope = useMemo(() => ({ general, visible:active, roots, active:activeRoot, working, sessionId, openChange:onOpenChange, switchLocation:handleRootChange }), [general, active, roots, activeRoot, working, sessionId, onOpenChange, handleRootChange])
     // Equivalent scope snapshots must not invalidate the memoized Files tree.
     const rootOptionsKey = JSON.stringify(roots.map(({ id, path, label, access }) => ({ id, path, label, access })))
     const rootSelector = useMemo(() => {
@@ -178,6 +215,7 @@ export const AssistantFilesWorkspace = memo(function AssistantFilesWorkspace({
             aria-label="Files workspace"
         >
             <div className="relative flex min-h-0 flex-1 overflow-hidden">
+            <FileScope.Provider value={fileScope}>
             <AssistantExplorerWorkspace
                 key={`${activeProjectPath || 'detached'}:${hydrationKey}`}
                 projectPath={activeProjectPath}
@@ -188,6 +226,7 @@ export const AssistantFilesWorkspace = memo(function AssistantFilesWorkspace({
                 onWorkspaceStateChange={setNavigationState}
             />
 
+            </FileScope.Provider>
             {preview.previewFile ? (
                 <FilesPreviewBoundary resetKey={preview.previewFile.path} onClose={preview.closePreview}>
                     <FilePreviewModal

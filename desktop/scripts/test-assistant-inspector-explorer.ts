@@ -32,12 +32,12 @@ assert.deepEqual(readInspectorExplorerPreferences('C:/project', preferenceStorag
     expandedPathKeys: ['C:/project/src', 'C:/project/docs']
 })
 assert.deepEqual(readInspectorExplorerPreferences('C:/another-project', preferenceStorage), {
-    view: 'icons',
-    showHiddenFiles: true,
+    view: 'list',
+    showHiddenFiles: false,
     navigationPaneWidth: 318,
     currentFolderPath: null,
     expandedPathKeys: []
-}, 'view and navigation width persist globally while folder state remains project-scoped')
+}, 'navigation width persists globally but presentation and folder state are root-scoped')
 
 const selectionPaths = ['a', 'b', 'c', 'd']
 const toggledSelection = applyIconGridSelection(selectionPaths, new Set(['a']), 2, 0, 'toggle')

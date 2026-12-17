@@ -17,19 +17,24 @@ function normalizePathKey(pathValue: string): string {
 }
 
 export function getPreviewNavigatorFolderPath(pathValue: string, directoryTarget = false): string {
-    if (directoryTarget) return String(pathValue || '').replace(/[\\/]+$/, '')
+    if (directoryTarget) {
+        if (/^(?:[a-z]:)?[\\/]$/i.test(pathValue)) return pathValue
+        return String(pathValue || '').replace(/[\\/]+$/, '')
+    }
     const normalized = String(pathValue || '').replace(/\\/g, '/')
     const lastSlashIndex = normalized.lastIndexOf('/')
-    if (lastSlashIndex <= 0) return normalized
+    if (lastSlashIndex === 0) return '/'
+    if (lastSlashIndex === 2 && /^[a-z]:\//i.test(normalized)) return normalized.slice(0, 3)
+    if (lastSlashIndex < 0) return normalized
     return normalized.slice(0, lastSlashIndex)
 }
 
 function collectAncestorDirectoryPaths(rootPath: string, folderPath: string): string[] {
     const normalizedRoot = String(rootPath || '').replace(/\\/g, '/').replace(/\/+$/, '')
     const normalizedFolder = String(folderPath || '').replace(/\\/g, '/').replace(/\/+$/, '')
-    const rootKey = normalizePathKey(normalizedRoot)
+    const rootKey = normalizePathKey(rootPath).replace(/\/+$/, '')
     const folderKey = normalizePathKey(normalizedFolder)
-    if (!rootKey || !folderKey.startsWith(`${rootKey}/`)) return []
+    if (!rootPath || !folderKey.startsWith(`${rootKey}/`)) return []
 
     const paths: string[] = []
     const relativeSegments = normalizedFolder.slice(normalizedRoot.length + 1).split('/').filter(Boolean)
@@ -54,7 +59,7 @@ function resolveTreeRootPath(projectPath: string | undefined, folderPath: string
 
     if (
         normalizedFolderKey === normalizedProjectKey
-        || normalizedFolderKey.startsWith(`${normalizedProjectKey}/`)
+        || normalizedFolderKey.startsWith(normalizedProjectKey.endsWith('/') ? normalizedProjectKey : `${normalizedProjectKey}/`)
     ) {
         return trimmedProjectPath
     }

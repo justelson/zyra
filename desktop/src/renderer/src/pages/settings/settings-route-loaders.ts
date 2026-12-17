@@ -3,6 +3,7 @@ import { findSettingsDestination, getSettingsCategoryEntry, SETTINGS_NAVIGATION_
 export const loadSettingsShell = () => import('./SettingsShell')
 export const loadSettingsOverview = () => import('./SettingsOverview')
 export const loadGeneralSettings = () => import('../Settings')
+export const loadBetaSettings = () => import('./BetaSettings')
 export const loadKeyboardShortcutsSettings = () => import('./KeyboardShortcutsSettings')
 export const loadAppearanceSettings = () => import('./AppearanceSettings')
 export const loadAccountSettings = () => import('./AccountSettings')
@@ -29,6 +30,7 @@ export const loadAboutSettings = () => import('./AboutSettings')
 
 const destinationLoaders: Record<string, () => Promise<unknown>> = {
     general: loadGeneralSettings,
+    beta: loadBetaSettings,
     'keyboard-shortcuts': loadKeyboardShortcutsSettings,
     appearance: loadAppearanceSettings,
     'appearance-typography': loadAppearanceSettings,

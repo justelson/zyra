@@ -13,7 +13,7 @@ setSystemTime(new Date('2026-09-29T12:00:09.000Z'))
 try {
     const startup = renderToStaticMarkup(<TimelineWorkingIndicator startedAt={startedAt} />)
     assert.match(startup, /Working for 9s/, 'real working feedback and elapsed time remain visible')
-    assert.match(startup, /data-assistant-working-dots="true"/, 'startup retains the same quiet activity dots')
+    assert.match(startup, /data-assistant-working-spinner="true"/, 'startup retains the same quiet spinner')
     assert.doesNotMatch(startup, /lucide-chevron|<button|aria-expanded|aria-controls/, 'startup is not a pretend dropdown before updates exist')
     assert.doesNotMatch(startup, /h-px|border-b|data-assistant-work-summary-shell/, 'startup has no divider or expandable-work wrapper')
     assert.match(startup, /data-assistant-working-indicator="true"/)

@@ -13,6 +13,7 @@ import { FileActionsMenu, type FileActionsMenuItem } from '@/components/ui/FileA
 import { cn } from '@/lib/utils'
 import { isAssistantUserFacingSession } from '@/lib/assistant/selectors'
 import { RouteMark } from './RouteMark'
+import { threadModelSpeed } from './assistant-model-groups'
 import { AssistantProjectIcon } from './AssistantProjectIcon'
 import { AssistantWorkContextIcon } from './AssistantWorkContextIcon'
 import { resolveSidebarWorkContext } from './assistant-work-context'
@@ -236,7 +237,7 @@ function AgentInboxCard({ item, onSettle, props }: { item: SidebarItem; onSettle
                         <AssistantSessionTitleText sidebar title={title} generating={item.session.titleGenerating === true} className="min-w-0 flex-1 text-sm font-normal text-sparkle-text" />
                     </div>
                     <div className={cn('col-start-1 row-start-3 flex h-4 min-w-0 items-center gap-1.5 text-[11px] leading-4 text-sparkle-text-muted/75', hasStatus && 'pr-[max(3.25rem,52px)]')} data-agent-inbox-metadata data-zyra-part="sidebar.chatRow.model" data-agent-inbox-model={model.modelName || undefined}>
-                        {item.thread?.model ? <RouteMark id={item.thread.model} /> : null}
+                        {item.thread?.model ? <RouteMark id={item.thread.model} speed={threadModelSpeed(item.thread)} /> : null}
                         <span className="min-w-0 flex-1 truncate">{model.modelName || 'Assistant'}</span>
                         {item.pinned ? <span aria-label="Pinned chat" title="Pinned chat" className="inline-flex shrink-0"><Pin size={12} /></span> : null}
                         {item.thread?.agentNickname || item.thread?.source === 'subagent' || item.tuiOpen || item.mobileDevices.length > 0 ? <span className={cn('inline-flex shrink-0 items-center', hasStatus && 'translate-x-[max(3.25rem,52px)] transition-transform duration-150 ease-out group-hover/agent-inbox-row:translate-x-0 group-focus-visible/agent-inbox-row:translate-x-0 group-has-[:focus-visible]/agent-inbox-row:translate-x-0 group-has-[[aria-haspopup=menu][aria-expanded=true]]/agent-inbox-row:translate-x-0 motion-reduce:transition-none')} data-assistant-presence-group data-presence-action-slot={hasStatus || undefined}>

@@ -119,8 +119,9 @@ let shortcutsSuspended = false
 export function suspendShortcuts(suspended: boolean): void { shortcutsSuspended = suspended }
 /** Each process installs its own preference-backed reader; no disk/IPC in input handlers. */
 export function configureShortcutOverrides(reader: () => ShortcutOverrides): void { readOverrides = reader }
+const commandById = new Map<CommandId, Definition>(COMMANDS.map(command => [command.id, command]))
 export function effectiveBindings(id: CommandId, platform: ShortcutPlatform, overrides = readOverrides()): string[] {
-    const command: Definition = COMMANDS.find(command => command.id === id)!
+    const command = commandById.get(id)!
     const bindings = overrides[id] ?? (platform === 'darwin' ? command.mac ?? command.defaults : command.defaults)
     return [...new Set(bindings.map(binding => normalizeBinding(binding, platform)).filter((binding): binding is string => Boolean(binding)))]
 }
@@ -154,6 +155,24 @@ export function resolveShortcut(input: ShortcutInput, platform: ShortcutPlatform
 export function isManagedShortcutInput(input: ShortcutInput, platform: ShortcutPlatform): boolean {
     const binding = inputBinding(input)
     return Boolean(binding && COMMANDS.some(command => effectiveBindings(command.id, platform).includes(binding) || effectiveBindings(command.id, platform, {}).includes(binding)))
+}
+/** Compute the entire settings list once, comparing only commands sharing a binding. */
+export function conflictingCommands(platform: ShortcutPlatform, overrides = readOverrides()): Set<CommandId> {
+    const owners = new Map<string, Array<typeof COMMANDS[number]>>()
+    const conflicts = new Set<CommandId>()
+    for (const command of COMMANDS) {
+        for (const binding of effectiveBindings(command.id, platform, overrides)) {
+            const previous = owners.get(binding)
+            if (!previous) { owners.set(binding, [command]); continue }
+            for (const other of previous) {
+                if (!scopesOverlap(command.scope, other.scope)) continue
+                conflicts.add(command.id)
+                conflicts.add(other.id)
+            }
+            previous.push(command)
+        }
+    }
+    return conflicts
 }
 export function bindingConflicts(id: CommandId, binding: string, platform: ShortcutPlatform, overrides = readOverrides()): CommandId[] {
     const normalized = normalizeBinding(binding, platform)

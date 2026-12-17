@@ -382,11 +382,13 @@ export class DesktopAgentServerConnection {
                 localThreadId: payload['localThreadId'],
                 model: payload['model'],
                 thinking: payload['thinking'],
+                codexServiceTier: payload['codexServiceTier'],
                 profile: payload['profile'],
                 runtimeMode: payload['runtimeMode'],
                 webSearch: payload['webSearch'],
                 webFetch: payload['webFetch'],
                 noSession: payload['noSession'],
+                ...(payload['recoverTurnId'] ? { recoverTurnId: payload['recoverTurnId'] } : {}),
                 lastSequence: worker.latestSequence
             })
             const sessionKey = String(result['sessionKey'] || result['canonicalChatId'] || '')
@@ -428,6 +430,7 @@ export class DesktopAgentServerConnection {
                 agentServerPendingCompactions: Array.isArray(result['pendingOperations'])
                     ? (result['pendingOperations'] as ReplayEntry[]).filter(entry => asRecord(entry.event)?.type === 'compaction_start').map(entry => ({ sequence: entry.sequence, occurredAt: entry.occurredAt }))
                     : undefined,
+                agentServerTurnReceipt: result['turnReceipt'],
                 agentServerActiveTurnId: activeRequestContext?.['turnId'],
                 agentServerLatestTurnId: presenceLatestTurn?.['id'],
                 agentServerLatestTurnState: presenceLatestTurn?.['state'],

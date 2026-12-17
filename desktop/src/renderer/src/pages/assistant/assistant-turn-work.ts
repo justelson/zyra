@@ -428,12 +428,14 @@ export function groupTimelineRowsIntoWorkSummaries(input: {
     const response = activeFinalRow?.kind === 'message' ? activeFinalRow.message : null
     const completed = (activeTurnId && turnUsageById?.get(activeTurnId)?.state === 'completed')
         || (response?.turnId && turnUsageById?.get(response.turnId)?.state === 'completed')
-    // Some resumed streams omit phase. Only project their trailing answer;
-    // explicit commentary or subsequent work keeps the sequence expanded.
+    // A resumed stream can omit phase on progress and answers alike. Keep its
+    // trailing text visible, but only a final phase or completion may fold Work.
     const followingRows = response && isWorking ? rows.slice(activeFinalRowIndex + 1) : []
-    const trailingResponse = resumedWork && !activeCompaction && followingRows.every(row => row.kind === 'working')
+    const unmarkedText = response && !response.phase && response.text.trim()
     const terminalResponseVisible = isWorking && Boolean(pendingFinal || response?.phase === 'final_answer'
-        || (response && !response.phase && response.text.trim() && (completed || trailingResponse)))
+        || (unmarkedText && completed))
+    const showResponse = terminalResponseVisible || (unmarkedText && resumedWork && !activeCompaction
+        && followingRows.every(row => row.kind === 'working'))
     const postResponseCompactionRunning = terminalResponseVisible && followingRows.some(row =>
         row.kind === 'activity' && isContextCompactionActivity(row.activity) && getContextCompactionStatus(row.activity) === 'running')
     const ranges = new Map<number, { endIndex: number; summary: TimelineTurnWorkSummaryRow; visibleRows?: TimelineRenderRow[] }>()
@@ -457,7 +459,7 @@ export function groupTimelineRowsIntoWorkSummaries(input: {
             // A phase arrives before the first text delta. The empty message
             // is not rendered yet, but its metadata already closes Work.
             const terminalResponseIndex = activeFinalRowIndex >= 0 ? activeFinalRowIndex : rows.length
-            const activeEndIndex = terminalResponseVisible
+            const activeEndIndex = showResponse
                 ? Math.min(endIndex, terminalResponseIndex - 1)
                 : endIndex
             const activeRows = rows.slice(userIndex + 1, activeEndIndex + 1)
@@ -709,7 +711,7 @@ export function groupTimelineRowsIntoWorkSummaries(input: {
         }
     }
     let interrupted = false
-    const settled = displayRows.filter(row => !(row.kind === 'working' && terminalResponseVisible && !postResponseCompactionRunning)).map((row): TimelineDisplayRow => {
+    const settled = displayRows.filter(row => !(row.kind === 'working' && showResponse && !postResponseCompactionRunning)).map((row): TimelineDisplayRow => {
         if (row.kind === 'turn-work-summary' && row.outcome === 'interrupted') {
             interrupted = true
             const legacy = legacyInterruption.get(row.id)

@@ -837,6 +837,7 @@ function ComposerViewWithQueue({
                                         isCompactFooter={controller.isCompactFooter}
                                         placement={controller.placement}
                                         controlsLocked={capabilities.controlsLocked}
+                                        configurationLoading={controller.configurationLoading}
                                         modelDropdownRef={controller.modelDropdownRef}
                                         showModelDropdown={controller.showModelDropdown}
                                         setShowModelDropdown={controller.setShowModelDropdown}
@@ -860,6 +861,7 @@ function ComposerViewWithQueue({
                                         selectedEffort={controller.selectedEffort}
                                         setSelectedEffort={controller.setSelectedEffort}
                                         EFFORT_LABELS={controller.EFFORT_LABELS}
+                                        openCodeSpeeds={controller.openCodeSpeeds}
                                         serviceTiers={controller.selectedModelMetadata?.serviceTiers}
                                         fastModeEnabled={controller.effectiveSpeed}
                                         setFastModeEnabled={controller.setFastModeEnabled}

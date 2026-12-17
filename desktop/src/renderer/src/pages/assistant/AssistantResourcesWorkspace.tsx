@@ -1,8 +1,8 @@
 import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { ArrowUpRight, Box, Code2, Copy, ExternalLink, FileClock, Globe2, Image as ImageIcon, Library, LoaderCircle, Search, Workflow, X } from 'lucide-react'
 import type { VisualizationResource } from '@shared/visualization-resources'
+import { leaveVisualization } from '../../components/ui/visualization-resource/visualization-leave'
 import { VisualizationResourceView } from '@/components/ui/visualization-resource/VisualizationResourceView'
-import { VisualizationNavigator } from '@/components/ui/visualization-resource/VisualizationNavigator'
 import { VisualizationLibraryControls, type VisualizationLibraryLoad } from '@/components/ui/visualization-resource/VisualizationLibraryControls'
 import { visualizationEmbed, visualizationKindLabel } from '@/components/ui/visualization-resource/visualization-resource-utils'
 import type { AssistantUtilityResourcesStateCapsule } from '@shared/assistant/utility-window'
@@ -104,6 +104,8 @@ const ResourceImagePreview = memo(function ResourceImagePreview({ resource }: { 
 
 export const AssistantResourcesWorkspace = memo(function AssistantResourcesWorkspace({
     active = true,
+    visualizationTarget,
+    onTargetHandled,
     threadId,
     turns,
     projectPath,
@@ -116,6 +118,8 @@ export const AssistantResourcesWorkspace = memo(function AssistantResourcesWorks
     onStateCapsuleChange
 }: {
     active?: boolean
+    visualizationTarget?: { id: string; version: number }
+    onTargetHandled?: () => void
     threadId?: string
     turns: AssistantDiffTurn[]
     projectPath: string | null
@@ -138,9 +142,11 @@ export const AssistantResourcesWorkspace = memo(function AssistantResourcesWorks
     const [scrollAnchor, setScrollAnchor] = useState(stateCapsule?.scrollAnchor)
     const pendingHydrationRef = useRef(stateCapsule)
     const [error, setError] = useState<string | null>(null)
+    const [pinned, setPinned] = useState<{ id: string; version: number; visit: number }>()
     const [openingResourceId, setOpeningResourceId] = useState<string | null>(null)
     const [previewFile, setPreviewFile] = useState<ComposerContextFile | null>(null)
     const [visualizations, setVisualizations] = useState<VisualizationResource[]>([])
+    const onRevisionSaved = (next: VisualizationResource) => setVisualizations(items => items.map(item => item.id === next.id ? next : item))
     const [visualizationScope, setVisualizationScope] = useState<'thread' | 'project'>('thread')
     const [visualizationLoad, setVisualizationLoad] = useState<VisualizationLibraryLoad>('idle')
     const [visualizationError, setVisualizationError] = useState('')
@@ -151,6 +157,7 @@ export const AssistantResourcesWorkspace = memo(function AssistantResourcesWorks
     const detailRequest = useRef(0)
     const selectResource = useCallback((id: string | null) => {
         if (id !== selectedResourceId) {
+            setPinned(undefined)
             // Selection owns its detail/error state. Ignore a late result from
             // the previous resource before starting this metadata-only load.
             ++detailRequest.current
@@ -346,6 +353,19 @@ export const AssistantResourcesWorkspace = memo(function AssistantResourcesWorks
         const target = resourceIndex.resources.find(resource => resource.id === selectedResourceId)
         if (target) void openResource(target)
     }, [selectedVisualization, selectedResourceId, resourceIndex.resources, openingResourceId, error, openResource])
+    useEffect(() => {
+        if (!active || !visualizationTarget) return
+        if (visualizationScope !== 'thread') { setVisualizationScope('thread'); return }
+        if (visualizationLoad !== 'ready') return
+        setQuery(''); setFilter('all'); setSourceFilter('all'); setTurnFilter('all')
+        if (deferredQuery) return // Wait for the library to stop filtering out the target.
+        const id = `visualization:${visualizationTarget.id}`
+        selectResource(id)
+        // A repeat click should leave Code/Versions and restore the exact pinned preview.
+        setPinned(previous => ({ ...visualizationTarget, visit: (previous?.visit ?? 0) + 1 }))
+        if (!resourceIndex.resources.some(item => item.id === id)) setError('This visualization is unavailable in this chat.')
+        onTargetHandled?.()
+    }, [active, visualizationTarget, visualizationScope, visualizationLoad, deferredQuery, selectResource, resourceIndex.resources, onTargetHandled])
 
     const copyResource = useCallback(async (resource: AssistantResource) => {
         const value = resource.visualization ? visualizationEmbed(resource.visualization.id, resource.visualization.latestVersion) : resource.path || resource.url || resource.attachment?.path || inlineImageData(resource) || resource.title
@@ -374,7 +394,7 @@ export const AssistantResourcesWorkspace = memo(function AssistantResourcesWorks
             className="assistant-resources-workspace flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[color-mix(in_srgb,var(--color-bg)_96%,black)]"
             aria-label="Resources workspace"
         >
-            <div className="assistant-resources-toolbar flex h-9 shrink-0 items-center gap-1.5 border-b border-white/[0.07] px-2">
+            {(wideLayout || !selectedVisualization) && <div className="assistant-resources-toolbar flex h-9 shrink-0 items-center gap-1.5 border-b border-white/[0.07] px-2">
                 <Library size={12} className="shrink-0 text-[var(--accent-primary)]/75" />
                 <div className="assistant-resources-search flex h-6 min-w-0 flex-1 items-center gap-1.5 border border-white/[0.08] bg-white/[0.02] px-2 focus-within:border-[var(--accent-primary)]/30">
                     <Search size={10} className="shrink-0 text-sparkle-text-muted/45" />
@@ -387,14 +407,14 @@ export const AssistantResourcesWorkspace = memo(function AssistantResourcesWorks
                     load={visualizationLoad}
                     error={visualizationError}
                     status={visualizationStatus}
-                    onScopeChange={setVisualizationScope}
+                    onScopeChange={scope => leaveVisualization(() => setVisualizationScope(scope))}
                     onRetry={() => setRetry(value => value + 1)}
                     onIndexOlder={() => { indexOlderRequest.current = true; setRetry(value => value + 1) }}
                 />
                 <span className="assistant-resources-summary hidden shrink-0 font-mono text-[9px] text-sparkle-text-muted/55">{visibleResources.length === resourceIndex.resources.length ? `${visibleResources.length} resources` : `${visibleResources.length} of ${resourceIndex.resources.length}`}</span>
-            </div>
+            </div>}
 
-            {showResourceFilters && !wideLayout ? (
+            {showResourceFilters && !wideLayout && !selectedVisualization ? (
                 <div className="assistant-resources-filters flex h-8 shrink-0 items-center gap-1 border-b border-white/[0.06] px-2">
                     {availableResourceFilters.map((entry) => <button key={entry.id} type="button" onClick={() => setFilter(entry.id)} aria-pressed={filter === entry.id} className={cn('inline-flex h-6 items-center gap-1.5 rounded-md px-2 text-[9px] font-medium transition-colors', filter === entry.id ? 'bg-[var(--surface-active)] text-sparkle-text' : 'text-sparkle-text-muted/65 hover:bg-[var(--surface-hover)] hover:text-sparkle-text-secondary')}><span>{entry.label}</span><span className="font-mono text-[7px] text-sparkle-text-muted/45">{kindCounts[entry.id]}</span></button>)}
                 </div>
@@ -414,8 +434,8 @@ export const AssistantResourcesWorkspace = memo(function AssistantResourcesWorks
                     sourceCounts={sourceCounts}
                     turnOptions={turnOptions}
                     renderPreview={renderResourcePreview}
-                    renderDetails={(resource) => resource.visualization ? <VisualizationResourceView key={resource.id} resource={resource.visualization} relatedResources={visualizations} threadId={threadId} onOpenTurn={onOpenTurn} onClose={() => setSelectedResourceId(null)}/> : null}
-                    onSelectResource={selectResource}
+                    renderDetails={(resource) => resource.visualization ? <VisualizationResourceView readOnly={visualizationStatus.readOnly} onSaved={onRevisionSaved} key={`${resource.id}:${pinned?.visit ?? 0}`} resource={resource.visualization} initialVersion={pinned?.id === resource.visualization.id ? pinned.version : undefined} relatedResources={visualizations} threadId={threadId} onOpenTurn={onOpenTurn} onClose={() => selectResource(null)}/> : null}
+                    onSelectResource={id => { if (id !== selectedResourceId) leaveVisualization(() => selectResource(id)) }}
                     onKindFilterChange={setFilter}
                     onSourceFilterChange={setSourceFilter}
                     onTurnFilterChange={setTurnFilter}
@@ -425,8 +445,7 @@ export const AssistantResourcesWorkspace = memo(function AssistantResourcesWorks
                     onOpenDiff={onOpenDiff}
                 />
             ) : selectedVisualization ? <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-                <VisualizationNavigator compact resources={visualizations} selectedId={selectedVisualization.id} onSelect={item => { const target = resourceIndex.resources.find(resource => resource.visualization?.id === item.id); if (target) void openResource(target) }}/>
-                <VisualizationResourceView key={selectedVisualization.id} resource={selectedVisualization} relatedResources={visualizations} threadId={threadId} onOpenTurn={onOpenTurn} onClose={() => setSelectedResourceId(null)}/>
+                <VisualizationResourceView compact readOnly={visualizationStatus.readOnly} onSaved={onRevisionSaved} key={`${selectedVisualization.id}:${pinned?.visit ?? 0}`} resource={selectedVisualization} initialVersion={pinned?.id === selectedVisualization.id ? pinned.version : undefined} relatedResources={visualizations} threadId={threadId} onOpenTurn={onOpenTurn} onClose={() => selectResource(null)}/>
             </div> : (
                 <ResourceCompactTable
                     resources={visibleResources}

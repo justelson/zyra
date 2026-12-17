@@ -143,9 +143,7 @@ export async function handleGetFileTree(
     try {
         const normalizedProjectPath = normalizePathForComparison(resolvedProjectPath)
         const normalizedRootPath = normalizePathForComparison(resolvedRootPath)
-        const rootPathPrefix = process.platform === 'win32'
-            ? `${normalizedProjectPath}\\`
-            : `${normalizedProjectPath}/`
+        const rootPathPrefix = normalizedProjectPath.endsWith(sep) ? normalizedProjectPath : normalizedProjectPath + sep
 
         if (
             normalizedRootPath !== normalizedProjectPath

@@ -25,6 +25,8 @@ import { isSupportingAgentMessage } from '../threads/message-origin.mjs';
 import { ChildThreadWorker } from './child-thread-worker.mjs';
 import { agentEndOutcome } from './agent-end-outcome.mjs';
 import { ServerPluginAuthority } from "./plugin-authority.mjs";
+import { TurnReceipts } from './turn-receipts.mjs';
+import { ModelDiscovery } from './model-discovery.mjs';
 import { AgentEventJournal } from "./event-journal.mjs";
 import { requestAgentAppOperation, completeAgentAppOperation, validateAgentAppOperation } from './app-operations.mjs';
 import { CanonicalChatCatalog } from "./catalog.mjs";
@@ -99,6 +101,7 @@ export class ZyraAgentServer extends EventEmitter {
     this.threads = new AgentThreadCoordinator(this);
     this.pluginAuthority = new ServerPluginAuthority();
     this.utilityWorker = null;
+    this.modelDiscovery = new ModelDiscovery(this);
     this.canonicalMessageQueues = new Map();
     this.desktopWorkspaceRequests = new Map();
     this.appRequests = new Map();
@@ -422,15 +425,11 @@ export class ZyraAgentServer extends EventEmitter {
       return { prepared: true };
     }
     if (method === "runtime.models") {
-      return this.getUtilityWorker().request("warmup", {
-        forceRefresh: params.forceRefresh === true,
-        skipAvailability: params.skipAvailability === true,
-        serverOwnedHarness: true,
-      }, { timeoutMs: 60_000 });
+      return this.modelDiscovery.refresh(params);
     }
     if (method === "runtime.generateText") {
       const timeoutMs = Math.max(1_000, Math.min(120_000, Number(params.timeoutMs) || 60_000));
-      return this.getUtilityWorker().request("generate_text", params, { timeoutMs });
+      return this.modelDiscovery.generate(params, timeoutMs);
     }
     if (method === "desktop.workspace.open") return this.openDesktopWorkspace(client, params);
     if (method === "auth.refresh") return this.refreshAuthProvider(client, params);
@@ -558,7 +557,7 @@ export class ZyraAgentServer extends EventEmitter {
       if (session.connectPromise) await session.connectPromise;
       if (session.disposed) throw new AgentServerProtocolError("Chat is no longer active.", "AGENT_SERVER_SESSION_NOT_FOUND");
       session.attach(client);
-      return this.attachmentSnapshot(session, params.lastSequence);
+      return this.attachmentSnapshot(session, params.lastSequence, params.recoverTurnId);
     }
     const session = this.requireSession(params.sessionKey);
     if (!session.clients.has(client)) {
@@ -723,8 +722,11 @@ export class ZyraAgentServer extends EventEmitter {
     const connected = this.sessions.get(chat.canonicalChatId)?.connectedResult;
     if (!connected && chat.model == null) this.catalog.index?.queueModelPresentations?.([chat.canonicalChatId]);
     const presence = this.sessionPresence(chat.canonicalChatId);
+    const live = connected?.config ?? connected;
+    const model = normalizeChatModel(live?.model || connected?.model) || normalizeChatModel(chat.model);
     return { ...chat, settled: ['running', 'background'].includes(presence.state) || presence.attention ? false : chat.settled,
-      model: normalizeChatModel(connected?.config?.model || connected?.model) || normalizeChatModel(chat.model), presence };
+      model, presence,
+      ...(live ? { config: { model, thinking: live.thinking, runtimeMode: live.runtimeMode, codexServiceTier: live.codexServiceTier } } : {}) };
   }
   sessionPresence(sessionKeyValue) {
     const sessionKey = String(sessionKeyValue || "").trim();
@@ -760,7 +762,7 @@ export class ZyraAgentServer extends EventEmitter {
     this.utilityWorker = this.createWorker({ root: this.root, cwd: this.root });
     this.utilityWorker.on("stderr", (text) => this.emit("worker-stderr", { sessionKey: "utility", text }));
     this.utilityWorker.on("worker-error", (error) => this.emit("worker-error", { sessionKey: "utility", error }));
-    this.utilityWorker.on("exit", () => { this.utilityWorker = null; });
+    this.utilityWorker.on("exit", () => { if (this.utilityWorker === worker) this.utilityWorker = null; });
     const worker = this.utilityWorker;
     worker.on('harness-transport-request', message => {
       // Only this server-owned utility worker can request the descriptor. It
@@ -810,7 +812,7 @@ export class ZyraAgentServer extends EventEmitter {
       view.connectedResult = { ...connected, project: linked.owner.connectedResult.project, cwd: linked.agent.cwd || linked.owner.connectedResult.cwd };
       view.attach(client);
       this.catalog.recordAttachment({ canonicalChatId: view.sessionKey, project, localThreadId: params.localThreadId, aliases: [params.session], surface: client.surface });
-      return this.attachmentSnapshot(view, params.lastSequence);
+      return this.attachmentSnapshot(view, params.lastSequence, params.recoverTurnId);
     }
     const requestedCanonicalId = requested?.canonicalChatId || this.catalog.resolveAlias(params.session || params.localThreadId || "");
     const sessionProject = params.project || requested?.project || project;
@@ -894,7 +896,7 @@ export class ZyraAgentServer extends EventEmitter {
     session.attach(client);
     this.threads.registerAgentThreads(session);
     void this.threads.pump().catch(error => this.emit('worker-error', { sessionKey: session.sessionKey, error }));
-    return this.attachmentSnapshot(session, params.lastSequence);
+    return this.attachmentSnapshot(session, params.lastSequence, params.recoverTurnId);
   }
 
   findAgentOwner(canonicalId) {
@@ -921,13 +923,15 @@ export class ZyraAgentServer extends EventEmitter {
     return view;
   }
 
-  attachmentSnapshot(session, afterSequence) {
+  attachmentSnapshot(session, afterSequence, recoverTurnId) {
+    const receipt = recoverTurnId ? session.receipts?.status(assertAgentServerIdentifier(recoverTurnId, 'turn id')) : null;
     const lastSequence = Math.max(0, Number(afterSequence) || 0);
     return {
       sessionKey: session.sessionKey,
       canonicalChatId: session.sessionKey,
       connected: session.connectedResult,
       replay: session.replay(lastSequence),
+      ...(recoverTurnId ? { turnReceipt: receipt ?? { id: recoverTurnId, state: 'unknown' } } : {}),
       pendingAttention: [...session.pendingAttentionEvents.values()],
       pendingOperations: [...session.pendingOperationEvents.values()].sort((a, b) => a.sequence - b.sequence),
       liveMessage: session.liveMessage,
@@ -1176,6 +1180,9 @@ class ServerOwnedSession {
         for (const session of owned) if (session.latestTurn?.state === 'running') session.publish({ type: 'zyra_server_turn_completed', turnId: session.latestTurn.id, outcome: 'interrupted', interruption: { kind: 'stopped', source: 'user' } });
         for (const session of owned) { session.dispose('Stopped for agent update.'); this.server.removeSession(session); }
       } else {
+        const id = this.activeRequestContext?.turnId;
+        if (id && !this.isTurnTerminal(id)) this.publish({ type: 'zyra_server_turn_completed', turnId: id,
+          outcome: 'interrupted', errorMessage: 'Agent worker exited. Inspect unfinished actions before continuing.' });
         this.publish({ type: "server.worker.exited", error: error.message, ...(diagnostic ? { diagnostic } : {}) });
         this.server.removeSession(this);
       }
@@ -1248,6 +1255,7 @@ class ServerOwnedSession {
     const pendingEvents = this.events;
     const journal = new AgentEventJournal(this.journalDirectory, canonicalChatId);
     this.journal = journal;
+    this.receipts = new TurnReceipts(journal);
     this.eventWindow.reset(journal.replay(0));
     this.sequence = journal.latestSequence();
     for (const pending of pendingEvents) {
@@ -1256,6 +1264,22 @@ class ServerOwnedSession {
       this.journal.append(entry);
     }
     this.rebuildLatestTurnSummary();
+    // No live owner exists when a fresh session opens its durable journal.
+    for (const record of this.receipts.records.values()) {
+      if (record.completedAt || record.owner === this.receipts.owner) continue;
+      if (this.isTurnTerminal(record.id) && this.events.some(entry =>
+        entry.event?.type === 'zyra_server_turn_completed' && (entry.requestContext?.turnId || entry.event.turnId) === record.id)) {
+        this.receipts.record(record.id, { state: this.latestTurn.state, completedAt: Date.parse(this.latestTurn.completedAt) });
+      } else if (!this.latestTurn || this.latestTurn.id === record.id || record.sequence > this.sequence) {
+        // A lone agent_end in replay can precede compaction and queued steering.
+        if (this.latestTurn?.id === record.id) this.latestTurn = { ...this.latestTurn, state: 'running', completedAt: null };
+        this.publish({ type: 'zyra_server_turn_completed', turnId: record.id, outcome: 'interrupted',
+          ...(record.stopRequested ? { interruption: { kind: 'stopped', source: 'user' } } : {}),
+          errorMessage: record.stopRequested ? 'Stopped by user.' : 'The previous worker ended. Verify unfinished actions before continuing.' });
+      } else {
+        this.receipts.record(record.id, { state: 'interrupted', completedAt: Date.now() });
+      }
+    }
     const liveQuestionIds = new Set(this.pendingUserInputRequestIds);
     for (const id of this.pendingUserInputRequestIds) this.pendingAttentionEvents.delete(id);
     this.pendingUserInputRequestIds.clear();
@@ -1388,6 +1412,10 @@ class ServerOwnedSession {
         },
         (prompt, context, mode) => this.continueUserInput(prompt, context, mode === 'async' ? questionEpoch : continuationEpoch, mode, payload.requestId)) : null;
     if (type === "abort") {
+      if (stoppingTurnId && this.receipts?.status(stoppingTurnId)) {
+        try { this.receipts.record(stoppingTurnId, { stopRequested: true }); }
+        catch (error) { this.server.emit('journal-error', { sessionKey: this.sessionKey, error }); }
+      }
       this.publish({ type: 'user_input_continuation_epoch', epoch: this.userInputContinuationEpoch + 1 });
       this.releaseUserInputContinuations(new Error('The queued question continuation was stopped.'));
     }
@@ -1401,6 +1429,9 @@ class ServerOwnedSession {
     }
     if (ownsTurn && !requestContext?.turnId) {
       throw new AgentServerProtocolError("Prompt requests require a durable turn id.");
+    }
+    if (type === 'prompt' && this.receipts?.status(requestContext.turnId)) {
+      throw new AgentServerProtocolError('This turn was already accepted. Reattach to check its status.', 'AGENT_SERVER_DUPLICATE_TURN');
     }
     // Validate attachments before accepting a visible prompt, using the worker's contract.
     const promptImages = type === "prompt" ? normalizePromptImages(payload?.images) : undefined;
@@ -1418,6 +1449,9 @@ class ServerOwnedSession {
       this.server.pluginAuthority.assertAllowed(this.sessionKey, this.pluginSkillSources);
     }
     this.server.assertWorkAdmission();
+    if (type === 'prompt' && this.receipts && !this.receipts.accept(requestContext.turnId, this.sequence + 1)) {
+      throw new AgentServerProtocolError('This turn was already accepted. Reattach to check its status.', 'AGENT_SERVER_DUPLICATE_TURN');
+    }
     clearTimeout(this.idleTimer);
     this.idleTimer = null;
     this.activeRequests += 1;
@@ -1455,10 +1489,19 @@ class ServerOwnedSession {
         if (initialChatTitleState(chat, metadata).eligible && !metadata.titleSource) {
           await this.server.catalog.updateChat(this.sessionKey, { title: chat.title, titleSource: 'initial', initializeTitle: true });
         }
-        payload = { ...payload, chatTitleState: initialChatTitleState(chat, this.server.catalog.record.metadata[this.sessionKey] || {}), workContext: chat.workContext || metadata.workContext || null };
+        if (continuationEpoch !== this.userInputContinuationEpoch || this.isTurnTerminal(requestContext.turnId)) {
+          throw new Error('Turn stopped before dispatch.');
+        }
+        payload = { ...payload, acceptedAt: this.receipts?.status(requestContext.turnId)?.acceptedAt ?? Date.now(), chatTitleState: initialChatTitleState(chat, this.server.catalog.record.metadata[this.sessionKey] || {}), workContext: chat.workContext || metadata.workContext || null };
       }
       this.server.assertWorkAdmission();
       const result = await (approvalResponsePromise || userInputResponsePromise || this.worker.request(type, payload));
+      if (type === 'steer' && payload?.targetTurnId && this.receipts?.status(payload.targetTurnId)) {
+        const id = payload.targetTurnId;
+        const record = this.receipts.status(id);
+        try { this.receipts.record(id, { steeringVersion: (record.steeringVersion || 0) + 1 }); }
+        catch (error) { this.server.emit('journal-error', { sessionKey: this.sessionKey, error }); }
+      }
       if (type === 'abort' && result?.aborted !== false && stoppingTurnId
         && this.activeRequestContext?.turnId === stoppingTurnId
         && this.latestTurn?.id === stoppingTurnId && this.latestTurn.state === 'running') {
@@ -1584,6 +1627,7 @@ class ServerOwnedSession {
     if (this.revocationPromise && (event?.type === 'agent_end' || event?.type === 'zyra_server_turn_completed')) {
       event = { type: 'zyra_server_turn_completed', outcome: 'interrupted', turnId: event.turnId || this.latestTurn?.id };
     }
+    if (event?.type === 'zyra_server_turn_completed' && this.receipts?.status(event.turnId || this.activeRequestContext?.turnId)?.completedAt) return;
     const userInputResponseState = event?.type === "user_input_resolved" && event.requestId
       ? this.userInputResponseStates.get(String(event.requestId))
       : null;
@@ -1598,19 +1642,22 @@ class ServerOwnedSession {
     this.updateRuntimeSummary(event, publishedRequestContext, occurredAt);
     if (event?.type === 'agent_start') this.server.broadcastCatalogChanged({ canonicalChatId: this.sessionKey, presence: true });
     if (event?.type === "session_config") {
+      const previous = this.connectedResult?.config ?? this.connectedResult ?? {};
       const config = {
-        model: event.model ?? this.connectedResult?.config?.model ?? this.connectedResult?.model,
-        thinking: event.thinking,
-        codexServiceTier: event.codexServiceTier ?? this.connectedResult?.config?.codexServiceTier,
-        profile: event.profile,
-        runtimeMode: event.runtimeMode,
-        webSearch: event.webSearch,
-        webFetch: event.webFetch
+        model: event.model ?? previous.model ?? this.connectedResult?.model,
+        thinking: event.thinking ?? previous.thinking,
+        codexServiceTier: event.codexServiceTier ?? previous.codexServiceTier,
+        profile: event.profile ?? previous.profile,
+        runtimeMode: event.runtimeMode ?? previous.runtimeMode,
+        webSearch: event.webSearch ?? previous.webSearch,
+        webFetch: event.webFetch ?? previous.webFetch
       };
-      const previousModel = normalizeChatModel(this.connectedResult?.config?.model || this.connectedResult?.model);
       this.connectedResult = { ...(this.connectedResult || {}), ...config, config,
         ...(event.modelInfo ? { modelInfo: event.modelInfo } : {}) };
-      if (normalizeChatModel(config.model) !== previousModel) this.server.broadcastCatalogChanged({ canonicalChatId: this.sessionKey, model: true });
+      if (normalizeChatModel(config.model) !== normalizeChatModel(previous.model) || config.thinking !== previous.thinking
+        || config.runtimeMode !== previous.runtimeMode || config.codexServiceTier !== previous.codexServiceTier) {
+        this.server.broadcastCatalogChanged({ canonicalChatId: this.sessionKey, model: true });
+      }
     }
     const fleetSnapshot = event?.fleet || event?.fleetSnapshot;
     if (fleetSnapshot && typeof fleetSnapshot === "object" && !Array.isArray(fleetSnapshot)) {
@@ -1650,6 +1697,7 @@ class ServerOwnedSession {
     this.updatePendingOperations(entry);
     try {
       this.journal?.append(entry);
+      this.receipts?.observe(entry);
     } catch (error) {
       this.server.emit("journal-error", { sessionKey: this.sessionKey, error });
     }

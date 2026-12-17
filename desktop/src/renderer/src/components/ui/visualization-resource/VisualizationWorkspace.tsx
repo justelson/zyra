@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
 import { X } from 'lucide-react'
-import { addOverlayEventListener, createOverlayPortal } from '../native-overlay-portal'
+import { createPortal } from 'react-dom'
+import { addOverlayEventListener } from '../native-overlay-portal'
 import type { VisualizationResource, VisualizationUseDetail } from '@shared/visualization-resources'
+import { leaveVisualization } from './visualization-leave'
 import { VisualizationNavigator } from './VisualizationNavigator'
 import { VisualizationResourceView } from './VisualizationResourceView'
 
@@ -13,9 +15,13 @@ export function VisualizationWorkspace({
     threadId,
     onClose,
     onUseVersion,
+    readOnly,
+    onSaved,
     onOpenTurn,
 }: {
     resource: VisualizationResource
+    readOnly?: boolean
+    onSaved?: (resource: VisualizationResource) => void
     initialVersion?: number
     initialTab?: 'Preview' | 'Code' | 'Versions'
     resources?: VisualizationResource[]
@@ -28,10 +34,12 @@ export function VisualizationWorkspace({
     const [selected, setSelected] = useState(resource)
     const [error, setError] = useState('')
     const [loading, setLoading] = useState(false)
+    const [browse, setBrowse] = useState(false)
     useEffect(
         () =>
             addOverlayEventListener('keydown', (event) => {
-                if (event.key === 'Escape') onClose()
+                if (event.key !== 'Escape' || event.defaultPrevented || document.querySelector('dialog[open], .monaco-editor .find-widget.visible, .monaco-editor .suggest-widget.visible')) return
+                leaveVisualization(onClose)
             }),
         [onClose],
     )
@@ -88,28 +96,32 @@ export function VisualizationWorkspace({
             cancelled = true
         }
     }, [selected.id, selected.sourceLoaded, threadId])
-    return createOverlayPortal(
+    // The native overlay deliberately blocks nested file: frame navigation.
+    // Keep the sandbox in its trusted renderer, as in the Resources sidebar.
+    return createPortal(
         <div
             className="fixed inset-0 z-[240] flex items-center justify-center bg-black/40 p-3 backdrop-blur-sm"
             onMouseDown={(event) => {
-                if (event.target === event.currentTarget) onClose()
+                if (event.target === event.currentTarget) leaveVisualization(onClose)
             }}
         >
             <section
                 role="dialog"
                 aria-modal="true"
                 aria-label="Visualization workspace"
-                className="flex h-[calc(100dvh-24px)] w-full min-w-0 flex-col overflow-hidden rounded-lg border border-[var(--surface-divider)] bg-[var(--color-bg)] shadow-2xl"
+                className="flex h-[min(82dvh,800px)] w-[min(88vw,1140px)] min-w-0 flex-col overflow-hidden rounded-xl border border-[var(--surface-divider)] bg-[var(--color-bg)] shadow-2xl"
             >
                 <div className="flex min-h-0 flex-1">
-                    <VisualizationNavigator
+                    {browse && <VisualizationNavigator
                         resources={items}
                         selectedId={selected.id}
-                        onSelect={(item) => {
+                        onSelect={(item) => leaveVisualization(() => {
                             setSelected(item)
+                            setBrowse(false)
+                            setLoading(false)
                             setError('')
-                        }}
-                    />
+                        })}
+                    />}
                     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
                         {loading || error ? (
                             <>
@@ -139,6 +151,10 @@ export function VisualizationWorkspace({
                                 initialTab={initialTab}
                                 threadId={threadId}
                                 allowExpand={false}
+                                readOnly={readOnly}
+                                onSaved={next => { setSelected(next); setItems(items => items.map(item => item.id === next.id ? next : item)); onSaved?.(next) }}
+                                onBrowse={items.length > 1 ? () => setBrowse(value => !value) : undefined}
+                                browsing={browse}
                                 onClose={onClose}
                                 onUseVersion={onUseVersion}
                                 onOpenTurn={onOpenTurn}

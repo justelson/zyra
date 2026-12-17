@@ -1,0 +1,44 @@
+.files-details { container: files-list / inline-size; }
+.files-detail-line { grid-template-columns: minmax(0,1fr) 150px 112px 78px; }
+.files-detail-line:hover { background-color:var(--surface-hover); }
+.files-detail-line[aria-selected=true] { background-color:var(--surface-active); }
+@container files-list (max-width: 610px) {
+    .files-detail-line { grid-template-columns:minmax(0,1fr) 145px 74px; }
+    .files-detail-line > :nth-child(3) { display:none; }
+}
+@container files-list (max-width: 475px) {
+    .files-detail-line { grid-template-columns:minmax(0,1fr) 64px; }
+    .files-detail-line > :nth-child(2) { display:none; }
+}
+@container files-list (max-width: 240px) {
+    .files-detail-line { grid-template-columns:minmax(0,1fr); }
+    .files-detail-line > :nth-child(4) { display:none; }
+}
+.files-toolbar { display:flex; align-items:center; height:36px; flex:none; gap:2px; padding:0 6px; border-bottom:1px solid var(--surface-divider); }
+.files-toolbar > button { display:grid; place-items:center; width:26px; height:26px; flex:none; border-radius:6px; color:var(--color-text-secondary); }
+.files-toolbar > button:disabled { opacity:0.32; }
+.files-toolbar > button:enabled:hover { background:var(--surface-hover); color:var(--color-text); }
+.files-toolbar [data-files-root-selector] select { max-width:100%; border:0; background:transparent; font-size:12px; color:var(--color-text); }
+.files-toolbar select option { background:var(--color-bg); }
+.files-shortcuts[open] > summary > svg { transform:rotate(90deg); }
+.files-shortcuts > summary > svg { transition:transform 150ms ease; }
+.assistant-workspace-explorer-layout__tree { display:flex; }
+.files-toolbar > button.files-folders-toggle { display:none; }
+.files-narrow-shortcuts { display:none; }
+@container assistant-files-workspace (max-width: 780px) {
+    .assistant-workspace-explorer-layout__tree { display:none; }
+    .assistant-workspace-explorer-layout__tree[data-open=true] { display:flex; position:absolute; inset:0 auto 0 0; z-index:20; max-width:90%; background:var(--color-bg); box-shadow:0 8px 24px #0003; }
+    .files-toolbar > button.files-folders-toggle { display:grid; }
+    .files-narrow-shortcuts { display:contents; }
+    .files-wide-shortcuts, .files-toolbar .files-view-switch, .assistant-workspace-explorer-layout__tree [role=separator] { display:none; }
+}
+@container assistant-files-workspace (min-width:781px) { .files-folders-dismiss {display:none;} }
+@container assistant-files-workspace (max-width: 540px) {
+    .files-toolbar .files-search { width:28px; background:transparent; cursor:text; }
+    .files-toolbar .files-search input:not(:focus):placeholder-shown { cursor:pointer; color:transparent; }
+    .files-toolbar .files-search input::placeholder { color:transparent; }
+    .files-toolbar:has(input:focus, input:not(:placeholder-shown)) .files-location { display:none; }
+    .files-toolbar .files-search:has(input:focus, input:not(:placeholder-shown)) { flex:1; background:var(--surface-hover); }
+    .files-toolbar .files-search input:focus::placeholder { color:var(--color-text-muted); }
+    .files-toolbar:not([data-general]) > button.files-forward:disabled { display:none; }
+}

@@ -658,6 +658,7 @@ export interface DevScopeAssistantApi {
     unsubscribe: () => Promise<DevScopeResult>
     bootstrap: () => Promise<AssistantBootstrapPayload>
     getSnapshot: () => Promise<AssistantShellSnapshot>
+    selectedConfigurationSequence?: (sessionId: string, threadId: string) => Promise<number | null>
     getFleetSnapshot: (threadId: string) => Promise<DevScopeResult<AssistantFleetSnapshotPayload>>
     agentAction: (input: FleetOperationInput) => Promise<DevScopeResult<AssistantFleetOperationResultPayload>>
     workflowAction: (input: FleetOperationInput) => Promise<DevScopeResult<AssistantFleetOperationResultPayload>>
@@ -708,6 +709,7 @@ export interface DevScopeAssistantApi {
     hydrateHistoryBody: (input: AssistantHydrateHistoryBodyInput) => Promise<DevScopeResult<AssistantHistoryBodyResultPayload>>
     getReviewIndex: (input: AssistantGetReviewIndexInput) => Promise<DevScopeResult<AssistantReviewIndexResultPayload>>
     listVisualizations?: (input: import('../visualization-resources').ListVisualizationsInput) => Promise<DevScopeResult<{ resources: import('../visualization-resources').VisualizationResource[]; skippedCount?: number; indexingOlder?: boolean; readOnly?: boolean }>>
+    reviseVisualization?: (input: import('../visualization-resources').ReviseVisualizationInput) => Promise<DevScopeResult<{ resource: import('../visualization-resources').VisualizationResource }>>
     getVisualization?: (input: import('../visualization-resources').GetVisualizationInput) => Promise<DevScopeResult<{ resource: import('../visualization-resources').VisualizationResource }>>
     getTurnDetail: (input: AssistantGetTurnDetailInput) => Promise<DevScopeResult<AssistantTurnDetailResultPayload>>
     searchChats: (input: AssistantSearchChatsInput) => Promise<DevScopeResult<AssistantSearchChatsResultPayload>>
@@ -1086,7 +1088,7 @@ export interface DevScopeApi {
         input: DevScopeIndexedPathSearchInput
     ) => Promise<DevScopeResult<DevScopeIndexedPathSearchResult>>
     searchProjectContents: (input: import('./project-content-search').ProjectContentSearchInput) => Promise<DevScopeResult<import('./project-content-search').ProjectContentSearchResult>>
-    getFileSystemRoots: () => Promise<DevScopeResult<{ roots: string[] }>>
+    getFileSystemRoots: () => Promise<DevScopeResult<{ roots: string[]; volumes?: import('../filesystem-volumes').FileSystemVolume[] }>>
 
     terminal: DevScopeTerminalApi
     fonts: DevScopeFontsApi

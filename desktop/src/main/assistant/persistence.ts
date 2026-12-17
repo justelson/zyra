@@ -1,3 +1,4 @@
+import { withSqliteContentionRetry } from './sqlite-contention'
 import { app } from 'electron'
 import { parseAssistantCanonicalHistoryWindow, type AssistantCanonicalHistoryWindow } from './canonical-history-window'
 import { parseJson, readAssistantMetaValue } from './persistence-utils'
@@ -217,8 +218,8 @@ export class AssistantPersistence {
         this.fallbackSnapshotSource = snapshot
         this.pendingEvents = []
         this.clearPendingEventTimer()
-        void this.enqueue(() => {
-            replaceAssistantSnapshot(this.requireDb(), snapshot)
+        void this.enqueue(async () => {
+            await withSqliteContentionRetry(() => replaceAssistantSnapshot(this.requireDb(), snapshot))
             this.scheduleFlush()
         }).catch((error) => {
             log.error('[AssistantPersistence] Failed to replace assistant snapshot.', error)
@@ -227,8 +228,8 @@ export class AssistantPersistence {
 
     updateMetadata(snapshot: AssistantSnapshot): void {
         this.fallbackSnapshotSource = snapshot
-        void this.enqueue(() => {
-            persistAssistantSnapshotMeta(this.requireDb(), snapshot)
+        void this.enqueue(async () => {
+            await withSqliteContentionRetry(() => persistAssistantSnapshotMeta(this.requireDb(), snapshot))
             this.scheduleFlush()
         }).catch((error) => {
             log.error('[AssistantPersistence] Failed to update assistant metadata.', error)
@@ -617,14 +618,14 @@ export class AssistantPersistence {
             if (shouldUseNativeAssistantPersistence()) {
                 this.databaseBackend = 'native'
                 const { openNativeAssistantDatabase } = await import('./native-sqlite-adapter')
-                this.db = await openNativeAssistantDatabase(this.filePath)
+                this.db = await withSqliteContentionRetry(() => openNativeAssistantDatabase(this.filePath))
             } else {
                 this.databaseBackend = 'sqljs'
                 SQL = await initSqlJs()
                 const dbBytes = hadDatabase ? readFileSync(this.filePath) : null
                 this.db = dbBytes ? new SQL.Database(dbBytes) : new SQL.Database()
             }
-            initializeAssistantPersistenceSchema(this.requireDb())
+            await withSqliteContentionRetry(() => initializeAssistantPersistenceSchema(this.requireDb()))
             const projectMigration = migrateLegacyAssistantProjects(this.requireDb(), this.projectMigrationOptions())
             ensureAssistantProjectHomeDirectories(projectMigration.projectHomePaths)
             this.initializeSearchIndex()
@@ -652,7 +653,7 @@ export class AssistantPersistence {
                 return
             }
 
-            upsertAssistantMeta(this.requireDb(), 'persistenceVersion', String(PERSISTENCE_VERSION))
+            await withSqliteContentionRetry(() => upsertAssistantMeta(this.requireDb(), 'persistenceVersion', String(PERSISTENCE_VERSION)))
 
             if (!hadDatabase && existsSync(this.legacyFilePath)) {
                 this.importLegacyJson()
@@ -730,7 +731,7 @@ export class AssistantPersistence {
 
         if (this.databaseBackend === 'native') {
             const { openNativeAssistantDatabase } = await import('./native-sqlite-adapter')
-            this.db = await openNativeAssistantDatabase(this.filePath)
+            this.db = await withSqliteContentionRetry(() => openNativeAssistantDatabase(this.filePath))
         } else {
             const SQL = options.sql || await initSqlJs()
             this.db = new SQL.Database()
@@ -819,9 +820,10 @@ export class AssistantPersistence {
                     this.pendingEvents.splice(0, this.pendingEvents.length)
                 )
                 try {
-                    await this.enqueue(() => {
+                    await this.enqueue(async () => {
+                        const db = this.requireDb()
                         for (const entry of eventsToPersist) {
-                            persistAssistantEvent(this.requireDb(), entry.event, entry.snapshot)
+                            await withSqliteContentionRetry(() => persistAssistantEvent(db, entry.event, entry.snapshot))
                         }
                         this.scheduleFlush()
                     })

@@ -121,7 +121,6 @@ export function useAssistantSpeechInput({
     const waveformLastEmitAtRef = useRef(0)
     const jobRef = useRef<AssistantDictationJob | null>(null)
     const startingLive = useRef<LiveDictation | null>(null)
-    const finishingLive = useRef<LiveDictation | null>(null)
     const [liveUnavailable, setLiveUnavailable] = useState(false)
     const draftRef = useRef(text)
     draftRef.current = text
@@ -199,7 +198,8 @@ export function useAssistantSpeechInput({
         }
 
         runtime.processorNode.onaudioprocess = null
-        if (resetPresentation) runtime.live?.cancel()
+        // Live text is a preview only. Close it synchronously before awaiting any audio cleanup.
+        runtime.live?.cancel()
         try { runtime.sourceNode.disconnect() } catch {}
         try { runtime.processorNode.disconnect() } catch {}
         try { runtime.silentGainNode.disconnect() } catch {}
@@ -367,10 +367,7 @@ export function useAssistantSpeechInput({
                     && availableRef.current.scopeKey === recordingScopeKey && availableRef.current.engine === recordingEngine && !job.cancelled
                 try {
                     live = startLiveDictation(chunks, words => {
-                        const recording = active() && recorderRuntimeRef.current?.chunks === chunks
-                        const finishing = mountedRef.current && live && finishingLive.current === live
-                            && jobRef.current === job && availableRef.current.scopeKey === recordingScopeKey
-                        if (recording || finishing) job.transcript(words, true)
+                        if (active() && recorderRuntimeRef.current?.chunks === chunks) job.transcript(words, true)
                     }, () => { if (active()) setLiveUnavailable(true) })
                 } catch { /* Keep recording for whole-note transcription. */ }
                 startingLive.current = live
@@ -502,8 +499,6 @@ export function useAssistantSpeechInput({
         const job = jobRef.current
         const submission = send ? job?.captureSubmission() : undefined
         if (send && !submission) return
-        const live = recorderRuntimeRef.current.live
-        finishingLive.current = live
         const submittedScope = availableRef.current.scopeKey
         const requestId = requestIdRef.current + 1
         const transcriptionRequestId = crypto.randomUUID()
@@ -524,9 +519,7 @@ export function useAssistantSpeechInput({
             if (mountedRef.current && requestIdRef.current === requestId && availableRef.current.scopeKey === submittedScope) {
                 transcriptionRequestRef.current = transcriptionRequestId
             }
-            const transcript = await live?.finish(payload)
-            if (job?.cancelled) return
-            const result = transcript ? { success: true as const, text: transcript } : await window.devscope.assistant.transcribeVoice(payload)
+            const result = await window.devscope.assistant.transcribeVoice(payload)
             if (job?.cancelled) return
             if (!result.success) throw new Error(result.error || 'Voice transcription failed.')
             if (!result.text.trim()) throw new Error('ChatGPT returned an empty transcription.')
@@ -539,8 +532,6 @@ export function useAssistantSpeechInput({
             }
         } finally {
             if (jobRef.current === job) jobRef.current = null
-            live?.cancel()
-            if (finishingLive.current === live) finishingLive.current = null
             if (transcriptionRequestRef.current === transcriptionRequestId) transcriptionRequestRef.current = null
             if (submittingRef.current === requestId) submittingRef.current = null
             if (mountedRef.current && availableRef.current.scopeKey === submittedScope && requestIdRef.current === requestId) {
@@ -555,8 +546,6 @@ export function useAssistantSpeechInput({
         jobRef.current = null
         startingLive.current?.cancel()
         startingLive.current = null
-        finishingLive.current?.cancel()
-        finishingLive.current = null
         cancelPendingTranscription()
         requestIdRef.current += 1
         submittingRef.current = null
@@ -653,7 +642,6 @@ export function useAssistantSpeechInput({
         requestIdRef.current += 1
         submittingRef.current = null
         transcriptionRequestRef.current = null
-        finishingLive.current = null
         setIsTranscribing(false)
         setIsStarting(false)
         setSpeechError(null)

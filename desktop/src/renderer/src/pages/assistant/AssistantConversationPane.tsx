@@ -7,7 +7,7 @@ import { normalizeSpeakingStyle } from '@shared/assistant/speaking-style'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { AssistantApprovalDecision, AssistantChatScopeRoot, AssistantMessage, AssistantProject, AssistantProposedPlan, AssistantSession, AssistantVoiceExecutionConfiguration } from '@shared/assistant/contracts'
 import { reconcileAssistantMessageReplays } from '@shared/assistant/message-reconciliation'
-import { hasActiveAssistantCompaction } from '@shared/assistant/compaction-state'
+import { activeAssistantCompaction, hasActiveAssistantCompaction } from '@shared/assistant/compaction-state'
 import { isAssistantSessionProjectLocked } from '@shared/assistant/session-project'
 import { usePinnedSessionIds } from './assistant-pinned-sessions'
 import { useAssistantSettlementOverrides } from './assistant-settlement-store'
@@ -33,6 +33,7 @@ import { buildPromptImageInputs, buildPromptWithContextFiles } from './assistant
 import { ASSISTANT_USER_INPUT_CONTEXT_HEADING, formatAssistantUserInputContinuationPrompt, resolveAssistantQuestionExecution } from '@shared/assistant/user-input-continuation'
 import { projectVoiceLiveTimelineMessages } from './assistant-voice-live-timeline'
 import { resolveAssistantComposerLaunchConfiguration } from './assistant-new-chat-composer-config'
+import { useComposerConfigurationSequence } from './useComposerConfigurationSequence'
 import { composerServiceTier, resolveComposerSpeed } from './assistant-model-groups'
 import { AssistantCanonicalVoiceDock } from './AssistantCanonicalVoiceDock'
 import { VoiceHandoffDialog } from './VoiceHandoffDialog'
@@ -130,7 +131,7 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
         initialHistoryRef.current = {key: historyWindowKey, cold: !controller.history}
     }
     const actions = useAssistantStoreActions()
-    const { settings, updateSettings } = useSettings()
+    const { settings, updateSettings, preferencesHydrated, preferencesError } = useSettings()
     const projectCatalogState = useAssistantProjectCatalog()
     const requestProjectCreation = useProjectCreation()
     const controlState = useAgentControlState()
@@ -199,7 +200,8 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
     const voiceExecutionConfigurationRef = useRef<AssistantVoiceExecutionConfiguration | null>(null)
 
     const isThreadWorking = isAssistantThreadActivelyWorking(controller.activeThread)
-    const threadCompacting = useMemo(() => hasActiveAssistantCompaction(controller.activeThread?.activities || []), [controller.activeThread?.activities])
+    const compaction = useMemo(() => activeAssistantCompaction(controller.activeThread?.activities || []), [controller.activeThread?.activities])
+    const threadCompacting = Boolean(compaction)
     const settlementHasPendingControl = [...(controlState?.pendingGrants || []), ...(controlState?.pendingActionApprovals || [])].some(request => controller.selectedSession?.threads.some(thread => isControlPrincipalForThread(request.principal, thread.id)))
     const pinnedChatIds = usePinnedSessionIds()
     const [chatSettlementOverrides] = useAssistantSettlementOverrides()
@@ -474,8 +476,19 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
     )
     const isThreadConnecting = controller.phase.key === 'starting' || isReconnectPending
     const selectedCompacting = queueSessionStates.find(state => state.sessionId === selectedSessionId)?.compacting === true
-    const activeStatusLabel = selectedCompacting ? 'Letting compaction finish'
-        : isThreadConnecting && !optimisticBoundaryBelongsToThread && !optimisticPromptSending && controller.activeThread?.latestTurn?.state !== 'running' ? 'Connecting...' : 'Working...'
+    const liveTurn = controller.activeThread?.latestTurn
+    const progress = controller.activeThread?.modelRequestProgress
+    const phase = liveTurn?.state === 'running' && progress?.turnId === liveTurn.id ? progress.phase : null
+    const submittingHere = optimisticPromptSending && optimisticBoundaryOwnsCurrentTurn
+    const workStartedAt = liveTurn?.state === 'running' ? liveTurn.startedAt || liveTurn.requestedAt
+        : compaction?.createdAt || (submittingHere ? optimisticPromptBoundary?.startedAt : null)
+    const activeStatusLabel = (liveTurn?.state === 'running' && liveTurn.runtimeRecoveryPending) || phase === 'recovering' || isReconnectPending ? 'Reconnecting'
+        : threadCompacting || selectedCompacting ? 'Compacting context'
+        : isThreadConnecting ? 'Connecting...'
+        : submittingHere && liveTurn?.state !== 'running' ? 'Sending'
+        : phase === 'waiting' ? 'Waiting for model'
+        : phase === 'streaming' ? progress?.firstTextAt ? 'Responding' : 'Thinking'
+        : 'Working...'
     const composerConnectionPresentation = resolveAssistantComposerConnectionPresentation({
         connected: controller.connected,
         hasComposerSession: Boolean(activeComposerSessionId),
@@ -562,6 +575,18 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
         fallbackModel: availableModels[0]?.id,
         interactionModeOverride
     })
+    const selectionRequestId = useAssistantStoreSelector(state => state.selectionRequestId)
+    const selectingChat = useAssistantStoreSelector(state => Boolean(activeComposerSessionId && state.selectionRequestSessionId === activeComposerSessionId))
+    const configurationSequence = useComposerConfigurationSequence(
+        selectedSessionIsDraft && !selectingChat ? null : activeComposerSessionId,
+        activeThreadId || null, selectionRequestId, selectingChat,
+        window.devscope.assistant.selectedConfigurationSequence
+    )
+    const awaitingConfiguration = useAssistantStoreSelector(state => configurationSequence === null || state.snapshot.snapshotSequence < configurationSequence)
+    const configurationLoading = awaitingConfiguration || (selectedSessionIsDraft || newChatHandoffActive || !activeComposerSessionId
+        ? !preferencesHydrated && !preferencesError || (!newChatHandoffActive && controller.loading)
+        : (isLoadingSelectedChat || controller.selectionHydrating || isThreadConnecting)
+            && (!controller.activeThread?.model || !activeComposerConfiguration.activeEffort))
     const resetComposerStateToken = isCreatingFreshChat ? 'creating-chat' : null
     const emptyComposerProjectLabel = resolveAssistantProjectLabel(displayProjectName, displayProjectId, displayProjectPath)
     const emptyComposerPrompt = useMemo(() => getAssistantNewChatGreeting(emptyComposerProjectLabel), [emptyComposerProjectLabel])
@@ -1495,6 +1520,7 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
                         onMoveQueuedMessage={handleMoveQueuedMessage}
                         selectedSessionId={activeComposerSessionId}
                         configurationThreadId={newChatHandoffActive ? null : activeThreadId}
+                        configurationLoading={configurationLoading}
                         questionThread={controller.activeThread}
                         useSettingsDefaults={selectedSessionIsDraft || newChatHandoffActive}
                         resetComposerStateToken={resetComposerStateToken}
@@ -1523,6 +1549,10 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
                         zyraProfile={newChatHandoffActive ? settings.assistantProductProfile : activeZyraProfile}
                         onZyraProfileChange={setActiveZyraProfile}
                         activeStatusLabel={activeStatusLabel}
+                        workStartedAt={workStartedAt}
+                        showWorkStatus={!newChatHandoffActive && !voiceVisible && (isThreadWorking || submittingHere || threadCompacting || selectedCompacting || isThreadConnecting
+                            || hasPendingControlApproval || effectivePendingApprovals.length > 0 || effectivePendingUserInputs.some(request => request.mode !== 'async')
+                            || Boolean(stoppingSessions[activeComposerSessionId || '']))}
                         isConnecting={composerConnectionPresentation.connecting}
                         reconnectPending={composerConnectionPresentation.reconnectPending}
                         onOverflowWheel={handleComposerOverflowWheel}

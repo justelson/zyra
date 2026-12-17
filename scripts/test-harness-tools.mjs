@@ -15,6 +15,12 @@ const fixture = await harnessToolsFixture({ brokenReads: 1, steps: [
   { text: 'Finished the synthetic audit.' },
 ] });
 const conversation = new HarnessConversation(); conversation.tools.pollMs = 5;
+const unavailable = () => Response.json({ _tag: 'RpcError', type: 'rpc.unavailable', message: 'RPC is unavailable: zyra.tools' }, { status: 400 });
+let coldBinds = 0;
+const coldFetch = async (url, options) => {
+  if (new URL(url).pathname.endsWith('/zyra.tools/bind') && coldBinds++ < 2) return unavailable();
+  return fixture.client.fetch(url, options);
+};
 const events = [], executed = [], gated = [];
 const model = { id: 'fixture/model', provider: 'opencode-harness', api: 'openai-completions', harness: { toolcall: true },
   reasoning: false, input: ['text'], contextWindow: 32768, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
@@ -24,13 +30,14 @@ const agent = new Agent({ initialState: { model, systemPrompt: 'Use bounded scan
   { name: 'bash', description: 'Managed Zyra command. Timeout is seconds; jobs yield promptly.', parameters: Type.Object({ command: Type.String() }),
     execute: async () => { executed.push(['bash']); return { content: [{ type: 'text', text: 'Synthetic result.' }] }; } },
 ] },
-  streamFn: createHarnessStreamSimple({ executable: 'fixture', conversation, fetchImpl: fixture.client.fetch,
+  streamFn: createHarnessStreamSimple({ executable: 'fixture', conversation, fetchImpl: coldFetch,
     ensureServe: async () => ({ client: fixture.client, release() {} }) }),
   beforeToolCall: async ({ toolCall }) => { gated.push(toolCall.name); },
 });
 agent.subscribe(event => events.push(event));
 try {
   await agent.prompt('Find synthetic cleanup candidates. Do not delete anything.');
+  assert.equal(coldBinds, 5, 'only cold registration retries, each tool continuation binds once');
   assert.deepEqual(executed, [['title', 'Synthetic storage audit'], ['bash']]);
   assert.deepEqual(gated, ['set_chat_title', 'bash'], 'every tool passes the standard Zyra execution gate');
   assert.deepEqual(events.filter(event => event.type === 'tool_execution_start').map(event => event.toolName), ['set_chat_title', 'bash']);
@@ -48,6 +55,27 @@ try {
   assert.deepEqual(binds.map(request => request.body.input.results?.[0].id), [undefined, 'title', 'command']);
   assert.equal(fixture.requests.filter(request => request.route.endsWith('/results')).length, 0, 'two continuations save two serialized RPC round trips');
 } finally { await conversation.dispose(); await fixture.cleanup(); }
+
+// The only safe retry is an initial, explicitly unavailable RPC. No replay on
+// validation failures, ambiguous transport failures, or result-bearing requests.
+for (const mode of ['invalid', 'transport', 'results', 'active', 'deadline', 'abort']) {
+  const turn = new HarnessToolConversation({ timeoutMs: mode === 'deadline' ? 40 : 1000 });
+  const controller = new AbortController();
+  let attempts = 0;
+  const record = turn.record = { id: 'fixture', active: mode === 'active', client: { baseUrl: 'http://localhost', fetch: async () => {
+    attempts++;
+    if (mode === 'invalid') return Response.json({ _tag: 'RpcError', type: 'rpc.invalid' }, { status: 400 });
+    if (mode === 'transport') throw new Error('network failed');
+    if (mode === 'abort') setTimeout(() => controller.abort(), 10);
+    return unavailable();
+  } } };
+  await assert.rejects(turn.bind(record, mode === 'results' ? { results: [{}] } : {}, controller.signal), error => {
+    if (mode === 'abort') return error.name === 'AbortError';
+    if (mode === 'deadline') return error.retryable === false && /prompt was not sent/.test(error.message);
+    return mode === 'invalid' ? error.status === 400 : mode === 'transport' ? error.message === 'network failed' : error.code === 'ZYRA_TOOLS_UNAVAILABLE';
+  });
+  assert.equal(attempts, 1, mode);
+}
 
 // Same names do not mean the schema is unchanged. New names, on the
 // other hand, must patch the allowlist before suspended calls are released.

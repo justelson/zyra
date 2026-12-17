@@ -94,7 +94,7 @@ assert.match(bridgeSource, /if \(isActionBatchIntentEvent\(normalized\)\)[\s\S]*
 assert.match(bridgeSource, /normalized\.actionBatchIntent = activeActionBatchIntent/, 'following live tool events carry the active intent')
 assert.match(runtimeSource, /classified\.data\['actionBatchIntent'\] = actionBatchIntent/, 'Desktop persists live intent metadata on the Action payload')
 assert.match(sdkSource, /createAssistantActionBatchTool\(\)/, 'the hidden declaration tool is registered in normal sessions')
-assert.match(sdkSource, /Immediately before each consecutive Action group/, 'the Desktop surface guide tells the agent where to place declarations')
+assert.match(sdkSource, /optional begin_action_batch title.*same response/, 'the Desktop surface guide tells the agent where to place declarations')
 
 rmSync(userDataPath, { recursive: true, force: true })
 console.log('Assistant Action batch intent: ok')

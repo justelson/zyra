@@ -11,6 +11,7 @@ export {
 } from '../../../src/visualizations/resources.mjs'
 
 export type ListVisualizationsInput = { threadId: string; scope?: 'thread' | 'project'; indexOlder?: boolean }
+export type ReviseVisualizationInput = { threadId: string; id: string; source: string; baseVersion: number; expectedVersion: number; changeNote: string }
 export type GetVisualizationInput = { threadId: string; id: string; version?: number }
 
 export const VISUALIZATION_USE_EVENT = 'zyra:use-visualization'

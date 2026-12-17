@@ -1,5 +1,6 @@
 import { lazy, memo, Suspense, useContext, useEffect, useState } from 'react'
-import { Expand, RotateCcw } from 'lucide-react'
+import { PanelRightOpen, RotateCcw } from 'lucide-react'
+import { requestAssistantInspectorNavigation } from '@/pages/assistant/assistant-inspector-navigation'
 import type { VisualizationResource } from '@shared/visualization-resources'
 import { VisualizationPreview } from './VisualizationPreview'
 import { VisualizationThreadContext } from './visualization-thread-context'
@@ -9,7 +10,6 @@ import { ArtifactCreationState } from '../ArtifactCreationState'
 const Scene3DViewer = lazy(() =>
     import('../scene3d/Scene3DViewer').then((module) => ({ default: module.Scene3DViewer })),
 )
-const VisualizationWorkspace = lazy(() => import('../visualization-resource/VisualizationWorkspace').then(module => ({ default: module.VisualizationWorkspace })))
 
 /** References always render their authored revision, never the mutable latest pointer. */
 export const VisualizationReferencePreview = memo(function VisualizationReferencePreview({
@@ -27,11 +27,9 @@ export const VisualizationReferencePreview = memo(function VisualizationReferenc
     const [loaded, setLoaded] = useState<{ key: string; resource: VisualizationResource } | null>(null)
     const [error, setError] = useState('')
     const [attempt, setAttempt] = useState(0)
-    const [expanded, setExpanded] = useState(false)
     const key = `${threadId}:${id}:${version}`
     useEffect(() => {
         setError('')
-        setExpanded(false)
         if (!complete || !threadId || !version) return
         const api = window.devscope?.assistant?.getVisualization
         if (!api) {
@@ -101,12 +99,12 @@ export const VisualizationReferencePreview = memo(function VisualizationReferenc
                 <span className="shrink-0 text-sparkle-text-muted">v{version}</span>
                 <button
                     type="button"
-                    aria-label="Open saved visualization"
-                    title="Open saved visualization"
-                    onClick={() => setExpanded(true)}
+                    aria-label="Open in Resources"
+                    title="Open in Resources"
+                    onClick={() => requestAssistantInspectorNavigation({ workspace: 'resources', threadId, visualization: { id, version } })}
                     className="inline-flex size-7 items-center justify-center rounded hover:bg-[var(--surface-hover)]"
                 >
-                    <Expand size={14} />
+                    <PanelRightOpen size={14} />
                 </button>
             </header>
             <div className="min-w-0" style={resource.kind === 'scene3d' ? { height: 320 } : undefined}>
@@ -132,7 +130,6 @@ export const VisualizationReferencePreview = memo(function VisualizationReferenc
                 )}
             </Suspense>
             </div>
-            {expanded ? <Suspense fallback={null}><VisualizationWorkspace resource={resource} initialVersion={version} threadId={threadId} onClose={() => setExpanded(false)}/></Suspense> : null}
         </section>
     )
 })

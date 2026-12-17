@@ -13,10 +13,17 @@ const listeners = new Set<(state: RuntimeActivationStatus) => void>()
 let state: RuntimeActivationStatus
 const check = (condition: unknown, message: string) => { if (!condition) throw new Error(message) }
 const flush = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 60)) })
-const status = () => document.querySelector<HTMLButtonElement>('[aria-label="Agent status and updates"]')
+const trigger = () => document.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!
+const label = () => trigger().querySelector('span')!
+const firstItem = () => document.querySelector<HTMLButtonElement>('[role="menu"] [role="menuitem"]')!
+let refreshes = 0
 const initial = (): RuntimeActivationStatus => ({ phase: 'ready', connection: 'connected', lastConfirmedAt: new Date().toISOString(), installation: { kind: 'installed', label: 'Installed' } })
 ;(window as any).devscope = {
-    runtimeActivation: { getState: async () => state, onStateChange: (listener: (next: RuntimeActivationStatus) => void) => { listeners.add(listener); return () => listeners.delete(listener) } },
+    runtimeActivation: {
+        getState: async () => state,
+        onStateChange: (listener: (next: RuntimeActivationStatus) => void) => { listeners.add(listener); return () => listeners.delete(listener) },
+        refresh: async () => { refreshes++; state = initial(); listeners.forEach(listener => listener(state)); return state }
+    },
     agentControl: { getState: async () => ({ success: false }), onStateChange: () => () => {} },
     window: { minimize: () => {}, maximize: () => {}, close: () => {} }
 }
@@ -31,7 +38,7 @@ const theme = (light = false) => {
 function Location() { return <output hidden id="location">{useLocation().pathname}</output> }
 const click = async (node: HTMLElement | null) => { check(node, 'click target exists'); await act(async () => node!.click()); await flush() }
 const update = async (patch: Partial<RuntimeActivationStatus>) => { state = { ...state, ...patch }; await act(async () => listeners.forEach(listener => listener(state))); await flush() }
-const open = async () => { if (!status()) await click(document.querySelector('button[aria-haspopup="menu"]')) }
+const open = async () => { if (trigger().getAttribute('aria-expanded') !== 'true') await click(trigger()) }
 ;(window as any).appMenuReview = {
     preview: async (view = 'connected') => {
         theme(view === 'light'); state = initial()
@@ -43,26 +50,32 @@ const open = async () => { if (!status()) await click(document.querySelector('bu
     },
     run: async () => {
         await (window as any).appMenuReview.preview()
-        check(status()?.textContent === 'AgentConnected', 'healthy status is one concise menu row')
-        check(status()?.title.includes('Installed · Connected'), 'installation detail stays in the tooltip')
-        check(status()!.getBoundingClientRect().height <= 40, 'status keeps the menu compact')
-
-        check(!document.querySelector('button[aria-label="Agent status and updates"]')?.textContent?.includes('Installed'), 'normal menu is free of installation metadata')
+        check(firstItem().textContent?.includes('New chat'), 'healthy menu opens directly on New chat')
+        check(trigger().title.includes('Installed · Connected'), 'installation detail stays in the tooltip')
+        check(label().style.color.includes('status-success') && label().textContent === 'Zyra', 'healthy connection colors the name')
+        check(!document.querySelector('[role="menu"]')?.textContent?.includes('Connected'), 'no dedicated connected row')
         for (const label of ['New chat', 'Search', 'Accessories', 'Plugins', 'Settings', 'View']) check([...document.querySelectorAll('[role="menuitem"]')].some(node => node.textContent?.includes(label)), 'existing menu action remains: ' + label)
-        await update({ updatePending: true }); check(status()?.textContent === 'AgentConnected' && status()?.querySelector('[aria-label="Agent update pending"]'), 'pending update keeps connected status with a small indicator')
-        check(status()?.getAttribute('aria-description')?.includes('agent update deferred'), 'full update state is available to assistive technology')
-        await update({ updatePending: false, phase: 'checking', connection: 'connecting' }); check(status()?.textContent === 'AgentConnecting', 'connecting state uses the same layout')
-        await update({ phase: 'failed', connection: 'disconnected' }); check(status()?.textContent === 'AgentDisconnected', 'disconnect stays visible')
-        await update({ phase: 'ready', connection: 'connected', lastConfirmedAt: new Date(Date.now() - 90_000).toISOString() }); check(status()?.textContent === 'AgentStale', 'stale state is not presented as connected')
-        await click(status()); check(document.getElementById('location')?.textContent === '/settings/about', 'status opens the real About page route')
+        await update({ updatePending: true })
+        check(firstItem().textContent?.includes('New chat') && label().style.color.includes('status-success'), 'a deferred update does not change connection health or add a row')
+        check(trigger().getAttribute('aria-label')?.includes('agent update deferred'), 'update state is available to assistive technology')
+        await update({ updatePending: false, phase: 'checking', connection: 'connecting' })
+        check(firstItem().textContent?.includes('New chat') && label().style.color.includes('status-warning'), 'connecting changes only the name color')
+        await update({ phase: 'failed', connection: 'disconnected' })
+        check(firstItem().textContent?.includes('Reconnect') && label().style.color.includes('status-danger'), 'disconnect offers recovery')
+        await click(firstItem())
+        check(refreshes === 1 && firstItem().textContent?.includes('New chat'), 'reconnect refreshes once and removes the action')
+        await update({ phase: 'ready', connection: 'connected', lastConfirmedAt: new Date(Date.now() - 90_000).toISOString() })
+        check(firstItem().textContent?.includes('Status stale'), 'stale state is not presented as connected')
+        await click(firstItem()); check(document.getElementById('location')?.textContent === '/settings/about', 'status opens the real About page route')
         check(!document.querySelector('[role="menu"]'), 'selection closes the app menu')
         await (window as any).appMenuReview.preview(); await act(async () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))); await flush()
-        check(!status(), 'Escape still dismisses the menu')
+        check(!document.querySelector('[role="menu"]'), 'Escape still dismisses the menu')
         console.log('PASS: real TitleBar menu, live connection states, pending update, metadata, existing actions, status navigation and Escape')
     },
     bounds: () => {
-        const row = status()!, rect = row.getBoundingClientRect()
-        check(row.scrollWidth <= row.clientWidth, 'runtime row does not overflow')
+        const row = firstItem(), rect = row.getBoundingClientRect()
+        check(trigger().children.length === 2 && label().textContent && trigger().lastElementChild?.tagName === 'svg', 'only the name and chevron are displayed')
+        check(row.scrollWidth <= row.clientWidth, 'first menu row does not overflow')
         for (const node of row.querySelectorAll<HTMLElement>('span,svg')) {
             const box = node.getBoundingClientRect()
             check(box.left >= rect.left && box.right <= rect.right + 1, 'status contents fit the menu row')

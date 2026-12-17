@@ -80,7 +80,8 @@ try {
         'reopening after process restart imports idempotently',
     )
     const html = first.find((item) => item.kind === 'html')!
-    const revised = await createVisualizationStore(context).revise({
+    const revised = await library.revise(context, {
+        threadId: context.threadId,
         id: html.id,
         baseVersion: 1,
         expectedVersion: 1,
@@ -93,6 +94,9 @@ try {
         'pinned revision stays original after edits',
     )
     assert.equal(revised.latestVersion, 2)
+    const edit = { threadId: context.threadId, id: html.id, source: '<p>New branch</p>', changeNote: 'Edited v1', baseVersion: 1, expectedVersion: 1 }
+    await assert.rejects(library.revise(context, edit), /version conflict/)
+    await assert.rejects(library.revise({ ...context, canImport:false }, edit), /read-only/)
     const sourceFile = join(cwd, '.zyra', 'visualizations', html.id, 'v1.html')
     await rename(sourceFile, sourceFile + '.unavailable')
     try {

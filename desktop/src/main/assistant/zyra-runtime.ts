@@ -154,6 +154,8 @@ type ClaimedPrivateVoiceWorker = {
 
 type PendingRuntimePrompt = {
     turnId: string
+    submittedModel?: string
+    submittedEffort?: AssistantReasoningEffort
     cancelled: boolean
     dispatched: boolean
     acknowledged: boolean
@@ -1247,6 +1249,12 @@ function normalizeModelInfo(value: unknown): AssistantModelInfo | null {
     return model
 }
 
+// An attachment snapshot describes the previous turn until this submission reaches the worker.
+function pendingLaunch(context: ZyraSessionContext) {
+    const pending = context.pendingPrompt
+    return pending && !pending.dispatched && !pending.cancelled && context.activeTurnId === pending.turnId ? pending : undefined
+}
+
 function selectedModelMetadata(source: Record<string, unknown>, model: string) {
     const info = asRecord(source['modelInfo'])
     const available = Array.isArray(source['availableModels']) ? source['availableModels'] : []
@@ -2042,6 +2050,7 @@ export class ZyraRuntime extends EventEmitter {
             mcpPool: null,
             mcpPoolPromise: null,
             model,
+            codexServiceTier: thread.codexServiceTier,
             thinking: isAssistantReasoningEffort(thread.thinking)
                 ? thread.thinking
                 : (isAssistantReasoningEffort(thread.latestTurn?.effort) ? thread.latestTurn.effort : 'medium'),
@@ -2237,6 +2246,7 @@ export class ZyraRuntime extends EventEmitter {
             reasoningSummary?: AssistantRuntimePolicy['reasoningSummary']
             contextCompactionThresholdTokens?: number
             modelCompactionOverrides?: Record<string, number>
+            backgroundCompactionEnabled?: boolean
         }
     ): Promise<{ turnId: string; providerThreadId: string | null }> {
         await this.ensurePromptAvailable(threadId)
@@ -2248,6 +2258,7 @@ export class ZyraRuntime extends EventEmitter {
         context.activeTurnId = turnId
         let resolveReady!: () => void
         context.pendingPrompt = { turnId, cancelled: false, dispatched: false, acknowledged: false,
+            submittedModel: normalizeZyraModel(options?.model) || undefined, submittedEffort: options?.effort,
             ready: new Promise<void>(resolve => { resolveReady = resolve }), resolveReady: () => resolveReady() }
         context.completedTurnIds.delete(turnId)
         context.terminalAssistantMessageOutcome = null
@@ -2266,6 +2277,7 @@ export class ZyraRuntime extends EventEmitter {
         context.lastUsageTurnId = turnId
         context.lastUsage = null
         context.model = normalizeZyraModel(options?.model) || context.model
+        context.codexServiceTier = canonicalServiceTier(options?.serviceTier) ?? 'default'
         context.thinking = options?.effort || context.thinking
         context.runtimeMode = options?.runtimeMode || context.runtimeMode
         context.interactionMode = 'default'
@@ -3086,13 +3098,21 @@ export class ZyraRuntime extends EventEmitter {
             reasoningSummary?: AssistantRuntimePolicy['reasoningSummary']
             contextCompactionThresholdTokens?: number
             modelCompactionOverrides?: Record<string, number>
+            backgroundCompactionEnabled?: boolean
         }
     ): Promise<void> {
         let preserveServerOwnedTurn = false
         const pending = context.pendingPrompt?.turnId === turnId ? context.pendingPrompt : undefined
         try {
             await this.ensureConnected(context)
-            const memoryEnabled = await this.isMemoryEnabled()
+            if (context.activeTurnId !== turnId || pending?.cancelled) return
+            const [memoryEnabled, privateVoiceTaskContext] = await Promise.all([
+                this.isMemoryEnabled(),
+                this.readPrivateVoiceTaskSummary(context.localThreadId).catch(error => {
+                    log.warn('[AssistantVoice] Private task history is unavailable; preserving the typed request', error)
+                    return 'Private Voice task history could not be restored. Do not assume earlier tasks completed. Inspect saved task evidence before claiming a result.'
+                })
+            ])
             if (context.activeTurnId !== turnId || pending?.cancelled) return
             await context.worker.request('prompt', {
                 prompt,
@@ -3108,12 +3128,10 @@ export class ZyraRuntime extends EventEmitter {
                 startInNewWorktree: options?.startInNewWorktree,
                 initialManualTitle: options?.initialManualTitle,
                 images: options?.images,
-                privateVoiceTaskContext: await this.readPrivateVoiceTaskSummary(context.localThreadId).catch(error => {
-                    log.warn('[AssistantVoice] Private task history is unavailable; preserving the typed request', error)
-                    return 'Private Voice task history could not be restored. Do not assume earlier tasks completed. Inspect saved task evidence before claiming a result.'
-                }),
+                privateVoiceTaskContext,
                 reasoningSummary: options?.reasoningSummary,
                 modelCompactionOverrides: options?.modelCompactionOverrides,
+                backgroundCompactionEnabled: options?.backgroundCompactionEnabled === true,
                 skipTitleGeneration: true
             }, { beforeDispatch: () => {
                 if (pending?.cancelled || context.activeTurnId !== turnId) {
@@ -3142,7 +3160,7 @@ export class ZyraRuntime extends EventEmitter {
         } catch (error) {
             if (context.activeTurnId !== turnId) return
             const message = error instanceof Error ? error.message : 'Zyra prompt failed.'
-            const transportFailed = isAssistantTransportFailure(error)
+            const transportFailed = isAssistantTransportFailure(error) || (error as { code?: string })?.code === 'AGENT_SERVER_DUPLICATE_TURN'
             if (transportFailed) context.connected = false
             if (transportFailed && context.worker.serverOwnedLifecycle) {
                 preserveServerOwnedTurn = true
@@ -3223,8 +3241,10 @@ export class ZyraRuntime extends EventEmitter {
                     localThreadId: context.localThreadId,
                     threadId: requestedThreadId,
                     providerThreadId: requestedThreadId,
+                    ...(context.activeTurnId && (!context.pendingPrompt || context.pendingPrompt.dispatched) ? { recoverTurnId: context.activeTurnId } : {}),
                     noSession: false,
                     memoryEnabled: await this.isMemoryEnabled(),
+                    codexServiceTier: context.codexServiceTier,
                     model: context.model,
                     thinking: context.thinking,
                     profile: context.profile,
@@ -3239,8 +3259,9 @@ export class ZyraRuntime extends EventEmitter {
             if (this.getSessionContext(context.localThreadId) !== context) return
             const previousProviderThreadId = context.providerThreadId
             const providerThreadId = String(result['threadId'] || result['providerThreadId'] || context.resumeProviderThreadId || context.providerThreadId || randomUUID())
-            const model = String(result['model'] || context.model)
-            const thinking = isAssistantReasoningEffort(result['thinking']) ? result['thinking'] : context.thinking
+            const launch = pendingLaunch(context)
+            const model = launch?.submittedModel ?? String(result['model'] || context.model)
+            const thinking = launch?.submittedEffort ?? (isAssistantReasoningEffort(result['thinking']) ? result['thinking'] : context.thinking)
             const profile = normalizeZyraProfile(result['profile'] || context.profile)
             const runtimeMode: AssistantRuntimeMode = isAssistantRuntimeMode(result['runtimeMode'])
                 ? result['runtimeMode']
@@ -3262,7 +3283,9 @@ export class ZyraRuntime extends EventEmitter {
             context.runtimeMode = runtimeMode
             context.webSearch = webSearch
             context.webFetch = webFetch
-            context.codexServiceTier = canonicalServiceTier(result['codexServiceTier'])
+            if (!launch) {
+                context.codexServiceTier = canonicalServiceTier(result['codexServiceTier']) ?? context.codexServiceTier
+            }
             context.sessionUsage = readSessionUsage(
                 result['usage'],
                 result['contextUsage'],
@@ -3343,6 +3366,19 @@ export class ZyraRuntime extends EventEmitter {
             // A transport timeout can lose the terminal event while the server
             // continues the prompt. Reconcile from the server-owned turn before
             // accepting another prompt, even when replay has no new entries.
+            const receipt = asRecord(result['agentServerTurnReceipt'])
+            const lostId = context.activeTurnId
+            if (lostId && receipt?.['id'] === lostId && lostId !== agentServerActiveTurnId && lostId !== agentServerLatestTurnId) {
+                const state = receipt['state']
+                const unknown = state === 'unknown' || state === 'running'
+                this.handleZyraEvent(context, {
+                    type: 'zyra_server_turn_completed',
+                    outcome: state === 'completed' ? 'completed' : state === 'error' ? 'failed' : 'interrupted',
+                    ...(unknown ? { errorMessage: 'Could not confirm this turn after reconnect. Verify prior actions before continuing.' } : {}),
+                    timestamp: typeof receipt['completedAt'] === 'number' ? new Date(receipt['completedAt']).toISOString() : nowIso()
+                }, { turnId: lostId, replay: true })
+                if (agentServerActiveTurnId && !context.activeTurnId) context.activeTurnId = agentServerActiveTurnId
+            }
             const detachedTurnId = context.activeTurnId
             if (
                 detachedTurnId
@@ -3468,8 +3504,9 @@ export class ZyraRuntime extends EventEmitter {
         )
         if (sessionUsage && metadata?.replay !== true) context.sessionUsage = sessionUsage
         if (type === 'session_config') {
-            const model = asString(event['model']) || context.model
-            const thinking = isAssistantReasoningEffort(event['thinking']) ? event['thinking'] : context.thinking
+            const launch = pendingLaunch(context)
+            const model = launch?.submittedModel || asString(event['model']) || context.model
+            const thinking = launch?.submittedEffort ?? (isAssistantReasoningEffort(event['thinking']) ? event['thinking'] : context.thinking)
             const profile = normalizeZyraProfile(event['profile'] || context.profile)
             const runtimeMode: AssistantRuntimeMode = isAssistantRuntimeMode(event['runtimeMode'])
                 ? event['runtimeMode']
@@ -3482,7 +3519,7 @@ export class ZyraRuntime extends EventEmitter {
             context.runtimeMode = runtimeMode
             context.webSearch = webSearch
             context.webFetch = webFetch
-            context.codexServiceTier = canonicalServiceTier(event['codexServiceTier']) ?? context.codexServiceTier
+            if (!launch) context.codexServiceTier = canonicalServiceTier(event['codexServiceTier']) ?? context.codexServiceTier
             this.emitRuntime({
                 eventId: randomUUID(),
                 type: 'session.config.updated',

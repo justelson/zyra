@@ -9,14 +9,14 @@ import { cn } from '@/lib/utils'
 
 const SEARCH_RESULT_ROW_HEIGHT = 42
 
-function toTreeNode(entry: PreviewFileSearchEntry): DevScopeFileTreeNode {
+export type PreviewSearchNode = DevScopeFileTreeNode & { searchRootPath?: string }
+
+function toTreeNode(entry: PreviewFileSearchEntry): PreviewSearchNode {
     return {
         name: entry.name,
         path: entry.path,
         type: entry.type,
-        size: undefined,
-        modifiedAt: undefined,
-        children: entry.type === 'directory' ? undefined : undefined,
+        searchRootPath: entry.searchRootPath,
         childrenLoaded: false,
         isHidden: entry.isHidden
     }
@@ -53,14 +53,14 @@ export function PreviewFileSearchResults({
     light: boolean
     searching: boolean
     error: string | null
-    onOpenFile: (node: DevScopeFileTreeNode) => void
-    onOpenDirectory: (node: DevScopeFileTreeNode) => void
-    onPrefetchFile?: (node: DevScopeFileTreeNode) => void
-    getNodeActions: (node: DevScopeFileTreeNode) => FileActionsMenuItem[]
+    onOpenFile: (node: PreviewSearchNode) => void
+    onOpenDirectory: (node: PreviewSearchNode) => void
+    onPrefetchFile?: (node: PreviewSearchNode) => void
+    getNodeActions: (node: PreviewSearchNode) => FileActionsMenuItem[]
 }) {
     const nodes = useMemo(() => entries.map(toTreeNode), [entries])
     const [activeIndex, setActiveIndex] = useState(0)
-    const [menuState, setMenuState] = useState<{ node: DevScopeFileTreeNode; anchor: PreviewTreeMenuAnchor } | null>(null)
+    const [menuState, setMenuState] = useState<{ node: PreviewSearchNode; anchor: PreviewTreeMenuAnchor } | null>(null)
     const rowElementsRef = useRef(new Map<number, HTMLButtonElement>())
     const { range, scrollElementRef, scrollToIndex } = usePreviewVirtualWindow({
         rowCount: nodes.length,
@@ -79,7 +79,7 @@ export function PreviewFileSearchResults({
         window.requestAnimationFrame(() => rowElementsRef.current.get(nextIndex)?.focus({ preventScroll: true }))
     }, [nodes.length, scrollToIndex])
 
-    const openNode = useCallback((node: DevScopeFileTreeNode, newTab = false) => {
+    const openNode = useCallback((node: PreviewSearchNode, newTab = false) => {
         if (node.type === 'directory') {
             onOpenDirectory(node)
             return
@@ -94,7 +94,7 @@ export function PreviewFileSearchResults({
         onOpenFile(node)
     }, [getNodeActions, onOpenDirectory, onOpenFile])
 
-    const handleKeyDown = useCallback((event: ReactKeyboardEvent<HTMLButtonElement>, node: DevScopeFileTreeNode, index: number) => {
+    const handleKeyDown = useCallback((event: ReactKeyboardEvent<HTMLButtonElement>, node: PreviewSearchNode, index: number) => {
         if (event.key === 'ArrowDown') {
             event.preventDefault()
             activate(index + 1)
@@ -191,6 +191,7 @@ export function PreviewFileSearchResults({
                                         <HighlightedMatch value={node.name} query={query} />
                                     </span>
                                     <span className="block truncate text-[8px] text-sparkle-text-muted/45">
+                                        {entry?.searchRootLabel && <span className="font-medium text-sparkle-text-muted">{entry.searchRootLabel} · </span>}
                                         <HighlightedMatch value={entry?.relativePath || node.path} query={query} />
                                     </span>
                                 </span>
@@ -201,9 +202,9 @@ export function PreviewFileSearchResults({
             </div>
             <div className="flex h-5 shrink-0 items-center justify-between border-t border-white/[0.045] px-2 text-[8px] text-sparkle-text-muted/45">
                 <span>{nodes.length.toLocaleString()} result{nodes.length === 1 ? '' : 's'}</span>
-                <span>{searching ? 'Updating index…' : 'Project index'}</span>
+                <span title={error || undefined}>{searching ? 'Updating index…' : error ? 'Partial results' : 'Project index'}</span>
             </div>
-            {menuState ? (
+            {menuState && nodes.some(node => node.path === menuState.node.path && node.searchRootPath === menuState.node.searchRootPath) ? (
                 <PreviewTreeContextMenu
                     items={getNodeActions(menuState.node)}
                     anchor={menuState.anchor}

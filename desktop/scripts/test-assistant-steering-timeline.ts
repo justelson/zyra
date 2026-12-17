@@ -35,7 +35,7 @@ assert.deepEqual(streaming.map(row => row.id), [prompt.id, original.id, final.id
 assert.ok(streaming.some(row => row.kind === 'turn-work-summary' && row.running && row.terminalResponseVisible))
 const unphased = display([...messages, { ...final, streaming: true, phase: undefined, turnId: null }], tools, true)
 assert.deepEqual(unphased.map(row => row.id), [prompt.id, original.id, final.id], 'a resumed provider stream without phase or turn metadata still surfaces its trailing answer')
-assert.ok(unphased.some(row => row.kind === 'turn-work-summary' && row.terminalResponseVisible && row.rows.some(nested => nested.id === steer.id)))
+assert.ok(unphased.some(row => row.kind === 'turn-work-summary' && row.running && !row.terminalResponseVisible && row.rows.some(nested => nested.id === steer.id)), 'an unmarked update after steering keeps the ongoing work expanded')
 const settled = display([...messages, final], tools, false)
 assert.equal(settled.filter(row => row.kind === 'turn-work-summary').length, 1, 'completed steered work stays one historical turn')
 assert.equal(settled.at(-1)?.id, 'final')

@@ -62,6 +62,7 @@ import {
     handleAssistantGetReviewIndex,
     handleAssistantListVisualizations,
     handleAssistantGetVisualization,
+    handleAssistantReviseVisualization,
     handleAssistantGetUsageSummary,
     handleAssistantGetSessionTurnUsage,
     handleAssistantGetThreadDetailBootstrap,
@@ -72,6 +73,7 @@ import {
     handleAssistantSaveVoiceHistory,
     handleAssistantGetTurnDetail,
     handleAssistantGetSnapshot,
+    handleAssistantSelectedConfigurationSequence,
     handleAssistantGetStatus,
     handleAssistantInterruptTurn,
     handleAssistantPingModel,
@@ -469,6 +471,7 @@ export function registerIpcHandlers(mainWindow: BrowserWindow, setupServices: De
     ipcMain.handle(ASSISTANT_IPC.unsubscribe, requireCompletedSetup(handleAssistantUnsubscribe))
     ipcMain.handle(ASSISTANT_IPC.bootstrap, requireCompletedSetup(handleAssistantBootstrap))
     ipcMain.handle(ASSISTANT_IPC.getSnapshot, requireCompletedSetup(handleAssistantGetSnapshot))
+    ipcMain.handle(ASSISTANT_IPC.selectedConfigurationSequence, requireCompletedSetup(handleAssistantSelectedConfigurationSequence))
     ipcMain.handle(ASSISTANT_IPC.getFleetSnapshot, requireCompletedSetup(handleAssistantGetFleetSnapshot))
     ipcMain.handle(ASSISTANT_IPC.agentAction, requireCompletedSetup(handleAssistantAgentAction))
     ipcMain.handle(ASSISTANT_IPC.workflowAction, requireCompletedSetup(handleAssistantWorkflowAction))
@@ -516,6 +519,7 @@ export function registerIpcHandlers(mainWindow: BrowserWindow, setupServices: De
     ipcMain.handle(ASSISTANT_IPC.hydrateHistoryBody, requireCompletedSetup(handleAssistantHydrateHistoryBody))
     ipcMain.handle(ASSISTANT_IPC.getReviewIndex, requireCompletedSetup(handleAssistantGetReviewIndex))
     ipcMain.handle(ASSISTANT_IPC.listVisualizations, requireCompletedSetup(handleAssistantListVisualizations))
+    ipcMain.handle(ASSISTANT_IPC.reviseVisualization, requireCompletedSetup(handleAssistantReviseVisualization))
     ipcMain.handle(ASSISTANT_IPC.getVisualization, requireCompletedSetup(handleAssistantGetVisualization))
     ipcMain.handle(ASSISTANT_IPC.getTurnDetail, requireCompletedSetup(handleAssistantGetTurnDetail))
     ipcMain.handle(ASSISTANT_IPC.searchChats, requireCompletedSetup(handleAssistantSearchChats))

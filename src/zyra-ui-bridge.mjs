@@ -838,7 +838,9 @@ async function refreshServerAuthProvider(provider) {
   if (refreshError) throw refreshError;
 }
 
+let stopGeneration = 0;
 async function handlePrompt(payload) {
+  const generation = stopGeneration;
   if (!runtime) {
     throw new Error("Zyra bridge is not connected.");
   }
@@ -847,14 +849,18 @@ async function handlePrompt(payload) {
   if (currentChatConfig(sdk).codexServiceTier === 'ultrafast') {
     const { model, modelRegistry } = runtime.session;
     const { syncOpenAIModelCatalog } = await import('./openai-model-catalog.mjs');
-    const catalog = await syncOpenAIModelCatalog({ ...modelRegistry.zyraOpenAIModelCatalogOptions, authStorage: modelRegistry.authStorage, allowStale: true });
+    const catalog = await syncOpenAIModelCatalog({ ...modelRegistry.zyraOpenAIModelCatalogOptions, authStorage: modelRegistry.authStorage, allowStale: true, codexCapabilitiesOnly: true });
     const available = model?.provider === 'openai-codex' && catalog.get(model.provider)?.find(entry => entry.id === model.id);
     if (!available?.serviceTiers?.includes('ultrafast')) throw new Error('Ultra Fast is unavailable for this ChatGPT account and model. Choose another response speed.');
   }
   if (typeof payload.memoryEnabled === "boolean") sdk.setZyraMemoryEnabled(runtime, payload.memoryEnabled);
   sdk.setZyraReasoningSummary(runtime, payload.reasoningSummary);
   const images = normalizePromptImages(payload.images);
+  if (generation !== stopGeneration) throw new Error('Turn stopped during setup.');
   await sdk.runZyraPrompt(runtime, payload.prompt, {
+    acceptedAt: payload.acceptedAt,
+    isCancelled: () => generation !== stopGeneration,
+    backgroundCompactionEnabled: payload.backgroundCompactionEnabled === true,
     images,
     startInNewWorktree: payload.startInNewWorktree,
     privateVoiceTaskContext: payload.privateVoiceTaskContext,
@@ -949,6 +955,7 @@ async function handleWarmup(payload) {
 }
 
 async function handleAbort() {
+  stopGeneration++;
   const currentRuntime = runtime;
   send({ type: 'event', event: { type: 'zyra_agent_interruption', interruption: { kind: 'stopped', source: 'user' } } });
   declinePendingPermissions("Root turn stopped.");

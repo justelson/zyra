@@ -54,7 +54,7 @@ export async function requestAssistantContextFile(file: ComposerContextFile, tar
     while (pending.size > 20) pending.delete(pending.keys().next().value!)
     window.dispatchEvent(new CustomEvent('zyra:show-code-context', { detail: sessionId }))
     const { requestAssistantComposerFocus } = await import('./assistant-composer-focus')
-    requestAssistantComposerFocus()
+    requestAssistantComposerFocus(sessionId, file.id.startsWith('visualization:') ? 'end' : undefined)
 }
 
 export function subscribeCodeContext(sessionId: string, receive: (file: ComposerContextFile) => void): () => void {

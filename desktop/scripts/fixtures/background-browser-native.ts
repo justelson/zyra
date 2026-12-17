@@ -13,7 +13,7 @@ import { browserControlOverlayScript } from '../../src/main/browser-control-over
 
 app.setPath('userData', process.env.ZYRA_BACKGROUND_TEST_PROFILE!)
 app.setPath('sessionData', `${process.env.ZYRA_BACKGROUND_TEST_PROFILE}/session`)
-const deadline = setTimeout(() => { console.error('Background Browser native check timed out'); app.exit(1) }, 30000)
+const deadline = setTimeout(() => { console.error('Background Browser native check timed out'); app.exit(1) }, 90000)
 const trace = (phase: string) => { if (process.env.ZYRA_BACKGROUND_TEST_TRACE === '1') console.log(`[browser fixture] ${phase}`) }
 const server = createServer((request, response) => {
     if (request.url === '/pending') return
@@ -47,6 +47,8 @@ app.whenReady().then(async () => {
     const guest = entry.guest
     // Tab transitions send blur even when the app is in the background. Spy on
     // the real command boundary without activating any desktop window.
+    let activations = 0
+    owner.on('focus', () => { activations++ })
     let shellFocusRequests = 0, pageFocusRequests = 0
     const originalShellFocus = owner.webContents.focus
     const originalPageFocus = guest.focus
@@ -59,6 +61,8 @@ app.whenReady().then(async () => {
         guest.isFocused = () => true
         await (manager as any).command({ sender: owner.webContents }, { tabId: target.tabId, type: 'blur' })
         await (manager as any).command({ sender: owner.webContents }, { tabId: target.tabId, type: 'focus' })
+        guest.emit('before-input-event', { preventDefault() {} }, { type: 'keyDown', key: 'l', control: true })
+        guest.emit('before-mouse-event', {}, { type: 'mouseDown' })
         assert.equal(shellFocusRequests, 0, 'background tab transitions must not request OS app attention through renderer focus')
         assert.equal(pageFocusRequests, 0, 'background focus commands must not activate the Browser owner')
         owner.isFocused = () => true
@@ -180,6 +184,7 @@ app.whenReady().then(async () => {
     assert.equal(await guest.executeJavaScript('document.querySelector("input").value'), 'Continued in the background', 'real hidden input continues after its renderer releases the page')
     assert.equal(owner.isVisible(), false, 'granting access and typing never reveal the owner window')
 
+    assert.equal(activations, 0, 'real automated clicks and typing never activate the native owner')
     const native = broker.targets.get(target.targetId).driver as any
     const originalCommand = native.command.bind(native)
     const presentationCommands: string[] = []

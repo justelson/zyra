@@ -1,3 +1,4 @@
+import { mayActivateBrowserShell } from './browser-input-ownership'
 import { handleGuestAppShortcut, isRecordingShortcut } from './keybindings'
 import { observeHiddenPage, wakeBrowserPage } from './browser-page-idle'
 import { browserControlOverlayScript } from './browser-control-overlay'
@@ -573,13 +574,14 @@ export class BrowserViewManager implements BrowserViewTransferHost {
             this.publishEvent(record, { type: 'link-hover', tabId: record.tabId, url: /^https?:\/\//i.test(url) || /^(mailto:|tel:|file:)/i.test(url) || url.startsWith(`${BROWSER_LOCAL_FILE_SCHEME}:`) ? url.slice(0, 8192) : '' })
         })
         const pageSession = page.session
-        page.on('focus', () => this.publishEvent(record, {
+        const acceptsShellInput = () => mayActivateBrowserShell(record.ownerWindow, page) && record.view.getVisible()
+        page.on('focus', () => acceptsShellInput() && this.publishEvent(record, {
             type: 'focus',
             tabId: record.tabId,
             guestWebContentsId: page.id
         }))
         page.on('before-mouse-event', (_event, mouse) => {
-            if (mouse.type !== 'mouseDown') return
+            if (mouse.type !== 'mouseDown' || !acceptsShellInput()) return
             this.publishEvent(record, { type: 'focus', tabId: record.tabId, guestWebContentsId: page.id })
         })
         page.on('did-start-navigation', (_event, url, isInPlace, isMainFrame) => {
@@ -653,6 +655,10 @@ export class BrowserViewManager implements BrowserViewTransferHost {
         page.on('media-started-playing', () => this.publishState(record, 'audio'))
         page.on('media-paused', () => this.publishState(record, 'audio'))
         page.on('enter-html-full-screen', () => {
+            if (!acceptsShellInput()) {
+                void page.executeJavaScript('if (document.fullscreenElement) void document.exitFullscreen()').catch(() => undefined)
+                return
+            }
             record.fullscreen = true
             record.enteredWindowFullscreen = !record.ownerWindow.isDestroyed() && !record.ownerWindow.isFullScreen()
             if (record.enteredWindowFullscreen) record.ownerWindow.setFullScreen(true)
@@ -665,6 +671,7 @@ export class BrowserViewManager implements BrowserViewTransferHost {
             this.publishState(record, 'fullscreen')
         })
         page.on('before-input-event', (event, input) => {
+            if (!acceptsShellInput()) return
             if (isRecordingShortcut(record.ownerWindow.webContents)) return
             if (handleGuestAppShortcut(input, record.ownerWindow.webContents)) { event.preventDefault(); return }
             if (input.type === 'keyDown' && input.key === 'Escape' && record.enteredWindowFullscreen && record.ownerWindow.isFullScreen()) {

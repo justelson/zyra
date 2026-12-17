@@ -67,6 +67,7 @@ export const SHARED_DEVICE_PREFERENCE_KEYS = [
     'assistantReasoningSummary',
     'assistantContextCompactionThresholdTokens',
     'assistantModelCompactionOverrides',
+    'assistantBackgroundCompactionEnabled',
     'assistantDefaultWebSearch',
     'assistantDefaultWebFetch',
     'assistantBusyMessageMode'

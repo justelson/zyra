@@ -30,7 +30,7 @@ export function normalizeZyraThinkingLevel(value) {
 export function resolveSessionThinkingModel(session, model = session?.model) {
   const metadata = session?.modelRegistry?.zyraOpenAIModelCatalog?.get(model?.provider)?.find(entry => entry.id === model?.id);
   if (!Array.isArray(metadata?.supportedEfforts)) return model;
-  return { ...model, reasoning: metadata.supportedEfforts.length > 0, zyraSupportedEfforts: metadata.supportedEfforts };
+  return { ...model, zyraModelInfo: metadata, reasoning: metadata.supportedEfforts.length > 0, zyraSupportedEfforts: metadata.supportedEfforts };
 }
 
 export function getModelThinkingLevels(model, piLevels = PI_THINKING_LEVELS) {

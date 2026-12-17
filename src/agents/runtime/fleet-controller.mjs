@@ -471,6 +471,7 @@ export class AgentFleetController {
       try {
         this.throwIfCancelled(agentRunId);
         await this.emit('agent.state.changed', { status: 'running', completedAt: null }, { agentRunId, flush: true });
+        host.beginFollowup?.();
         followUp = await host.send(message, threadMessage);
         this.throwIfCancelled(agentRunId);
       } catch (error) {
@@ -744,6 +745,7 @@ export class AgentFleetController {
         },
         onActivity: (activity) => void this.emit("agent.activity", { activity }, { agentRunId }),
         onHeartbeat: (heartbeatAt) => void this.emit("agent.state.changed", { heartbeatAt }, { agentRunId }),
+        onUsage: usage => void this.emit('agent.usage.updated', { usage }, { agentRunId }),
       });
       active.host = result.host;
       this.throwIfCancelled(agentRunId);

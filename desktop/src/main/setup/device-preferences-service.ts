@@ -52,7 +52,7 @@ const MAX_RECORD_ENTRIES = 100
 const MAX_JSON_DEPTH = 6
 
 const BOOLEAN_KEYS = new Set<string>([
-    'assistantMemoryEnabled', 'appearanceCustomThemeActive', 'compactMode', 'accessibilityReduceMotion', 'explorerTabEnabled',
+    'assistantMemoryEnabled', 'assistantBackgroundCompactionEnabled', 'appearanceCustomThemeActive', 'compactMode', 'accessibilityReduceMotion', 'explorerTabEnabled',
     'filePreviewOpenInFullscreen', 'fileEditorMinimapEnabled', 'fileCsvDistinctColorsEnabled',
     'terminalCursorBlink', 'gitAutoRefreshOnProjectOpen', 'gitInitCreateGitignore',
     'gitInitCreateInitialCommit', 'gitWarnOnAuthorMismatch', 'gitPullRequestDefaultDraft',
@@ -481,6 +481,7 @@ export class DevicePreferencesService {
         return normalizeAssistantRuntimePolicy({
             reasoningSummary: record.shared.assistantReasoningSummary as AssistantRuntimePolicy['reasoningSummary'],
             modelCompactionOverrides: normalizeModelCompactionOverrides(record.shared.assistantModelCompactionOverrides),
+            backgroundCompactionEnabled: record.shared.assistantBackgroundCompactionEnabled === true,
             contextCompactionThresholdTokens: record.shared.assistantContextCompactionThresholdTokens as number
         })
     }

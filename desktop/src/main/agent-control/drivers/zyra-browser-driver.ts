@@ -1,3 +1,4 @@
+import { dispatchPageInput } from '../../browser-input-ownership'
 import { randomUUID } from 'crypto'
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'fs'
 import { join } from 'path'
@@ -577,7 +578,7 @@ export class ZyraBrowserDriver implements AgentControlDriver {
     ): Promise<unknown> {
         const operation = () => {
             if (!cleanup && context.signal?.aborted) throw new AgentControlError('CONTROL_CANCELLED', 'Browser action was cancelled.')
-            return this.command(guest, method, params)
+            return dispatchPageInput(guest, () => this.command(guest, method, params))
         }
         return context.runAgentInput ? context.runAgentInput(operation) : operation()
     }

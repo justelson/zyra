@@ -14,7 +14,8 @@ const source = (name: string) => readFileSync(new URL(`../src/renderer/src/${nam
 const app = source('App.tsx')
 const routes = new Set([...app.matchAll(/<Route path="([^"]+)"/g)].map(match => `/settings/${match[1]}`))
 const primary = SETTINGS_NAVIGATION_ITEMS.flatMap(group => getSettingsCategoryDestinations(group.id))
-assert.equal(primary.length, 19, 'Archived chats and Plugins are standalone destinations while provider views and usage remain nested')
+assert.equal(primary.length, 20, 'Beta is a standalone destination alongside the existing settings pages')
+assert.ok(primary.some(page => page.to === '/settings/beta' && page.label === 'Beta'))
 assert.deepEqual(getSettingsCategoryDestinations('assistant').map(page => page.label), ['Chats', 'Archived chats', 'Providers', 'Plugins', 'Skills', 'Voice', 'Context & memory'])
 assert.deepEqual(getSettingsCategoryDestinations('account').map(page => page.label), ['Devices'])
 assert.ok(primary.every(page => !/OpenAI|AI providers/.test(page.label)))
@@ -23,7 +24,7 @@ for (const page of SETTINGS_DESTINATIONS) {
     assert.ok(routes.has(page.to), `${page.id} has a real route`)
     assert.ok(SETTINGS_SEARCH_TARGETS[page.id]?.length, `${page.id} has searchable controls`)
     assert.equal(new Set(SETTINGS_SEARCH_TARGETS[page.id].map(target => target.targetId)).size, SETTINGS_SEARCH_TARGETS[page.id].length)
-    const markup = renderToStaticMarkup(<MemoryRouter initialEntries={[page.to]}><SettingsSidebarNavigation preloadRoute={() => {}} /></MemoryRouter>)
+    const markup = renderToStaticMarkup(<MemoryRouter initialEntries={[page.to]}><SettingsSidebarNavigation pluginsEnabled preloadRoute={() => {}} /></MemoryRouter>)
     assert.equal((markup.match(/aria-current="page"/g) || []).length, 1, `${page.id} highlights exactly one sidebar parent`)
     const parent = SETTINGS_DESTINATIONS.find(value => value.id === (page.parentId || page.id))!
     const activeTag = markup.match(/<a\b[^>]*aria-current="page"[^>]*>/)?.[0] || ''
@@ -36,7 +37,7 @@ for (const [family, views] of Object.entries(SETTINGS_PAGE_VIEWS)) for (const vi
 }
 for (const [oldPage, section, label, destination] of [
     ['general', 'Interface', 'Chat rail', '/settings/app/appearance/layout'],
-    ['assistant', 'Assistant defaults', 'Model', '/settings/providers/models'],
+    ['assistant', 'Assistant defaults', 'Model', '/settings/assistant/chat-defaults'],
     ['assistant', 'Assistant defaults', 'Permission mode', '/settings/assistant/chat-defaults'],
     ['assistant', 'Output and history', 'Canonical diagnostics', '/settings/data/diagnostics'],
     ['assistant', 'Reasoning and context', 'Context limit', '/settings/assistant/memory'],
@@ -64,4 +65,4 @@ assert.match(source('pages/settings/AccountSettings.tsx'), /useOpenAIAccountSett
 assert.match(source('pages/settings/providers/ProviderConnections.tsx'), /useOpenAIAccountSettings\(\{ connectionsActive: true \}\)/)
 assert.doesNotMatch(source('pages/settings/ModelProviderConnections.tsx'), /<AgentRoleModels/)
 assert.match(source('pages/settings/SettingsShell.tsx'), /details\.open = true/, 'search reveals collapsed details before focusing a control')
-console.log('Settings views: 19 primary pages, routed inner views, parent selection, migrated search, scoped provider reads and writing-provider boundaries: ok')
+console.log('Settings views: 20 primary pages, routed inner views, parent selection, migrated search, scoped provider reads and writing-provider boundaries: ok')

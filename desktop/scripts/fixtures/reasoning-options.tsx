@@ -1,3 +1,4 @@
+import { AssistantWorkStatus } from '../../src/renderer/src/pages/assistant/AssistantWorkStatus'
 import { ComposerSendButton } from '../../src/renderer/src/pages/assistant/ComposerSendButton'
 import { createRoot } from 'react-dom/client'
 import { useRef } from 'react'
@@ -5,6 +6,7 @@ import { useAssistantComposerPlacementMotion } from '../../src/renderer/src/page
 import { flushSync } from 'react-dom'
 import { SettingsProvider, loadSettings } from '../../src/renderer/src/lib/settings'
 import { useAssistantComposerController } from '../../src/renderer/src/pages/assistant/useAssistantComposerController'
+import { useComposerConfigurationSequence } from '../../src/renderer/src/pages/assistant/useComposerConfigurationSequence'
 import { ComposerFooterControls } from '../../src/renderer/src/pages/assistant/AssistantComposerSections'
 import { rememberComposerChoices } from '../../src/renderer/src/pages/assistant/assistant-remembered-choices'
 import type { AssistantModelInfo } from '../../src/shared/assistant/contracts'
@@ -26,7 +28,7 @@ const first = 'openai-codex/unreleased-model-999'
 const second = 'opencode-harness/new-provider/future-model'
 const unknown = 'opencode-harness/new-provider/no-metadata'
 let models: AssistantModelInfo[] = [
-    { id: first, label: 'Future model', supportedEfforts: ['low', 'high', 'max'], serviceTiers: ['fast', 'ultrafast'] },
+    { id: first, label: 'Future model', supportedEfforts: ['low', 'high', 'max', 'variant:ultra', 'variant:persistent'], serviceTiers: ['fast', 'ultrafast'] },
     { id: second, label: 'Native variants', supportedEfforts: ['none', 'variant:Deep%20mode'] },
     { id: unknown, label: 'Metadata unavailable', reasoningStatus: 'unknown' },
 ]
@@ -37,6 +39,9 @@ let activeModel = first
 let activeEffort: any = 'high'
 let sessionId = 'reasoning-fixture'
 let connected = true
+let selecting = false, requestId = 0, snapshotSequence = 0
+const confirmations: Array<(sequence: number) => void> = []
+const confirmConfiguration = () => new Promise<number>(resolve => confirmations.push(resolve))
 let threadId: string | undefined
 let mode: 'approval-required' | 'edits-only' = 'approval-required'
 let centered = false
@@ -49,9 +54,11 @@ const sent: any[] = []
 }
 rememberComposerChoices({ model: first, effort: 'high', runtimeMode: 'approval-required' })
 function Fixture() {
+    const sequence = useComposerConfigurationSequence(sessionId, threadId ?? null, requestId, selecting, confirmConfiguration)
+    const configurationLoading = sequence === null || snapshotSequence < sequence
     const pane = useRef<HTMLDivElement>(null)
     useAssistantComposerPlacementMotion(pane, centered ? 'center' : 'bottom', sessionId)
-    controller = useAssistantComposerController({ sessionId, configurationThreadId: threadId, useSettingsDefaults: defaults,
+    controller = useAssistantComposerController({ sessionId, configurationThreadId: threadId, useSettingsDefaults: defaults, configurationLoading,
         disabled: false, isConnected: connected, isSending: false, isThinking: working, onStop: () => { stopped++ },
         activeModel, activeEffort, activeFastModeEnabled: latestTurnSpeed, runtimeMode: mode, modelOptions: models,
         onSend: async (_text, _files, options) => { sent.push(options); return true },
@@ -145,7 +152,20 @@ const render = () => flushSync(() => root.render(<SettingsProvider><Fixture /></
     await chooseSpeed('Standard', false)
     latestTurnSpeed = true; render(); await sleep()
     check(controller.effectiveSpeed === false, 'a late Fast turn cannot re-enable speed after selecting Standard')
-    connected = false; threadId = 'speed-thread'; activeModel = unknown; activeEffort = 'default'; mode = 'edits-only'
+    connected = false; threadId = 'speed-thread'; selecting = true; render()
+    check(document.querySelector('[aria-label="Loading chat settings"]') && !document.querySelector('.assistant-composer-footer-access-control, .assistant-composer-footer-model-summary'), 'no stale permissions or model while waiting for configuration')
+    const hidden = () => controller.configurationLoading && !document.querySelector('.assistant-composer-footer-access-control, .assistant-composer-footer-model-summary')
+    selecting = false; render(); await sleep()
+    check(hidden(), 'a populated shell cannot release the loading indicator')
+    requestId++; threadId = 'other-thread'; render(); await sleep()
+    requestId++; threadId = 'speed-thread'; render(); await sleep()
+    confirmations[0](0); confirmations[1](0); await sleep()
+    check(hidden(), 'late replies from earlier visits cannot release the new selection')
+    confirmations[2](12); snapshotSequence = 11; render(); await sleep()
+    check(hidden(), 'confirmation ahead of the renderer cannot expose stale settings')
+    activeModel = first; activeEffort = 'high'; mode = 'edits-only'; latestTurnSpeed = 'ultrafast'; snapshotSequence = 12; render()
+    check(!controller.configurationLoading && controller.effectiveSpeed === 'ultrafast' && controller.selectedRuntimeMode === mode && controller.selectedModel === first, 'first visible controls use confirmed settings together')
+    activeModel = unknown; activeEffort = 'default'; mode = 'edits-only'
     render()
     const readyBeforeConnection = controller.selectedModel === unknown && controller.selectedRuntimeMode === mode && controller.selectedEffort === 'default'
     threadId = undefined; defaults = true; centered = true; sessionId = ''
@@ -159,12 +179,89 @@ const render = () => flushSync(() => root.render(<SettingsProvider><Fixture /></
     centered = false; sessionId = 'other-history'; render()
     check(!pane.getAnimations().length, 'opening saved history does not animate from the previous chat')
     check(readyBeforeConnection, 'known thread settings appear without waiting for a connection')
-    connected = true; render()
-    return ['New Chat motion survives handoff and known settings render before connection', 'working draft sends steer, empty draft stops, fresh settings default to steer', 'future models/native variants, per-model restore, exact submission, refresh invalidation/recovery, unknown capabilities', 'composer speed choices survive late history, reconnect and chat reopening; sends retain the chosen tier']
+    const trigger = document.querySelector('.assistant-composer-footer-model-summary')!.closest('button')!
+    check(trigger.querySelector('.assistant-composer-footer-model-label') && trigger.querySelector('svg') && trigger.querySelector('.font-semibold'), 'provider, model, effort and chevron share one trigger')
+    connected = true; defaults = true
+    models = [...models, ...['fast', 'ultrafast'].map(speed => ({id: `${second}-${speed}`, label: `Native variants ${speed}`, supportedEfforts: []}))]
+    render()
+    flushSync(() => { controller.setSelectedModel(second); controller.setShowTraitsDropdown(true) })
+    const speedButton = () => document.querySelector<HTMLButtonElement>('button[aria-label^="Response speed:"]')!
+    await wait(() => Boolean(speedButton()), 'OpenCode exposes the common speed control')
+    const summary = () => document.querySelector<HTMLElement>('.assistant-composer-footer-model-summary')!
+    const initialWidth = summary().getBoundingClientRect().width
+    for (const [suffix, label] of [['-fast', 'Fast'], ['-ultrafast', 'Ultra Fast'], ['', 'Standard']]) {
+        speedButton().click()
+        await wait(() => controller.selectedModel === second + suffix && !!speedButton()?.ariaLabel?.startsWith(`Response speed: ${label}.`), `OpenCode switches to ${label}`)
+        check(summary().getBoundingClientRect().width === initialWidth, 'bolt does not move model text')
+        check(controller.filteredModelOptions.filter(model => model.id.startsWith(second)).length === 1, 'speed routes share a single model row')
+        flushSync(() => controller.setText(`Route ${label}`))
+        await controller.handleSend()
+        check(sent.at(-1)?.model === second + suffix && !sent.at(-1)?.serviceTier, 'OpenCode sends the exact route without a Codex tier')
+        flushSync(() => controller.setShowTraitsDropdown(true))
+    }
+    models = [...models, ...Array.from({ length: 18 }, (_, i) => ({id: `opencode-harness/test/example-${i}`, label: `Example ${i}`}))]
+    render()
+    document.querySelector<HTMLButtonElement>('[aria-label="Choose model"]')!.click()
+    await sleep(350)
+    const chooser = document.querySelector<HTMLElement>('[data-model-chooser]')!
+    const list = chooser.querySelector<HTMLElement>('.assistant-chat-scrollbar')!
+    const height = chooser.getBoundingClientRect().height
+    check(![...chooser.querySelectorAll('button')].some(item => item.textContent === 'Fast'), 'no inline Fast button')
+    list.scrollTop = 130
+    const previousScroll = list.scrollTop
+    check(previousScroll > 0, 'long catalog is scrollable')
+    const tabs = Array.from(chooser.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
+    const chatGPT = tabs.find(tab => tab.textContent?.includes('ChatGPT'))!
+    const openCode = tabs.find(tab => tab.textContent?.includes('OpenCode'))!
+    flushSync(() => chatGPT.click())
+    check(list.textContent?.includes('Future model') && !list.textContent?.includes('Native variants'), 'ChatGPT tab shows only its models')
+    flushSync(() => openCode.click())
+    check(list.scrollTop === previousScroll, 'OpenCode tab restores scroll')
+    flushSync(() => chooser.querySelector<HTMLButtonElement>('button[aria-label="Search models"]')!.click())
+    const query = chooser.querySelector<HTMLInputElement>('input[role="combobox"]')!
+    const typeQuery = (text: string) => flushSync(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(query, text)
+        query.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    typeQuery('Future model')
+    check(list.textContent?.includes('Future model'), 'global search includes models from the inactive tab')
+    typeQuery('no_such_model')
+    await sleep(290)
+    check(list.textContent?.includes('No models found') && height > 200 && chooser.getBoundingClientRect().height === height, 'empty search retains full picker size')
+    chooser.querySelector<HTMLButtonElement>('[aria-label="Close model search"]')!.click()
+    await sleep(300)
+    check(chooser.getBoundingClientRect().height === height && list.textContent?.includes('Native variants'), 'closing search restores models without resizing')
+    check(Math.abs(list.scrollTop - previousScroll) < 1, 'closing search restores the previous scroll position')
+    chooser.querySelector<HTMLButtonElement>('[aria-label="Back to effort"]')!.click()
+    await sleep(280)
+    flushSync(() => { controller.setSelectedModel(first); controller.setShowTraitsDropdown(true) })
+    await sleep(350)
+    flushSync(() => controller.setSelectedEffort('high'))
+    const toggle = document.querySelector<HTMLButtonElement>('[aria-label="Persistent mode"]')!
+    const slider = document.querySelector<HTMLInputElement>('.zyra-effort-slider')!
+    check(toggle && slider.max === '4', 'Persistent is separate from the effort range')
+    flushSync(() => toggle.click())
+    check(controller.selectedEffort === 'variant:persistent' && slider.disabled && slider.style.getPropertyValue('--zyra-effort-progress') === '100%', 'Persistent overrides the full slider')
+    flushSync(() => toggle.click())
+    check(controller.selectedEffort === 'high' && !slider.disabled, 'toggle restores the previous effort')
+    return ['OpenCode bolt routes, stable summary, full-size picker and empty search recovery', 'New Chat motion survives handoff and known settings render before connection', 'working draft sends steer, empty draft stops, fresh settings default to steer', 'future models/native variants, per-model restore, exact submission, refresh invalidation/recovery, unknown capabilities', 'composer speed choices survive late history, reconnect and chat reopening; sends retain the chosen tier']
 })()
 
 ;(window as any).showNativeChoices = async () => {
-    defaults = true; working = false; models = models.map(model => model.id === second ? { ...model, supportedEfforts: ['none', 'variant:Deep%20mode'] } : model)
+    defaults = true; working = false; models = models.map(model => model.id.startsWith(second) ? { ...model, supportedEfforts: ['none', 'variant:Deep%20mode'] } : model)
     render(); flushSync(() => { controller.setSelectedModel(second); controller.setSelectedEffort('variant:Deep%20mode'); controller.setText('A message for the current task'); controller.setShowTraitsDropdown(true) })
     await sleep(350)
+    document.querySelector<HTMLButtonElement>('button[aria-label^="Response speed:"]')!.click()
+    await sleep(280)
+    check(controller.selectedEffort === 'variant:Deep%20mode' && controller.selectedModel === second + '-fast', 'Fast preserves compatible reasoning effort')
+}
+
+;(window as any).showPersistent = async () => {
+    flushSync(() => { controller.setSelectedModel(first); controller.setShowTraitsDropdown(true) })
+    await sleep(350)
+    flushSync(() => controller.setSelectedEffort('variant:persistent'))
+    const node = document.body.appendChild(document.createElement('div'))
+    node.style.cssText = 'position:absolute;bottom:8px;right:16px'
+    createRoot(node).render(<AssistantWorkStatus label="Compacting context" startedAt={new Date(Date.now() - 7320000).toISOString()} />)
+    await sleep(300)
 }

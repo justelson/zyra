@@ -28,7 +28,9 @@ export function findAssistantFilesRoot(roots: readonly AssistantChatScopeRoot[],
 
 export function defaultAssistantFilesRoot(roots: readonly AssistantChatScopeRoot[], projectPath: string | null): string | null {
     // Compatibility CWD entries (including '.') are not attached Project folders.
-    return roots.find(root => root.kind === 'associated-folder' && !root.id.startsWith('compatibility:'))?.path
+    const working = findAssistantFilesRoot(roots, projectPath)
+    return (working && !working.id.startsWith('compatibility:') ? working.path : undefined)
+        || roots.find(root => root.kind === 'associated-folder' && !root.id.startsWith('compatibility:'))?.path
         || roots.find(root => root.kind === 'project-home')?.path
         || findAssistantFilesRoot(roots, projectPath)?.path
         || roots[0]?.path

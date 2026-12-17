@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { AppWindow, Check, CornerUpLeft, Eraser, FileText, Globe2, Keyboard, MessageSquare, PanelsTopLeft, Pencil, RotateCcw, Search, TerminalSquare, X } from 'lucide-react'
-import { COMMANDS, bindingConflicts, effectiveBindings, inputBinding, shortcutLabel, type CommandId, type ShortcutOverrides } from '@shared/keybindings'
+import { COMMANDS, bindingConflicts, conflictingCommands, effectiveBindings, inputBinding, shortcutLabel, type CommandId, type ShortcutOverrides } from '@shared/keybindings'
 import { useSettings } from '@/lib/settings'
+import { usePluginsEnabled } from '../plugins/usePluginsEnabled'
 import { keyboardInput, setShortcutRecording, shortcutPlatform } from '@/lib/keybindings'
 import { addOverlayEventListener } from '@/components/ui/native-overlay-portal'
 import { SettingsButton, SettingsInput, SettingsNotice, SettingsPageContainer, SettingsRow, SettingsSection } from './settings-layout'
@@ -20,6 +21,7 @@ const groups = [
 
 export default function KeyboardShortcutsSettings() {
     const { settings, updateSettings, preferencesHydrated, preferencesError } = useSettings()
+    const pluginsEnabled = usePluginsEnabled()
     const [query, setQuery] = useState('')
     const [keySearch, setKeySearch] = useState(false)
     const [pressedBinding, setPressedBinding] = useState<string | null>(null)
@@ -34,6 +36,7 @@ export default function KeyboardShortcutsSettings() {
     const mounted = useRef(true)
     const platform = shortcutPlatform()
     const overrides = settings.keyboardShortcuts
+    const conflictIds = useMemo(() => conflictingCommands(platform, overrides), [platform, overrides])
     const conflicts = recording && candidate ? bindingConflicts(recording, candidate, platform, overrides) : []
     const stop = () => {
         setRecording(null); setCandidate(null)
@@ -112,7 +115,9 @@ export default function KeyboardShortcutsSettings() {
         window.addEventListener('blur', blur)
         return () => { remove(); window.removeEventListener('blur', blur) }
     }, [keySearch])
-    const visible = COMMANDS.filter(command => (import.meta.env.DEV || command.id !== 'app.loadingPreview') && shortcutMatchesSearch(command, query, platform, overrides, pressedBinding))
+    const visible = COMMANDS.filter(command => (pluginsEnabled || command.id !== 'app.plugins')
+        && (import.meta.env.DEV || command.id !== 'app.loadingPreview')
+        && shortcutMatchesSearch(command, query, platform, overrides, pressedBinding))
     const disabled = busy || !preferencesHydrated || Boolean(preferencesError) || Boolean(recording) || keySearch
     return <SettingsPageContainer title="Keyboard shortcuts">
         <div ref={searchRoot} className="flex flex-wrap items-center gap-2">
@@ -134,7 +139,7 @@ export default function KeyboardShortcutsSettings() {
                 {commands.map(command => {
                     const bindings = effectiveBindings(command.id, platform, overrides)
                     const modified = Object.prototype.hasOwnProperty.call(overrides, command.id)
-                    const conflicting = bindings.some(binding => bindingConflicts(command.id, binding, platform, overrides).length > 0)
+                    const conflicting = conflictIds.has(command.id)
                     const editing = recording === command.id
                     return <SettingsRow key={command.id} title={command.label} description={null} className="!py-2.5 [&_p:empty]:hidden"
                         info={`Default: ${shortcutLabel(command.id, platform, {}) || 'Unassigned'}. ${command.scope === 'terminal' ? 'While the terminal is focused.' : command.scope === 'browser' ? 'In Browser.' : 'Editor and terminal input stays with its surface.'}`}

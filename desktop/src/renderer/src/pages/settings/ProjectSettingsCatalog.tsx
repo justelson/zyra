@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Archive, ChevronRight, CircleAlert, Copy, FolderOpen, FolderPlus, Image, MoreHorizontal, Plus, RotateCcw, X } from 'lucide-react'
+import { Archive, ChevronRight, CircleAlert, Copy, FolderOpen, FolderPlus, Image, MoreVertical, Plus, RotateCcw, X } from 'lucide-react'
 import { FileActionsMenu } from '@/components/ui/FileActionsMenu'
 import type { AssistantProject, AssistantProjectCatalog, AssistantProjectMigrationCandidate } from '@shared/assistant/contracts'
 import { AssistantProjectIcon } from '../assistant/AssistantProjectIcon'
@@ -66,21 +66,21 @@ export function ProjectSettingsCatalog(props: CatalogProps) {
         const path = (missing[0] || record.folders[0])?.path
         const open = expanded === record.id
         const toggle = () => setExpanded(open ? null : record.id)
+        const viewFolders = record.folders.length ? toggle : () => setSelectedId(record.id)
         return <li key={record.id} className="group min-w-0">
             <div className="flex items-center gap-1 px-1 hover:bg-[var(--settings-row-hover)]">
-                <button type="button" onClick={record.folders.length ? toggle : () => setSelectedId(record.id)}
+                <button type="button" onClick={viewFolders}
                     aria-label={`View folders for ${record.name}`} aria-expanded={record.folders.length ? open : undefined}
-                    className="grid min-h-[46px] min-w-0 flex-1 grid-cols-[23px_minmax(0,1fr)_14px] items-center gap-x-3 pl-1 pr-2 py-2 text-left outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-primary)] sm:grid-cols-[23px_minmax(0,1fr)_39%_14px]">
+                    className="grid min-h-[46px] min-w-0 flex-1 grid-cols-[23px_minmax(0,1fr)] items-center gap-x-3 pl-1 pr-2 py-2 text-left outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-primary)] sm:grid-cols-[23px_minmax(0,1fr)_39%]">
                     <span className="row-span-2 sm:row-span-1"><AssistantProjectIcon projectPath={getAssistantProjectIconSourcePath(record)} size={22} /></span>
                     <span className="truncate text-[14px] font-medium text-[var(--settings-text)]" title={record.name}>{record.name}</span>
                     <span className="col-start-2 row-start-2 flex min-w-0 items-center gap-2 text-[12.5px] text-[var(--settings-text-secondary)] sm:col-start-3 sm:row-start-1">
                         <span className="truncate" title={path}>{path ? shortPath(path) : 'Project home'}</span>
                         {record.folders.length > 1 && <span className="shrink-0 text-[11px]">{record.folders.length} folders</span>}
                     </span>
-                    <ChevronRight size={14} className={`col-start-3 row-span-2 row-start-1 text-[var(--settings-text-secondary)] transition-transform motion-reduce:transition-none sm:col-start-4 sm:row-span-1 ${open ? 'rotate-90' : ''}`} />
                 </button>
                 {!record.archived && missing.length > 0 && <button type="button" disabled={busy} onClick={() => missing.length === 1 ? void run(() => props.onLocateFolder(record, missing[0])) : setSelectedId(record.id)} className="shrink-0 rounded-md px-1.5 py-2 text-xs text-[var(--accent-primary)] hover:bg-[var(--settings-row-hover)]">Locate folder</button>}
-                <FileActionsMenu title={`Manage ${record.name}`} disabled={busy} density="compact" menuWidth={224} triggerIcon={<MoreHorizontal size={16} />} buttonClassName={`${catalogActionButtonClass} opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 aria-expanded:opacity-100 [@media(hover:none)]:opacity-100`} openButtonClassName="!bg-[var(--settings-row-hover)] !text-[var(--settings-text)]" items={[
+                <FileActionsMenu title={`Manage ${record.name}`} disabled={busy} density="compact" menuWidth={224} triggerIcon={<MoreVertical size={16} />} buttonClassName={`${catalogActionButtonClass} opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 aria-expanded:opacity-100 [@media(hover:none)]:opacity-100`} openButtonClassName="!bg-[var(--settings-row-hover)] !text-[var(--settings-text)]" items={[
                     ...(path ? [{ id: 'path', label: open ? 'Hide full path' : 'Show full path', icon: <ChevronRight size={13} />, onSelect: toggle },
                         { id: 'copy', label: record.folders.length > 1 ? 'Copy paths' : 'Copy path', icon: <Copy size={13} />, onSelect: () => run(() => navigator.clipboard.writeText(record.folders.map(folder => folder.path).join('\n'))) }] : []),
                     { id: 'folders', label: 'View folders', icon: <FolderOpen size={13} />, onSelect: () => setSelectedId(record.id) },
@@ -93,6 +93,11 @@ export function ProjectSettingsCatalog(props: CatalogProps) {
                     ...(props.hasCustomIcon(record) ? [{ id: 'remove-icon', label: 'Remove custom icon', icon: <X size={13} />, onSelect: () => run(() => props.onRemoveIcon(record)) }] : []),
                     { id: 'archive', label: record.archived ? 'Restore project' : 'Archive project', icon: record.archived ? <RotateCcw size={13} /> : <Archive size={13} />, separatorBefore: true, onSelect: () => run(() => props.onArchive(record.id, !record.archived)) }
                 ]} />
+                <button type="button" onClick={viewFolders} className={`inline-flex shrink-0 items-center justify-center rounded-md ${catalogActionButtonClass}`}
+                    aria-label={`${record.folders.length ? open ? 'Hide paths' : 'Show paths' : 'Open folder details'} for ${record.name}`}
+                    aria-expanded={record.folders.length ? open : undefined}>
+                    <ChevronRight size={14} aria-hidden="true" className={`transition-transform motion-reduce:transition-none ${open ? 'rotate-90' : ''}`} />
+                </button>
             </div>
             {open && <div className="select-text space-y-1 pb-3 pl-[43px] pr-2 text-xs text-[var(--settings-text-secondary)] [overflow-wrap:anywhere]">
                 {record.folders.map(folder => <div key={folder.folderId}>{folder.path}{!folder.available && ' · Unavailable'}</div>)}
@@ -121,7 +126,7 @@ export function ProjectSettingsCatalog(props: CatalogProps) {
                                 <p className="mt-0.5 truncate text-[11px] text-[var(--settings-text-secondary)]" title={record.path}>{record.path}</p>
                             </div>
                             <SettingsButton disabled={busy} onClick={() => void run(() => props.onImport(record))}>Review & import</SettingsButton>
-                            <FileActionsMenu title={`Actions for ${record.suggestedName}`} disabled={busy} density="compact" menuWidth={224} triggerIcon={<MoreHorizontal size={16} />} buttonClassName={catalogActionButtonClass} items={[{ id: 'dismiss', label: 'Dismiss suggestion', icon: <X size={13} />, onSelect: () => run(() => props.onDismiss(record.id)) }]} />
+                            <FileActionsMenu title={`Actions for ${record.suggestedName}`} disabled={busy} density="compact" menuWidth={224} triggerIcon={<MoreVertical size={16} />} buttonClassName={catalogActionButtonClass} items={[{ id: 'dismiss', label: 'Dismiss suggestion', icon: <X size={13} />, onSelect: () => run(() => props.onDismiss(record.id)) }]} />
                         </li>
                     ))}
                 </ul>

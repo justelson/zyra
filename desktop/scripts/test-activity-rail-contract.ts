@@ -214,9 +214,9 @@ const initialWorkingMarkup = renderToStaticMarkup(createElement(TimelineWorkingI
 assert.equal(initialWorkingMarkup.includes('data-assistant-working-indicator="true"'), true, 'the first working state is a plain timed indicator until actual work arrives')
 assert.equal(initialWorkingMarkup.includes('lucide-chevron-right'), false, 'startup has nothing to expand')
 assert.equal(initialWorkingMarkup.includes('h-px'), false, 'startup does not flash a work divider')
-assert.equal(initialWorkingMarkup.includes('data-assistant-working-dots="true"'), true, 'the shared shell indicates active work with three dots')
-assert.equal(initialWorkingMarkup.includes('mr-0.5 inline-flex'), true, 'the Working label keeps a quiet two-pixel breath after its activity dots')
-assert.equal(initialWorkingMarkup.includes('animate-spin'), false, 'the first working state does not switch to a separate spinner layout')
+assert.equal(initialWorkingMarkup.includes('data-assistant-working-spinner="true"'), true, 'the shared shell indicates active work with a spinner')
+assert.equal(initialWorkingMarkup.includes('motion-safe:animate-spin'), true, 'the spinner respects reduced motion')
+assert.equal(initialWorkingMarkup.includes('animate-pulse'), false, 'the first working state no longer pulses')
 const activeTurnRows = groupTimelineRowsIntoWorkSummaries({
     rows: workingRows,
     messages: messages.slice(0, -1),
@@ -751,7 +751,7 @@ const runningWorkSummaryMarkup = renderToStaticMarkup(createElement(TimelineTurn
     renderChildren: () => createElement('div', null, 'Live implementation work')
 }))
 assert.equal(runningWorkSummaryMarkup.includes('Working for'), true, 'the shared disclosure presents its live elapsed state')
-assert.equal(runningWorkSummaryMarkup.includes('data-assistant-working-dots="true"'), true, 'live work adds the compact three-dot activity cue to the finished-state row')
+assert.equal(runningWorkSummaryMarkup.includes('data-assistant-working-spinner="true"'), true, 'live work adds the compact spinner to the finished-state row')
 assert.equal(runningWorkSummaryMarkup.includes('aria-expanded="true"'), true, 'active work restores the remembered expansion preference, defaulting to the chronological sequence')
 assert.equal(runningWorkSummaryMarkup.includes('Live implementation work'), true, 'expanded active work mounts the complete chronological sequence')
 assert.equal(workSummarySource.includes('WORK_SUMMARY_EXPANDED_PREFERENCE_KEY'), true, 'manual active-work expansion is remembered across turns')
@@ -802,8 +802,8 @@ const interruptedMarkup = renderToStaticMarkup(createElement(TimelineTurnWorkSum
 }))
 assert.equal(interruptedMarkup.includes('Interrupted after'), true)
 assert.equal(interruptedMarkup.includes('Interrupted'), true)
-assert.equal(interruptedMarkup.includes('aria-expanded="true"'), true, 'Stopped work restores its expanded preference instead of forcing completion collapse')
-assert.equal(interruptedMarkup.includes('Interrupted work'), true, 'Partial work stays available immediately after interruption')
+assert.equal(interruptedMarkup.includes('aria-expanded="false"'), true, 'Reopened interrupted work without an explicit preference starts collapsed')
+assert.equal(interruptedMarkup.includes('Show work'), true, 'Partial work remains accessible through the disclosure')
 assert.equal(interruptedMarkup.includes('data-assistant-turn-interruption="true"'), true, 'an interrupted turn uses one quiet centered boundary instead of an error-style suffix')
 assert.equal(interruptedMarkup.includes('text-amber'), false, 'an intentional interruption does not use warning or error color')
 

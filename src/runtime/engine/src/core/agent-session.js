@@ -38,6 +38,7 @@ import { emitSessionShutdownEvent } from "./extensions/runner.js";
 import { ModelRegistry } from "./model-registry.js";
 import { expandPromptTemplate } from "./prompt-templates.js";
 import { exportSessionToJsonl } from "./session-export.js";
+import { BackgroundCompaction } from "./compaction/background.js";
 import { getLatestCompactionEntry } from "./session-manager.js";
 import { createSyntheticSourceInfo } from "./source-info.js";
 import { buildSystemPrompt } from "./system-prompt.js";
@@ -94,6 +95,21 @@ class AgentSession {
   /** One agent-requested attempt per user task, including failures. */
   _contextCompactionAttempted = false;
   _safePointAutoCompactionAttempted = false;
+  _background = new BackgroundCompaction();
+  setBackgroundCompactionEnabled(enabled) {
+    this._background.setEnabled(enabled === true);
+  }
+  _backgroundKey() {
+    return JSON.stringify([
+      this.sessionId,
+      this.model?.provider,
+      this.model?.id,
+      this.model?.baseUrl,
+      this.thinkingLevel,
+      this.getContextCompactionPolicy?.()?.thresholdTokens,
+      this.settingsManager.getCompactionSettings()
+    ]);
+  }
   // Branch summarization state
   _branchSummaryAbortController = void 0;
   // Retry state
@@ -1132,6 +1148,7 @@ ${args}` : skillBlock;
    * Abort current operation and wait for agent to become idle.
    */
   async abort() {
+    this._background.discard();
     this._agentRunAbortEpoch++;
     this.abortRetry();
     this.agent.abort();
@@ -1162,6 +1179,7 @@ ${args}` : skillBlock;
    * @throws Error if no auth is configured for the model
    */
   async setModel(model, options = {}) {
+    this._background.discard();
     if (!await this._modelRuntime.checkAuth(model.provider)) {
       throw new Error(`No API key for ${model.provider}/${model.id}`);
     }
@@ -1441,6 +1459,16 @@ ${args}` : skillBlock;
   }
   /** Generate the built-in compaction summary for manual and automatic compaction. */
   async _runDefaultCompaction(preparation, requestModel, apiKey, headers, customInstructions, signal, env, reason) {
+    if (this._background.enabled && !customInstructions && reason !== "overflow" && !this._extensionRunner.hasHandlers("session_before_compact")) {
+      const threshold = this.getContextCompactionPolicy?.()?.thresholdTokens ?? 0;
+      const ready = this._background.take(
+        this._backgroundKey(),
+        this.sessionManager.getBranch(),
+        preparation.tokensBefore,
+        threshold - preparation.settings.keepRecentTokens
+      );
+      if (ready) return ready;
+    } else this._background.discard();
     return compact(
       preparation,
       requestModel,
@@ -1473,7 +1501,7 @@ ${args}` : skillBlock;
    * @param customInstructions Optional instructions for the compaction summary
    */
   async compact(customInstructions) {
-    await this.abort();
+    if (!this.isIdle || !this._background.enabled || customInstructions) await this.abort();
     return this._compactContext(customInstructions);
   }
   /** Shared checkpoint implementation. Only the safe-point caller may use this while streaming. */
@@ -1618,6 +1646,7 @@ ${args}` : skillBlock;
    * Cancel in-progress compaction (manual or auto).
    */
   abortCompaction() {
+    this._background.discard();
     this._compactionAbortController?.abort();
     this._autoCompactionAbortController?.abort();
   }
@@ -1654,7 +1683,8 @@ ${args}` : skillBlock;
     if (skipAbortedCheck && assistantMessage.stopReason === "aborted") return false;
     const contextWindow = this.model?.contextWindow ?? 0;
     const sameModel = this.model && assistantMessage.provider === this.model.provider && assistantMessage.model === this.model.id;
-    const compactionEntry = getLatestCompactionEntry(this.sessionManager.getBranch());
+    const branch = this.sessionManager.getBranch();
+    const compactionEntry = getLatestCompactionEntry(branch);
     const assistantIsFromBeforeCompaction = compactionEntry !== null && assistantMessage.timestamp <= new Date(compactionEntry.timestamp).getTime();
     if (assistantIsFromBeforeCompaction) {
       return false;
@@ -1712,6 +1742,26 @@ ${args}` : skillBlock;
     const thresholdReached = policy ? typeof policy.thresholdTokens === "number" && Number.isFinite(policy.thresholdTokens) && policy.thresholdTokens > 0 && contextTokens > policy.thresholdTokens : shouldCompact(contextTokens, contextWindow, settings);
     if (thresholdReached) {
       return await this._runAutoCompaction("threshold", false);
+    }
+    const model = this.model;
+    if (this._background.enabled && model && sameModel && policy?.thresholdTokens && assistantMessage.stopReason !== "error" && assistantMessage.stopReason !== "aborted" && !this._extensionRunner.hasHandlers("session_before_compact")) {
+      this._background.prepare(this._backgroundKey(), branch, contextTokens, policy.thresholdTokens, async (signal) => {
+        const preparation = prepareCompaction(branch, settings);
+        if (!preparation) return;
+        const auth = await this._getSummarizationRequestAuth(model);
+        signal.throwIfAborted();
+        return compact(
+          preparation,
+          auth.model,
+          auth.apiKey,
+          auth.headers,
+          void 0,
+          signal,
+          this.thinkingLevel,
+          this.agent.streamFunction,
+          auth.env
+        );
+      });
     }
     return false;
   }
@@ -2218,6 +2268,7 @@ ${args}` : skillBlock;
     });
   }
   async reload(options) {
+    this._background.discard();
     const oldRunner = this._extensionRunner;
     const previousFlagValues = oldRunner.getFlagValues();
     await emitSessionShutdownEvent(oldRunner, { type: "session_shutdown", reason: "reload" });

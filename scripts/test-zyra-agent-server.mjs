@@ -519,6 +519,12 @@ try {
   workers[0].finishPrompt({ completed: true });
   await waitUntil(() => server.state().sessions[0].activeRequests === 0);
   await promptResult;
+  const recovered = await tui.request('session.join', { session: 'chat:test', recoverTurnId: 'turn:test' });
+  assert.equal(recovered.turnReceipt.state, 'completed');
+  assert.equal(recovered.turnReceipt.id, 'turn:test');
+  await assert.rejects(tui.request('session.request', { sessionKey: 'chat:test', type: 'prompt',
+    payload: { prompt: 'keep building' }, requestContext: { turnId: 'turn:test' } }),
+    { code: 'AGENT_SERVER_DUPLICATE_TURN' }, 'lost acknowledgments cannot repeat an accepted prompt');
   const completedCatalog = await tui.request("catalog.list", {});
   assert.equal(completedCatalog.chats[0].presence.state, "ready", "catalog presence must return to ready after canonical work completes");
   assert.equal(completedCatalog.chats[0].presence.latestTurn?.id, "turn:test", "catalog presence must retain the completed turn identity");

@@ -46,6 +46,7 @@ try {
     for (const tool of ['write','edit','bash']) assert.ok(run.tools.includes(tool),tool);
     assert.deepEqual(run.writeScope,['.']);
     assert.ok(run.maxTurns > 12);
+    assert.equal(run.maxTokens, undefined, 'ordinary delegation does not impose a cumulative token cutoff');
   }
   release();
   await Promise.all([a,b].map(x => fleet.wait(x.agentRunId)));
@@ -94,6 +95,39 @@ try {
   lock.release();
   (await pending).release();
   other.release();
+  for (const maxTokens of [undefined, 1_000_000]) {
+    let emit, aborted = false;
+    const live = [], reminders = [];
+    const session = {
+      messages: [], isStreaming:true, subscribe(fn) { emit = fn; }, abort() { aborted = true; },
+      async sendCustomMessage(message) { reminders.push(message.content); },
+      async prompt() {
+        for (let i = 1; i <= 12; ++i) {
+          emit({type:'turn_start'});
+          if (aborted) return;
+          const message = {role:'assistant', timestamp:i, stopReason:i === 12 ? 'stop' : 'toolUse', content:`step ${i}`,
+            usage:{input:9000,output:1000,cacheRead:90000,totalTokens:100000}};
+          session.messages.push(message);
+          emit({type:'message_end',message});
+          emit({type:'turn_end',message});
+        }
+      }
+    };
+    const host = new ChildSessionHost({factory:{create:async()=>({session})},maxTurns:12,maxTokens,onUsage:usage=>live.push(usage.requests)});
+    await host.open();
+    if (maxTokens) {
+      await assert.rejects(host.run('bounded'), {code:'CHILD_MAX_TOKENS'});
+      assert.equal(session.messages.length,10);
+    } else {
+      const result = await host.run('ordinary');
+      assert.equal(result.usage.totalTokens,1_200_000);
+      assert.equal(result.text,'step 12');
+      assert.equal(reminders.length,1);
+      assert.match(reminders[0], /Partial:/);
+    }
+    assert.equal(live.length,session.messages.length);
+    host.dispose();
+  }
   for (const budget of ['stallMs','timeoutMs']) {
     let rejectPrompt;
     const session = { messages:[], subscribe:()=>()=>{}, prompt:()=>new Promise((_,reject)=>{rejectPrompt=reject;}),

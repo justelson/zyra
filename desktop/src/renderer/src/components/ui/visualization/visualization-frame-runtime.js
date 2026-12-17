@@ -39,6 +39,37 @@ import { consumeVisualizationWheelDelta } from './visualization-wheel-runtime.js
     const refreshViewport = event.data.fitContent === true
         ? installStableVisualizationViewport(mountedContent, Number(parsed.head.querySelector('meta[name="zyra-viz-viewport-height"]')?.content))
         : () => {}
+    // Full-width transparent rows can contain a much narrower chart. Measure the
+    // painted boxes together, keeping the original width for percentage-based bars.
+    function centerArtwork() {
+        const root = mountedContent.getBoundingClientRect()
+        const range = document.createRange()
+        let left = Infinity, right = -Infinity
+        function include(rect) {
+            if (!rect.width || !rect.height) return
+            left = Math.min(left, rect.left - root.left)
+            right = Math.max(right, rect.right - root.left)
+        }
+        function measure(parent) {
+            for (const child of parent.childNodes) {
+                if (child.nodeType === Node.TEXT_NODE && child.data.trim()) {
+                    range.selectNodeContents(child)
+                    include(range.getBoundingClientRect())
+                } else if (child.nodeType === Node.ELEMENT_NODE && child.getClientRects().length) {
+                    const style = getComputedStyle(child)
+                    if (style.visibility === 'hidden' || style.opacity === '0') continue
+                    if (child.matches('svg,img,table,details,hr') || style.backgroundColor !== 'rgba(0, 0, 0, 0)' || style.backgroundImage !== 'none' || parseFloat(style.borderLeftWidth) || parseFloat(style.borderBottomWidth)) {
+                        include(child.getBoundingClientRect())
+                    } else measure(child)
+                }
+            }
+        }
+        measure(mountedContent)
+        const fits = right > left && left >= 0 && right <= root.width && mountedContent.scrollWidth <= mountedContent.clientWidth
+        const shift = fits ? (root.width - left - right) / 2 : 0
+        mountedContent.style.translate = Math.abs(shift) >= 0.5 ? `${shift}px` : ''
+        document.body.style.overflowX = mountedContent.style.translate ? 'clip' : ''
+    }
     let pending = false
     const report = () => {
         if (pending) return
@@ -46,6 +77,7 @@ import { consumeVisualizationWheelDelta } from './visualization-wheel-runtime.js
         requestAnimationFrame(() => {
             pending = false
             refreshViewport()
+            if (!event.data.fitContent) centerArtwork()
             const contentHeight = Math.max(mountedContent.getBoundingClientRect().height, mountedContent.scrollHeight)
             const horizontalGutter = Math.max(0, innerHeight - document.documentElement.clientHeight)
             parent.postMessage({ type: 'zyra:visualization-height', channel, height: Math.ceil(contentHeight + horizontalGutter), width: innerWidth }, '*')

@@ -1,6 +1,7 @@
 import type { AssistantSpeedPreference } from './assistant-model-groups'
 import { useDeferredValue, useMemo } from 'react'
 import { readRememberedChoices } from './assistant-remembered-choices'
+import { pairOpenCodeModels } from './assistant-model-groups'
 import { getLatestModelId, sortModelsLatestFirst } from '../../../../../../src/model-order.mjs'
 import type { AssistantInteractionMode, AssistantModelInfo, AssistantRuntimeMode } from '@shared/assistant/contracts'
 import type { DevScopeGitBranchSummary } from '@shared/contracts/devscope-api'
@@ -127,12 +128,10 @@ export function useAssistantComposerSessionDefaults(input: {
         || (activeProfile === 'yolo-fast' ? 'full-access' : 'approval-required')
     const baseInteractionMode: AssistantInteractionMode = fallbackComposerState.interactionMode || 'default'
     const resolvedModel = String(fallbackComposerState.model || '').trim()
-    const rawAvailableModelOptions = (
-        modelOptions !== undefined
-            ? modelOptions
-            : (resolvedModel ? [{ id: resolvedModel, label: resolvedModel }] : [])
-    ).filter((model) => !isRetiredModel(model))
-    const availableModelOptions = sortModelsLatestFirst(rawAvailableModelOptions)
+    const availableModelOptions = useMemo(() => {
+        const catalog = modelOptions ?? (resolvedModel ? [{ id: resolvedModel, label: resolvedModel }] : [])
+        return sortModelsLatestFirst(catalog.filter(model => !isRetiredModel(model)))
+    }, [modelOptions, resolvedModel])
     const initialComposerSessionState = useMemo(
         () => readAssistantComposerSessionState(sessionId, fallbackComposerState),
         [fallbackComposerState, sessionId]
@@ -144,7 +143,7 @@ export function useAssistantComposerSessionDefaults(input: {
         baseRuntimeMode,
         fallbackComposerState,
         initialComposerSessionState,
-        rawAvailableModelOptionsLength: rawAvailableModelOptions.length,
+        rawAvailableModelOptionsLength: availableModelOptions.length,
         resolvedModel
     }
 }
@@ -194,9 +193,11 @@ export function useAssistantComposerDerivedOptions(input: {
         branchesLoading
     } = input
 
-    const latestModelId = getLatestModelId(availableModelOptions)
+    const picker = useMemo(() => pairOpenCodeModels(availableModelOptions), [availableModelOptions])
+    const openCodeSpeeds = picker.routes.get(selectedModel)
+    const latestModelId = getLatestModelId(picker.models)
     const selectedModelLabel =
-        availableModelOptions.find((entry) => entry.id === selectedModel)?.label
+        picker.models.find((entry) => entry.id === (openCodeSpeeds?.standard ?? selectedModel))?.label
         || selectedModel
         || 'Select model'
     const currentBranch = branches.find((branch) => branch.current)?.name || null
@@ -258,15 +259,15 @@ export function useAssistantComposerDerivedOptions(input: {
     const filteredModelOptions = useMemo(() => {
         const normalizedQuery = modelQuery.trim().toLowerCase()
         const options = normalizedQuery
-            ? availableModelOptions.filter((model) =>
+            ? picker.models.filter((model) =>
                 String(model.label || model.id).toLowerCase().includes(normalizedQuery)
                 || String(model.id || '').toLowerCase().includes(normalizedQuery)
                 || String(model.description || '').toLowerCase().includes(normalizedQuery)
             )
-            : availableModelOptions
+            : picker.models
 
-        return sortModelsLatestFirst(options)
-    }, [availableModelOptions, modelQuery])
+        return options
+    }, [picker, modelQuery])
     const filteredBranches = useMemo(() => {
         const normalizedQuery = branchQuery.trim().toLowerCase()
         if (!normalizedQuery) return branches
@@ -289,6 +290,7 @@ export function useAssistantComposerDerivedOptions(input: {
         displayedProfile,
         filteredBranches,
         filteredModelOptions,
+        openCodeSpeeds,
         latestModelId,
         mentionCandidates,
         mentionState,

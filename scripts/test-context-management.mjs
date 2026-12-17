@@ -40,7 +40,7 @@ async function fixture({ mode = 'success', keepRecentTokens = 256, seed = true, 
     manager.appendMessage({ role: 'user', content: `prior synthetic history ${'h'.repeat(1200)}`, timestamp: 1 });
     manager.appendMessage(answer(`prior completed work ${'d'.repeat(800)}`));
   }
-  const settingsManager = SettingsManager.inMemory({ compaction: { enabled: false, reserveTokens: 1024, keepRecentTokens }, retry: { enabled: false } });
+  const settingsManager = SettingsManager.inMemory({ compaction: { enabled: mode === 'background', reserveTokens: 1024, keepRecentTokens }, retry: { enabled: false } });
   const resourceLoader = new DefaultResourceLoader({ cwd: directory, agentDir: directory, settingsManager, noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true, systemPrompt: 'Synthetic context safety test.' });
   await resourceLoader.reload();
   const tool = createContextManagementTool({ getSession: () => session });
@@ -72,6 +72,7 @@ async function fixture({ mode = 'success', keepRecentTokens = 256, seed = true, 
   session.agent.streamFunction = (_model, context, options) => {
     if (options?.toolChoice === 'none') {
       summaryCalls++;
+      if (mode === 'background') return streamAnswer(answer('Prepared summary of the earlier synthetic history.'));
       const saved = manager.getEntries().filter(entry => entry.type === 'message').map(entry => entry.message);
       assert.equal(saved.filter(message => message.role === 'toolResult').length, 2, 'Both results are persisted before summary generation');
       if (mode === 'cancel') session.agent.abort();
@@ -90,6 +91,20 @@ async function fixture({ mode = 'success', keepRecentTokens = 256, seed = true, 
   return { session, manager, tool, observedContexts, setAuth: value => { auth = value; }, counts: () => ({ modelCalls, summaryCalls, requestCalls, previousHookCalls }) };
 }
 try {
+  const background = await fixture({ mode: 'background', keepRecentTokens: 64 });
+  background.session.getContextCompactionPolicy = () => ({ thresholdTokens: 1200, contextWindow: 8192 });
+  background.session.setBackgroundCompactionEnabled(true);
+  const progress = { ...answer('progress'), usage: { ...usage, totalTokens: 900, input: 895 } };
+  await background.session._checkCompaction(progress);
+  await new Promise(resolve => setImmediate(resolve));
+  const prepared = background.counts().summaryCalls;
+  assert.ok(prepared > 0, 'normal engine check prepared a summary in the background');
+  assert.equal(background.manager.getEntries().some(entry => entry.type === 'compaction'), false);
+  background.manager.appendMessage({ role: 'user', content: 'TAIL_AFTER_PREPARE', timestamp: Date.now() });
+  await background.session._checkCompaction({ ...progress, usage: { ...usage, totalTokens: 1400, input: 1395 } });
+  assert.equal(background.counts().summaryCalls, prepared, 'threshold consumes the prepared summary without another inference');
+  assert.equal(background.manager.getEntries().filter(entry => entry.type === 'compaction').length, 1);
+  assert.ok(JSON.stringify(background.session.agent.state.messages).includes('TAIL_AFTER_PREPARE'));
   const primary = await fixture();
   const child = await fixture();
   assert.notEqual(primary.session.inspectContext().sessionId, child.session.inspectContext().sessionId);

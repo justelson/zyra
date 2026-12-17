@@ -1,4 +1,5 @@
 import { applyCodexServiceTier, normalizeCodexServiceTierPreference } from './codex-service-tier-preference.mjs';
+import { persistentTurn } from './persistent-mode.mjs';
 import { installSessionReasoningOptions, reasoningStateReader, applySessionReasoningPayload } from './session-reasoning-options.mjs';
 import { runtimeModelCost } from './model-pricing/index.mjs';
 import { assistantMessageCost } from './model-pricing/message-cost.mjs';
@@ -721,7 +722,7 @@ function injectSurfaceGuide(session, surface) {
     "Use Markdown image syntax for images and a Markdown link for supported video or audio files. Video: .mp4, .webm, .ogv, .mov, .m4v. Audio: .mp3, .wav, .ogg, .oga, .m4a, .aac, .flac, .opus. Players have playback controls and never autoplay; codec support varies. Do not use raw HTML media tags or iframes.",
     "For local media, use an absolute file:/// URL with forward slashes and URL-encoded path characters: spaces as %20, # as %23, and literal % as %25. Do not emit a bare Windows drive path as the link destination. Direct HTTPS media URLs also work; website/watch-page links remain links.",
     "Use only verified local files or known media URLs, never the example paths. A code-formatted path produces a file chip, not an embedded player. If asked how to embed media, explain this supported syntax rather than claiming the chat has no media instructions. Emitting a link does not prove playback succeeded.",
-    "Immediately before each consecutive Action group, call begin_action_batch once with a short present-participle title that describes the shared intent. This title replaces routine narration. Use a separate progress message only for a meaningful milestone, blocker or decision. Do not mention this hidden presentation marker to the user.",
+    "The app groups routine Actions automatically. An optional begin_action_batch title may accompany a complex group in the same response as its actions. Never spend a separate response on a presentation marker. Report meaningful progress, blockers and decisions.",
     "Never emit serialization placeholders such as [Circular], [object Object], or raw event/protocol text.",
   ].join("\n");
   upsertSystemPromptBlock(session, marker, guide);
@@ -1925,6 +1926,15 @@ function prepareZyraTurnContext(runtime, prompt, promptResource, options = {}) {
 export async function runZyraPrompt(runtime, prompt, options = {}) {
   runtime.taskUsageBaseline = taskUsageBaseline(calculateSessionUsage(runtime.session.sessionManager), runtime.fleet?.snapshot?.()?.agents ?? {});
   setZyraModelCompactionOverrides(runtime, options.modelCompactionOverrides ?? runtime.modelCompactionOverrides);
+  runtime.session.setBackgroundCompactionEnabled?.(options.backgroundCompactionEnabled === true);
+  const turn = persistentTurn(resolveSessionThinkingModel(runtime.session), getZyraThinkingLevel(runtime), options.acceptedAt);
+  runtime.session.zyraPersistentTurn = turn;
+  const expire = () => {
+    runtime.session.abortCompaction?.();
+    void runtime.session.abort?.();
+    void runtime.fleet?.cancelAll?.('Persistent task deadline reached');
+  };
+  turn?.signal.addEventListener('abort', expire, { once: true });
   try {
     prepareZyraBrowserToolsForPrompt(runtime, prompt);
     prepareZyraComputerToolsForPrompt(runtime, prompt);
@@ -1938,6 +1948,8 @@ export async function runZyraPrompt(runtime, prompt, options = {}) {
       thresholdTokens: options.contextCompactionThresholdTokens,
       additionalContextTokens,
     });
+    turn?.signal.throwIfAborted();
+    if (options.isCancelled?.()) throw new Error('Turn stopped before dispatch.');
     const beforeEntryCount = sessionEntries(runtime).length;
     try {
       await runtime.session.prompt(expanded.text, { source: "interactive", images: options.images, contextMessages, ...(hasSkillContext ? { expandPromptTemplates: false } : {}) });
@@ -1947,6 +1959,8 @@ export async function runZyraPrompt(runtime, prompt, options = {}) {
     const lastMessage = assertFinalAssistantMessageSucceeded(runtime);
     await compactZyraContextAfterTurn(runtime, lastMessage);
   } finally {
+    turn?.signal.removeEventListener('abort', expire);
+    runtime.session.zyraPersistentTurn = null;
     runtime.chatTitle?.prepare(null);
     // A stopped turn or structured question can end at a native tool boundary.
     // Never leave the private native executor waiting after Zyra has settled.

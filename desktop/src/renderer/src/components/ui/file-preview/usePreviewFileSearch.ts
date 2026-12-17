@@ -1,86 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
-import type { DevScopeFileTreeNode, DevScopeIndexedPathEntry } from '@shared/contracts/devscope-project-contracts'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { DevScopeFileTreeNode } from '@shared/contracts/devscope-project-contracts'
 import { captureProductEvent } from '@/lib/product-analytics'
+import {
+    createPreviewIndexSearch, normalizeSearchPath, previewSearchRoots, rankPreviewSearch,
+    type PreviewFileSearchEntry, type PreviewSearchRoot
+} from './previewFileSearchRank'
 
-export type PreviewFileSearchEntry = Pick<DevScopeIndexedPathEntry,
-    'path' | 'parentPath' | 'relativePath' | 'name' | 'type' | 'extension' | 'isHidden' | 'depth'
->
-
-function normalizePath(pathValue: string): string {
-    return String(pathValue || '').trim().replace(/\\/g, '/').replace(/\/+$/, '')
-}
-
-function normalizePathKey(pathValue: string): string {
-    const normalized = normalizePath(pathValue)
-    return /^[a-z]:\//i.test(normalized) || normalized.startsWith('//')
-        ? normalized.toLowerCase()
-        : normalized
-}
-
-function relativePath(rootPath: string, targetPath: string): string {
-    const root = normalizePath(rootPath)
-    const target = normalizePath(targetPath)
-    const rootKey = normalizePathKey(root)
-    const targetKey = normalizePathKey(target)
-    if (targetKey === rootKey) return ''
-    if (!targetKey.startsWith(`${rootKey}/`)) return target
-    return target.slice(root.length + 1)
-}
-
-function searchScore(name: string, path: string, query: string, type: 'file' | 'directory'): number {
-    const normalizedName = name.toLowerCase()
-    const normalizedPath = path.toLowerCase()
-    let score = type === 'directory' ? 4 : 0
-    if (normalizedName === query) score += 120
-    else if (normalizedName.startsWith(query)) score += 90
-    else if (normalizedName.includes(query)) score += 55
-    if (normalizedPath.startsWith(query)) score += 40
-    else if (normalizedPath.includes(query)) score += 25
-    return score
-}
-
-export function searchLoadedPreviewTree(
-    nodes: DevScopeFileTreeNode[],
-    rootPath: string,
-    scopePath: string,
-    query: string,
-    showHidden: boolean,
-    limit: number
-): PreviewFileSearchEntry[] {
-    const scopeKey = normalizePathKey(scopePath)
-    const matches: Array<{ entry: PreviewFileSearchEntry; score: number }> = []
-    const visit = (entries: DevScopeFileTreeNode[], depth: number) => {
-        for (const node of entries) {
-            const nodeKey = normalizePathKey(node.path)
-            const inScope = nodeKey === scopeKey || nodeKey.startsWith(`${scopeKey}/`)
-            if (inScope && (showHidden || !node.isHidden)) {
-                const relative = relativePath(rootPath, node.path)
-                const score = searchScore(node.name, relative, query, node.type)
-                if (score > (node.type === 'directory' ? 4 : 0)) {
-                    matches.push({
-                        score,
-                        entry: {
-                            path: node.path,
-                            parentPath: node.path === rootPath ? null : normalizePath(node.path).slice(0, Math.max(0, normalizePath(node.path).lastIndexOf('/'))) || null,
-                            relativePath: relative,
-                            name: node.name,
-                            type: node.type,
-                            extension: node.type === 'file' && node.name.includes('.') ? node.name.split('.').pop()?.toLowerCase() || '' : '',
-                            isHidden: node.isHidden,
-                            depth
-                        }
-                    })
-                }
-            }
-            if (Array.isArray(node.children)) visit(node.children, depth + 1)
-        }
-    }
-    visit(nodes, 0)
-    return matches
-        .sort((left, right) => right.score - left.score || left.entry.depth - right.entry.depth || left.entry.name.localeCompare(right.entry.name))
-        .slice(0, limit)
-        .map((match) => match.entry)
-}
+export { searchLoadedPreviewTree, type PreviewFileSearchEntry } from './previewFileSearchRank'
 
 export function usePreviewFileSearch({
     projectPath,
@@ -88,6 +14,8 @@ export function usePreviewFileSearch({
     query,
     loadedTree,
     showHidden,
+    searchRoots,
+    priorityPaths,
     limit = 120
 }: {
     projectPath: string
@@ -95,58 +23,68 @@ export function usePreviewFileSearch({
     query: string
     loadedTree: DevScopeFileTreeNode[]
     showHidden: boolean
+    searchRoots?: readonly PreviewSearchRoot[]
+    priorityPaths?: readonly string[]
     limit?: number
 }) {
-    const [entries, setEntries] = useState<PreviewFileSearchEntry[]>([])
-    const [searching, setSearching] = useState(false)
-    const [error, setError] = useState<string | null>(null)
-    const requestSequenceRef = useRef(0)
+    const normalizedQuery = query.trim().toLowerCase()
+    // Equal inline arrays must not restart the debounce after state updates.
+    const rootsKey = normalizedQuery && searchRoots ? JSON.stringify(searchRoots) : undefined
+    const request = useMemo(() => {
+        const normalizedProjectPath = normalizeSearchPath(projectPath)
+        const normalizedScopePath = normalizeSearchPath(scopePath || projectPath)
+        if (!normalizedQuery || !normalizedProjectPath || !normalizedScopePath) return null
+        const roots = previewSearchRoots(rootsKey ? JSON.parse(rootsKey) : [{ path: normalizedScopePath, label: '' }])
+        if (!roots.length || limit <= 0) return null
+        return {
+            roots, query: normalizedQuery, showHidden, limit, loadedTree,
+            projectPath: rootsKey ? undefined : normalizedProjectPath
+        }
+    }, [limit, loadedTree, normalizedQuery, projectPath, rootsKey, scopePath, showHidden])
+    const [searchIndex] = useState(createPreviewIndexSearch)
+    const [reply, setReply] = useState<{
+        request: typeof request; indexed?: PreviewFileSearchEntry[]; error: string | null
+    } | null>(null)
     const capturedQueryRef = useRef('')
 
     useEffect(() => {
-        const normalizedQuery = query.trim().toLowerCase()
-        const normalizedProjectPath = normalizePath(projectPath)
-        const normalizedScopePath = normalizePath(scopePath || projectPath)
-        const requestId = ++requestSequenceRef.current
-        if (!normalizedQuery || !normalizedProjectPath || !normalizedScopePath) {
-            setEntries([])
-            setSearching(false)
-            setError(null)
+        if (!request) {
+            setReply(null)
             return
         }
-
-        setEntries(searchLoadedPreviewTree(loadedTree, normalizedProjectPath, normalizedScopePath, normalizedQuery, showHidden, limit))
-        setSearching(true)
-        setError(null)
-
+        let current = true
         const timer = window.setTimeout(() => {
-            void window.devscope.searchIndexedPaths({
-                scopePath: normalizedScopePath,
-                term: normalizedQuery,
-                limit,
-                includeFiles: true,
-                includeDirectories: true,
-                includeAncestors: false,
-                showHidden
-            }).then((result) => {
-                if (requestSequenceRef.current !== requestId) return
-                if (!result.success) {
-                    setError(result.error || 'File search failed.')
-                    return
-                }
-                setEntries(result.entries || [])
-            }).catch((searchError: unknown) => {
-                if (requestSequenceRef.current !== requestId) return
-                setError(searchError instanceof Error ? searchError.message : 'File search failed.')
-            }).finally(() => {
-                if (requestSequenceRef.current === requestId) setSearching(false)
+            void searchIndex(request.roots, async (scopePath) => {
+                const result = await window.devscope.searchIndexedPaths({
+                    scopePath,
+                    term: normalizedQuery,
+                    limit,
+                    includeFiles: true,
+                    includeDirectories: true,
+                    includeAncestors: false,
+                    showHidden
+                })
+                if (!result.success) throw new Error(result.error || 'File search failed.')
+                return result.entries || []
+            }, () => current).then(result => {
+                if (current && result) setReply({ request, ...result })
             })
         }, 180)
-        return () => window.clearTimeout(timer)
-    }, [limit, loadedTree, projectPath, query, scopePath, showHidden])
+        return () => {
+            current = false
+            window.clearTimeout(timer)
+        }
+    }, [request, searchIndex, normalizedQuery, limit, showHidden])
+
+    // Never render a previous project's results, even before effect cleanup runs.
+    const activeReply = reply?.request === request ? reply : null
+    const searching = Boolean(request && !activeReply)
+    const error = activeReply?.error ?? null
+    const entries = useMemo(() => request ? rankPreviewSearch({
+        ...request, priorityPaths, indexed: activeReply?.indexed
+    }) : [], [request, priorityPaths, activeReply])
 
     useEffect(() => {
-        const normalizedQuery = query.trim().toLowerCase()
         if (!normalizedQuery) {
             capturedQueryRef.current = ''
             return
@@ -165,7 +103,7 @@ export function usePreviewFileSearch({
             })
         }, 750)
         return () => window.clearTimeout(timer)
-    }, [entries.length, error, query, searching])
+    }, [entries.length, error, normalizedQuery, searching])
 
     return { entries, searching, error }
 }

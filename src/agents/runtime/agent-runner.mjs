@@ -15,6 +15,7 @@ export class AgentRunner {
       initialUsage: run.usage,
       onEvent: options.onSessionEvent,
       onProgress: options.onHeartbeat,
+      onUsage: options.onUsage,
       onActivity: options.onActivity,
     });
     try {
@@ -80,6 +81,7 @@ export function buildDelegatedPrompt(run) {
     run.readScope?.length ? `Read scope:\n${run.readScope.map((item) => `- ${item}`).join("\n")}` : "",
     run.writeScope?.length ? `Write scope:\n${run.writeScope.map((item) => `- ${item}`).join("\n")}` : "",
     run.controlLease ? `Delegated control lease: ${run.controlLease.grantId}\nTarget: ${run.controlLease.targetId}\nCapabilities: ${run.controlLease.capabilities.join(", ")}\nExpires: ${run.controlLease.expiresAt}` : "",
+    run.tools?.includes('bash') ? 'Run the relevant checks using the parent permission policy.' : 'No shell is available. Verify using your allowed tools and return exact commands for the parent to run. Do not report a completed edit as blocked solely because the parent must run its checks.',
     `Attempt: ${run.attempt} (${run.attemptId})`,
     "Others may edit this workspace. Work on the assigned files, preserve concurrent changes and re-read before editing.",
     "If blocked, start your final response with Blocked: and explain why. Use Partial: if work remains.",

@@ -13,6 +13,9 @@ import tailwindConfig from '../tailwind.config.js'
 const screenshots = process.argv.includes('--screenshots') ? resolve(import.meta.dir, '../../docs.local/reviews/model-compaction-copy/screenshots') : null
 
 assert.deepEqual(DEFAULT_DEVICE_SETTINGS.assistantModelCompactionOverrides, {})
+assert.equal(DEFAULT_DEVICE_SETTINGS.assistantBackgroundCompactionEnabled, false)
+assert.equal(sanitizeDevicePreferenceValue('assistantBackgroundCompactionEnabled', 'true'), undefined)
+assert.equal(partitionDevicePreferencePatch({ assistantBackgroundCompactionEnabled: true }, 'desktop').shared.assistantBackgroundCompactionEnabled, true)
 const partitioned = partitionDevicePreferencePatch({ assistantModelCompactionOverrides: { 'other/fixture': 900_000, invalid: 10, 'other/bad': -1 }, assistantContextCompactionThresholdTokens: 900_000 }, 'browser')
 assert.deepEqual(partitioned.shared.assistantModelCompactionOverrides, { 'other/fixture': 900_000 })
 assert.equal(partitioned.shared.assistantContextCompactionThresholdTokens, 900_000, 'legacy saved value is not arbitrarily capped')

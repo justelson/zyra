@@ -17,7 +17,8 @@ export class ChildSessionHost {
     this.turns = 0;
     this.turnsStarted = 0;
     this.maxTurns = Math.max(1, Number(options.maxTurns) || 40);
-    this.maxTokens = options.maxTokens ?? 1_000_000;
+    this.maxTokens = options.maxTokens ?? Infinity;
+    this.onUsage = options.onUsage;
     this.timeoutMs = options.timeoutMs ?? 3_600_000;
     this.stallMs = options.stallMs ?? 15 * 60_000;
     this.onProgress = options.onProgress;
@@ -62,6 +63,16 @@ export class ChildSessionHost {
       this.stopWatch();
       options.signal?.removeEventListener("abort", abortListener);
     }
+  }
+
+  // Only the fleet may start a new task on a completed host. Steering a
+  // running task must never reset its counters or extend its deadline.
+  beginFollowup() {
+    if (this.watching || this.limitFailure) throw new Error('Agent is not ready for a new task.');
+    this.turnsStarted = this.turns = 0;
+    this.lastAssistantText = '';
+    this.initialUsage = this.reconcileUsage();
+    this.usageBaseline = this.readSessionUsage();
   }
 
   async send(message, threadMessage) {
@@ -217,7 +228,17 @@ export class ChildSessionHost {
       this.onEvent({ type: 'zyra_agent_interruption', interruption: { kind: 'stopped', source: 'system', reason: 'turn-limit' } });
       void Promise.resolve(this.sessionResult?.session?.abort?.()).finally(() => { this.abortingForLimit = false; });
     }
-    if (event?.type === "turn_end") this.turns += 1;
+    if (event?.type === 'turn_end') {
+      this.turns += 1;
+      const session = this.sessionResult?.session;
+      if (this.turns === this.maxTurns - 1 && event.message?.stopReason === 'toolUse' && session?.isStreaming && !this.limitFailure) {
+        // Steer only the already pending tool continuation. Never start a new
+        // provider turn for a reminder or run past an explicit ceiling.
+        void session.sendCustomMessage?.({ customType: 'zyra_agent_handoff', display: false,
+          content: 'Final response available. Return the result now without more tools. Include changed files, checks and remaining work. Start with Partial: if unfinished.'
+        }, { deliverAs: 'steer' }).catch(() => {});
+      }
+    }
     if (event?.type === "message_end" && event.message?.role === "assistant") {
       const text = extractMessageText(event.message);
       if (text) this.lastAssistantText = text;
@@ -226,7 +247,9 @@ export class ChildSessionHost {
       const message = event.message;
       const key = message.id ?? (message.timestamp != null ? `${message.role}:${message.provider || ''}:${message.model || ''}:${message.timestamp}` : message);
       this.observedMessages.set(key, message);
+      const previous = this.usage;
       this.reconcileUsage();
+      if (this.usage.requests !== previous.requests || this.usage.totalTokens !== previous.totalTokens) this.onUsage?.(this.usage);
     }
     if (["tool_execution_start", "tool_execution_update", "tool_execution_end"].includes(event?.type)) {
       this.onActivity({

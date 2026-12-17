@@ -1,7 +1,8 @@
 import { BrowserCaptureDraftHost } from '@/pages/assistant/BrowserCaptureDraftHost'
-import { isAppNavigationCommand } from '@shared/keybindings'
+import { isAppNavigationCommand, type AppNavigationCommand } from '@shared/keybindings'
+import { usePluginsEnabled } from '@/pages/plugins/usePluginsEnabled'
 import { dispatchAppNavigation } from '@/lib/app-navigation'
-import { useEffect } from 'react'
+import { useCallback, useEffect } from 'react'
 import { addOverlayEventListener } from '@/components/ui/native-overlay-portal'
 import { appShortcut, subscribeAppNavigationShortcuts } from '@/lib/keybindings'
 import { dispatchAppMenuCommand } from './app-menu-command-actions'
@@ -29,15 +30,20 @@ export function AppMenuCommandHost() {
         reload: () => window.location.reload(),
         newChat: () => { void createAssistantChatAndNavigate(actions, navigate) }
     }) }), [actions, navigate, open])
-    useEffect(() => window.zyraKeybindings?.onCommand?.(command => dispatchAppNavigation(command, navigate, pathname)), [navigate, pathname])
+    const pluginsEnabled = usePluginsEnabled()
+    const runNavigation = useCallback((command: AppNavigationCommand) => {
+        if (command === 'app.plugins' && !pluginsEnabled) return
+        dispatchAppNavigation(command, navigate, pathname)
+    }, [navigate, pathname, pluginsEnabled])
+    useEffect(() => window.zyraKeybindings?.onCommand?.(runNavigation), [runNavigation])
     useEffect(() => {
         if (window.zyraKeybindings) return
-        return subscribeAppNavigationShortcuts(command => dispatchAppNavigation(command, navigate, pathname))
-    }, [navigate, pathname])
+        return subscribeAppNavigationShortcuts(runNavigation)
+    }, [runNavigation])
     useEffect(() => addOverlayEventListener('keydown', (event: KeyboardEvent) => {
         if (window.zyraKeybindings) return
         const id = appShortcut(event)
-        if (isAppNavigationCommand(id)) { event.preventDefault(); dispatchAppNavigation(id, navigate, pathname); return }
+        if (isAppNavigationCommand(id)) { event.preventDefault(); runNavigation(id); return }
         const command = id === 'app.search' ? 'search' : id === 'app.newChat' ? 'new-chat' : id === 'app.settings' ? 'settings' : id === 'app.reload' ? 'reload' : null
         if (!command) return
         event.preventDefault()
@@ -45,6 +51,6 @@ export function AppMenuCommandHost() {
             navigate, search: open, reload: () => window.location.reload(),
             newChat: () => { void createAssistantChatAndNavigate(actions, navigate) }
         })
-    }), [actions, navigate, open, pathname])
+    }), [actions, navigate, open, runNavigation])
     return <BrowserCaptureDraftHost />
 }

@@ -1,5 +1,5 @@
-import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from 'react'
-import { Copy, Download, Expand, GitCompareArrows, Info, MessageSquare, X } from 'lucide-react'
+import { lazy, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { ArrowLeft, Copy, Download, Expand, GitCompareArrows, Search, WrapText, PanelLeft, Paperclip, X } from 'lucide-react'
 import { getVisualizationThreadAliases, useSavedVisualization } from '@/pages/assistant/visualization-context'
 import {
     type VisualizationResource,
@@ -12,9 +12,12 @@ import {
     visualizationDate,
     visualizationEmbed,
     visualizationExport,
-    visualizationKindLabel,
 } from './visualization-resource-utils'
+import { guardVisualization, leaveVisualization } from './visualization-leave'
+import './visualization-editor.css'
 import { VisualizationSource } from './VisualizationSource'
+import { VisualizationVersions } from './VisualizationVersions'
+const Editor = lazy(() => import('./VisualizationEditor'))
 
 const HtmlPreview = lazy(() =>
     import('../visualization/VisualizationPreview').then((module) => ({
@@ -40,22 +43,62 @@ export type VisualizationResourceViewProps = {
     initialTab?: (typeof tabs)[number]
     threadId?: string
     relatedResources?: VisualizationResource[]
+    onSaved?: (resource: VisualizationResource) => void
+    readOnly?: boolean
     allowExpand?: boolean
+    compact?: boolean
+    onBrowse?: () => void
+    browsing?: boolean
     onClose?: () => void
     onUseVersion?: (detail: VisualizationUseDetail) => void
     onOpenTurn?: (turnId: string) => void
 }
 export function VisualizationResourceView({
-    resource,
+    resource: original,
+    onSaved,
+    readOnly = false,
     initialVersion,
     initialTab = 'Preview',
     threadId,
     relatedResources,
     allowExpand = true,
+    compact = false,
+    onBrowse,
+    browsing,
     onClose,
     onUseVersion,
     onOpenTurn,
 }: VisualizationResourceViewProps) {
+    const [saved, setSaved] = useState<VisualizationResource>()
+    const resource = saved && saved.id === original.id && saved.latestVersion > original.latestVersion ? saved : original
+    const [draft, setDraft] = useState<{ source: string; expected: number; base: number; restore?: boolean }>()
+    const [saving, setSaving] = useState(false)
+    const [wrap, setWrap] = useState(true)
+    const [find, setFind] = useState(0)
+    const [pending, setPending] = useState<() => void>()
+    const dialog = useRef<HTMLDialogElement>(null)
+    const inflight = useRef(false)
+    const dirty = !!draft
+    useLayoutEffect(() => {
+        if (!dirty) return
+        const unregister = guardVisualization(leave => {
+            if (!inflight.current) setPending(current => current ?? leave)
+        })
+        const block = (event: BeforeUnloadEvent) => {
+            event.preventDefault()
+            event.returnValue = true
+            if (!inflight.current) setPending(() => () => window.close())
+        }
+        window.addEventListener('beforeunload', block)
+        return () => { unregister(); window.removeEventListener('beforeunload', block) }
+    }, [dirty])
+    useLayoutEffect(() => {
+        if (!pending) return
+        if (dirty) dialog.current?.showModal()
+        else { setPending(undefined); pending() }
+    }, [pending, dirty])
+    const [saveError, setSaveError] = useState('')
+    const writable = !readOnly && !!threadId && resource.sourceLoaded !== false && typeof window !== 'undefined' && !!window.devscope?.assistant?.reviseVisualization
     const [version, setVersion] = useState(initialVersion ?? resource.latestVersion)
     const [tab, setTab] = useState<(typeof tabs)[number]>(initialTab)
     const [expanded, setExpanded] = useState(false)
@@ -75,7 +118,7 @@ export function VisualizationResourceView({
             setCompareVersion(null)
             setNotice('')
             setExpanded(false)
-        } else if (previous.latestVersion !== resource.latestVersion) {
+        } else if (!dirty && previous.latestVersion !== resource.latestVersion) {
             setVersion((current) =>
                 nextVisualizationVersion(
                     current,
@@ -86,7 +129,7 @@ export function VisualizationResourceView({
             )
         }
         previousResource.current = { id: resource.id, initialVersion, latestVersion: resource.latestVersion }
-    }, [resource.id, initialVersion, resource.latestVersion])
+    }, [resource.id, initialVersion, resource.latestVersion, dirty])
     useEffect(() => {
         if (!notice) return
         const id = window.setTimeout(() => setNotice(''), 3000)
@@ -94,6 +137,42 @@ export function VisualizationResourceView({
     }, [notice])
     const revision = resource.versions.find((item) => item.version === version)
     const comparison = resource.versions.find((item) => item.version === compareVersion)
+    const accept = (next: VisualizationResource) => {
+        if (next.id === resource.id) {
+            setSaved(next); setVersion(next.latestVersion); setCompareVersion(null); setTab('Preview')
+        }
+        onSaved?.(next)
+    }
+    const restore = (item: VisualizationRevision) => {
+        setDraft({ source:item.source, expected:resource.latestVersion, base:item.version, restore:true })
+        setVersion(item.version); setCompareVersion(null); setSaveError(''); setTab('Preview')
+    }
+    const changeSource = (source: string) => {
+        if (!writable || !revision || inflight.current) return
+        setSaveError('')
+        setDraft(current => source === revision.source ? undefined : {
+            source, expected:current?.expected ?? resource.latestVersion, base:revision.version,
+        })
+    }
+    const changeTab = (name: typeof tab) => {
+        setFind(0)
+        if (name === 'Versions') leaveVisualization(() => setTab(name))
+        else setTab(name)
+    }
+    const canSave = writable && !!draft && !saving && (draft.restore || draft.source !== revision?.source)
+    const save = async () => {
+        const revise = window.devscope.assistant.reviseVisualization
+        if (!revise || !threadId || !draft || !canSave || inflight.current) return
+        inflight.current = true
+        setSaving(true); setSaveError('')
+        try {
+            const result = await revise({ threadId, id:resource.id, source:draft.source, baseVersion:draft.base, expectedVersion:draft.expected,
+                changeNote:`${draft.restore ? 'Restored' : 'Edited'} v${draft.base}` })
+            if (!result.success || !result.resource) throw new Error(!result.success ? result.error : 'Could not save this version.')
+            setDraft(undefined); accept(result.resource)
+        } catch (error) { setSaveError(error instanceof Error ? error.message : 'Could not save this version.') }
+        finally { inflight.current = false; setSaving(false) }
+    }
     const alternatives = resource.versions.filter((item) => item.version !== version)
     const diff = useMemo(
         () => (comparison && revision ? revisionLineDiff(comparison.source, revision.source) : []),
@@ -111,7 +190,7 @@ export function VisualizationResourceView({
         try {
             if (onUseVersion) onUseVersion(detail)
             else useSavedVisualization(detail)
-            setNotice(`Version ${revision.version} added to chat context.`)
+            onClose?.()
         } catch (error) {
             setNotice(error instanceof Error ? error.message : 'Could not use this version in chat.')
         }
@@ -133,46 +212,46 @@ export function VisualizationResourceView({
         anchor.click()
         window.setTimeout(() => URL.revokeObjectURL(url), 1000)
     }
-    const metadata = [
-        visualizationKindLabel(resource.kind),
-        revision?.summary || resource.summary,
-        revision && `Saved ${visualizationDate(revision.createdAt)}`,
-    ]
-        .filter(Boolean)
-        .join('\n')
+    const tools = tab === 'Code' && <span className="inline-flex items-center gap-0.5" role="toolbar" aria-label="Code actions">
+        {!comparison && <>
+            <button type="button" title="Find (Ctrl+F)" aria-label="Find in code" className={iconClass} onClick={() => setFind(n => n+1)}><Search size={13}/></button>
+            <button type="button" title="Word wrap" aria-label="Word wrap" aria-pressed={wrap} className={`${iconClass} aria-pressed:text-[var(--accent-primary)]`} onClick={() => setWrap(!wrap)}><WrapText size={14}/></button>
+        </>}
+        {!draft && alternatives.length > 0 && <button type="button" aria-label="Compare versions" title={comparison ? 'Show source without comparison' : 'Compare with another version'} aria-pressed={!!comparison}
+            className={`${iconClass} aria-pressed:text-[var(--accent-primary)]`} onClick={() => setCompareVersion(comparison ? null : revision?.parentVersion || alternatives[0]!.version)}><GitCompareArrows size={13}/></button>}
+        {comparison && <select aria-label="Compare against version" title="Compare against version" value={compareVersion!} onChange={event => setCompareVersion(Number(event.target.value))} className="h-6 rounded bg-[var(--color-bg)] px-1 text-[10px] text-sparkle-text-secondary">
+            {alternatives.map(item => <option key={item.version} value={item.version}>v{item.version}</option>)}
+        </select>}
+    </span>
     return (
         <section
-            className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden text-sparkle-text"
+            className="visualization-detail flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden text-sparkle-text"
             aria-label="Visualization details"
         >
-            <header className="flex h-10 shrink-0 items-center gap-1 border-b border-[var(--surface-divider)] px-2">
+            <div className="visualization-heading shrink-0">
+            <header className="flex items-center gap-1 px-2">
+                {compact && <button type="button" className={iconClass} aria-label="Back to Resources" title="Back to Resources" onClick={() => onClose && leaveVisualization(onClose)}><ArrowLeft size={15} /></button>}
+                {onBrowse && <button type="button" className={iconClass} aria-label="Browse visualizations" title="Browse visualizations" aria-expanded={browsing} onClick={onBrowse}><PanelLeft size={15} /></button>}
                 <h2
                     id={`${uid}-title`}
-                    className="min-w-0 flex-1 truncate text-xs font-medium"
+                    className="min-w-0 truncate text-xs font-medium"
                     title={revision?.title || resource.title}
                 >
                     {revision?.title || resource.title}
                 </h2>
-                <button
-                    type="button"
-                    className={iconClass}
-                    aria-label="Visualization details info"
-                    title={metadata}
-                >
-                    <Info size={12} />
-                </button>
                 {revision && (
                     <time dateTime={revision.createdAt} className="sr-only">
                         {visualizationDate(revision.createdAt)}
                     </time>
                 )}
                 <select
+                    disabled={saving}
                     aria-label="Visualization version"
                     title="Choose saved version"
                     value={version}
                     onChange={(event) => {
-                        setVersion(Number(event.target.value))
-                        setCompareVersion(null)
+                        const next = Number(event.target.value)
+                        leaveVisualization(() => { setVersion(next); setCompareVersion(null); setTab(tab) })
                     }}
                     className="h-6 max-w-16 shrink-0 rounded border-0 bg-transparent px-1 text-[11px] text-sparkle-text-secondary outline-none hover:bg-[var(--surface-hover)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)]"
                 >
@@ -184,19 +263,19 @@ export function VisualizationResourceView({
                             </option>
                         ))}
                 </select>
-                {onClose && (
+                {onClose && !compact && (
                     <button
                         type="button"
-                        className={iconClass}
+                        className={`${iconClass} ml-auto`}
                         aria-label="Close visualization details"
                         title="Close visualization"
-                        onClick={onClose}
+                        onClick={() => leaveVisualization(onClose)}
                     >
                         <X size={13} />
                     </button>
                 )}
             </header>
-            <div className="flex min-h-8 shrink-0 flex-wrap items-center border-b border-[var(--surface-divider)] px-1">
+            <div className="visualization-tabs flex items-center px-1">
                 <div
                     role="tablist"
                     aria-label="Visualization views"
@@ -212,10 +291,11 @@ export function VisualizationResourceView({
                             role="tab"
                             id={`${uid}-tab-${name}`}
                             aria-controls={`${uid}-panel`}
+                            disabled={saving}
                             aria-selected={tab === name}
                             tabIndex={tab === name ? 0 : -1}
                             className={`self-stretch border-b-2 px-2.5 text-[11px] ${tab === name ? 'border-[var(--accent-primary)] text-sparkle-text' : 'border-transparent text-sparkle-text-muted hover:text-sparkle-text'}`}
-                            onClick={() => setTab(name)}
+                            onClick={() => changeTab(name)}
                             onKeyDown={(event) => {
                                 const next =
                                     event.key === 'ArrowRight'
@@ -229,7 +309,7 @@ export function VisualizationResourceView({
                                               : -1
                                 if (next >= 0) {
                                     event.preventDefault()
-                                    setTab(tabs[next]!)
+                                    changeTab(tabs[next]!)
                                     tabRefs.current[next]?.focus()
                                 }
                             }}
@@ -238,63 +318,8 @@ export function VisualizationResourceView({
                         </button>
                     ))}
                 </div>
-                <div
-                    role="toolbar"
-                    aria-label={`${tab} actions`}
-                    className="ml-auto flex items-center gap-0.5"
-                >
-                    {tab === 'Code' && (
-                        <>
-                            {alternatives.length > 0 && (
-                                <button
-                                    type="button"
-                                    aria-label="Compare versions"
-                                    title={
-                                        compareVersion
-                                            ? 'Show source without comparison'
-                                            : 'Compare with another version'
-                                    }
-                                    aria-pressed={compareVersion !== null}
-                                    className={`${iconClass} ${compareVersion !== null ? 'bg-[var(--surface-active)] text-[var(--accent-primary)]' : ''}`}
-                                    onClick={() =>
-                                        setCompareVersion((current) =>
-                                            current !== null
-                                                ? null
-                                                : revision?.parentVersion || alternatives[0]!.version,
-                                        )
-                                    }
-                                >
-                                    <GitCompareArrows size={13} />
-                                </button>
-                            )}
-                            {comparison && (
-                                <select
-                                    aria-label="Compare against version"
-                                    title="Compare against version"
-                                    value={compareVersion!}
-                                    onChange={(event) => setCompareVersion(Number(event.target.value))}
-                                    className="h-6 rounded bg-[var(--color-bg)] px-1 text-[10px] text-sparkle-text-secondary"
-                                >
-                                    {alternatives.map((item) => (
-                                        <option key={item.version} value={item.version}>
-                                            v{item.version}
-                                        </option>
-                                    ))}
-                                </select>
-                            )}
-                            <button
-                                type="button"
-                                aria-label="Copy code"
-                                title="Copy code"
-                                disabled={!revision}
-                                className={iconClass}
-                                onClick={() => revision && void copyText(revision.source, 'Source copied.')}
-                            >
-                                <Copy size={12} />
-                            </button>
-                        </>
-                    )}
-                    {allowExpand && (
+                {allowExpand && <div className="w-6 shrink-0">
+                    {!draft && (
                         <button
                             type="button"
                             aria-label="Expand visualization"
@@ -305,7 +330,8 @@ export function VisualizationResourceView({
                             <Expand size={12} />
                         </button>
                     )}
-                </div>
+                </div>}
+            </div>
             </div>
             <div
                 role="tabpanel"
@@ -319,7 +345,7 @@ export function VisualizationResourceView({
                         This version is unavailable.
                     </p>
                 ) : tab === 'Preview' ? (
-                    (!expanded || !allowExpand) && <ResourcePreview resource={resource} revision={revision} />
+                    (!expanded || !allowExpand) && <ResourcePreview resource={resource} revision={draft ? { ...revision, source:draft.source } : revision} />
                 ) : tab === 'Code' ? (
                     comparison ? (
                         <pre
@@ -354,47 +380,38 @@ export function VisualizationResourceView({
                             ))}
                         </pre>
                     ) : (
-                        <VisualizationSource source={revision.source} />
+                        <Suspense fallback={<VisualizationSource source={draft?.source ?? revision.source} />}>
+                            <Editor key={version} kind={resource.kind} value={draft?.source ?? revision.source} readOnly={!writable || saving}
+                                wrap={wrap} find={find} onChange={changeSource} onSave={() => void save()} />
+                        </Suspense>
                     )
                 ) : (
-                    <ol className="divide-y divide-white/[0.08]">
-                        {[...resource.versions]
-                            .sort((a, b) => b.version - a.version)
-                            .map((item) => (
-                                <li key={item.version}>
-                                    <button
-                                        type="button"
-                                        aria-pressed={version === item.version}
-                                        onClick={() => {
-                                            setVersion(item.version)
-                                            setCompareVersion(null)
-                                        }}
-                                        className={`w-full border-l-2 px-3 py-3 text-left ${version === item.version ? 'border-[var(--accent-primary)] bg-[var(--surface-active)]' : 'border-transparent hover:bg-[var(--surface-hover)]'}`}
-                                    >
-                                        <span className="text-xs font-medium">
-                                            v{item.version} · {item.title}
-                                        </span>
-                                        <time
-                                            dateTime={item.createdAt}
-                                            className="mt-1 block text-[10px] text-sparkle-text-muted"
-                                        >
-                                            {visualizationDate(item.createdAt)}
-                                        </time>
-                                        <span className="mt-1 block text-[11px] text-sparkle-text-secondary">
-                                            {item.changeNote || item.summary || 'Saved revision'}
-                                        </span>
-                                        <span className="mt-1 block text-[10px] text-sparkle-text-muted">
-                                            {item.parentVersion
-                                                ? `Based on v${item.parentVersion}`
-                                                : 'Original version'}
-                                        </span>
-                                    </button>
-                                </li>
-                            ))}
-                    </ol>
+                    <VisualizationVersions resource={resource} version={version}
+                        preview={item => <ResourcePreview resource={resource} revision={item} />}
+                        open={next => { setVersion(next); setCompareVersion(null); setTab('Preview') }}
+                        compare={next => { setCompareVersion(next); setTab('Code') }}
+                        restore={writable ? restore : undefined} />
                 )}
             </div>
-            <footer className="flex min-h-8 shrink-0 flex-wrap items-center gap-1 border-t border-[var(--surface-divider)] px-2 py-1">
+            {pending && dirty && <dialog ref={dialog} aria-labelledby={`${uid}-leave`} onCancel={event => { event.preventDefault(); if (!saving) setPending(undefined) }}
+                className="m-auto w-[min(360px,90vw)] rounded-xl border border-[var(--surface-divider)] bg-[var(--color-bg)] p-4 text-sparkle-text shadow-2xl">
+                <h3 id={`${uid}-leave`} className="text-sm font-semibold">Save changes before leaving?</h3>
+                <p className="my-3 text-xs text-sparkle-text-secondary">Save your changes to {revision?.title} as a new version. Earlier versions will stay intact.</p>
+                {saveError && <p role="alert" className="mb-2 break-words text-xs text-[var(--status-danger)]">{saveError}</p>}
+                <div className="flex flex-wrap items-center justify-end gap-2 text-xs">
+                    <button type="button" disabled={saving} className="rounded-md px-2 py-1.5 hover:bg-[var(--surface-hover)]" onClick={() => setPending(undefined)}>Keep editing</button>
+                    <button type="button" disabled={saving} className="rounded-md px-2 py-1.5 hover:bg-[var(--surface-hover)]" onClick={() => setDraft(undefined)}>Discard changes</button>
+                    <button type="button" disabled={!canSave} className="rounded-md bg-[var(--accent-primary)] px-3 py-1.5 font-medium text-[var(--accent-on-primary)]" onClick={() => void save()}>{saving ? 'Saving…' : 'Save'}</button>
+                </div>
+            </dialog>}
+            {draft ? <footer className="flex min-h-8 shrink-0 flex-wrap items-center justify-end gap-2 border-t border-[var(--surface-divider)] px-2 py-0.5 text-[11px]">
+                {saveError && <span role="alert" className="w-full break-words text-[var(--status-danger)]">{saveError}</span>}
+                {draft.restore && <span className="mr-auto text-sparkle-text-muted">Restore v{draft.base}</span>}
+                {tools}
+                <button type="button" className={iconClass} aria-label="Copy code" title="Copy code" onClick={() => void copyText(draft.source, 'Source copied.')}><Copy size={12}/></button>
+                <button type="button" disabled={saving} onClick={() => setDraft(undefined)} className="rounded px-2 py-1 hover:bg-[var(--surface-hover)]">Discard</button>
+                <button type="button" disabled={!canSave} onClick={() => void save()} className="rounded-md bg-[var(--accent-primary)] px-2 py-1 font-medium text-[var(--accent-on-primary)] disabled:opacity-40">{saving ? 'Saving…' : 'Save as new version'}</button>
+            </footer> : <footer className="flex min-h-8 shrink-0 flex-wrap items-center gap-1 border-t border-[var(--surface-divider)] px-2 py-0.5">
                 <button
                     type="button"
                     disabled={!revision || !threadId}
@@ -403,13 +420,14 @@ export function VisualizationResourceView({
                             ? 'Open a chat to use this version'
                             : 'Add this exact version as agent context'
                     }
-                    className="inline-flex h-6 items-center gap-1.5 rounded px-1.5 text-[10px] text-sparkle-text-secondary hover:bg-[var(--surface-hover)] disabled:opacity-40"
+                    className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[11px] font-medium text-[var(--accent-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-40"
                     onClick={useRevision}
                 >
-                    <MessageSquare size={12} />
+                    <Paperclip size={13} />
                     Use in chat
                 </button>
                 <span className="ml-auto flex items-center gap-0.5">
+                    {tools}
                     {onOpenTurn && revision?.origin?.turnId && getVisualizationThreadAliases(threadId).includes(revision.origin.threadId) && (
                         <button
                             type="button"
@@ -422,16 +440,13 @@ export function VisualizationResourceView({
                     )}
                     <button
                         type="button"
-                        aria-label="Copy embed"
-                        title="Copy pinned embed"
+                        aria-label={tab === 'Code' ? 'Copy code' : 'Copy embed'}
+                        title={tab === 'Code' ? 'Copy code' : 'Copy pinned embed'}
                         disabled={!revision}
                         className={iconClass}
-                        onClick={() =>
-                            void copyText(
-                                visualizationEmbed(resource.id, version),
-                                `Copied pinned embed for v${version}.`,
-                            )
-                        }
+                        onClick={() => revision && (tab === 'Code'
+                            ? void copyText(revision.source, 'Source copied.')
+                            : void copyText(visualizationEmbed(resource.id, version), `Copied pinned embed for v${version}.`))}
                     >
                         <Copy size={12} />
                     </button>
@@ -455,7 +470,7 @@ export function VisualizationResourceView({
                         {notice}
                     </span>
                 )}
-            </footer>
+            </footer>}
             {allowExpand && expanded && (
                 <Suspense fallback={null}>
                     <Workspace
@@ -464,8 +479,15 @@ export function VisualizationResourceView({
                         initialTab={tab}
                         resources={relatedResources}
                         threadId={threadId}
+                        readOnly={readOnly}
+                        onSaved={accept}
                         onClose={() => setExpanded(false)}
-                        onUseVersion={onUseVersion}
+                        onUseVersion={detail => {
+                            if (onUseVersion) onUseVersion(detail)
+                            else useSavedVisualization(detail)
+                            setExpanded(false)
+                            onClose?.()
+                        }}
                         onOpenTurn={onOpenTurn}
                     />
                 </Suspense>
@@ -482,7 +504,7 @@ function ResourcePreview({
 }) {
     if (resource.sourceLoaded === false) return <div role="status" className="grid min-h-64 flex-1 place-items-center text-xs text-sparkle-text-muted">Loading preview…</div>
     return (
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col [&>section]:flex-1">
+        <div className={`flex min-h-0 min-w-0 flex-1 flex-col [&>section]:flex-1 ${resource.kind === 'html' ? 'p-3' : ''}`}>
             <Suspense
                 fallback={
                     <div

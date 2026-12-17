@@ -33,6 +33,14 @@ const startVoice = async () => {
     writeAssistantComposerSessionState('attention-chat', { draft: 'Retained original', contextFiles: [file], model: 'fixture/model', runtimeMode: 'full-access', effort: 'medium' })
     const fixture = createPaneFixture()
     fixture.render(); await sleep(); await sleep()
+    const pill = () => document.querySelector<HTMLElement>('[data-assistant-work-status] > div')
+    check(!pill(), 'Idle composer has no work indicator')
+    fixture.render({ showWorkStatus: true, workStartedAt: new Date(Date.now() - 7370000).toISOString(), activeStatusLabel: 'Compacting context' })
+    await sleep()
+    check(/Compacting context2h 02m \d{2}s/.test(pill()?.textContent || ''), 'Long-running compaction retains hours, minutes and ticking seconds')
+    const stamp = pill()?.textContent
+    await wait(() => stamp !== pill()?.textContent, 'Long timers keep ticking')
+    fixture.render({ activeStatusLabel: 'Working...' })
     await typeMessage('Immediate unsaved message')
     editor()!.focus()
     const focused = document.activeElement
@@ -57,6 +65,9 @@ const startVoice = async () => {
     }, 'Real attention and queue drawer animations finish before measuring stacking')
     check(queueCard && attentionCard.getBoundingClientRect().bottom <= queueCard.getBoundingClientRect().top + 1, `Answer-later tray stays above the queue and attachment shelf without covering controls: ${JSON.stringify({ attention: attentionCard?.getBoundingClientRect().toJSON(), queue: queueCard?.getBoundingClientRect().toJSON(), shelf: document.querySelector('[data-assistant-attention-shelf]')?.getBoundingClientRect().toJSON(), bottom: getComputedStyle(document.querySelector('[data-assistant-attention-shelf]')!).bottom, offset: getComputedStyle(attentionCard).getPropertyValue('--assistant-attention-shelf-offset'), grid: [...document.querySelectorAll('[data-state]')].map(node => ({ state: node.getAttribute('data-state'), rows: getComputedStyle(node).gridTemplateRows, display: getComputedStyle(node).display, height: node.getBoundingClientRect().height, css: node.className })) })}`)
     check(queueCard.closest('[data-composer-drawer="true"]'), 'Queue shares the attached question/permission surface')
+    await wait(() => pill()!.getBoundingClientRect().bottom <= attentionCard.getBoundingClientRect().top - 4, 'Work pill clears both the queue and question')
+    check(pill()?.querySelector('[role=status]')?.textContent === 'Working', 'Non-blocking questions let work continue')
+    fixture.render({ showWorkStatus: false })
     const queueAction = queueCard.querySelector<HTMLButtonElement>('[aria-label="Edit queued message"]')!
     const actionBounds = queueAction.getBoundingClientRect()
     check(queueAction.contains(document.elementFromPoint(actionBounds.left + actionBounds.width / 2, actionBounds.top + actionBounds.height / 2)), 'Stacked question and drawer seam do not intercept queue actions')
@@ -146,21 +157,29 @@ const startVoice = async () => {
     check(busyControls.length > 0 && busyControls.every(node => node.disabled), 'Permission response controls lock while saving')
     fixture.render({ commandPending: false, pendingApprovals: [], pendingUserInputs: [request('blocking-question', 'blocking')] }); await sleep(); await sleep()
     check(document.querySelector('[data-question-tray]') && !document.querySelector('[data-assistant-async-question]') && !button('Back to message') && frameCount() === 1, 'Blocking questions retain their original tray and footer, without async decoration')
-    fixture.render({ pendingUserInputs: [] }); await sleep(); await sleep()
-    check(editor() && frameCount() === 1, 'Removing requests restores the message dock')
+    fixture.render({ showWorkStatus: true })
+    check(pill()?.querySelector('[role=status]')?.textContent === 'Waiting for input', 'Blocking questions override Working')
+    fixture.render({ isStopping: true })
+    check(pill()?.querySelector('[role=status]')?.textContent === 'Stopping', 'Stop wins while input is pending')
+    fixture.render({ isStopping: false, workStartedAt: null, pendingUserInputs: [], activeStatusLabel: 'Connecting' }); await sleep(); await sleep()
+    check(pill()?.textContent === 'Connecting', 'A new connection has no previous timer')
+    fixture.render({ showWorkStatus: false })
+    check(!pill() && editor() && frameCount() === 1, 'Removing requests restores the message dock')
     fixture.unmount()
     check(microphoneStops === microphoneStarts, 'No microphone capture remains after fixture cleanup')
     return ['Async arrival/focus, one dock, exact drafts/attachments/configuration, return, request queue, response/error/dismiss lifecycle', 'Real composer and question voice cleanup with late transcript isolation', 'Shared permission drawer, exact explicit decisions, busy lock and blocking-question preservation']
 }
 
 let previewFixture: ReturnType<typeof createPaneFixture> | null = null
-;(window as any).attentionDockPreview = async (scenario: 'permission' | 'answer-later' | 'answer' | 'queue' | 'queue-question') => {
+;(window as any).attentionDockPreview = async (scenario: 'working' | 'permission' | 'answer-later' | 'answer' | 'queue' | 'queue-question') => {
     previewFixture?.unmount()
     localStorage.clear()
-    writeAssistantComposerSessionState('attention-chat', { draft: 'Keep this message while I answer the agent.', contextFiles: scenario === 'queue-question' ? [{ id: 'preview-file', path: '/fixture/notes.txt', name: 'notes.txt', kind: 'file', source: 'manual' }] : [], model: 'fixture/model', runtimeMode: 'full-access', effort: 'medium' })
+    writeAssistantComposerSessionState('attention-chat', { draft: scenario === 'working' ? '' : 'Keep this message while I answer the agent.', contextFiles: scenario === 'queue-question' ? [{ id: 'preview-file', path: '/fixture/notes.txt', name: 'notes.txt', kind: 'file', source: 'manual' }] : [], model: 'fixture/model', runtimeMode: 'full-access', effort: 'medium' })
     previewFixture = createPaneFixture()
     const queued = { queuedMessageCount: 1, queuedMessages: [{ id: 'preview-queue', prompt: 'Use the attached drawer for queued messages.', contextFiles: [], dispatchMode: 'queue' as const, status: 'queued' as const }] }
-    previewFixture.render(scenario === 'permission' ? { pendingApprovals: [approval] } : scenario === 'queue' ? queued : { ...(scenario === 'queue-question' ? queued : {}), pendingUserInputs: [request('preview-question')], thinking: true })
+    previewFixture.render({ showWorkStatus: true, workStartedAt: new Date(Date.now() - 7370000).toISOString(),
+        activeStatusLabel: scenario === 'queue' ? 'Compacting context' : 'Working',
+        ...(scenario === 'working' ? { thinking: true, onStop() {} } : scenario === 'permission' ? { pendingApprovals: [approval] } : scenario === 'queue' ? queued : { ...(scenario === 'queue-question' ? queued : {}), pendingUserInputs: [request('preview-question')], thinking: true }) })
     await sleep(); await sleep()
     if (scenario === 'answer') { await click('Answer'); await wait(() => Boolean(answer()), 'Preview opens the single answer composer') }
     await new Promise(resolve => setTimeout(resolve, 300))
@@ -171,6 +190,14 @@ let previewFixture: ReturnType<typeof createPaneFixture> | null = null
         const gap = frame.getBoundingClientRect().top - queue.getBoundingClientRect().bottom
         check(Math.abs(gap) <= 2, `Queue content joins the composer seam without a floating-card gap: ${gap}`)
         check(getComputedStyle(drawer, '::before').maskImage !== 'none', 'Actual drawer seam mask is rendered')
+    }
+    const pill = document.querySelector<HTMLElement>('[data-assistant-work-status] > div')!
+    const frame = document.querySelector<HTMLElement>('[data-assistant-composer-frame]')!.getBoundingClientRect()
+    if (scenario === 'permission') check(pill.textContent?.startsWith('Waiting for approval'), 'Permission state wins')
+    if (scenario === 'working') {
+        const bounds = pill.getBoundingClientRect()
+        check(Math.abs(frame.right - bounds.right) < 1 && Math.abs(frame.top - bounds.bottom - 8) < 1, 'Pill aligns to the right eight pixels above the composer')
+        check(getComputedStyle(pill.querySelector('svg')!).animationName !== 'none' || matchMedia('(prefers-reduced-motion: reduce)').matches, 'Spinner respects motion preference')
     }
     check(frameCount() === 1, 'Visual evidence retains exactly one composer')
     check(document.documentElement.scrollWidth <= innerWidth + 1, 'Dock fits the viewport without horizontal overflow')

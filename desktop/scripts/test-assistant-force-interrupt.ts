@@ -109,12 +109,19 @@ Object.assign(context, { activeTurnId: null, model: 'fixture/model', runtimeMode
     usageAccountedAssistantMessageIds: new Set() })
 let releaseMemory!: (enabled: boolean) => void
 let promptDispatches = 0
+let historyStarted = false
+internals.readPrivateVoiceTaskSummary = async () => { historyStarted = true; return '' }
 internals.isMemoryEnabled = () => new Promise<boolean>(resolve => { releaseMemory = resolve })
 Object.assign(context, { worker: {
     serverOwnedLifecycle: true, readPresence: async () => ({ activeTurnId: null }),
     request: async () => { promptDispatches++; return {} }
 } })
-await runtime.sendPrompt(thread.providerThreadId, 'Cancel while preferences are loading', { turnId: 'pending-before-dispatch' })
+await runtime.sendPrompt(thread.providerThreadId, 'Cancel while preferences are loading', { turnId: 'pending-before-dispatch', model: 'openai-codex/fixture', effort: 'high', serviceTier: 'ultrafast' })
+internals.handleZyraEvent(context, { type: 'session_config', model: 'fixture/previous', thinking: 'low', codexServiceTier: 'default' })
+assert.equal(context.codexServiceTier, 'ultrafast', 'attachment cannot overwrite the pending speed')
+assert.equal(context.model, 'openai-codex/fixture')
+assert.equal(context.thinking, 'high')
+assert.equal(historyStarted, true, 'voice history begins without waiting for the independent memory preference')
 await runtime.interruptTurn(thread.providerThreadId, 'pending-before-dispatch')
 releaseMemory(true)
 await new Promise(resolve => setTimeout(resolve, 10))
@@ -122,6 +129,10 @@ assert.equal(promptDispatches, 0, 'Stop before dispatch prevents a later rogue p
 assert.equal(context.activeTurnId, null)
 assert.equal(events.at(-1).turnId, 'pending-before-dispatch')
 assert.equal(events.at(-1).payload.outcome, 'interrupted')
+internals.handleZyraEvent(context, { type: 'session_config', model: 'fixture/next', thinking: 'low', codexServiceTier: 'default' })
+assert.equal(context.codexServiceTier, 'default', 'a later Standard selection still takes effect')
+assert.equal(context.thinking, 'low')
+assert.equal(context.model, 'fixture/next')
 
 // The actual transport may also wait after request() is called. Its dispatch
 // callback is the final synchronous cancellation seam before writing the pipe.

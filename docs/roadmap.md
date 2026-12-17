@@ -1,5 +1,7 @@
 # Zyra roadmap
 
+Windows Preview Dev.92 targets durable turn receipts, recovery after worker loss, bounded context handoffs, a capability-gated Persistent toggle, responsive model discovery, and a timed work status above the composer. Browser automation keeps input on the page. Check with `test:long-turn-reliability`, `test:agent-server`, Desktop `test:activity-rail`, `test:reasoning-options` and the native background browser fixture. Live provider and extended fault-injection acceptance are separate from packaging.
+
 The next Windows Preview simplifies delegation across Chat and the terminal. A task inherits the parent model, effort and permitted tools. Named agents keep their identity across follow-ups, inactive sessions unload, and isolated checkouts with work are retained. Ordinary commands remain stoppable after yielding. Thread Details shows running work across chats, and the terminal supports `/jobs`. Browser guests throttle when idle and terminal output batches only when needed. Owning checks include `test:delegated-tasks`, `test:managed-bash` and Desktop `test:assistant-background-processes`.
 
 ChatGPT model discovery now checks the stable Codex client version on catalog refresh. Older client versions could omit new models from the same subscription. A validated manifest records the working version per account; offline startup and failed refreshes preserve cached availability. Target: next Windows Preview. Checks: `test:openai-model-catalog`, `test:bridge-startup-catalog`, Desktop `test:model-catalog-refresh`.

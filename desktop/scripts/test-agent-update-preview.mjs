@@ -15,6 +15,10 @@ try {
     await pause();
     const fixture = window.__agentUpdatePreview;
     check(fixture && document.body.textContent.includes('Background agent'), 'actual About page mounted');
+    const updates = document.querySelector('[data-settings-search-target="settings-section-updates"]');
+    const summary = updates.querySelector('[data-settings-search-target="settings-row-updates-update-status"]');
+    check(updates.querySelectorAll('.zyra-settings-row').length === 1 && summary.querySelector('h3').textContent.includes('Ready to install'), 'one row leads with downloaded state');
+    check(summary.querySelector('[data-settings-search-target="settings-row-updates-update-actions"]').contains(button('Restart to install')), 'searchable action belongs to the same row');
     button('Restart to install').click(); await pause(); await pause();
     let dialog = document.querySelector('dialog');
     check(dialog?.open && dialog.textContent.includes('App + agent'), 'pre-install flag opens the custom app dialog');
@@ -37,6 +41,8 @@ try {
     check(dialog.textContent.includes('unconfirmed') && !button('Stop all and update') && !button('Restart and install'), 'unknown status cannot authorize installation');
     button('Later').click(); await pause(); fixture.setScenario('busy'); await pause();
     fixture.manual(); await pause(); await pause();
+    check(updates.querySelector('h3').textContent === 'Manual updates' && updates.contains(button('Open Update Center')), 'manual updates have a useful action');
+    check(!updates.querySelector('button:disabled') && !updates.textContent.includes('Check for updates'), 'no inert updater controls in manual mode');
     check(document.querySelector('dialog')?.textContent.includes('App + agent'), 'external installer opens the dialog even when automatic updates are disabled');
     return { actualAbout: true, preinstallFlag: true, blockerReview: true, laterNoAutorun: true, explicitStop: true, unknownBlocked: true, externalInstaller: true, modalTooltip: true };
   };

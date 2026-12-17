@@ -77,17 +77,17 @@ class SqlJsCompatibleNativeDatabase {
     }
 }
 
-export async function openNativeSqliteDatabase(filePath: string): Promise<SqlJsDatabase> {
+export async function openNativeSqliteDatabase(filePath: string, busyTimeout: 0 | 5000 = 5000): Promise<SqlJsDatabase> {
     const moduleName = 'node:sqlite'
     const sqlite = await import(/* @vite-ignore */ moduleName) as unknown as NativeSqliteModule
     const database = new sqlite.DatabaseSync(filePath)
     try {
         database.exec(`
+            PRAGMA busy_timeout = ${busyTimeout};
             PRAGMA foreign_keys = ON;
             PRAGMA journal_mode = WAL;
             PRAGMA synchronous = NORMAL;
             PRAGMA temp_store = MEMORY;
-            PRAGMA busy_timeout = 5000;
         `)
         return new SqlJsCompatibleNativeDatabase(database) as unknown as SqlJsDatabase
     } catch (error) {
@@ -96,4 +96,5 @@ export async function openNativeSqliteDatabase(filePath: string): Promise<SqlJsD
     }
 }
 
-export const openNativeAssistantDatabase = openNativeSqliteDatabase
+// Assistant events retry lock contention asynchronously in the ordered queue.
+export const openNativeAssistantDatabase = (filePath: string) => openNativeSqliteDatabase(filePath, 0)

@@ -2,6 +2,15 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { canonicalCatalogConfigPatch, canonicalSpeedPatch, isExternalUserMessage } from './canonical-live-sync'
 
+import { toAssistantThreadShell } from './persistence-snapshot'
+import type { AssistantThread } from '../../shared/assistant/contracts'
+
+test('first Desktop snapshot retains the imported chat configuration without loading history', () => {
+    const values = { model: 'host/selected', thinking: 'high', runtimeMode: 'edits-only', codexServiceTier: 'default' } as const
+    const shell = toAssistantThreadShell({ ...values, messages: [], pendingApprovals: [], pendingUserInputs: [] } as unknown as AssistantThread)
+    for (const key of Object.keys(values) as (keyof typeof values)[]) assert.equal(shell[key], values[key], key)
+})
+
 const empty = { model: '', runtimeMode: 'approval-required' as const }
 
 test('new and previously imported terminal chats pick up the canonical model', () => {

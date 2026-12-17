@@ -67,6 +67,7 @@ export interface AssistantRuntimeBridge {
             reasoningSummary?: AssistantRuntimePolicy['reasoningSummary']
             contextCompactionThresholdTokens?: number
             modelCompactionOverrides?: Record<string, number>
+            backgroundCompactionEnabled?: boolean
         }
     ): Promise<{ turnId: string; providerThreadId: string | null }>
     steerPrompt?(threadId: string, prompt: string, options: { targetTurnId: string; images?: PreparedAssistantPromptImage[]; beforeSubmit?: () => void }): Promise<{ turnId: string }>

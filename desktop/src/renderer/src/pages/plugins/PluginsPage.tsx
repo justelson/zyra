@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, RefreshCw, Search, Settings2, Store } from 'lucide-react'
-import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom'
 import { buildAssistantChatRoute } from '../assistant/assistant-chat-route'
 import type { AssistantSession } from '@shared/assistant/contracts'
 import { isElectronRendererRuntime } from '@/lib/browser-file-url'
@@ -18,6 +18,7 @@ import { getPluginRelease } from './plugin-directory-state'
 import { directoryMcpContributions, directorySkills, matchesDirectoryQuery, pluginDirectoryTab, type DirectorySkill, type PluginDirectoryTab } from './plugin-contribution-directory'
 import { useDirectorySkills } from './useDirectorySkills'
 import { usePluginDirectory } from './usePluginDirectory'
+import { isPluginOptInEnabled } from './usePluginsEnabled'
 import './PluginsPage.css'
 
 const tabs = [{ id: 'plugins', label: 'Plugins' }, { id: 'mcps', label: 'MCPs' }, { id: 'skills', label: 'Skills' }] as const
@@ -82,9 +83,7 @@ export default function PluginsPage() {
         <PluginDownloadPanel state={directory.download} displayName={storeCatalog.entries.find(entry => entry.name === directory.download.name)?.displayName} onCancel={() => void directory.cancelDownload()} onRetry={() => { if (directory.download.name) void directory.beginCatalogInstall(directory.download.name) }} />
     </>
 
-    if (tab === 'plugins' && catalog?.pluginsEnabled === false) return <section className="plugin-directory">
-        <div className="plugin-directory-column"><Link to="/settings/assistant/plugins" className="plugin-text-button">Enable Plugins (Beta) in Settings</Link></div>
-    </section>
+    if (catalog && !isPluginOptInEnabled(catalog)) return <Navigate to="/settings/beta" replace />
     return <section ref={scrollContainer} className="plugin-directory custom-scrollbar" data-testid="plugins-page">
         <div className="plugin-directory-column">
             {!productOpen ? <Link to="/assistant" className="plugin-text-button plugin-back-link"><ArrowLeft size={15} />Back to Chat</Link> : null}

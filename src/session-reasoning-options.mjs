@@ -1,5 +1,5 @@
 import { coerceThinkingLevelForModel, toRuntimeThinkingLevel, resolveSessionThinkingModel } from './thinking-levels.mjs';
-import { nativeReasoningValue } from './reasoning-choices.mjs';
+import { persistentInstructions, wireEffort, directCodex } from './persistent-mode.mjs';
 import { applyProviderDefaultReasoning } from './provider-default-reasoning.mjs';
 
 /** Preserve the session's choice outside the engine's legacy thinking enum.
@@ -11,8 +11,11 @@ export function installSessionReasoningOptions(session, getChoice) {
   agent.streamFunction = (model, context, options = {}) => {
     model = resolveSessionThinkingModel(session, model);
     const choice = coerceThinkingLevelForModel(typeof getChoice === 'function' ? getChoice() : getChoice, model);
+    const turn = directCodex(model) && choice === 'variant:persistent' && session.zyraPersistentTurn;
+    if (turn) context = { ...context, systemPrompt: [context.systemPrompt, persistentInstructions(turn)].filter(Boolean).join('\n\n') };
     return stream(model, context, {
       ...options,
+      ...(turn ? { signal: options.signal ? AbortSignal.any([options.signal, turn.signal]) : turn.signal } : {}),
       reasoning: toRuntimeThinkingLevel(choice),
       zyraReasoningChoice: choice,
       onPayload: async (payload, ...args) => {
@@ -28,7 +31,7 @@ export function applySessionReasoningPayload(payload, model, value) {
   const choice = coerceThinkingLevelForModel(value, model);
   if (choice === 'default') return applyProviderDefaultReasoning(payload);
   if (Array.isArray(model?.zyraSupportedEfforts) && payload?.model === model.id && ['openai-responses', 'openai-codex-responses', 'azure-openai-responses'].includes(model.api)) {
-    return { ...payload, reasoning: { ...payload.reasoning, effort: nativeReasoningValue(choice) } };
+    return { ...payload, reasoning: { ...payload.reasoning, effort: wireEffort(model, choice) } };
   }
   return payload;
 }

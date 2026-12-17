@@ -33,19 +33,26 @@ export function modelRouteLabel(id: string) {
     return providerLabels[provider] || provider
 }
 
-// Pair only exact sibling routes; Fast remains a real selection, not a
-// service-tier override. Search keeps independent indexed keyboard results.
-export function pairOpenCodeModels<T extends { model: { id: string }; index: number }>(rows: T[], searching: boolean) {
-    const byId = new Map(rows.map(row => [row.model.id, row]))
-    const paired = new Map<string, T>()
-    if (!searching) for (const row of rows) {
-        const id = row.model.id
-        if (!id.startsWith('opencode-harness/') || !id.endsWith('-fast')) continue
-        const base = id.slice(0, -5)
-        if (byId.has(base)) paired.set(base, row)
+export type OpenCodeSpeeds = { standard: string; fast?: string; ultrafast?: string }
+
+// A speed is a real route on the same OpenCode provider, never a Codex tier.
+export function pairOpenCodeModels<T extends { id: string }>(models: readonly T[]) {
+    const byId = new Map(models.map(model => [model.id, model]))
+    const routes = new Map<string, OpenCodeSpeeds>()
+    for (const { id } of models) {
+        if (!id.startsWith('opencode-harness/')) continue
+        const suffix = id.match(/-(ultra-?fast|fast)$/)
+        if (!suffix) continue
+        const standard = id.slice(0, -suffix[0].length)
+        if (!byId.has(standard)) continue
+        const family: OpenCodeSpeeds = routes.get(standard) ?? { standard }
+        const tier = suffix[1] === 'fast' ? 'fast' : 'ultrafast'
+        if (family[tier]) continue // Keep ambiguous additional IDs selectable.
+        family[tier] = id
+        routes.set(standard, family)
+        routes.set(id, family)
     }
-    return rows.filter(row => !paired.has(row.model.id.slice(0, -5)) || !row.model.id.endsWith('-fast'))
-        .map(row => ({ ...row, fast: paired.get(row.model.id) }))
+    return { routes, models: models.filter(({ id }) => !routes.has(id) || routes.get(id)?.standard === id) }
 }
 
 export function defaultExpandedAssistantModelGroup(groups: ReturnType<typeof groupAssistantModels>, selectedModel: string): string | null {
@@ -60,6 +67,13 @@ export function supportsAssistantFastMode(modelId: string): boolean {
 
 // Existing drafts store Standard/Fast as booleans.
 export type AssistantSpeedPreference = boolean | 'ultrafast'
+
+export function threadModelSpeed(thread: Pick<import('@shared/assistant/contracts').AssistantThread, 'model' | 'codexServiceTier' | 'latestTurn'>): AssistantSpeedPreference {
+    if (thread.model.startsWith('opencode-harness/')) return /-ultra-?fast$/.test(thread.model) ? 'ultrafast' : thread.model.endsWith('-fast')
+    if (!supportsAssistantFastMode(thread.model)) return false
+    const tier = thread.codexServiceTier ?? thread.latestTurn?.serviceTier
+    return tier === 'ultrafast' ? tier : tier === 'priority' || tier === 'fast'
+}
 
 export function resolveComposerSpeed(model: Pick<AssistantModelInfo, 'id' | 'serviceTiers'> | null | undefined, preference: AssistantSpeedPreference): AssistantSpeedPreference {
     if (!model || !supportsAssistantFastMode(model.id) || !preference) return false

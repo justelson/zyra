@@ -274,9 +274,11 @@ export async function checkVoiceRecorderInput(root: Root): Promise<string[]> {
         close() {}
     }
     assistant.openDictation = async () => ({ success: true, sdp: 'synthetic' })
-    assistant.finishDictation = async () => ({ success: true })
+    assistant.finishDictation = async (id: string, note?: unknown) => { closed = id; check(!note, 'Live preview must not create history'); return { success: true } }
     for (const send of [false, true]) {
         committed = false
+        closed = ''
+        const before = apiCalls
         release = undefined as any
         await start('Notes:')
         deliver('session.updated', { session: { type: 'transcription', audio: { input: { transcription: { model: 'gpt-live-transcribe' } } } } })
@@ -284,16 +286,14 @@ export async function checkVoiceRecorderInput(root: Root): Promise<string[]> {
         await wait(() => draft === 'Notes: keep this', 'Live transcript appears')
         if (send) action('Transcribe and send voice note').click()
         else keepVoiceDraft()
-        await wait(() => committed && voice.isTranscribing, 'Stop and Send both wait for the final transcript')
-        deliver('conversation.item.input_audio_transcription.delta', { delta: ' last sentence' })
-        await wait(() => draft === 'Notes: keep this last sentence', 'Late words remain visible while the mic is off')
+        check(closed && !committed, 'Stop and Send immediately close live preview without requesting a live final')
+        deliver('conversation.item.input_audio_transcription.delta', { delta: ' unwanted late words' })
+        await wait(() => voice.isTranscribing && Boolean(release), 'Whole-note transcription starts directly')
+        deliver('conversation.item.input_audio_transcription.completed', { transcript: 'Stale live completion.' })
+        await sleep()
+        check(draft === 'Notes: keep this' && apiCalls === before + 1, 'Preview is frozen until the single whole-note result')
         check(!voice.isRecording && !!document.querySelector('.assistant-waveform-shimmer') && sent.length === 5, 'No early dispatch or premature return to idle')
-        deliver('conversation.item.input_audio_transcription.completed', { transcript: send ? 'Keep this.' : 'Keep this last sentence.' })
-        if (send) {
-            await wait(() => Boolean(release), 'Partial final retries the entire recording')
-            check(voice.isTranscribing && sent.length === 5, 'Send waits for recovery')
-            release({ success: true, text: 'Keep this last sentence.' })
-        }
+        release({ success: true, text: 'Keep this last sentence.' })
         await wait(() => !voice.isTranscribing, 'Final text settles')
         check(send ? sent.length === 6 && sent[5].prompt === 'Notes: Keep this last sentence.' : sent.length === 5 && draft === 'Notes: Keep this last sentence.', 'Stop keeps and Send dispatches exactly one complete note')
     }

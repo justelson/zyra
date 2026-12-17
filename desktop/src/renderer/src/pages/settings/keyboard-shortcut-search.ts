@@ -14,6 +14,7 @@ export function shortcutMatchesSearch(command: typeof COMMANDS[number], query: s
         const binding = normalizeBinding(pressedBinding, platform)
         return binding !== null && effectiveBindings(command.id, platform, overrides).includes(binding)
     }
+    if (!query.trim()) return true
     const terms = normalizeSearch(query).split(' ').filter(Boolean)
     const searchable = normalizeSearch([
         command.id, command.label, command.scope,

@@ -47,6 +47,7 @@ import {
     loadResponseTimingSettings,
     loadFilesEditorSettings,
     loadGeneralSettings,
+    loadBetaSettings,
     loadKeyboardShortcutsSettings,
     loadMemorySettings,
     loadProjectsSettings,
@@ -60,6 +61,7 @@ import {
     loadVoiceSettings
 } from './pages/settings/settings-route-loaders'
 import { SettingsCategoryRedirect, SettingsRedirect } from './pages/settings/SettingsRedirect'
+import { usePluginOptIn } from './pages/plugins/usePluginsEnabled'
 
 const loadAssistantRoute = () => import('./pages/Assistant')
 const Assistant = lazy(loadAssistantRoute)
@@ -69,6 +71,7 @@ const PluginWorkspace = lazy(() => import('./pages/plugins/PluginWorkspace'))
 const AccessoryWindowPage = lazy(() => import('./pages/accessories/AccessoryWindowPage'))
 const SettingsShell = lazy(loadSettingsShell)
 const GeneralSettings = lazy(loadGeneralSettings)
+const BetaSettings = lazy(loadBetaSettings)
 const KeyboardShortcutsSettings = lazy(loadKeyboardShortcutsSettings)
 const AppearanceSettings = lazy(loadAppearanceSettings)
 const VoiceSettings = lazy(loadVoiceSettings)
@@ -122,6 +125,12 @@ function PageLoader() {
     return <AppRouteSkeleton pathname={location.pathname} />
 }
 
+function PluginsRoute({ children }: { children: ReactNode }) {
+    const enabled = usePluginOptIn()
+    if (enabled === null) return null
+    return enabled ? children : <Navigate to="/settings/beta" replace />
+}
+
 function AssistantRoute() {
     const { settings } = useSettings()
     return (
@@ -171,7 +180,7 @@ function MainContent() {
                     <Route element={<AssistantWorkspaceLifetime />}>
                         <Route path="/assistant" element={<AssistantRoute />} />
                         <Route path="/assistant/*" element={<AssistantRoute />} />
-                        <Route path="/plugins" element={<PluginWorkspace />} />
+                        <Route path="/plugins" element={<PluginsRoute><PluginWorkspace /></PluginsRoute>} />
                     </Route>
                     <Route path="/assistant/instructor" element={<InstructorVoiceLab />} />
                     <Route path="/settings" element={<SettingsShell />}>
@@ -205,7 +214,7 @@ function MainContent() {
                         <Route path="assistant/archived" element={<ArchivedChatsSettings />} />
                         <Route path="assistant/permissions" element={<SettingsRedirect to="/settings/assistant/defaults" />} />
                         <Route path="assistant/skills" element={<SkillsSettings />} />
-                        <Route path="assistant/plugins" element={<PluginsSettings />} />
+                        <Route path="assistant/plugins" element={<PluginsRoute><PluginsSettings /></PluginsRoute>} />
                         <Route path="assistant/skills/conflicts" element={<SkillsSettings view="conflicts" />} />
                         <Route path="assistant/voice" element={<VoiceSettings />} />
                         <Route path="assistant/voice/history" element={<VoiceSettings view="history" />} />
@@ -248,7 +257,7 @@ function MainContent() {
                         <Route path="memory" element={<SettingsRedirect to="/settings/data/memory" />} />
                         <Route path="diagnostics" element={<SettingsRedirect to="/settings/data/diagnostics" />} />
                         <Route path="archived" element={<SettingsRedirect to="/settings/data/archived" />} />
-                        <Route path="beta" element={<SettingsRedirect to="/settings/workspace/projects" />} />
+                        <Route path="beta" element={<BetaSettings />} />
                         <Route path="chat" element={<SettingsRedirect to="/settings/assistant/defaults" />} />
                         <Route path="behavior" element={<SettingsRedirect to="/settings/app/general" />} />
                         <Route path="ai" element={<SettingsRedirect to="/settings/providers/writing" />} />

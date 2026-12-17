@@ -16,6 +16,7 @@
     "test:chatgpt-network-isolation": "node scripts/test-chatgpt-network-isolation.mjs",
     "test:chatgpt-accounts": "node scripts/test-chatgpt-account-aliases.mjs && node scripts/test-chatgpt-account-pool.mjs && node scripts/test-chatgpt-pool-runtime.mjs && npm run test:chatgpt-network-isolation",
     "test:startup-performance": "node scripts/test-agent-server-cold-start.mjs && node scripts/test-session-engine-imports.mjs && node scripts/test-provider-refresh-batching.mjs",
+    "test:long-turn-reliability": "node scripts/test-long-turn-reliability.mjs && node desktop/scripts/test-sqlite-contention.mjs",
     "test:model-reasoning": "node scripts/test-model-reasoning-options.mjs && node scripts/test-reasoning-startup-recovery.mjs && node scripts/test-reasoning-startup-bridge.mjs",
     "test:chat-media": "node scripts/test-turn-awareness.mjs && node scripts/test-media-read.mjs",
     "test:openai-model-catalog": "node scripts/test-openai-model-catalog.mjs",

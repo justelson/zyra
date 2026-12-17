@@ -15,6 +15,7 @@ import { useAssistantTitleBarContent, useAssistantTitleBarEndRegion } from '@/li
 import { useLoadingScreenActive } from '@/components/ui/LoadingState'
 import { useCommandPalette } from '@/lib/commandPalette'
 import { useSettings } from '@/lib/settings'
+import { usePluginsEnabled } from '@/pages/plugins/usePluginsEnabled'
 import { TRANSIENT_MENU_DISMISS_EVENT } from '@/lib/transient-menu'
 import { getSettingsLocationTrail } from '@/pages/settings/settings-navigation-context'
 import { AccessoriesMenu } from './AccessoriesMenu'
@@ -68,9 +69,11 @@ export default function TitleBar() {
     const commandPalette = useCommandPalette()
     const shortcut = useShortcutLabel()
     const { settings } = useSettings()
+    const pluginsEnabled = usePluginsEnabled()
     const { runtime, policy: windowChromePolicy, isMaximized } = useWindowChrome()
     const loadingScreenActive = useLoadingScreenActive()
     const runtimeConnection = useRuntimeConnection()
+    const appName = runtimeConnection.state.installation?.kind === 'development' || isPreviewDistribution() ? 'Dev' : 'Zyra'
     const assistantTitleBarContent = useAssistantTitleBarContent()
     const assistantTitleBarEndRegion = useAssistantTitleBarEndRegion()
     const assistantActions = useAssistantStoreActions()
@@ -97,7 +100,8 @@ export default function TitleBar() {
     const assistantWorkspaceActive = location.pathname.startsWith('/assistant') && location.pathname !== '/assistant/instructor'
     const settingsPageActive = location.pathname.startsWith('/settings')
     const sidebarWorkspaceActive = assistantWorkspaceActive || settingsPageActive || location.pathname.startsWith('/plugins')
-    const contextualTitleParts = getContextualTitleParts(location.pathname)
+    const contextualTitleParts = !pluginsEnabled && (location.pathname.startsWith('/plugins') || location.pathname.startsWith('/settings/assistant/plugins'))
+        ? [] : getContextualTitleParts(location.pathname)
     const nativeDesktop = runtime.platform !== 'browser'
     const isMac = runtime.platform === 'darwin'
     const desktopWindowControlsAvailable = windowChromePolicy.customWindowControls
@@ -288,7 +292,7 @@ export default function TitleBar() {
             { id: 'search', label: 'Search', icon: <Search size={14} />, shortcut: shortcut('app.search').split(' / ')[0], action: commandPalette.open }
         ],
         [
-            { id: 'plugins', label: 'Plugins', icon: <Puzzle size={14} />, action: () => navigate('/plugins') },
+            ...(pluginsEnabled ? [{ id: 'plugins', label: 'Plugins', icon: <Puzzle size={14} />, action: () => navigate('/plugins') }] : []),
             { id: 'settings', label: 'Settings', icon: <Settings2 size={14} />, shortcut: shortcut('app.settings'), action: () => navigate('/settings') },
             ...(!nativeDesktop ? [{ id: 'voice-lab', label: 'Voice Lab', icon: <AudioLines size={14} />, action: () => navigate('/assistant/instructor') }] : [])
         ]
@@ -349,12 +353,10 @@ export default function TitleBar() {
                         )}
                         aria-haspopup="menu"
                         aria-expanded={appMenuOpen}
+                        title={`${runtimeConnection.label} · ${runtimeConnection.detail}`}
+                        aria-label={`${appName} menu · ${runtimeConnection.detail}`}
                     >
-                        <span
-                            title={`${runtimeConnection.label} · ${runtimeConnection.detail}`}
-                            aria-label={`Zyra · ${runtimeConnection.label} · ${runtimeConnection.detail}`}
-                            style={{ color: `var(--status-${runtimeConnection.tone})` }}
-                        >{runtimeConnection.state.installation?.kind === 'development' || isPreviewDistribution() ? 'Dev' : 'Zyra'}</span>
+                        <span style={{ color: `var(--status-${runtimeConnection.tone})` }}>{appName}</span>
                         <ChevronDown size={11} className={cn('text-sparkle-text-muted transition-[color,transform] group-hover:text-sparkle-text-secondary', appMenuOpen && 'rotate-180 text-sparkle-text-secondary')} />
                     </button>
                     {appMenuOpen ? (

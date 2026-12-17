@@ -530,6 +530,12 @@ function replaceAssistantPendingUserInputs(db: SqlDatabase, thread: AssistantThr
 }
 
 function upsertAssistantTurn(db: SqlDatabase, threadId: string, model: string, turn: AssistantLatestTurn): void {
+    // A later settled turn on this single-owner thread proves that an older
+    // running projection cannot still be live. Never settle by age alone.
+    if (turn.completedAt && turn.state !== 'running') {
+        db.run("UPDATE assistant_turns SET state = 'interrupted', completed_at = ?, updated_at = ? WHERE thread_id = ? AND id <> ? AND state = 'running' AND requested_at < ?",
+            [turn.requestedAt, turn.completedAt, threadId, turn.id, turn.requestedAt])
+    }
     db.run(`
         INSERT INTO assistant_turns (
             id, thread_id, model, state, requested_at, started_at, completed_at,
@@ -548,6 +554,7 @@ function upsertAssistantTurn(db: SqlDatabase, threadId: string, model: string, t
             service_tier = excluded.service_tier,
             usage_json = excluded.usage_json,
             updated_at = excluded.updated_at
+        WHERE assistant_turns.completed_at IS NULL OR excluded.state <> 'running'
     `, [
         turn.id,
         threadId,

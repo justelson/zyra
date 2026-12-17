@@ -661,6 +661,8 @@ async function executeAssistantPrompt(
     }
     const updatedThreadPatch: Partial<AssistantThread> & Pick<AssistantThread, 'model' | 'runtimeMode' | 'interactionMode' | 'cwd' | 'state' | 'lastError' | 'activePlan' | 'updatedAt'> = {
         model,
+        thinking: options?.effort ?? thread.thinking,
+        ...(model.startsWith('openai-codex/') ? { codexServiceTier: options?.serviceTier === 'ultrafast' ? 'ultrafast' as const : options?.serviceTier === 'fast' ? 'priority' as const : 'default' as const } : {}),
         runtimeMode: options?.runtimeMode || thread.runtimeMode,
         interactionMode: 'default',
         cwd: runtimeCwd,
@@ -722,7 +724,8 @@ async function executeAssistantPrompt(
             profile: options?.profile,
             images: promptImages.length > 0 ? promptImages : undefined,
             reasoningSummary: runtimePolicy.reasoningSummary,
-            modelCompactionOverrides: runtimePolicy.modelCompactionOverrides
+            modelCompactionOverrides: runtimePolicy.modelCompactionOverrides,
+            backgroundCompactionEnabled: runtimePolicy.backgroundCompactionEnabled === true
         })
         if (submission.cancelled) await deps.runtime.interruptTurn(runtimeThreadId, result.turnId)
         // Runtime events may already have completed the turn; do not rewind it.

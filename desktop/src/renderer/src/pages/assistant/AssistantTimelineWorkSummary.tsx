@@ -1,6 +1,6 @@
 import { memo, startTransition, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { VisualizationThreadContext } from '@/components/ui/visualization/visualization-thread-context'
-import { ChevronRight } from 'lucide-react'
+import { ChevronRight, LoaderCircle } from 'lucide-react'
 import { AnimatedHeight } from '@/components/ui/AnimatedHeight'
 import { useSettings, type AssistantChatDisplayMode } from '@/lib/settings'
 import { cn } from '@/lib/utils'
@@ -322,11 +322,7 @@ export const TimelineTurnWorkSummary = memo(function TimelineTurnWorkSummary({
                     title={activeCollapseLocked ? 'Ongoing work stays visible' : expanded ? 'Hide work' : 'Show work'}
                 >
                     {working ? (
-                        <span data-assistant-working-dots="true" className="inline-flex shrink-0 items-center gap-[3px]" aria-hidden="true">
-                            <span className="h-1 w-1 rounded-full bg-white/25 motion-safe:animate-pulse" />
-                            <span className="h-1 w-1 rounded-full bg-white/25 motion-safe:animate-pulse [animation-delay:200ms]" />
-                            <span className="h-1 w-1 rounded-full bg-white/25 motion-safe:animate-pulse [animation-delay:400ms]" />
-                        </span>
+                        <LoaderCircle data-assistant-working-spinner="true" size={12} className="shrink-0 text-sparkle-text-muted motion-safe:animate-spin" aria-hidden="true" />
                     ) : null}
                     <span ref={statusTextRef} className={cn(
                         'shrink-0 text-[11px] font-medium transition-colors',

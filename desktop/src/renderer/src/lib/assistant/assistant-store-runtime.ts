@@ -13,6 +13,7 @@ export type AssistantStoreState = {
     selectionHydrationKey: string | null
     selectionTransitionKey: string | null
     selectionRequestId: number
+    selectionShellRequestId?: number
     selectionRequestSessionId: string | null
     error: string | null
 }

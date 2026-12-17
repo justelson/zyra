@@ -1780,8 +1780,8 @@ export class ZyraRuntime extends EventEmitter {
         return this.getAgentServerConnection(resolveZyraRoot()).listCanonicalChats()
     }
 
-    async getCanonicalChat(session: string, project?: string): Promise<CanonicalAgentChat | null> {
-        return this.getAgentServerConnection(resolveZyraRoot()).getCanonicalChat(session, project)
+    async getCanonicalChat(session: string, project?: string, composerConfiguration = false): Promise<CanonicalAgentChat | null> {
+        return this.getAgentServerConnection(resolveZyraRoot()).getCanonicalChat(session, project, composerConfiguration)
     }
 
     async readCanonicalChatHistory(

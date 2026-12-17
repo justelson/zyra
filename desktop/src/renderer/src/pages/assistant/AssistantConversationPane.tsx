@@ -576,7 +576,9 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
         interactionModeOverride
     })
     const selectionRequestId = useAssistantStoreSelector(state => state.selectionRequestId)
-    const selectingChat = useAssistantStoreSelector(state => Boolean(activeComposerSessionId && state.selectionRequestSessionId === activeComposerSessionId))
+    // An acknowledged selection owns its settings even while history is paging.
+    const selectingChat = useAssistantStoreSelector(state => Boolean(activeComposerSessionId
+        && state.selectionRequestSessionId === activeComposerSessionId && state.selectionShellRequestId !== state.selectionRequestId))
     const configurationSequence = useComposerConfigurationSequence(
         selectedSessionIsDraft && !selectingChat ? null : activeComposerSessionId,
         activeThreadId || null, selectionRequestId, selectingChat,

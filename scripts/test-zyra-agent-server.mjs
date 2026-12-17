@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { CanonicalChatCatalog } from "../src/agent-server/catalog.mjs";
@@ -240,6 +240,22 @@ try {
   const listed = await tui.request("catalog.list", {});
   assert.equal(listed.chats.length, 1);
   assert.equal(listed.chats[0].canonicalChatId, "chat:test");
+  // A cold chat has no attached worker. Settings lookup must not create one.
+  mkdirSync(path.dirname(sessionPath), { recursive: true });
+  const savedConfig = { model: 'openai-codex/test', thinking: 'high', runtimeMode: 'edits-only', codexServiceTier: 'priority' };
+  const configLine = config => JSON.stringify({ type: 'custom', customType: 'zyra.chat-config.v1', data: { ...config, privateKeyForTest: 'omitted' } }) + '\n';
+  const readConfig = async () => (await desktop.request('catalog.get', { session: 'chat:test', project, composerConfiguration: true })).chat.config;
+  writeFileSync(sessionPath, configLine(savedConfig) + JSON.stringify({ type: 'message', text: 'zyra.chat-config.v1' + 'x'.repeat(1048576) }) + '\n');
+  assert.deepEqual(await readConfig(), savedConfig);
+  assert.deepEqual(await readConfig(), savedConfig);
+  assert.equal((await desktop.request('catalog.get', { session: 'chat:test', project })).chat.config, undefined);
+  const narrowed = { ...savedConfig, runtimeMode: 'approval-required', codexServiceTier: 'default' };
+  appendFileSync(sessionPath, configLine(narrowed) + JSON.stringify({ type: 'message', text: 'x'.repeat(524200) }) + '\n');
+  assert.deepEqual(await readConfig(), narrowed, 'a page split and a previous read cannot mask a changed permission');
+  appendFileSync(sessionPath, configLine({ model: 'partial' }));
+  assert.equal(await readConfig(), undefined, 'an incomplete newest record must fall back to attachment');
+  assert.equal(workers.length, 0);
+  rmSync(sessionPath);
   assert.equal(listed.chats[0].presence.state, "detached");
   const history = await desktop.request("catalog.history", { session: "chat:test", project });
   assert.equal(history.history.entries[0].message.content, "hello");

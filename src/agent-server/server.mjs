@@ -1,3 +1,4 @@
+import { readSavedComposerConfiguration } from './composer-configuration.mjs';
 import { runningWork } from './running-work.mjs';
 import { readPermissionDecision } from '../permission-question.mjs';
 import { prepareAgentUpdate, cancelAgentUpdate, releaseAgentUpdate } from './update-maintenance.mjs';
@@ -444,7 +445,14 @@ export class ZyraAgentServer extends EventEmitter {
     if (method === 'desktop.app.validate') return validateAgentAppOperation(this, client, params);
     if (method === "catalog.get") {
       const chat = await this.catalog.find(params.session, params);
-      return { chat: chat ? this.projectCatalogChat(chat) : null };
+      if (!chat) return { chat: null };
+      const id = chat.canonicalChatId;
+      const saved = params.composerConfiguration === true && !this.sessions.get(id)?.connectedResult
+        ? await readSavedComposerConfiguration(chat.sessionPath).catch(() => null) : null;
+      // A worker that connected during disk I/O always supersedes the file.
+      const projected = this.projectCatalogChat(chat);
+      if (!projected.config && saved) projected.config = saved;
+      return { chat: projected };
     }
     if (method === "catalog.history") {
       return { history: await this.catalog.history(params.session, params) };

@@ -299,9 +299,9 @@ export class DesktopAgentServerConnection {
         return Array.isArray(result['chats']) ? result['chats'] as CanonicalAgentChat[] : []
     }
 
-    async getCanonicalChat(session: string, project?: string): Promise<CanonicalAgentChat | null> {
+    async getCanonicalChat(session: string, project?: string, composerConfiguration = false): Promise<CanonicalAgentChat | null> {
         const client = await this.getClient()
-        const result = await client.request('catalog.get', { session, project, allProjects: true })
+        const result = await client.request('catalog.get', { session, project, allProjects: true, ...(composerConfiguration ? { composerConfiguration } : {}) })
         return asRecord(result['chat']) as CanonicalAgentChat | null
     }
 

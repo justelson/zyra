@@ -105,6 +105,7 @@ export async function selectAssistantStoreSession(
                 })
                 const snapshot = warmSelection.snapshot
                 return {
+                    selectionShellRequestId: selectionRequestId,
                     snapshot,
                     historyByThreadId: warmSelection.historyByThreadId,
                     status: result.status || deriveAssistantRuntimeStatus(snapshot, current.status)

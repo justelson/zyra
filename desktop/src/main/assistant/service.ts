@@ -1,4 +1,4 @@
-import { canonicalCatalogConfigPatch } from './canonical-live-sync'
+import { canonicalCatalogConfigPatch, canonicalServiceTier } from './canonical-live-sync'
 import { findSupersededRuntimeCompactionIds } from './compaction-reconciliation'
 import { readUserTurnRootMessageId } from '../../../../src/user-turn-continuity.mjs'
 import { findCanonicalChatRecords, isImportedChat } from '../../shared/assistant/chat-identity'
@@ -3187,10 +3187,17 @@ export class AssistantService {
 
     private readonly pendingSelectionSyncs = new Map<string, Promise<void>>()
 
-    // Selection returns immediately. Only the composer needs to wait for the
-    // attachment's ordered updates, and never for a different selection.
+    // The renderer waits for the selected thread's ordered settings event.
+    // The worker and its second presence refresh can finish independently.
     async selectedConfigurationSequence(sessionId: string, threadId: string): Promise<number | null> {
         const generation = this.navigationSelectionGeneration
+        const selected = getSelectedSession(this.state.snapshot)
+        const thread = getActiveThread(selected)
+        // Restored chats can request settings before setThreadView runs.
+        if (selected?.id === sessionId && thread?.id === threadId && thread.providerThreadId
+            && !isAssistantDevelopmentChatFixtureSessionId(sessionId) && !this.runtime.hasSession(threadId)) {
+            this.scheduleSelectedCanonicalSessionSynchronization(sessionId, generation)
+        }
         await this.pendingSelectionSyncs.get(`${generation}:${sessionId}`)
         const session = getSelectedSession(this.state.snapshot)
         if (generation !== this.navigationSelectionGeneration || session?.id !== sessionId || getActiveThread(session)?.id !== threadId) return null
@@ -3200,18 +3207,23 @@ export class AssistantService {
     private scheduleSelectedCanonicalSessionSynchronization(sessionId: string, generation: number): void {
         const key = `${generation}:${sessionId}`
         if (this.pendingSelectionSyncs.has(key)) return
-        const sync = new Promise<void>(resolve => setImmediate(resolve)).then(async () => {
+        let configurationReady!: () => void
+        this.pendingSelectionSyncs.set(key, new Promise<void>(resolve => { configurationReady = resolve }))
+        void new Promise<void>(resolve => setImmediate(resolve)).then(async () => {
             if (this.disposeRequested || generation !== this.navigationSelectionGeneration || this.state.snapshot.selectedSessionId !== sessionId) return
-            await this.synchronizeSelectedCanonicalSession(sessionId, generation)
+            await this.synchronizeSelectedCanonicalSession(sessionId, generation, configurationReady)
         }).catch(error => {
             log.warn('[Assistant] Failed to synchronize the selected canonical chat after navigation', error)
-        }).finally(() => this.pendingSelectionSyncs.delete(key))
-        this.pendingSelectionSyncs.set(key, sync)
+        }).finally(() => {
+            configurationReady()
+            this.pendingSelectionSyncs.delete(key)
+        })
     }
 
-    private async synchronizeSelectedCanonicalSession(sessionId: string, generation: number) {
-        await this.refreshSelectedCanonicalPresence(sessionId)
+    private async synchronizeSelectedCanonicalSession(sessionId: string, generation: number, configurationReady: () => void) {
+        const confirmed = await this.refreshSelectedCanonicalPresence(sessionId, generation)
         if (generation !== this.navigationSelectionGeneration) return null
+        if (confirmed) configurationReady()
 
         const session = this.state.snapshot.sessions.find((entry) => entry.id === sessionId) || null
         const thread = getActiveThread(session)
@@ -3219,6 +3231,7 @@ export class AssistantService {
 
         try {
             await this.connectSessionRuntime(session, thread)
+            configurationReady()
         } catch (error) {
             log.warn('[Assistant] Failed to attach the selected canonical chat during navigation', error)
         }
@@ -3241,7 +3254,7 @@ export class AssistantService {
         return toAssistantShellSnapshot(this.state.snapshot)
     }
 
-    private async refreshSelectedCanonicalPresence(sessionId: string): Promise<void> {
+    private async refreshSelectedCanonicalPresence(sessionId: string, generation?: number): Promise<boolean | undefined> {
         const session = this.state.snapshot.sessions.find((entry) => entry.id === sessionId) || null
         const thread = getActiveThread(session)
         if (!session || !thread?.providerThreadId) return
@@ -3249,9 +3262,10 @@ export class AssistantService {
         try {
             const chat = await this.runtime.getCanonicalChat(
                 thread.providerThreadId,
-                this.getSessionRuntimeCwd(session, thread)
+                this.getSessionRuntimeCwd(session, thread),
+                generation !== undefined
             )
-            if (!chat) return
+            if (!chat || (generation !== undefined && generation !== this.navigationSelectionGeneration)) return
             if (shouldRefreshCanonicalHistory({
                 canonicalModifiedAt: normalizeCatalogDate(chat.modifiedAt, thread.createdAt),
                 persistedCanonicalModifiedAt: thread.canonicalHistoryModifiedAt,
@@ -3259,6 +3273,15 @@ export class AssistantService {
                 persistedCanonicalEntryCount: thread.canonicalHistoryEntryCount
             })) this.markCanonicalHistoryDirty(chat.canonicalChatId)
             if (!chat.presence) return
+            const current = getActiveThread(getSelectedSession(this.state.snapshot))
+            const config = chat.config
+            const confirmed = generation !== undefined && current?.id === thread.id
+                && (chat.canonicalChatId === thread.providerThreadId || chat.aliases?.includes(thread.providerThreadId) === true)
+                && typeof config?.model === 'string' && Boolean(config.model.trim())
+                && isAssistantReasoningEffort(config.thinking) && isAssistantRuntimeMode(config.runtimeMode)
+                && Boolean(canonicalServiceTier(config.codexServiceTier))
+            const attached = this.runtime.hasSession(thread.id)
+            const configPatch = confirmed && current ? canonicalCatalogConfigPatch(current, chat, attached) : {}
             const occurredAt = nowIso()
             const latestTurn = mergeCanonicalPresenceLatestTurn(thread.latestTurn, chat.presence)
             const attention = resolveCanonicalPresenceAttention({
@@ -3271,6 +3294,7 @@ export class AssistantService {
             this.appendEvent('thread.updated', occurredAt, {
                 threadId: thread.id,
                 patch: {
+                    ...configPatch,
                     canonicalPresence: mergeCanonicalPresenceObservation(thread.canonicalPresence, chat.presence),
                     modelRequestProgress: chat.presence.modelRequestProgress || null,
                     latestTurn,
@@ -3285,6 +3309,7 @@ export class AssistantService {
                     hasPendingUserInputs: attention.hasPendingUserInputs
                 }
             }, session.id, thread.id)
+            return confirmed
         } catch (error) {
             log.warn('[Assistant] Failed to refresh selected canonical presence', error)
         }

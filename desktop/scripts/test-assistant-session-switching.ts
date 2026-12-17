@@ -318,7 +318,15 @@ try {
     assert.equal(mismatchedStatus.connected, false, 'connection state from the previous chat cannot leak into a newly selected chat')
 
     const originalSessions = state.snapshot.sessions
-    const selectB = selectAssistantStoreSession(createContext(), 'b')
+    const firstSelection = createContext()
+    const hydrate = firstSelection.requestSessionHydration
+    firstSelection.requestSessionHydration = async (...args) => {
+        assert.equal(state.selectionShellRequestId, state.selectionRequestId, 'settings can confirm before the first history page resolves')
+        assert.equal(state.selectionRequestSessionId, 'b', 'history still owns its pending selection')
+        await hydrate(...args)
+    }
+    const selectB = selectAssistantStoreSession(firstSelection, 'b')
+    assert.notEqual(state.selectionShellRequestId, state.selectionRequestId, 'an optimistic route is not an acknowledged settings source')
     assert.equal(state.snapshot.selectedSessionId, 'b', 'the target chat becomes selected in the click task')
     assert.equal(state.snapshot.sessions, originalSessions, 'the immediate shell switch does not clone or scan timeline collections')
     assert.equal(state.selectionTransitionKey, 'b:thread-b', 'a cached target stays in transition until canonical state and detail hydration converge')

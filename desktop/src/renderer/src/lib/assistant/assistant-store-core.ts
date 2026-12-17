@@ -914,6 +914,7 @@ export class AssistantStore {
                     })
                     const snapshot = warmSelection.snapshot
                     return {
+                        selectionShellRequestId: selectionRequestId,
                         snapshot,
                         historyByThreadId: warmSelection.historyByThreadId,
                         status: result.status || deriveAssistantRuntimeStatus(snapshot, current.status)

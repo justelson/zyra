@@ -27,6 +27,16 @@ export default function BetaSettings() {
                 <SettingsButton disabled={busy || loading} onClick={() => void directory.loadCatalog()}>Retry</SettingsButton>
             </div> : null}
             <SettingsRow
+                title="Prompt prediction"
+                description="Suggest your next message in the empty composer after a reply. Press Tab to fill it in or Esc to dismiss. Uses extra tokens to send conversation text to the chat’s model."
+                control={<SettingsSwitch
+                    label="Prompt prediction"
+                    checked={settings.assistantPromptPredictionEnabled === true}
+                    disabled={!desktopHost || !preferencesHydrated}
+                    onCheckedChange={assistantPromptPredictionEnabled => void updateSettings({ assistantPromptPredictionEnabled })}
+                />}
+            />
+            <SettingsRow
                 title="Background compaction"
                 description="Prepare a chat summary early, before the context fills up. This may use additional tokens."
                 control={<SettingsSwitch

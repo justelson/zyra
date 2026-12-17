@@ -264,6 +264,7 @@ const PREVIOUS_SETTINGS_SEARCH_TARGETS: Readonly<Record<string, readonly Setting
     'browser-captures': [sectionTarget('Saved captures', 'Saved captures', 'browser screenshots')],
     beta: [
         row('Beta features', 'Plugins', 'enable plugins opt in sidebar store'),
+        row('Beta features', 'Prompt prediction', 'next message completion suggestion autocomplete tab'),
         row('Beta features', 'Background compaction', 'context chat summary early summarize tokens')
     ],
     plugins: [sectionTarget('Installed plugins', 'Installed plugins', 'mcp connections connect disconnect enabled availability plugin settings')],

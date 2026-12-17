@@ -292,6 +292,7 @@ export const AssistantConversationComposerPane = memo(function AssistantConversa
                             onPing: props.onPingModel,
                             onStop: async () => { await props.onStop?.() }
                         } : undefined}
+                        predictionTurn={props.questionThread?.latestTurn}
                         configurationThreadId={props.configurationThreadId}
                         configurationLoading={props.configurationLoading}
                         useSettingsDefaults={props.useSettingsDefaults}

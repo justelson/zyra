@@ -1283,6 +1283,7 @@ app.whenReady().then(async () => {
         getTitleGenerationModel: () => setupServices.preferences.getAssistantTitleModel(),
         getTitleAutomation: () => setupServices.preferences.getAssistantTitleAutomation(),
         getRuntimePolicy: () => setupServices.preferences.getAssistantRuntimePolicy(),
+        getAssistantPromptPredictionEnabled: () => setupServices.preferences.getAssistantPromptPredictionEnabled(),
         getAssistantMemoryEnabled: () => setupServices.preferences.getAssistantMemoryEnabled(),
         captureAnalytics: (input) => setupServices.analytics.capture(input),
         responseTiming: setupServices.responseTiming

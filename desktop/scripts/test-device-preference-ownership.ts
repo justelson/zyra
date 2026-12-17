@@ -59,7 +59,7 @@ try {
     assert.equal(sanitizeDevicePreferenceValue('assistantDefaultRuntimeMode', 'edits-only'), 'edits-only')
     assert.equal(sanitizeDevicePreferenceValue('assistantChatDisplayMode', 'detailed'), 'detailed')
     assert.equal(sanitizeDevicePreferenceValue('assistantChatDisplayMode', 'dense'), undefined)
-    assert.equal(sanitizeDevicePreferenceValue('assistantContextCompactionThresholdTokens', 500_000), 372_000, 'context limits clamp below the 400k model ceiling')
+    assert.equal(sanitizeDevicePreferenceValue('assistantContextCompactionThresholdTokens', 500_000), 500_000, 'legacy thresholds round-trip independently of per-model limits')
     assert.equal(sanitizeDevicePreferenceValue('appearanceInterfaceScale', 140), 130, 'interface scale clamps at the supported maximum')
     assert.equal(sanitizeDevicePreferenceValue('appearanceCodeScale', 75), 80, 'code scale clamps at the supported minimum')
     assert.equal(sanitizeDevicePreferenceValue('appearanceContrastScale', 125), 125, 'contrast scale persists supported values')
@@ -72,9 +72,10 @@ try {
 
     const path = join(root, 'device-preferences.json')
     const service = new DevicePreferencesService(path, now)
+    assert.equal(await service.getAssistantPromptPredictionEnabled(), false, 'prediction needs explicit opt-in')
     assert.deepEqual(
         await service.getNewChatWebDefaults(),
-        { webSearch: true, webFetch: true },
+        { webSearch: true, webFetch: true, model: '', effort: 'medium', runtimeMode: 'approval-required' },
         'ordinary new installs start with both web tools enabled'
     )
     assert.equal(
@@ -84,8 +85,8 @@ try {
     )
     assert.deepEqual(
         await service.getAssistantRuntimePolicy(),
-        { reasoningSummary: 'detailed', contextCompactionThresholdTokens: 256_000 },
-        'ordinary installs request detailed summaries and compact before a new turn crosses 256k'
+        { modelCompactionOverrides: {}, backgroundCompactionEnabled: false, reasoningSummary: 'detailed', contextCompactionThresholdTokens: 256_000 },
+        'ordinary installs request detailed summaries and preserve the legacy threshold without a model override'
     )
     const browserBeforeDesktop = await service.get({
         surface: 'browser',
@@ -156,7 +157,7 @@ try {
     assert.equal(await service.getAssistantTitleModel(), 'openai-codex/gpt-5.6-terra')
     assert.deepEqual(
         await service.getAssistantRuntimePolicy(),
-        { reasoningSummary: 'concise', contextCompactionThresholdTokens: 320_000 },
+        { modelCompactionOverrides: {}, backgroundCompactionEnabled: false, reasoningSummary: 'concise', contextCompactionThresholdTokens: 320_000 },
         'runtime policy changes remain shared across Desktop and Browser'
     )
     assert.equal(events.at(-1)?.revision, updated.revision, 'preference writes must publish a typed revision event')
@@ -175,7 +176,7 @@ try {
     await pendingPolicyUpdate
     assert.deepEqual(
         await policyDuringWrite,
-        { reasoningSummary: 'detailed', contextCompactionThresholdTokens: 200_000 },
+        { modelCompactionOverrides: {}, backgroundCompactionEnabled: false, reasoningSummary: 'detailed', contextCompactionThresholdTokens: 200_000 },
         'prompt dispatch waits for an already-queued Settings policy write'
     )
 

@@ -52,7 +52,7 @@ const MAX_RECORD_ENTRIES = 100
 const MAX_JSON_DEPTH = 6
 
 const BOOLEAN_KEYS = new Set<string>([
-    'assistantMemoryEnabled', 'assistantBackgroundCompactionEnabled', 'appearanceCustomThemeActive', 'compactMode', 'accessibilityReduceMotion', 'explorerTabEnabled',
+    'assistantMemoryEnabled', 'assistantPromptPredictionEnabled', 'assistantBackgroundCompactionEnabled', 'appearanceCustomThemeActive', 'compactMode', 'accessibilityReduceMotion', 'explorerTabEnabled',
     'filePreviewOpenInFullscreen', 'fileEditorMinimapEnabled', 'fileCsvDistinctColorsEnabled',
     'terminalCursorBlink', 'gitAutoRefreshOnProjectOpen', 'gitInitCreateGitignore',
     'gitInitCreateInitialCommit', 'gitWarnOnAuthorMismatch', 'gitPullRequestDefaultDraft',
@@ -455,6 +455,11 @@ export class DevicePreferencesService {
             enabled: record.shared.assistantTitleAutoRegenerate === true,
             turnInterval: normalizeAssistantAutoTitleTurnInterval(record.shared.assistantTitleAutoRegenerateTurns)
         }
+    }
+
+    async getAssistantPromptPredictionEnabled(): Promise<boolean> {
+        await this.operationQueue
+        return (await this.requireReadyRecord()).shared.assistantPromptPredictionEnabled === true
     }
 
     async getAssistantMemoryEnabled(): Promise<boolean> {

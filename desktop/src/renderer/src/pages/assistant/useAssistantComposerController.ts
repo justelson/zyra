@@ -740,6 +740,8 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
     }, [promptRecall, textareaRef])
 
     return buildAssistantComposerControllerResult({
+        predictionTurn: props.predictionTurn,
+        configurationThreadId,
         loadedSessionId,
         disabled,
         allowEmptySubmit,

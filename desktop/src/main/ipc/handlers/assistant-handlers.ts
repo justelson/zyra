@@ -401,6 +401,10 @@ export function handleAssistantRenameSession(_event: Electron.IpcMainInvokeEvent
     return withAssistantResult(() => getAssistantService().renameSession(sessionId, title))
 }
 
+export function handleAssistantPredictNextPrompt(_event: Electron.IpcMainInvokeEvent, sessionId: string, threadId: string, turnId: string) {
+    return withAssistantResult(() => getAssistantService().predictNextPrompt(sessionId, threadId, turnId))
+}
+
 export function handleAssistantRegenerateSessionTitle(_event: Electron.IpcMainInvokeEvent, sessionId: string) {
     log.info('IPC: assistant:regenerateSessionTitle', { sessionId })
     return withAssistantResult(() => getAssistantService().regenerateSessionTitle(sessionId))

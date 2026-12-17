@@ -887,7 +887,9 @@ async function handleGenerateText(payload) {
 
   const sdk = await loadSdk();
   const models = await sdk.listAvailableModels({ skipAvailability: true });
-  const requestedModel = models.some(model => model.id === payload.model) ? payload.model : models[0]?.id;
+  const requestedModel = models.some(model => model.id === payload.model) ? payload.model
+    : payload.requireExactModel ? undefined : models[0]?.id;
+  if (payload.requireExactModel && !requestedModel) throw new Error('The selected model is unavailable.');
   if (!requestedModel) throw new Error('Connect a model provider before generating a title.');
   if (requestedModel.startsWith(`${HARNESS_PROVIDER_ID}/`)) {
     const text = await sdk.runZyraHarnessBackgroundTextPrompt(requestedModel, prompt, {
@@ -914,6 +916,10 @@ async function handleGenerateText(payload) {
     enableFleet: false,
   });
   try {
+    const selected = titleRuntime.session.model;
+    if (payload.requireExactModel && (!selected || selected.provider + '/' + selected.id !== requestedModel)) {
+      throw new Error('The selected model changed.');
+    }
     const text = await sdk.runZyraBackgroundTextPrompt(titleRuntime, prompt);
     const described = sdk.describeRuntime(titleRuntime);
     return { text, model: described.model };

@@ -6,7 +6,7 @@ import { makePluginDirectoryFixture } from './fixtures/plugin-directory-data'
 
 const catalog = makePluginDirectoryFixture()
 let desktopHost = true
-const preferences = { assistantBackgroundCompactionEnabled: false }
+const preferences = { assistantBackgroundCompactionEnabled: false, assistantPromptPredictionEnabled: false }
 mock.module('../src/renderer/src/lib/settings', () => ({ useSettings: () => ({ settings: preferences, preferencesHydrated: true, updateSettings: async () => {} }) }))
 const directory = {
     catalog: { ...catalog, plugins: [] } as typeof catalog | null,
@@ -32,6 +32,9 @@ const render = (route = '/settings/assistant/plugins') => renderToStaticMarkup(<
 
 catalog.appViews.enabled = false
 let html = renderBeta()
+assert.match(html, /aria-label="Prompt prediction" aria-checked="false"/)
+preferences.assistantPromptPredictionEnabled = true
+assert.match(renderBeta(), /aria-label="Prompt prediction" aria-checked="true"/)
 assert.match(html, /aria-label="Enable plugins" aria-checked="false"/)
 assert.match(html, /aria-label="Background compaction" aria-checked="false"/)
 assert.match(html, /early.*may use additional tokens/)
@@ -40,7 +43,7 @@ assert.doesNotMatch(renderSidebar(false), /href="\/settings\/assistant\/plugins"
 assert.match(renderSidebar(true), /href="\/settings\/assistant\/plugins"/)
 assert.ok(!findAllSettingsSearchMatches('plugins').some(match => match.destination.id === 'plugins'))
 assert.ok(findAllSettingsSearchMatches('plugins', true).some(match => match.destination.id === 'plugins'))
-for (const query of ['plugins', 'background compaction']) {
+for (const query of ['plugins', 'background compaction', 'prompt prediction']) {
     const match = findAllSettingsSearchMatches(query).find(match => match.destination.id === 'beta')
     assert.ok(match?.target && html.includes(`data-settings-search-target="${match.target.targetId}"`), `${query} finds the Beta switch`)
 }

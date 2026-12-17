@@ -1,5 +1,6 @@
 // @refresh reset
 import { useComposerDrawerMotion } from './useComposerDrawerMotion'
+import { usePromptPrediction } from './usePromptPrediction'
 import { ComposerTextInput } from './ComposerTextInput'
 import { AssistantComposerQueue, useAssistantComposerQueueState, type AssistantComposerQueueState } from './AssistantComposerQueue'
 import { NewChatGitDrawer } from './NewChatGitDrawer'
@@ -200,6 +201,15 @@ function ComposerViewWithQueue({
     const [transcriptVisible, setTranscriptVisible] = useState(true)
     useEffect(() => { if (!showCodexRecorder) setTranscriptVisible(true) }, [showCodexRecorder])
     const hideDraft = showCodexRecorder && (!transcriptVisible || !controller.text.trim())
+    const prediction = usePromptPrediction({
+        enabled: settings.assistantPromptPredictionEnabled === true,
+        sessionId: controller.loadedSessionId,
+        threadId: controller.configurationThreadId,
+        turn: controller.predictionTurn,
+        empty: !controller.text && !controller.contextFiles.length && !controller.queuedMessages.length,
+        available: controller.isConnected && !controller.configurationLoading && !controller.isSending
+            && !controller.isThinking && !controller.isStopping && !capabilities.inputDisabled && !voiceBusy && !hideDraft
+    })
     const showProjectChip = controller.placement === 'center' && controller.onSelectProject && controller.onCreateProject
     const draftBox = useRef<HTMLDivElement>(null)
     useLayoutEffect(() => {
@@ -728,8 +738,10 @@ function ComposerViewWithQueue({
                         >
                             <div ref={draftBox} className={showCodexRecorder ? cn('relative px-3.5', showProjectChip ? 'pt-4' : 'pt-2.5') : 'relative px-3 pb-1.5 pt-2.5 sm:px-3.5 sm:pt-3'}>
                             <div className={cn('flex items-start gap-2', !showCodexRecorder && 'min-h-[50px]')}>
-                                <div className="relative min-w-0 flex-1">
+                                <div className={cn('relative min-w-0 flex-1', prediction.text && 'grid')}>
                                     <ComposerTextInput
+                                        prediction={prediction.text}
+                                        onDismissPrediction={prediction.dismiss}
                                         tags={controller.inlineMentionTags}
                                         theme={iconTheme}
                                         onTagsChange={controller.setInlineMentionTags}

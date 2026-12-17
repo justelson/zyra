@@ -96,6 +96,7 @@ import {
     handleAssistantRemoveProjectFolder,
     handleAssistantRollbackPlugin,
     handleAssistantResolveClipboardAttachment,
+    handleAssistantPredictNextPrompt,
     handleAssistantRegenerateSessionTitle,
     handleAssistantRenameSession,
     handleAssistantRespondApproval,
@@ -525,6 +526,7 @@ export function registerIpcHandlers(mainWindow: BrowserWindow, setupServices: De
     ipcMain.handle(ASSISTANT_IPC.searchChats, requireCompletedSetup(handleAssistantSearchChats))
     ipcMain.handle(ASSISTANT_IPC.searchTurns, requireCompletedSetup(handleAssistantSearchTurns))
     ipcMain.handle(ASSISTANT_IPC.renameSession, requireCompletedSetup(handleAssistantRenameSession))
+    ipcMain.handle(ASSISTANT_IPC.predictNextPrompt, requireCompletedSetup(handleAssistantPredictNextPrompt))
     ipcMain.handle(ASSISTANT_IPC.regenerateSessionTitle, requireCompletedSetup(handleAssistantRegenerateSessionTitle))
     ipcMain.handle(ASSISTANT_IPC.archiveSession, requireCompletedSetup(handleAssistantArchiveSession))
     ipcMain.handle(ASSISTANT_IPC.settleSession, requireCompletedSetup(handleAssistantSettleSession))

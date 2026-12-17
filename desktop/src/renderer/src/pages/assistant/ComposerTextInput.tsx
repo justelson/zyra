@@ -13,11 +13,13 @@ const iconClass = 'block size-[1.17em] shrink-0 self-center opacity-85 [&>svg]:b
 
 type Props = TextareaHTMLAttributes<HTMLTextAreaElement> & {
     liveDictation?: boolean
+    prediction?: string | null
+    onDismissPrediction?: () => void
     tags: InlineMentionTag[]; theme: 'light' | 'dark'; onRemoveTag: (tag: InlineMentionTag) => void; onTagsChange: (tags: InlineMentionTag[]) => void
 }
 
 /** A text editor with real noneditable token chips and a textarea-compatible caret API. */
-export const ComposerTextInput = forwardRef<HTMLTextAreaElement, Props>(function ComposerTextInput({ value = '', liveDictation, tags, theme, onRemoveTag, onTagsChange, onChange, onPaste, onCopy, onCut, onKeyDown, rows = 3, disabled, placeholder, ...props }, forwardedRef) {
+export const ComposerTextInput = forwardRef<HTMLTextAreaElement, Props>(function ComposerTextInput({ value = '', liveDictation, prediction, onDismissPrediction, tags, theme, onRemoveTag, onTagsChange, onChange, onPaste, onCopy, onCut, onKeyDown, rows = 3, disabled, placeholder, ...props }, forwardedRef) {
     const rootRef = useRef<HTMLDivElement>(null)
     const chipRoots = useRef<Root[]>([])
     const composing = useRef(false)
@@ -105,11 +107,25 @@ export const ComposerTextInput = forwardRef<HTMLTextAreaElement, Props>(function
         event.clipboardData.setData('text/plain', composerNodeText(rootRef.current!).slice(start, end))
         if (cut && !disabled) document.execCommand('delete')
     }
-    return <div role="textbox" aria-multiline="true" {...props as React.HTMLAttributes<HTMLDivElement>} ref={rootRef} style={{ ...props.style, minHeight: `${rows}lh` }} contentEditable={!disabled} suppressContentEditableWarning aria-disabled={disabled || undefined} data-composer-text-input data-composer-empty={!String(value).trim()} data-placeholder={placeholder} className={`${props.className || ''} relative whitespace-pre-wrap break-words before:pointer-events-none before:absolute before:font-normal before:text-sparkle-text-muted before:opacity-80 data-[composer-empty=true]:before:content-[attr(data-placeholder)]`}
+    const suggestion = !disabled && !value && prediction ? prediction : null
+    return <>
+    <div role="textbox" aria-multiline="true" {...props as React.HTMLAttributes<HTMLDivElement>} ref={rootRef} style={{ ...props.style, minHeight: `${rows}lh` }} contentEditable={!disabled} suppressContentEditableWarning aria-disabled={disabled || undefined} data-composer-text-input data-composer-empty={!String(value).trim()} aria-description={suggestion ? suggestion + ' · Tab to insert, Escape to dismiss' : undefined} data-placeholder={suggestion ? '' : placeholder} className={`${props.className || ''} ${suggestion ? '[grid-area:1/1] min-w-0' : ''} relative whitespace-pre-wrap break-words before:pointer-events-none before:absolute before:font-normal before:text-sparkle-text-muted before:opacity-80 data-[composer-empty=true]:before:content-[attr(data-placeholder)]`}
         onInput={event => { if (composing.current) syncPlaceholder(); else emit(event) }}
-        onCompositionStart={() => { composing.current = true; syncPlaceholder() }} onCompositionEnd={event => { composing.current = false; emit(event) }}
+        onCompositionStart={() => { if (suggestion) onDismissPrediction?.(); composing.current = true; syncPlaceholder() }} onCompositionEnd={event => { composing.current = false; emit(event) }}
         onKeyDown={event => {
             if (composing.current || event.nativeEvent.isComposing) return
+            if (suggestion && !event.defaultPrevented && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
+                && (event.key === 'Tab' || event.key === 'Escape') && !composerNodeText(event.currentTarget)) {
+                event.preventDefault()
+                event.stopPropagation()
+                if (event.repeat) return
+                if (event.key === 'Tab') {
+                    // Use Chromium's plain-text edit so the full insertion is one undoable change.
+                    event.currentTarget.ownerDocument.execCommand('insertText', false, suggestion)
+                }
+                onDismissPrediction?.()
+                return
+            }
             if (!disabled && (event.key === 'Backspace' || event.key === 'Delete')) {
                 const root = rootRef.current!
                 const [start, end] = composerSelection(root)
@@ -132,6 +148,12 @@ export const ComposerTextInput = forwardRef<HTMLTextAreaElement, Props>(function
         onCopy={event => { onCopy?.(event as unknown as Parameters<NonNullable<Props['onCopy']>>[0]); if (!event.defaultPrevented) copySelection(event) }}
         onCut={event => { onCut?.(event as unknown as Parameters<NonNullable<Props['onCut']>>[0]); if (!event.defaultPrevented) copySelection(event, true) }}
     />
+    {suggestion && <div aria-hidden="true" data-prompt-prediction=""
+        className={props.className + ' pointer-events-none min-w-0 select-none whitespace-pre-wrap break-words [grid-area:1/1]'}
+        style={{ color: 'var(--color-text)', opacity: 0.55, maxHeight: 'none', overflow: 'visible' }}>
+        {suggestion}<kbd className="ml-2 inline-block rounded border border-current px-1 align-middle font-sans text-[10px] leading-[14px]">Tab</kbd>
+    </div>}
+    </>
 })
 
 function readTags(root: HTMLElement): InlineMentionTag[] {

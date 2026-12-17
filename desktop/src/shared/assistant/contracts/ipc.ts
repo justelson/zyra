@@ -89,6 +89,7 @@ export const ASSISTANT_IPC = {
     searchChats: 'devscope:assistant:searchChats',
     searchTurns: 'devscope:assistant:searchTurns',
     renameSession: 'devscope:assistant:renameSession',
+    predictNextPrompt: 'devscope:assistant:predictNextPrompt',
     regenerateSessionTitle: 'devscope:assistant:regenerateSessionTitle',
     archiveSession: 'devscope:assistant:archiveSession',
     settleSession: 'devscope:assistant:settleSession',

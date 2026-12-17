@@ -62,6 +62,7 @@ export type AssistantComposerDisabledReason = 'no-session' | 'project-required'
 
 export type AssistantComposerProps = {
     sessionId?: string | null
+    predictionTurn?: Pick<import('@shared/assistant/contracts').AssistantLatestTurn, 'id' | 'state'> | null
     configurationThreadId?: string | null
     useSettingsDefaults?: boolean
     configurationLoading?: boolean

@@ -1876,7 +1876,7 @@ export class ZyraRuntime extends EventEmitter {
 
     async generateText(
         prompt: string,
-        options: { cwd: string; model?: string; effort?: AssistantReasoningEffort; timeoutMs?: number }
+        options: { cwd: string; model?: string; effort?: AssistantReasoningEffort; timeoutMs?: number; requireExactModel?: boolean }
     ): Promise<{ success: boolean; text?: string; model?: string; error?: string }> {
         const normalizedPrompt = String(prompt || '').trim()
         if (!normalizedPrompt) return { success: false, error: 'Prompt is required.' }
@@ -1893,6 +1893,7 @@ export class ZyraRuntime extends EventEmitter {
                 cwd: options.cwd,
                 model: normalizeZyraModel(options.model),
                 thinking: options.effort || 'low',
+                ...(options.requireExactModel ? { requireExactModel: true } : {}),
                 timeoutMs
             }, timeoutMs)
             const text = asString(result['text'])

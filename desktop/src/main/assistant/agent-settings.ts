@@ -6,6 +6,7 @@ import type { DeviceSecretsService } from '../setup/device-secrets-service'
 import type { AppOperationReceipts } from './app-operation-receipts'
 
 const MIRRORS = new Set(['assistantDefaultModel', 'assistantDefaultEffort', 'assistantDefaultRuntimeMode', 'assistantContextCompactionThresholdTokens'])
+const isUiOwned = (key: string) => key === 'assistantPromptPredictionEnabled' || key.endsWith('PromptDismissed')
 const defaults = DEFAULT_DEVICE_SETTINGS as Record<string, unknown>
 const allKeys = [...SHARED_DEVICE_PREFERENCE_KEYS, ...SURFACE_DEVICE_PREFERENCE_KEYS, ...OS_DEVICE_PREFERENCE_KEYS, ...SECRET_DEVICE_PREFERENCE_KEYS, ...DERIVED_DEVICE_PREFERENCE_KEYS]
 const groupFor = (key: string) => key.startsWith('appearance') || key === 'theme' || key === 'accentColor' || key === 'compactMode' || key.startsWith('accessibility') ? 'appearance'
@@ -38,7 +39,7 @@ export class AgentSettings {
             const owner = getDevicePreferenceOwnership(key)
             const secret = owner === 'secret'
             const stored = snapshot.savedKeys?.includes(key) ?? Object.hasOwn(snapshot.settings, key)
-            const writable = ['shared', 'surface'].includes(owner) && !MIRRORS.has(key) && !key.endsWith('PromptDismissed')
+            const writable = ['shared', 'surface'].includes(owner) && !MIRRORS.has(key) && !isUiOwned(key)
             return { id: key, area: groupFor(key), scope: owner === 'surface' ? surface : owner === 'shared' ? 'device' : owner,
                 ...describeDevicePreferenceValue(key),
                 writable, unavailableReason: key === 'assistantContextCompactionThresholdTokens' ? 'Legacy global value, retained for compatibility only. Use assistantModelCompactionOverrides.' : MIRRORS.has(key) ? 'Compatibility mirror. Use remembered choices or exact Chat configuration.' : owner === 'os' ? 'Use startup.get/startup.update to inspect or change actual OS state.' : secret ? 'Use secure credential entry.' : !writable ? 'Derived or UI-owned state.' : null,
@@ -48,7 +49,7 @@ export class AgentSettings {
                     source: owner === 'os' || owner === 'derived' ? 'owning-service-required' : stored ? 'saved' : key === 'assistantMemoryEnabled' && memoryEnabled ? 'legacy-compatible-default' : 'default',
                 }),
                 effect: /Default|Title|Reasoning|Compaction|ProductProfile/.test(key) ? 'future-work' : 'immediate',
-                requiresApproval: protectedKeys.test(key), settingsRoute: routeFor(groupFor(key)),
+                requiresApproval: protectedKeys.test(key), settingsRoute: key === 'assistantPromptPredictionEnabled' ? '/settings/beta' : routeFor(groupFor(key)),
             }
         })
         return { owner: 'device-preferences', revision: snapshot.revision, surface, settings: entries,
@@ -58,7 +59,7 @@ export class AgentSettings {
         const keys = params.keys || Object.keys(record(params.patch))
         if (!Array.isArray(keys) || !keys.length || keys.length > 100) throw new Error('Choose 1–100 exact setting IDs.')
         for (const key of keys) {
-            if (typeof key !== 'string' || !['shared', 'surface'].includes(getDevicePreferenceOwnership(key)) || MIRRORS.has(key) || key.endsWith('PromptDismissed')) throw new Error(`Setting ${String(key).slice(0, 100)} is not directly writable. Read its owner and use its registered operation.`)
+            if (typeof key !== 'string' || !['shared', 'surface'].includes(getDevicePreferenceOwnership(key)) || MIRRORS.has(key) || isUiOwned(key)) throw new Error(`Setting ${String(key).slice(0, 100)} is not directly writable. Read its owner and use its registered operation.`)
         }
         return keys
     }

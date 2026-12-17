@@ -1,3 +1,4 @@
+import { predictionPrompt, parsePrediction, PromptPredictions } from './prompt-prediction'
 import { canonicalCatalogConfigPatch, canonicalServiceTier } from './canonical-live-sync'
 import { findSupersededRuntimeCompactionIds } from './compaction-reconciliation'
 import { readUserTurnRootMessageId } from '../../../../src/user-turn-continuity.mjs'
@@ -311,6 +312,7 @@ export type AssistantServiceOptions = {
     getTitleGenerationModel?: () => Promise<string | null>
     getTitleAutomation?: () => Promise<{ enabled: boolean; turnInterval: number }>
     getRuntimePolicy?: () => Promise<AssistantRuntimePolicy>
+    getAssistantPromptPredictionEnabled?: () => Promise<boolean>
     getAssistantMemoryEnabled?: () => Promise<boolean>
     getProjectDiscoveryRoots?: () => Promise<string[]>
     handleAppOperation?: (request: Record<string, unknown>) => Promise<Record<string, unknown>>
@@ -1740,6 +1742,38 @@ export class AssistantService {
 
     async renameSession(sessionId: string, title: string, expectedTitle?: string) {
         return renameAssistantSessionAction(this.actionDeps, sessionId, title, expectedTitle)
+    }
+
+    private readonly predictions = new PromptPredictions()
+
+    async predictNextPrompt(sessionId: string, threadId: string, turnId: string) {
+        const empty = { success: true as const, suggestion: null }
+        if (!sessionId || !threadId || !turnId || !await this.options.getAssistantPromptPredictionEnabled?.()) return empty
+        await this.ensureReady()
+        const target = () => {
+            const session = getSelectedSession(this.state.snapshot)
+            const thread = getActiveThread(session)
+            const turn = thread?.latestTurn
+            if (!session || session.id !== sessionId || !thread || thread.id !== threadId || thread.source === 'subagent'
+                || !thread.model || turn?.id !== turnId || turn.state !== 'completed' || !turn.completedAt
+                || thread.hasPendingApprovals || thread.hasPendingUserInputs) return null
+            const age = Date.now() - Date.parse(turn.completedAt)
+            if (!Number.isFinite(age) || age < -5000 || age > 90000) return null
+            return { session, thread, model: thread.model, assistantMessageId: turn.assistantMessageId }
+        }
+        const selected = target()
+        if (!selected) return empty
+        const { session, thread, model, assistantMessageId } = selected
+        const current = async () => await this.options.getAssistantPromptPredictionEnabled?.() && target()?.model === model
+        const suggestion = await this.predictions.once(JSON.stringify([sessionId, threadId, turnId]), async () => {
+            const lines = await this.persistence.readPredictionDialogue(threadId, turnId, assistantMessageId)
+            if (!lines.length || !await current()) return null
+            const result = await this.runtime.generateText(predictionPrompt(lines), {
+                cwd: this.getSessionRuntimeCwd(session, thread), model, effort: 'low', timeoutMs: 20000, requireExactModel: true
+            })
+            return result.success && result.model === model && await current() ? parsePrediction(result.text) : null
+        })
+        return { success: true as const, suggestion }
     }
 
     async regenerateSessionTitle(sessionId: string, canonicalChatId?: string) {

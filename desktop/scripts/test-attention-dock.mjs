@@ -10,12 +10,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import electronPath from 'electron'
 
 const desktop = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const prediction = process.argv.includes('--prediction')
 const directory = await mkdtemp(join(tmpdir(), 'zyra-attention-dock-'))
 try {
     const settingsPath = join(desktop, 'src/renderer/src/lib/settings.tsx')
-    await writeFile(join(directory, 'settings.ts'), `export * from ${JSON.stringify(settingsPath)};import {loadSettings} from ${JSON.stringify(settingsPath)};const settings={...loadSettings({}),assistantTranscriptionEnabled:true,assistantTranscriptionEngine:'codex'};export function useSettings(){return {settings,updateSettings:async()=>{}}}`)
+    await writeFile(join(directory, 'settings.ts'), `export * from ${JSON.stringify(settingsPath)};import {loadSettings} from ${JSON.stringify(settingsPath)};const settings={...loadSettings({}),assistantPromptPredictionEnabled:${prediction},assistantTranscriptionEnabled:true,assistantTranscriptionEngine:'codex'};export function useSettings(){return {settings,updateSettings:async()=>{}}}`)
     await build({
-        entryPoints: [join(desktop, 'scripts/fixtures/attention-dock.tsx')], outfile: join(directory, 'fixture.js'), bundle: true, platform: 'browser', format: 'iife', jsx: 'automatic',
+        entryPoints: [join(desktop, prediction ? 'scripts/fixtures/prompt-prediction.tsx' : 'scripts/fixtures/attention-dock.tsx')], outfile: join(directory, 'fixture.js'), bundle: true, platform: 'browser', format: 'iife', jsx: 'automatic',
         alias: { '@/lib/settings': join(directory, 'settings.ts'), '@': join(desktop, 'src/renderer/src'), '@shared': join(desktop, 'src/shared') },
         define: { 'process.env.NODE_ENV': '"test"', 'import.meta.env.DEV': 'false', 'import.meta.hot': 'undefined', 'import.meta.url': JSON.stringify(pathToFileURL(join(directory, 'fixture.js')).href), '__ZYRA_BUILD_METADATA__': 'null' },
         loader: { '.ico': 'dataurl', '.png': 'dataurl', '.svg': 'dataurl', '.css': 'empty', '.ttf': 'dataurl', '.woff2': 'dataurl' },

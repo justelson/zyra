@@ -24,17 +24,19 @@ const { registerKeybindingRecording } = await import('../src/main/keybindings')
 configureShortcutOverrides(() => ({}))
 registerKeybindingRecording(noop, noop)
 let ownerDestroyed = false
+let ownerFocused = true
+let viewVisible = true
 let keyboardOwner = 'guest'
 const sequence: string[] = []
 const deliveries: unknown[] = []
-const owner = { isDestroyed: () => ownerDestroyed, isFullScreen: () => false, webContents: {
+const owner = { isFocused: () => ownerFocused, isVisible: () => true, isMinimized: () => false, isDestroyed: () => ownerDestroyed, isFullScreen: () => false, webContents: {
     id: 100, isDestroyed: () => ownerDestroyed,
     focus: () => { keyboardOwner = 'host'; sequence.push('focus') },
     send: (_channel: string, payload: unknown) => { sequence.push('send'); deliveries.push(payload) }
 } }
 const page = Object.assign(new EventEmitter(), { id: 101, session: {} })
 const manager = new BrowserViewManager({} as never)
-;(manager as unknown as { installPageLifecycle(record: unknown): void }).installPageLifecycle({ view: { webContents: page }, ownerWindow: owner, tabId: 'browser:focus-fixture', sessionMode: 'normal' })
+;(manager as unknown as { installPageLifecycle(record: unknown): void }).installPageLifecycle({ view: { webContents: page, getVisible: () => viewVisible }, ownerWindow: owner, tabId: 'browser:focus-fixture', sessionMode: 'normal' })
 const press = (key: string, extra = {}) => {
     sequence.length = 0; deliveries.length = 0; keyboardOwner = 'guest'
     let prevented = false
@@ -51,8 +53,22 @@ assert.equal(press('r'), true)
 assert.deepEqual(sequence, ['send'], 'reload must leave keyboard focus in the page')
 assert.equal(press('x'), false)
 assert.deepEqual(sequence, [], 'unhandled page typing stays untouched')
+ownerFocused = false
+assert.equal(press('t'), false)
+assert.deepEqual(sequence, [], 'background shortcuts cannot activate the host')
+ownerFocused = true
+viewVisible = false
+assert.equal(press('l'), false)
+assert.deepEqual(sequence, [], 'hidden guests cannot redirect keyboard focus')
+viewVisible = true
+const { dispatchPageInput } = await import('../src/main/browser-input-ownership')
+await dispatchPageInput(page as never, async () => {
+    assert.equal(press('t'), false)
+    assert.deepEqual(sequence, [], 'injected input must stay in the guest')
+})
+assert.equal(press('t'), true, 'real shortcuts resume after automation')
 ownerDestroyed = true
-assert.equal(press('t'), true)
+assert.equal(press('t'), false)
 assert.deepEqual(sequence, [], 'destroyed owners cannot receive a focus or shortcut call')
 
 // The returned destination is authoritative; an old mounted composer must not

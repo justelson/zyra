@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { CanonicalChatCatalog } from "../src/agent-server/catalog.mjs";
@@ -899,6 +899,24 @@ try {
   assert.ok(idle.idleTimer, "durable blocked status does not pin a detached worker");
   await waitUntil(() => idle.disposed);
   assert.equal(server.sessions.has("chat:test"),false,"the last idle worker is removed after its grace period");
+  // Recover after abrupt owner loss between accepting a prompt and sending the
+  // acknowledgment. A partial trailing append must not erase the Stop receipt.
+  const lostId = 'turn:lost-before-ack';
+  assert.ok(idle.receipts.accept(lostId, idle.sequence + 1));
+  idle.receipts.record(lostId, { stopRequested: true, pending: ['tool:unfinished'] });
+  appendFileSync(idle.receipts.file, '{"id":"partial');
+  const afterLoss = await journalObserver.attach({ project, cwd: project, session: "chat:test",
+    localThreadId: "assistant-thread:journal-fleet", recoverTurnId: lostId });
+  const recoveredLoss = await journalObserver.request('session.join', { session: 'chat:test', recoverTurnId: lostId });
+  assert.equal(recoveredLoss.turnReceipt.state, 'interrupted');
+  assert.equal(recoveredLoss.turnReceipt.stopRequested, true);
+  assert.deepEqual(recoveredLoss.turnReceipt.pending, ['tool:unfinished']);
+  assert.equal(afterLoss.replay.filter(entry => entry.event.type === 'zyra_server_turn_completed' &&
+    entry.event.turnId === lostId && entry.event.outcome === 'interrupted').length, 1);
+  await assert.rejects(journalObserver.request('session.request', { sessionKey: 'chat:test', type: 'prompt',
+    payload: { prompt: 'do not replay' }, requestContext: { turnId: lostId } }),
+    error => error.code === 'AGENT_SERVER_DUPLICATE_TURN');
+  await journalObserver.detach("chat:test");
   journalObserver.close();
   tui.close();
   process.stdout.write("zyra agent server tests passed\n");

@@ -1,15 +1,10 @@
+import { dirname, join } from 'node:path'
+import { PredictionPreviews } from './prediction-previews'
 import { readFile } from 'node:fs/promises'
 import { writeJsonAtomically } from '../setup/atomic-json'
 import { emptyPredictionUsage, type PredictionFeedback, type PredictionUsage } from '../../shared/assistant/prediction-usage'
 import { usageWindow, type UsageSummaryInput } from '../../shared/assistant/usage-summary'
 
-type Offer = {
-    ready: Promise<string[]>
-    hour: string
-    count: number
-    shown: boolean
-    finished: boolean
-}
 const fields = Object.keys(emptyPredictionUsage()) as (keyof PredictionUsage)[]
 function add(total: PredictionUsage, value: Partial<PredictionUsage>) {
     for (const field of fields) {
@@ -18,14 +13,16 @@ function add(total: PredictionUsage, value: Partial<PredictionUsage>) {
     }
 }
 
-// Persist counters by hour only. The suggestion list and turn ID expire in memory.
+// Usage totals never contain prediction text or conversation identifiers.
 export class PromptPredictions {
-    private readonly offers = new Map<string, Offer>()
+    readonly previews: PredictionPreviews
     private writes = Promise.resolve()
     private buckets?: Record<string, PredictionUsage>
     private failed = false
 
-    constructor(private readonly file: string, readonly enabled: () => Promise<boolean>) {}
+    constructor(private readonly file: string, readonly enabled: () => Promise<boolean>) {
+        this.previews = new PredictionPreviews(join(dirname(file), 'prediction-previews'), (hour, change) => this.record(hour, change))
+    }
 
     private async load() {
         if (!this.buckets) {
@@ -62,21 +59,22 @@ export class PromptPredictions {
         } catch { return null }
     }
 
-    flush() { return this.writes }
+    async flush() {
+        await this.previews.flush()
+        await this.writes
+    }
 
-    begin(turnId: string) {
-        let resolve!: (items: string[]) => void
-        const ready = new Promise<string[]>(done => { resolve = done })
-        const offer: Offer = { ready, hour: '', count: 0, shown: false, finished: false }
-        this.offers.set(turnId, offer)
+    begin(thread: string, turnId: string) {
+        const save = this.previews.begin(thread, turnId)
+        let settled = false
         return (raw?: unknown) => {
-            if (offer.hour) return
-            offer.hour = new Date().toISOString().slice(0, 13) + ':00:00.000Z'
+            if (settled) return
+            settled = true
+            const hour = new Date().toISOString().slice(0, 13) + ':00:00.000Z'
             const data = raw as Record<string, unknown> | undefined
             const suggestions = Array.isArray(data?.suggestions) ? data.suggestions.filter((s): s is string =>
                 typeof s === 'string' && !!s.trim() && s.length <= 180 && !/[\r\n]/.test(s)).slice(0, 5) : []
-            offer.count = suggestions.length
-            resolve(suggestions)
+            save(hour, suggestions)
             if (data) {
                 const counts = emptyPredictionUsage()
                 for (const name of ['requests', 'metered', 'cacheRead', 'cacheWrite', 'cacheSamples', 'hits', 'input', 'output'] as const) {
@@ -88,26 +86,12 @@ export class PromptPredictions {
                 counts.offered = Number(suggestions.length > 0)
                 counts.estimatedOutput = Math.ceil(Number(data.outputChars) / 4)
                 counts.estimatedInstructions = Math.ceil(Number(data.guidanceChars) / 4) * counts.requests
-                this.record(offer.hour, counts)
+                this.record(hour, counts)
             }
-            setTimeout(() => { if (this.offers.get(turnId) === offer) this.offers.delete(turnId) }, 300_000).unref()
         }
     }
 
-    async read(turnId: string, feedback?: PredictionFeedback) {
-        const offer = this.offers.get(turnId)
-        if (!offer || offer.finished) return []
-        if (feedback === undefined) return offer.ready
-        if (!offer.count) return []
-        if (feedback === 'shown' && !offer.shown) {
-            offer.shown = true
-            this.record(offer.hour, { shown: 1 })
-        } else if (feedback === 'dismissed' || (typeof feedback === 'number' && Number.isInteger(feedback) && feedback >= 1 && feedback <= offer.count)) {
-            offer.finished = true
-            this.offers.delete(turnId)
-            this.record(offer.hour, { shown: Number(!offer.shown), accepted: Number(feedback !== 'dismissed'),
-                dismissed: Number(feedback === 'dismissed'), alternatives: Number(typeof feedback === 'number' && feedback > 1) })
-        }
-        return []
+    read(thread: string, turnId: string, feedback?: PredictionFeedback) {
+        return this.previews.read(thread, turnId, feedback)
     }
 }

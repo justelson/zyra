@@ -3118,7 +3118,7 @@ export class ZyraRuntime extends EventEmitter {
                 })
             ])
             if (context.activeTurnId !== turnId || pending?.cancelled) return
-            if (predictPrompts) settlePrediction = this.promptPredictions?.begin(turnId)
+            if (predictPrompts) settlePrediction = this.promptPredictions?.begin(context.localThreadId, turnId)
             const response = await context.worker.request('prompt', {
                 prompt,
                 turnId,

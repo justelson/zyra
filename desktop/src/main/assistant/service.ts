@@ -1,3 +1,4 @@
+import { noPreview } from './prediction-previews'
 import { PromptPredictions } from './prompt-prediction'
 import { canonicalCatalogConfigPatch, canonicalServiceTier } from './canonical-live-sync'
 import { findSupersededRuntimeCompactionIds } from './compaction-reconciliation'
@@ -1751,7 +1752,7 @@ export class AssistantService {
     private readonly predictions: PromptPredictions
 
     async predictNextPrompt(sessionId: string, threadId: string, turnId: string, feedback?: import('../../shared/assistant/prediction-usage').PredictionFeedback) {
-        const empty = { success: true as const, suggestions: [] as string[] }
+        const empty = { success: true as const, ...noPreview() }
         if (!sessionId || !threadId || !turnId || !await this.predictions.enabled()) return empty
         await this.ensureReady()
         const current = () => {
@@ -1762,8 +1763,8 @@ export class AssistantService {
                 && turn?.id === turnId && turn.state === 'completed' && !thread.hasPendingApprovals && !thread.hasPendingUserInputs
         }
         if (!current()) return empty
-        const suggestions = await this.predictions.read(turnId, feedback)
-        return current() && await this.predictions.enabled() ? { success: true as const, suggestions } : empty
+        const preview = await this.predictions.read(threadId, turnId, feedback)
+        return await this.predictions.enabled() && current() ? { success: true as const, ...preview } : empty
     }
 
     async regenerateSessionTitle(sessionId: string, canonicalChatId?: string) {
@@ -4171,6 +4172,18 @@ export class AssistantService {
         sessionId?: string,
         threadId?: string
     ) {
+        if (type === 'session.deleted' && sessionId) {
+            const session = this.state.snapshot.sessions.find(item => item.id === sessionId)
+            for (const thread of session?.threads || []) this.predictions.previews.clear(thread.id)
+        } else if (threadId && type === 'thread.updated' && [payload.removedMessageIds, payload.removedTurnIds].some(ids => Array.isArray(ids) && ids.length > 0)) {
+            this.predictions.previews.clear(threadId)
+        } else if (threadId && type === 'thread.latest-turn.updated') {
+            const turn = payload.latestTurn as { id?: string; state?: string } | null
+            if (!turn || turn.state === 'interrupted' || turn.state === 'error'
+                || (turn.state === 'running' && findThreadRecord(this.state.snapshot, threadId)?.thread.latestTurn?.id !== turn.id)) {
+                this.predictions.previews.clear(threadId)
+            }
+        }
         const event = createAssistantDomainEvent(this.state.snapshot.snapshotSequence, type, occurredAt, payload, sessionId, threadId)
         this.state.events.push(event)
         this.state.events = trimAssistantEvents(this.state.events, AssistantService.MAX_IN_MEMORY_EVENTS)

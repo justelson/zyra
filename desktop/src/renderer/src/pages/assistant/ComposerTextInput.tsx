@@ -1,6 +1,6 @@
 import { PromptPredictionPreview } from './PromptPredictionPreview'
 import type { VisiblePrediction } from './usePromptPrediction'
-import { forwardRef, useImperativeHandle, useLayoutEffect, useRef, type TextareaHTMLAttributes } from 'react'
+import { forwardRef, useImperativeHandle, useLayoutEffect, useRef, useState, type TextareaHTMLAttributes } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { Box, Folder, SquareTerminal, X } from 'lucide-react'
 import { FileEntryIcon } from '@/components/ui/FileEntryIcon'
@@ -109,9 +109,10 @@ export const ComposerTextInput = forwardRef<HTMLTextAreaElement, Props>(function
         event.clipboardData.setData('text/plain', composerNodeText(rootRef.current!).slice(start, end))
         if (cut && !disabled) document.execCommand('delete')
     }
-    const offer = !disabled && !value && prediction ? prediction : null
-    const suggestion = offer?.items[offer.index]
-    const held = useRef<VisiblePrediction['items'] | null>(null)
+    const [ime, setIme] = useState(false)
+    const offer = !disabled && !value && !ime && prediction ? prediction : null
+    const suggestion = offer && !offer.dismissed ? offer.items[offer.index] : null
+    const held = useRef<{ items: string[]; previewed: boolean } | null>(null)
     const insertSuggestion = (index: number) => {
         const root = rootRef.current
         const text = offer?.items[index]
@@ -119,18 +120,21 @@ export const ComposerTextInput = forwardRef<HTMLTextAreaElement, Props>(function
         if (root.ownerDocument.execCommand('insertText', false, text)) offer.finish(index)
     }
     const hint = offer && offer.items.length > 1
-        ? 'Suggestion ' + (offer.index + 1) + ' of ' + offer.items.length + '. Left or right to preview, Tab to insert, hold Tab and press a number to choose.'
+        ? 'Suggestion ' + (offer.index + 1) + ' of ' + offer.items.length + '. Left or right to preview, Tab to insert, hold Tab and press a number to preview. Escape to dismiss.'
         : 'Tab to insert, Escape to dismiss'
     return <>
-    <div role="textbox" aria-multiline="true" {...props as React.HTMLAttributes<HTMLDivElement>} ref={rootRef} style={{ ...props.style, minHeight: `${rows}lh` }} contentEditable={!disabled} suppressContentEditableWarning aria-disabled={disabled || undefined} data-composer-text-input data-composer-empty={!String(value).trim()} aria-description={suggestion ? suggestion + ' · ' + hint : undefined} data-placeholder={suggestion ? '' : placeholder} className={`${props.className || ''} ${suggestion ? '[grid-area:1/1] min-w-0' : ''} relative whitespace-pre-wrap break-words before:pointer-events-none before:absolute before:font-normal before:text-sparkle-text-muted before:opacity-80 data-[composer-empty=true]:before:content-[attr(data-placeholder)]`}
+    <div role="textbox" aria-multiline="true" {...props as React.HTMLAttributes<HTMLDivElement>} ref={rootRef} style={{ ...props.style, minHeight: `${rows}lh` }} contentEditable={!disabled} suppressContentEditableWarning aria-disabled={disabled || undefined} data-composer-text-input data-composer-empty={!String(value).trim()} aria-description={suggestion ? suggestion + ' · ' + hint : offer?.dismissed ? 'Tab to restore suggestions' : undefined} data-placeholder={suggestion ? '' : placeholder} className={`${props.className || ''} ${suggestion ? '[grid-area:1/1] min-w-0' : ''} relative whitespace-pre-wrap break-words before:pointer-events-none before:absolute before:font-normal before:text-sparkle-text-muted before:opacity-80 data-[composer-empty=true]:before:content-[attr(data-placeholder)]`}
         onInput={event => { if (composing.current) syncPlaceholder(); else emit(event) }}
-        onCompositionStart={() => { held.current = null; offer?.finish(); composing.current = true; syncPlaceholder() }} onCompositionEnd={event => { composing.current = false; emit(event) }}
+        onCompositionStart={() => { held.current = null; setIme(true); composing.current = true; syncPlaceholder() }} onCompositionEnd={event => { composing.current = false; setIme(false); emit(event) }}
         onBlur={event => { held.current = null; props.onBlur?.(event as unknown as React.FocusEvent<HTMLTextAreaElement>) }}
         onKeyUp={event => {
             if (event.key === 'Tab' && held.current) {
                 const active = held.current
                 held.current = null
-                if (active === offer?.items && !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey) insertSuggestion(offer.index)
+                if (active.items === offer?.items && !active.previewed && !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey) {
+                    if (offer.dismissed) offer.restore()
+                    else insertSuggestion(offer.index)
+                }
             }
             props.onKeyUp?.(event as unknown as React.KeyboardEvent<HTMLTextAreaElement>)
         }}
@@ -138,19 +142,24 @@ export const ComposerTextInput = forwardRef<HTMLTextAreaElement, Props>(function
             if (composing.current || event.nativeEvent.isComposing) return
             if (offer && !event.defaultPrevented && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
                 && !composerNodeText(event.currentTarget)) {
-                const multiple = offer.items.length > 1
-                const digit = held.current === offer.items && /^[1-5]$/.test(event.key)
-                const arrow = multiple && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')
-                if (digit || arrow || event.key === 'Tab' || event.key === 'Escape') {
+                const digit = held.current?.items === offer.items && /^[0-9]$/.test(event.key)
+                const arrow = !offer.dismissed && offer.items.length > 1 && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')
+                if (digit || arrow || event.key === 'Tab' || (!offer.dismissed && event.key === 'Escape')) {
                     event.preventDefault()
                     event.stopPropagation()
                     if (event.repeat) return
-                    if (event.key === 'Tab' && multiple) { held.current = offer.items; return }
-                    held.current = null
-                    if (digit) insertSuggestion(Number(event.key) - 1)
-                    else if (arrow) offer.select(offer.index + (event.key === 'ArrowLeft' ? -1 : 1))
-                    else if (event.key === 'Tab') insertSuggestion(offer.index)
-                    else offer.finish()
+                    if (event.key === 'Tab') {
+                        held.current = { items: offer.items, previewed: false }
+                    } else if (digit) {
+                        // A number only changes the preview. Even invalid digits consume this chord.
+                        held.current!.previewed = true
+                        const index = Number(event.key) - 1
+                        if (index >= 0 && index < offer.items.length) offer.select(index)
+                    } else {
+                        held.current = null
+                        if (arrow) offer.select(offer.index + (event.key === 'ArrowLeft' ? -1 : 1))
+                        else offer.finish()
+                    }
                     return
                 }
             }
@@ -176,7 +185,7 @@ export const ComposerTextInput = forwardRef<HTMLTextAreaElement, Props>(function
         onCopy={event => { onCopy?.(event as unknown as Parameters<NonNullable<Props['onCopy']>>[0]); if (!event.defaultPrevented) copySelection(event) }}
         onCut={event => { onCut?.(event as unknown as Parameters<NonNullable<Props['onCut']>>[0]); if (!event.defaultPrevented) copySelection(event, true) }}
     />
-    {offer && <PromptPredictionPreview prediction={offer} placeholder={placeholder} className={props.className} reduceMotion={reducePredictionMotion} />}
+    {offer && !offer.dismissed && <PromptPredictionPreview prediction={offer} placeholder={placeholder} className={props.className} reduceMotion={reducePredictionMotion} />}
     </>
 })
 

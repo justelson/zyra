@@ -44,7 +44,7 @@ export function PromptPredictionPreview({ prediction, placeholder, className, re
                 className="pointer-events-auto grid h-[18px] min-w-[18px] place-items-center rounded hover:bg-sparkle-card-hover"
                 style={i === index ? { background: 'color-mix(in srgb, var(--accent-primary) 16%, transparent)', color: 'var(--accent-primary)' } : { opacity: 0.65 }}
                 aria-pressed={i === index} aria-label={'Preview suggestion ' + (i + 1)}
-                title={item + ' · Tab + ' + (i + 1) + ' to insert'}
+                title={item + ' · Tab + ' + (i + 1) + ' to preview'}
                 onMouseDown={event => event.preventDefault()} onClick={() => select(i)}>{i + 1}</button>)}
         </span>
     </div>

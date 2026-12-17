@@ -28,7 +28,7 @@ export default function BetaSettings() {
             </div> : null}
             <SettingsRow
                 title="Prompt prediction"
-                description="Get up to five suggestions with each reply. Use ← and → to preview, Tab to insert, or hold Tab and press 1–5 to choose. Esc dismisses. Uses extra tokens in the same response."
+                description="Hold Tab and press 1–5 to preview. Tap Tab to insert. Esc hides suggestions and Tab brings them back. Suggestions use extra tokens in the reply and are saved locally until your next message."
                 control={<SettingsSwitch
                     label="Prompt prediction"
                     checked={settings.assistantPromptPredictionEnabled === true}

@@ -738,10 +738,10 @@ function ComposerViewWithQueue({
                         >
                             <div ref={draftBox} className={showCodexRecorder ? cn('relative px-3.5', showProjectChip ? 'pt-4' : 'pt-2.5') : 'relative px-3 pb-1.5 pt-2.5 sm:px-3.5 sm:pt-3'}>
                             <div className={cn('flex items-start gap-2', !showCodexRecorder && 'min-h-[50px]')}>
-                                <div className={cn('relative min-w-0 flex-1', prediction.text && 'grid')}>
+                                <div className={cn('relative min-w-0 flex-1', prediction && 'grid')}>
                                     <ComposerTextInput
-                                        prediction={prediction.text}
-                                        onDismissPrediction={prediction.dismiss}
+                                        prediction={prediction}
+                                        reducePredictionMotion={settings.accessibilityReduceMotion}
                                         tags={controller.inlineMentionTags}
                                         theme={iconTheme}
                                         onTagsChange={controller.setInlineMentionTags}

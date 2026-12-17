@@ -28,7 +28,7 @@ export default function BetaSettings() {
             </div> : null}
             <SettingsRow
                 title="Prompt prediction"
-                description="Suggest your next message in the empty composer after a reply. Press Tab to fill it in or Esc to dismiss. Uses extra tokens to send conversation text to the chat’s model."
+                description="Get up to five suggestions with each reply. Use ← and → to preview, Tab to insert, or hold Tab and press 1–5 to choose. Esc dismisses. Uses extra tokens in the same response."
                 control={<SettingsSwitch
                     label="Prompt prediction"
                     checked={settings.assistantPromptPredictionEnabled === true}

@@ -1,3 +1,4 @@
+import { createPredictionTurn } from './prompt-predictions.mjs';
 import { createPermissionQuestion, readPermissionDecision } from './permission-question.mjs';
 import { normalizeCodexServiceTierPreference } from './codex-service-tier-preference.mjs';
 import { normalizePromptImages } from './prompt-images.mjs';
@@ -857,7 +858,9 @@ async function handlePrompt(payload) {
   sdk.setZyraReasoningSummary(runtime, payload.reasoningSummary);
   const images = normalizePromptImages(payload.images);
   if (generation !== stopGeneration) throw new Error('Turn stopped during setup.');
+  const predictionTurn = payload.predictPrompts === true ? createPredictionTurn() : undefined;
   await sdk.runZyraPrompt(runtime, payload.prompt, {
+    predictionTurn,
     acceptedAt: payload.acceptedAt,
     isCancelled: () => generation !== stopGeneration,
     backgroundCompactionEnabled: payload.backgroundCompactionEnabled === true,
@@ -869,7 +872,7 @@ async function handlePrompt(payload) {
     chatTitleState: payload.chatTitleState,
     workContext: payload.workContext,
   });
-  return {};
+  return predictionTurn ? { predictionTurn } : {};
 }
 
 function messageTextForTitle(message) {

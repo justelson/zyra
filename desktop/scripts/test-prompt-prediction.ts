@@ -1,44 +1,93 @@
 import assert from 'node:assert/strict'
-import initSqlJs from 'sql.js/dist/sql-asm.js'
-import { readPredictionDialogue, parsePrediction, predictionPrompt, PromptPredictions } from '../src/main/assistant/prompt-prediction'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createAssistantMessageEventStream } from '../../src/runtime/providers/src/utils/event-stream.js'
+import { createPredictionTurn, installPromptPredictions, parseSuggestions } from '../../src/prompt-predictions.mjs'
+import { PromptPredictions } from '../src/main/assistant/prompt-prediction'
 
-const SQL = await initSqlJs()
-const db = new SQL.Database()
-db.run('CREATE TABLE assistant_messages(id TEXT, thread_id TEXT, role TEXT, text TEXT, turn_id TEXT, provider_item_id TEXT, streaming INTEGER, phase TEXT, created_at INTEGER, timeline_sequence INTEGER)')
-const add = (id: number, role: string, text: string, phase = '', thread = 'chat', streaming = 0) =>
-    db.run('INSERT INTO assistant_messages VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [String(id), thread, role, text, 'turn', 'item', streaming, phase, id, id])
-const read = (turnId = 'turn') => readPredictionDialogue(db, 'chat', { turnId, assistantMessageId: null })
-add(1, 'user', 'how fast is it')
-add(2, 'tool', 'hidden tool result')
-add(3, 'assistant', 'hidden status', 'commentary')
-add(4, 'assistant', 'hidden stream', '', 'chat', 1)
-add(5, 'user', 'hidden other chat', '', 'other')
-assert.deepEqual(read(), [])
-add(6, 'assistant', 'it took a second', 'final_answer')
-const dialogue = read()
-assert.deepEqual(dialogue.map(line => line.text), ['how fast is it', 'it took a second'])
-assert.deepEqual(read('previous'), [])
-assert.deepEqual(readPredictionDialogue(db, 'chat', { turnId: 'different', assistantMessageId: 'item' }), dialogue)
-const prompt = predictionPrompt(dialogue)
-assert.doesNotMatch(prompt, /hidden/)
-assert.match(prompt, /rhythm/)
-for (let i = 7; i < 110; i++) add(i, i % 2 ? 'user' : 'assistant', 'x'.repeat(2000))
-add(110, 'assistant', 'begin' + 'x'.repeat(5000) + 'end')
-const long = read()
-assert.equal(long[0].text, 'how fast is it')
-assert.match(long.at(-1)!.text, /^begin.*end$/)
-assert.ok(long.reduce((n, line) => n + line.text.length, 0) <= 23200)
-db.close()
-
-assert.equal(parsePrediction(' "what about next time" '), 'what about next time')
-for (const invalid of [undefined, '', '<none>', 'Prediction: hello', 'ok\nmore', '/send', 'a'.repeat(181), 'x\u202ey']) {
-    assert.equal(parsePrediction(invalid), null)
-}
+const marker = '[[zyra-next]]'
+const tail = marker + JSON.stringify(['what about a new chat', 'how much faster'])
+const turn = createPredictionTurn()
 let calls = 0
-const predictions = new PromptPredictions()
-const generate = async () => { calls++; return 'how fast' }
-assert.deepEqual(await Promise.all([predictions.once('turn', generate), predictions.once('turn', generate)]), ['how fast', 'how fast'])
-assert.equal(await predictions.once('turn', generate), null)
-assert.equal(calls, 1)
-assert.equal(await predictions.once('later', async () => { throw Error('offline') }), null)
-console.log('Prediction context, filtering and once per completion: passed')
+const session = { zyraPredictionTurn: turn as any, agent: {
+    streamFunction: async (_model: unknown, context: any) => {
+        calls++
+        assert.equal(context.systemPrompt.includes(marker), !!session.zyraPredictionTurn)
+        const stream = createAssistantMessageEventStream()
+        const partial: any = { role: 'assistant', content: [{ type: 'text', text: '' }], stopReason: 'stop',
+            usage: { input: 900, cacheRead: 8100, output: 100, cacheWrite: 0 } }
+        stream.push({ type: 'start', partial })
+        for (const delta of context.parts) {
+            partial.content[0].text += delta
+            stream.push({ type: 'text_delta', contentIndex: 0, partial, delta })
+        }
+        stream.push({ type: 'text_end', contentIndex: 0, partial, content: partial.content[0].text })
+        if (context.tool) partial.content.push({ type: 'toolCall', id: 'tool', arguments: { value: marker } })
+        stream.push({ type: 'done', reason: 'stop', message: partial })
+        stream.end()
+        return stream
+    }
+} }
+installPromptPredictions(session)
+const run = async (parts: string[], tool = false) => {
+    const hidden = session.zyraPredictionTurn && parts.join('').includes('\n' + marker)
+    const stream = await session.agent.streamFunction({}, { systemPrompt: 'fixed prefix', parts, tool })
+    const result = stream.result()
+    let text = ''
+    for await (const event of stream) {
+        if (event.type === 'text_delta') text += event.delta
+        if ('partial' in event && hidden) assert.ok(!event.partial.content[0].text.includes(marker))
+        if (event.type === 'text_end' && hidden) assert.ok(!event.content.includes(marker))
+    }
+    return { text, message: await result }
+}
+for (let i = 0; i < marker.length + 1; i++) {
+    const { text, message } = await run(['done\n', tail.slice(0, i), tail.slice(i)])
+    assert.equal(text.trim(), 'done')
+    assert.equal(message.content[0].text, 'done')
+    assert.deepEqual(turn.suggestions, ['what about a new chat', 'how much faster'])
+}
+assert.equal(calls, marker.length + 1)
+assert.equal((await run(['done\n  ', ...tail])).text.trim(), 'done')
+assert.deepEqual(turn.suggestions, ['what about a new chat', 'how much faster'])
+assert.equal(turn.cacheRead, 8100 * calls)
+assert.equal(turn.hits, calls)
+assert.equal((await run(['ordinary [', 'link](path)'])).text, 'ordinary [link](path)')
+assert.deepEqual(turn.suggestions, [])
+assert.equal((await run(['describe ', marker, ' here'])).text, 'describe ' + marker + ' here')
+const tool = await run(['progress\n', tail], true)
+assert.deepEqual(turn.suggestions, [])
+assert.equal(tool.message.content[1].arguments.value, marker)
+assert.deepEqual(parseSuggestions(marker + '[invalid'), [])
+assert.deepEqual(parseSuggestions(marker + JSON.stringify(['one','ONE?', '/send','two','three','four','five','six'])), ['one','two','three','four','five'])
+session.zyraPredictionTurn = undefined
+assert.equal((await run(['plain ', tail])).text, 'plain ' + tail)
+
+const dir = await mkdtemp(join(tmpdir(), 'zyra-prediction-'))
+try {
+    const path = join(dir, 'usage.json')
+    const tracker = new PromptPredictions(path, async () => true)
+    const settle = tracker.begin('synthetic-turn')
+    const reading = tracker.read('synthetic-turn')
+    settle({ ...turn, suggestions: ['private text', 'alternative'] })
+    settle()
+    assert.deepEqual(await reading, ['private text','alternative'])
+    await tracker.read('synthetic-turn', 'shown')
+    await tracker.read('synthetic-turn', 'shown')
+    await tracker.read('synthetic-turn', 2)
+    await tracker.read('synthetic-turn', 2)
+    await tracker.flush()
+    const saved = await readFile(path, 'utf8')
+    assert.doesNotMatch(saved, /synthetic-turn|private text|alternative"/)
+    const reopened = new PromptPredictions(path, async () => true)
+    const stats = await reopened.summary({ harness:'zyra', days:7 }, new Date())
+    assert.equal(stats?.shown, 1)
+    assert.equal(stats?.accepted, 1)
+    assert.equal(stats?.alternatives, 1)
+    assert.equal(stats?.cacheRead, turn.cacheRead)
+    assert.equal(stats?.requests, calls - 1)
+    assert.equal(await reopened.summary({ harness:'codex' }, new Date()), undefined)
+    assert.deepEqual(await reopened.read('synthetic-turn'), [])
+} finally { await rm(dir, { recursive: true, force: true }) }
+console.log('Single-response prediction, chunk boundaries, tool preservation, usage and privacy passed')

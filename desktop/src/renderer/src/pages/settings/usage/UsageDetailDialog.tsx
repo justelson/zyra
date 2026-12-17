@@ -22,7 +22,19 @@ export function UsageDetailDialog({ summary, selection, metric, onClose }: { sum
         node.showModal()
         return () => { node.close(); if (previous?.isConnected) previous.focus({ preventScroll: true }) }
     }, [])
-    return <dialog ref={dialog} className="usage-detail-dialog" aria-labelledby={title} aria-describedby={description} onKeyDownCapture={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose() } }} onCancel={event => { event.preventDefault(); onClose() }} onClick={event => {
+    return <dialog ref={dialog} className="usage-detail-dialog" aria-labelledby={title} aria-describedby={description} onKeyDownCapture={event => {
+        if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose(); return }
+        if (event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey) return
+        // A scrollable native dialog can itself become the last Tab stop in Chromium.
+        const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], input:not(:disabled), [tabindex="0"]'))
+            .filter(node => node.tabIndex >= 0 && node.getClientRects().length > 0)
+        const first = controls[0], last = controls.at(-1)
+        if (first && last && (event.target === event.currentTarget || event.target === (event.shiftKey ? first : last))) {
+            event.preventDefault()
+            const next = event.shiftKey ? last : first
+            next.focus()
+        }
+    }} onCancel={event => { event.preventDefault(); onClose() }} onClick={event => {
         if (event.target !== event.currentTarget) return
         const rect = event.currentTarget.getBoundingClientRect()
         if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) onClose()

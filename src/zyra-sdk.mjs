@@ -1,5 +1,6 @@
 import { applyCodexServiceTier, normalizeCodexServiceTierPreference } from './codex-service-tier-preference.mjs';
 import { persistentTurn } from './persistent-mode.mjs';
+import { installPromptPredictions } from './prompt-predictions.mjs';
 import { installSessionReasoningOptions, reasoningStateReader, applySessionReasoningPayload } from './session-reasoning-options.mjs';
 import { runtimeModelCost } from './model-pricing/index.mjs';
 import { assistantMessageCost } from './model-pricing/message-cost.mjs';
@@ -1212,6 +1213,7 @@ export async function createZyraSession(options = {}) {
     throw new Error(`Memory processing model '${startupPreferences.model}' is unavailable or unsupported by this Zyra runtime.`);
   }
   installSessionReasoningOptions(result.session, reasoningStateReader(thinkingState));
+  installPromptPredictions(result.session);
   const effectiveThinking = syncZyraThinkingLevel({ session: result.session, thinkingState }, thinking);
   if (options.persistStartupPreferences !== false) {
     persistExplicitStartupPreferences(project, options, {
@@ -1929,6 +1931,7 @@ export async function runZyraPrompt(runtime, prompt, options = {}) {
   runtime.session.setBackgroundCompactionEnabled?.(options.backgroundCompactionEnabled === true);
   const turn = persistentTurn(resolveSessionThinkingModel(runtime.session), getZyraThinkingLevel(runtime), options.acceptedAt);
   runtime.session.zyraPersistentTurn = turn;
+  runtime.session.zyraPredictionTurn = options.predictionTurn;
   const expire = () => {
     runtime.session.abortCompaction?.();
     void runtime.session.abort?.();
@@ -1961,6 +1964,7 @@ export async function runZyraPrompt(runtime, prompt, options = {}) {
   } finally {
     turn?.signal.removeEventListener('abort', expire);
     runtime.session.zyraPersistentTurn = null;
+    runtime.session.zyraPredictionTurn = undefined;
     runtime.chatTitle?.prepare(null);
     // A stopped turn or structured question can end at a native tool boundary.
     // Never leave the private native executor waiting after Zyra has settled.

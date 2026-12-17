@@ -141,7 +141,7 @@ export function createAssistantAdapter() {
             searchChats: (input: AssistantSearchChatsInput) => ipcRenderer.invoke(ASSISTANT_IPC.searchChats, input),
             searchTurns: (input: AssistantSearchTurnsInput) => ipcRenderer.invoke(ASSISTANT_IPC.searchTurns, input),
             renameSession: (sessionId: string, title: string) => ipcRenderer.invoke(ASSISTANT_IPC.renameSession, sessionId, title),
-            predictNextPrompt: (sessionId: string, threadId: string, turnId: string) => ipcRenderer.invoke(ASSISTANT_IPC.predictNextPrompt, sessionId, threadId, turnId),
+            predictNextPrompt: (sessionId: string, threadId: string, turnId: string, feedback?: import('../../shared/assistant/prediction-usage').PredictionFeedback) => ipcRenderer.invoke(ASSISTANT_IPC.predictNextPrompt, sessionId, threadId, turnId, feedback),
             regenerateSessionTitle: (sessionId: string) => ipcRenderer.invoke(ASSISTANT_IPC.regenerateSessionTitle, sessionId),
             archiveSession: (sessionId: string, archived = true) => ipcRenderer.invoke(ASSISTANT_IPC.archiveSession, sessionId, archived),
             settleSession: (sessionId: string, settled: boolean, migrateLegacy = false) => ipcRenderer.invoke(ASSISTANT_IPC.settleSession, sessionId, settled, migrateLegacy),

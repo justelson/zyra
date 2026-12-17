@@ -1481,6 +1481,7 @@ class ZyraWorker {
 }
 
 export class ZyraRuntime extends EventEmitter {
+    promptPredictions?: import('./prompt-prediction').PromptPredictions
     private readonly sessions = new Map<string, ZyraSessionContext>()
     private readonly aliases = new Map<string, string>()
     private readonly navigationBackgroundedThreadIds = new Set<string>()
@@ -3102,22 +3103,26 @@ export class ZyraRuntime extends EventEmitter {
             backgroundCompactionEnabled?: boolean
         }
     ): Promise<void> {
+        let settlePrediction: ((result?: unknown) => void) | undefined
         let preserveServerOwnedTurn = false
         const pending = context.pendingPrompt?.turnId === turnId ? context.pendingPrompt : undefined
         try {
             await this.ensureConnected(context)
             if (context.activeTurnId !== turnId || pending?.cancelled) return
-            const [memoryEnabled, privateVoiceTaskContext] = await Promise.all([
+            const [memoryEnabled, predictPrompts, privateVoiceTaskContext] = await Promise.all([
                 this.isMemoryEnabled(),
+                this.promptPredictions?.enabled().catch(() => false),
                 this.readPrivateVoiceTaskSummary(context.localThreadId).catch(error => {
                     log.warn('[AssistantVoice] Private task history is unavailable; preserving the typed request', error)
                     return 'Private Voice task history could not be restored. Do not assume earlier tasks completed. Inspect saved task evidence before claiming a result.'
                 })
             ])
             if (context.activeTurnId !== turnId || pending?.cancelled) return
-            await context.worker.request('prompt', {
+            if (predictPrompts) settlePrediction = this.promptPredictions?.begin(turnId)
+            const response = await context.worker.request('prompt', {
                 prompt,
                 turnId,
+                ...(settlePrediction ? { predictPrompts: true } : {}),
                 codexServiceTier: options?.serviceTier ?? 'default',
                 memoryEnabled,
                 model: context.model,
@@ -3140,6 +3145,7 @@ export class ZyraRuntime extends EventEmitter {
                 }
                 if (pending) pending.dispatched = true
             } })
+            settlePrediction?.(response?.['predictionTurn'])
             if (context.activeTurnId !== turnId) return
             if (context.worker.serverOwnedLifecycle) return
             this.completeAssistantText(context, turnId)
@@ -3213,6 +3219,7 @@ export class ZyraRuntime extends EventEmitter {
                 payload: { state: sessionState, error: message, message }
             })
         } finally {
+            settlePrediction?.()
             pending?.resolveReady()
             if (!preserveServerOwnedTurn && context.pendingPrompt === pending) context.pendingPrompt = undefined
             if (!preserveServerOwnedTurn && context.activeTurnId === turnId) {

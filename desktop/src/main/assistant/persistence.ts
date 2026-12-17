@@ -38,7 +38,6 @@ import { is } from '../utils'
 import { backupAssistantDatabaseSet } from './assistant-database-files'
 import { recoverLegacyAssistantInterruptions } from './legacy-terminal-recovery'
 import { createDefaultSnapshot, recoverPersistedSnapshot } from './projector'
-import { readPredictionDialogue } from './prompt-prediction'
 import { mergeAssistantSearchTurnIds, readAssistantActivity, readAssistantCompactionActivities, readAssistantHistoryAroundMessage, readAssistantHistoryPage, readAssistantReviewIndex, readAssistantThreadDetail, readAssistantThreadRequests, readAssistantTurnDetail, searchAssistantTurns } from './persistence-history'
 import { hydrateSnapshotThreads, summarizeThread } from './persistence-snapshot'
 import { initializeAssistantSearchIndex, searchAssistantChatsFallback } from './assistant-search-index'
@@ -433,13 +432,6 @@ export class AssistantPersistence {
         this.clearPendingEventTimer()
         await this.processPendingEvents()
         return this.enqueue(() => readAssistantHistoryAroundMessage(this.requireDb(), input))
-    }
-
-    async readPredictionDialogue(threadId: string, turnId: string, assistantMessageId: string | null) {
-        await this.ensureInitialized()
-        this.clearPendingEventTimer()
-        await this.processPendingEvents()
-        return this.enqueue(() => readPredictionDialogue(this.requireDb(), threadId, { turnId, assistantMessageId }))
     }
 
     async readReviewIndex(threadId: string): Promise<AssistantReviewIndex> {

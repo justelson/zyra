@@ -32,7 +32,7 @@ const primary: SettingsDestination[] = [
 
 const families: Record<SettingsPageFamily, string> = { appearance: 'appearance', providers: 'providers', chats: 'assistant', voice: 'voice', projects: 'projects', files: 'files-editor', browser: 'browser-control', git: 'source-control', devices: 'connections', memory: 'memory' }
 const innerMetadata: Record<string, Partial<SettingsDestination>> = {
-    usage: { description: 'Token activity and reported model costs', keywords: 'usage tokens input output cache cost history daily provider model', legacyPaths: ['/settings/usage'] },
+    usage: { description: 'Token activity and reported model costs', keywords: 'usage tokens input output cache hits cost history daily provider model prompt prediction', legacyPaths: ['/settings/usage'] },
     account: { label: 'Subscription limits', description: 'ChatGPT identity, usage windows and banked resets', keywords: 'chatgpt account email plan quota remaining used reset credits', legacyPaths: ['/settings/account/openai'] },
     'provider-models': { description: 'Chat titles and delegated work', keywords: 'title refresh interval agent role planner implementer reviewer debugger verifier researcher specialist' },
     'chat-defaults': { description: 'Default model, reasoning and service tier for new chats', keywords: 'default model reasoning effort fast priority new chat' },

@@ -9,6 +9,7 @@
     "type": "module",
     "scripts": {
         "test:browser-captures": "bun scripts/test-browser-capture-library.ts && node scripts/test-browser-capture-ipc.mjs && node scripts/test-browser-capture-review.mjs",
+        "test:prompt-prediction": "bun scripts/test-prompt-prediction.ts && node scripts/test-attention-dock.mjs --prediction",
         "test:attention-dock": "node scripts/test-attention-dock.mjs",
         "test:assistant-user-input-form": "bun scripts/test-assistant-sidebar-continuity.mjs --user-input-form",
         "test:compaction-replay": "bun scripts/test-compaction-reconciliation.ts && bun scripts/test-agent-server-attachment-recovery.ts && bun scripts/test-agent-server-worker.ts && bun scripts/test-pi-assistant-lifecycle.ts && bun scripts/test-assistant-compaction-restart.ts",

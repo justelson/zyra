@@ -715,7 +715,7 @@ export interface DevScopeAssistantApi {
     searchChats: (input: AssistantSearchChatsInput) => Promise<DevScopeResult<AssistantSearchChatsResultPayload>>
     searchTurns: (input: AssistantSearchTurnsInput) => Promise<DevScopeResult<AssistantSearchTurnsResultPayload>>
     renameSession: (sessionId: string, title: string) => Promise<DevScopeResult>
-    predictNextPrompt?: (sessionId: string, threadId: string, turnId: string) => Promise<DevScopeResult<{ suggestion: string | null }>>
+    predictNextPrompt?: (sessionId: string, threadId: string, turnId: string, feedback?: import('../assistant/prediction-usage').PredictionFeedback) => Promise<DevScopeResult<{ suggestions: string[] }>>
     regenerateSessionTitle: (sessionId: string) => Promise<DevScopeResult<{ title: string }>>
     archiveSession: (sessionId: string, archived?: boolean) => Promise<DevScopeResult>
     settleSession: (sessionId: string, settled: boolean, migrateLegacy?: boolean) => Promise<DevScopeResult>

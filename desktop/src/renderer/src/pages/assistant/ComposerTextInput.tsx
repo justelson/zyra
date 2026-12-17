@@ -1,3 +1,5 @@
+import { PromptPredictionPreview } from './PromptPredictionPreview'
+import type { VisiblePrediction } from './usePromptPrediction'
 import { forwardRef, useImperativeHandle, useLayoutEffect, useRef, type TextareaHTMLAttributes } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { Box, Folder, SquareTerminal, X } from 'lucide-react'
@@ -13,13 +15,13 @@ const iconClass = 'block size-[1.17em] shrink-0 self-center opacity-85 [&>svg]:b
 
 type Props = TextareaHTMLAttributes<HTMLTextAreaElement> & {
     liveDictation?: boolean
-    prediction?: string | null
-    onDismissPrediction?: () => void
+    prediction?: VisiblePrediction | null
+    reducePredictionMotion?: boolean
     tags: InlineMentionTag[]; theme: 'light' | 'dark'; onRemoveTag: (tag: InlineMentionTag) => void; onTagsChange: (tags: InlineMentionTag[]) => void
 }
 
 /** A text editor with real noneditable token chips and a textarea-compatible caret API. */
-export const ComposerTextInput = forwardRef<HTMLTextAreaElement, Props>(function ComposerTextInput({ value = '', liveDictation, prediction, onDismissPrediction, tags, theme, onRemoveTag, onTagsChange, onChange, onPaste, onCopy, onCut, onKeyDown, rows = 3, disabled, placeholder, ...props }, forwardedRef) {
+export const ComposerTextInput = forwardRef<HTMLTextAreaElement, Props>(function ComposerTextInput({ value = '', liveDictation, prediction, reducePredictionMotion, tags, theme, onRemoveTag, onTagsChange, onChange, onPaste, onCopy, onCut, onKeyDown, rows = 3, disabled, placeholder, ...props }, forwardedRef) {
     const rootRef = useRef<HTMLDivElement>(null)
     const chipRoots = useRef<Root[]>([])
     const composing = useRef(false)
@@ -107,24 +109,50 @@ export const ComposerTextInput = forwardRef<HTMLTextAreaElement, Props>(function
         event.clipboardData.setData('text/plain', composerNodeText(rootRef.current!).slice(start, end))
         if (cut && !disabled) document.execCommand('delete')
     }
-    const suggestion = !disabled && !value && prediction ? prediction : null
+    const offer = !disabled && !value && prediction ? prediction : null
+    const suggestion = offer?.items[offer.index]
+    const held = useRef<VisiblePrediction['items'] | null>(null)
+    const insertSuggestion = (index: number) => {
+        const root = rootRef.current
+        const text = offer?.items[index]
+        if (!root || !text || composing.current || composerNodeText(root) || root.ownerDocument.activeElement !== root) return
+        if (root.ownerDocument.execCommand('insertText', false, text)) offer.finish(index)
+    }
+    const hint = offer && offer.items.length > 1
+        ? 'Suggestion ' + (offer.index + 1) + ' of ' + offer.items.length + '. Left or right to preview, Tab to insert, hold Tab and press a number to choose.'
+        : 'Tab to insert, Escape to dismiss'
     return <>
-    <div role="textbox" aria-multiline="true" {...props as React.HTMLAttributes<HTMLDivElement>} ref={rootRef} style={{ ...props.style, minHeight: `${rows}lh` }} contentEditable={!disabled} suppressContentEditableWarning aria-disabled={disabled || undefined} data-composer-text-input data-composer-empty={!String(value).trim()} aria-description={suggestion ? suggestion + ' · Tab to insert, Escape to dismiss' : undefined} data-placeholder={suggestion ? '' : placeholder} className={`${props.className || ''} ${suggestion ? '[grid-area:1/1] min-w-0' : ''} relative whitespace-pre-wrap break-words before:pointer-events-none before:absolute before:font-normal before:text-sparkle-text-muted before:opacity-80 data-[composer-empty=true]:before:content-[attr(data-placeholder)]`}
+    <div role="textbox" aria-multiline="true" {...props as React.HTMLAttributes<HTMLDivElement>} ref={rootRef} style={{ ...props.style, minHeight: `${rows}lh` }} contentEditable={!disabled} suppressContentEditableWarning aria-disabled={disabled || undefined} data-composer-text-input data-composer-empty={!String(value).trim()} aria-description={suggestion ? suggestion + ' · ' + hint : undefined} data-placeholder={suggestion ? '' : placeholder} className={`${props.className || ''} ${suggestion ? '[grid-area:1/1] min-w-0' : ''} relative whitespace-pre-wrap break-words before:pointer-events-none before:absolute before:font-normal before:text-sparkle-text-muted before:opacity-80 data-[composer-empty=true]:before:content-[attr(data-placeholder)]`}
         onInput={event => { if (composing.current) syncPlaceholder(); else emit(event) }}
-        onCompositionStart={() => { if (suggestion) onDismissPrediction?.(); composing.current = true; syncPlaceholder() }} onCompositionEnd={event => { composing.current = false; emit(event) }}
+        onCompositionStart={() => { held.current = null; offer?.finish(); composing.current = true; syncPlaceholder() }} onCompositionEnd={event => { composing.current = false; emit(event) }}
+        onBlur={event => { held.current = null; props.onBlur?.(event as unknown as React.FocusEvent<HTMLTextAreaElement>) }}
+        onKeyUp={event => {
+            if (event.key === 'Tab' && held.current) {
+                const active = held.current
+                held.current = null
+                if (active === offer?.items && !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey) insertSuggestion(offer.index)
+            }
+            props.onKeyUp?.(event as unknown as React.KeyboardEvent<HTMLTextAreaElement>)
+        }}
         onKeyDown={event => {
             if (composing.current || event.nativeEvent.isComposing) return
-            if (suggestion && !event.defaultPrevented && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
-                && (event.key === 'Tab' || event.key === 'Escape') && !composerNodeText(event.currentTarget)) {
-                event.preventDefault()
-                event.stopPropagation()
-                if (event.repeat) return
-                if (event.key === 'Tab') {
-                    // Use Chromium's plain-text edit so the full insertion is one undoable change.
-                    event.currentTarget.ownerDocument.execCommand('insertText', false, suggestion)
+            if (offer && !event.defaultPrevented && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
+                && !composerNodeText(event.currentTarget)) {
+                const multiple = offer.items.length > 1
+                const digit = held.current === offer.items && /^[1-5]$/.test(event.key)
+                const arrow = multiple && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')
+                if (digit || arrow || event.key === 'Tab' || event.key === 'Escape') {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    if (event.repeat) return
+                    if (event.key === 'Tab' && multiple) { held.current = offer.items; return }
+                    held.current = null
+                    if (digit) insertSuggestion(Number(event.key) - 1)
+                    else if (arrow) offer.select(offer.index + (event.key === 'ArrowLeft' ? -1 : 1))
+                    else if (event.key === 'Tab') insertSuggestion(offer.index)
+                    else offer.finish()
+                    return
                 }
-                onDismissPrediction?.()
-                return
             }
             if (!disabled && (event.key === 'Backspace' || event.key === 'Delete')) {
                 const root = rootRef.current!
@@ -148,11 +176,7 @@ export const ComposerTextInput = forwardRef<HTMLTextAreaElement, Props>(function
         onCopy={event => { onCopy?.(event as unknown as Parameters<NonNullable<Props['onCopy']>>[0]); if (!event.defaultPrevented) copySelection(event) }}
         onCut={event => { onCut?.(event as unknown as Parameters<NonNullable<Props['onCut']>>[0]); if (!event.defaultPrevented) copySelection(event, true) }}
     />
-    {suggestion && <div aria-hidden="true" data-prompt-prediction=""
-        className={props.className + ' pointer-events-none min-w-0 select-none whitespace-pre-wrap break-words [grid-area:1/1]'}
-        style={{ color: 'var(--color-text)', opacity: 0.55, maxHeight: 'none', overflow: 'visible' }}>
-        {suggestion}<kbd className="ml-2 inline-block rounded border border-current px-1 align-middle font-sans text-[10px] leading-[14px]">Tab</kbd>
-    </div>}
+    {offer && <PromptPredictionPreview prediction={offer} placeholder={placeholder} className={props.className} reduceMotion={reducePredictionMotion} />}
     </>
 })
 

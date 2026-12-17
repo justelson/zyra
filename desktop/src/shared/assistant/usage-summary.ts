@@ -10,7 +10,7 @@ export type UsageEntry = Pick<AssistantSessionTurnUsageEntry, 'id' | 'model' | '
 export type UsageTotals = { input: number; output: number; cached: number; cacheWrite: number; tokens: number; costUsd: number; turns: number; meteredTurns: number; pricedTurns: number }
 export type UsageBreakdown = UsageTotals & { id: string; provider: string; model: string; harness?: UsageHarness }
 export type UsageDayModel = UsageBreakdown & { date: string }
-export type UsageSummary = { days: number; timeZone: string; fetchedAt: string; totals: UsageTotals; daily: Array<UsageTotals & { date: string }>; models: UsageBreakdown[]; /** Real date/model buckets; absent on legacy summaries, never inferred from totals. */ dayModels?: UsageDayModel[]; sources?: UsageSource[] }
+export type UsageSummary = { predictions?: import('./prediction-usage').PredictionUsage | null; days: number; timeZone: string; fetchedAt: string; totals: UsageTotals; daily: Array<UsageTotals & { date: string }>; models: UsageBreakdown[]; /** Real date/model buckets; absent on legacy summaries, never inferred from totals. */ dayModels?: UsageDayModel[]; sources?: UsageSource[] }
 export const emptyUsageTotals = (): UsageTotals => ({ input: 0, output: 0, cached: 0, cacheWrite: 0, tokens: 0, costUsd: 0, turns: 0, meteredTurns: 0, pricedTurns: 0 })
 const usageTotalFields = Object.keys(emptyUsageTotals()) as Array<keyof UsageTotals>
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0

@@ -1,4 +1,4 @@
-import { predictionPrompt, parsePrediction, PromptPredictions } from './prompt-prediction'
+import { PromptPredictions } from './prompt-prediction'
 import { canonicalCatalogConfigPatch, canonicalServiceTier } from './canonical-live-sync'
 import { findSupersededRuntimeCompactionIds } from './compaction-reconciliation'
 import { readUserTurnRootMessageId } from '../../../../src/user-turn-continuity.mjs'
@@ -507,6 +507,9 @@ export class AssistantService {
 
     constructor(private readonly options: AssistantServiceOptions = {}) {
         this.runtime = new ZyraRuntime()
+        this.predictions = new PromptPredictions(join(app.getPath('userData'), 'assistant', 'prediction-usage-v1.json'),
+            options.getAssistantPromptPredictionEnabled || (async () => false))
+        this.runtime.promptPredictions = this.predictions
         this.runtime.setPluginMcpConnections(this.pluginMcpConnections)
         this.runtime.setPluginAppViewSettingsResolver(async (pluginId) => {
             const catalog = await this.pluginRegistry.getCatalog()
@@ -1238,13 +1241,14 @@ export class AssistantService {
         const window = usageWindow(input, now)
         const turns = await this.persistence.readUsageTurns(window.since)
         const included = turns.filter(turn => !isAssistantDevelopmentChatFixtureSessionId(turn.sessionId))
-        if (!input.harness) return {success:true as const,summary:buildUsageSummary(included,input,now)}
+        const predictions = await this.predictions.summary(input, now)
+        if (!input.harness) return {success:true as const,summary:{...buildUsageSummary(included,input,now), predictions}}
         const { readHarnessUsage } = await import('./usage/harness-client')
         const external = await readHarnessUsage(input,await this.persistence.readUsageOwners(),await this.persistence.readUsageProjectPaths())
         const fallback = input.harness === 'zyra' || input.harness === 'all' ? usageProjectionFallback(included,external.coveredSessionIds) : []
         const zyra = buildUsageSummary(fallback,input,now)
         zyra.sources = [{ id:'zyra',state:'ready',files:1,records:fallback.length,updatedAt:now.toISOString() }]
-        return {success:true as const,summary:mergeUsageSummaries(zyra,external.summary)}
+        return {success:true as const,summary:{...mergeUsageSummaries(zyra,external.summary), predictions}}
     }
 
     async getSessionTurnUsage(input?: AssistantGetSessionTurnUsageInput) {
@@ -1744,36 +1748,22 @@ export class AssistantService {
         return renameAssistantSessionAction(this.actionDeps, sessionId, title, expectedTitle)
     }
 
-    private readonly predictions = new PromptPredictions()
+    private readonly predictions: PromptPredictions
 
-    async predictNextPrompt(sessionId: string, threadId: string, turnId: string) {
-        const empty = { success: true as const, suggestion: null }
-        if (!sessionId || !threadId || !turnId || !await this.options.getAssistantPromptPredictionEnabled?.()) return empty
+    async predictNextPrompt(sessionId: string, threadId: string, turnId: string, feedback?: import('../../shared/assistant/prediction-usage').PredictionFeedback) {
+        const empty = { success: true as const, suggestions: [] as string[] }
+        if (!sessionId || !threadId || !turnId || !await this.predictions.enabled()) return empty
         await this.ensureReady()
-        const target = () => {
+        const current = () => {
             const session = getSelectedSession(this.state.snapshot)
             const thread = getActiveThread(session)
             const turn = thread?.latestTurn
-            if (!session || session.id !== sessionId || !thread || thread.id !== threadId || thread.source === 'subagent'
-                || !thread.model || turn?.id !== turnId || turn.state !== 'completed' || !turn.completedAt
-                || thread.hasPendingApprovals || thread.hasPendingUserInputs) return null
-            const age = Date.now() - Date.parse(turn.completedAt)
-            if (!Number.isFinite(age) || age < -5000 || age > 90000) return null
-            return { session, thread, model: thread.model, assistantMessageId: turn.assistantMessageId }
+            return session?.id === sessionId && thread?.id === threadId && thread.source !== 'subagent'
+                && turn?.id === turnId && turn.state === 'completed' && !thread.hasPendingApprovals && !thread.hasPendingUserInputs
         }
-        const selected = target()
-        if (!selected) return empty
-        const { session, thread, model, assistantMessageId } = selected
-        const current = async () => await this.options.getAssistantPromptPredictionEnabled?.() && target()?.model === model
-        const suggestion = await this.predictions.once(JSON.stringify([sessionId, threadId, turnId]), async () => {
-            const lines = await this.persistence.readPredictionDialogue(threadId, turnId, assistantMessageId)
-            if (!lines.length || !await current()) return null
-            const result = await this.runtime.generateText(predictionPrompt(lines), {
-                cwd: this.getSessionRuntimeCwd(session, thread), model, effort: 'low', timeoutMs: 20000, requireExactModel: true
-            })
-            return result.success && result.model === model && await current() ? parsePrediction(result.text) : null
-        })
-        return { success: true as const, suggestion }
+        if (!current()) return empty
+        const suggestions = await this.predictions.read(turnId, feedback)
+        return current() && await this.predictions.enabled() ? { success: true as const, suggestions } : empty
     }
 
     async regenerateSessionTitle(sessionId: string, canonicalChatId?: string) {
@@ -2449,6 +2439,7 @@ export class AssistantService {
             this.realtimeVoiceRuntime.dispose()
             this.runtime.dispose()
             await this.pluginRegistry.dispose()
+            await this.predictions.flush()
             await this.persistence.close()
             this.foregroundPersistence?.close()
         })()

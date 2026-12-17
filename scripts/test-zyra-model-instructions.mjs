@@ -1,3 +1,4 @@
+import { createPredictionTurn } from '../src/prompt-predictions.mjs';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -29,7 +30,7 @@ try {
   const provider = (model, context) => {
     requests.push({ model: model.id, prompt: context.systemPrompt });
     const stream = new AssistantMessageEventStream();
-    const message = { role: 'assistant', api: model.api, provider: model.provider, model: model.id, usage, timestamp: Date.now(), stopReason: 'stop', content: [{ type: 'text', text: 'Fixture reply.' }] };
+    const message = { role: 'assistant', api: model.api, provider: model.provider, model: model.id, usage, timestamp: Date.now(), stopReason: 'stop', content: [{ type: 'text', text: context.systemPrompt.includes('[[zyra-next]]') ? 'Fixture reply.\n[[zyra-next]]["which part changed?","run the checks"]' : 'Fixture reply.' }] };
     queueMicrotask(() => { stream.push({ type: 'start', partial: message }); stream.push({ type: 'done', reason: 'stop', message }); stream.end(); });
     return stream;
   };
@@ -63,6 +64,14 @@ try {
   rmSync(config);
   assert.equal(await send(), baseline);
   assert.ok(requests.length >= 7);
+  const previous = requests.length;
+  const predictionTurn = createPredictionTurn();
+  await runZyraPrompt(runtime, 'Check the project.', { predictionTurn });
+  assert.equal(requests.length, previous + 1);
+  assert.deepEqual(predictionTurn.suggestions, ['which part changed?', 'run the checks']);
+  assert.equal(predictionTurn.input, usage.input);
+  assert.equal(runtime.session.agent.state.messages.at(-1).content[0].text, 'Fixture reply.');
+  assert.equal(await send(), baseline, 'prediction instructions are scoped to the opt-in turn');
   console.log('PASS: Zyra model notes reach only the exact model, preserve the chat prompt, reload safely, and keep routine work quiet.');
 } finally {
   await runtime?.session.dispose();

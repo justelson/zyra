@@ -516,8 +516,7 @@ async function checkRowHoverActions() {
         check(document.activeElement === target && !target.matches(':focus-visible'), 'A real pointer click retains ordinary focus')
         const selectedBackground = getComputedStyle(target).backgroundColor
         await movePointer(900, 750)
-        await sleep(200)
-        check(getComputedStyle(actions).opacity === '0', `${id}: clicking then leaving hides hover actions`)
+        await waitForCheck(() => getComputedStyle(actions).opacity === '0', `${id}: clicking then leaving hides hover actions`)
         check(actions.getBoundingClientRect().width >= 48, `${id}: hidden action targets retain a stable width`)
         check(getComputedStyle(target).backgroundColor === selectedBackground, 'Selected highlight remains after pointer leaves')
         if (id === 'child') check(row(id).querySelector<HTMLElement>('span.whitespace-nowrap.tabular-nums')!.getBoundingClientRect().width > 0, 'Recency remains readable after leaving the selected card')
@@ -529,8 +528,7 @@ async function checkRowHoverActions() {
         await keyboardFocusStyle(id, false)
         await movePointer(rect.left + 45, rect.top + rect.height / 2, true)
         await movePointer(900, 750)
-        await sleep(200)
-        check(getComputedStyle(actions).opacity === '0', 'Switching back to pointer selection does not retain keyboard reveal')
+        await waitForCheck(() => getComputedStyle(actions).opacity === '0', 'Switching back to pointer selection does not retain keyboard reveal')
         await movePointer(rect.left + 45, rect.top + rect.height / 2)
         await sleep(200)
         const menu = row(id).querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!

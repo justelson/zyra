@@ -14,7 +14,7 @@ assert.ok(begin >= 0 && end > begin)
 const shutdown = main.slice(begin, end)
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 const noop = () => undefined
-async function fixture(tasks: DeveloperTasks) {
+async function fixture(tasks: DeveloperTasks, installing = false) {
     const app = Object.assign(new EventEmitter(), { quit: () => { state.quits++ } })
     const state: any = {
         app, quits: 0, prevented: 0, quitCleanupComplete: false, quitCleanupStarted: false,
@@ -22,7 +22,7 @@ async function fixture(tasks: DeveloperTasks) {
         globalShortcut: { unregisterAll: noop }, browserRecordingOverlayManager: { dispose: noop },
         nativeOverlayManager: { dispose: noop }, browserViewManager: { dispose: noop },
         browserClientRuntime: null, disposeUpdater: noop,
-        shouldAbortUpdateQuit: () => false,
+        isUpdateQuitScheduled: () => installing, shouldAbortUpdateQuit: () => false,
         cancelPendingAppInstallation: async () => { state.installCancellations++ }, installCancellations: 0,
         assistantUtilityWindowManager: { dispose: async () => undefined },
         setupServices: { onboarding: { isAccessAllowed: () => true }, auth: { dispose: async () => undefined },
@@ -30,7 +30,8 @@ async function fixture(tasks: DeveloperTasks) {
             analytics: { capture: noop, flush: async () => undefined, shutdown: async () => undefined } },
         disposeAgentControlBroker: async () => undefined, disposeBrowserThreatProtectionService: async () => undefined,
         disposeAssistantService: async () => undefined, disposeDeveloperWorkflowTasks: () => tasks.dispose(),
-        rendererHangRecorder: { dispose: noop }, mainWindow: { isDestroyed: () => false, isVisible: () => true },
+        rendererHangRecorder: { dispose: noop }, mainWindow: { isDestroyed: () => false, isVisible: () => state.visible,
+            hide: () => { state.visible = false }, show: () => { state.visible = true } }, visible: true,
         log: { warn: noop, error: (...args: unknown[]) => state.errors.push(args) }, errors: [],
         dialog: { showErrorBox: noop }, createWindow: () => { throw Error('Unexpected window creation') }, ensureIpcHandlersRegistered: noop
     }
@@ -48,6 +49,7 @@ try {
     ;(tasks as any).processes.set(record.id, child)
     const state = await fixture(tasks)
     await delay(30)
+    assert.equal(state.visible, true, 'An ordinary quit does not hide the window early')
     assert.equal(state.prevented, 1)
     assert.equal(state.quits, 0, 'The actual Electron before-quit coordinator must wait for owned developer processes to close')
     await assert.rejects(tasks.start(directory, 'test'), /shutting down/)
@@ -63,8 +65,9 @@ try {
     await failed.workspace(directory)
     ;(failed as any).tasks.push({ ...record, state: 'running' })
     ;(failed as any).processes.set(record.id, { pid: 2147483000 })
-    const failure = await fixture(failed)
+    const failure = await fixture(failed, true)
     await delay(30)
+    assert.equal(failure.visible, true, 'A failed update save restores the owner window')
     assert.equal(failure.quits, 0, 'Task cleanup failure keeps the application alive rather than orphaning a process')
     assert.equal(failure.quitCleanupStarted, false, 'A failed cleanup permits a later quit retry')
     assert.equal(failure.installCancellations, 1, 'Failed local cleanup cancels any pending installation before retaining the app')

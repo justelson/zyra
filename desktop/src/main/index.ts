@@ -33,7 +33,7 @@ import { persistAssistantClipboardImage, resolveAssistantClipboardAttachment } f
 import { getCodexVoiceTranscriptionState } from './assistant/codex-voice-transcription'
 import { deleteVoiceHistory, getFailedVoiceRecording, listVoiceHistory, saveVoiceHistory, transcribeVoiceAndSave } from './assistant/voice-history'
 import { BrowserClientRuntime } from './browser-client-runtime'
-import { shouldAbortUpdateQuit, cancelPendingAppInstallation, receiveInstallerUpdateRequest, configureUpdateAnalytics, disposeUpdater, initializeUpdater, registerUpdateWindow } from './update/manager'
+import { isUpdateQuitScheduled, shouldAbortUpdateQuit, cancelPendingAppInstallation, receiveInstallerUpdateRequest, configureUpdateAnalytics, disposeUpdater, initializeUpdater, registerUpdateWindow } from './update/manager'
 import { registerFileProtocol } from './file-protocol'
 import { configureBrowserActionAnalytics, configureBrowserPermissionAnalytics, flushGlobalBrowserProfileStorage, isSafeBrowserNavigationUrl } from './ipc/handlers/browser-preview-handlers'
 import {
@@ -1369,6 +1369,7 @@ app.whenReady().then(async () => {
     })
 
     app.on('activate', function () {
+        if (quitCleanupStarted) return
         if (!mainWindow || mainWindow.isDestroyed()) {
             mainWindow = createWindow(true)
             ensureIpcHandlersRegistered(mainWindow)
@@ -1424,6 +1425,10 @@ app.on('before-quit', (event) => {
     event.preventDefault()
     if (quitCleanupStarted) return
     quitCleanupStarted = true
+    // The install dialog lives in a separate native overlay. Hide the chat
+    // before tearing that surface down, through the entire asynchronous save.
+    // The failure path below restores the window if persistence fails.
+    if (isUpdateQuitScheduled() && mainWindow && !mainWindow.isDestroyed()) mainWindow.hide()
     if (!setupServices.onboarding.isAccessAllowed()) {
         setupServices.analytics.capture({ event: 'zyra_v1_onboarding', properties: { action: 'abandoned', outcome: 'cancelled' } })
     }

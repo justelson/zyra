@@ -11,7 +11,7 @@ import { createInstallerRequests } from '../src/main/update/installer-requests'
 // Production manager + actual before-quit coordinator, with only the Electron
 // event loop and service boundaries replaced. Never launch an app or installer.
 const manager = ts.createSourceFile('manager.ts', readFileSync(resolve(import.meta.dir, '../src/main/update/manager.ts'), 'utf8'), ts.ScriptTarget.Latest, true)
-const names = new Set(['installerFlag', 'releaseInstallationResources', 'shouldAbortUpdateQuit', 'cancelPendingAppInstallation', 'hasCurrentManualInstallerRequest', 'receiveInstallerUpdateRequest', 'preflightAppUpdate', 'installAppUpdate', 'installPreflight'])
+const names = new Set(['installerFlag', 'releaseInstallationResources', 'isUpdateQuitScheduled', 'shouldAbortUpdateQuit', 'cancelPendingAppInstallation', 'hasCurrentManualInstallerRequest', 'receiveInstallerUpdateRequest', 'preflightAppUpdate', 'installAppUpdate', 'installPreflight'])
 const selected = manager.statements.filter(node => ts.isFunctionDeclaration(node) ? names.has(node.name?.text || '') : ts.isVariableStatement(node) && node.declarationList.declarations.some(declaration => names.has(declaration.name.getText(manager))))
 assert.equal(selected.length, names.size)
 const output = ts.transpileModule(selected.map(node => node.getText(manager)).join('\n'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText
@@ -39,6 +39,8 @@ try {
         prepareRuntimeInstallation: async () => { preparations++; if (prepareFails) throw Error('Worker cleanup has not finished. Installation has not started.') },
         cancelRuntimeInstallation: async () => { releases++ }
     }
+    let visible = true
+    const stages: string[] = []
     const context: Record<string, any> = {
         exports: {}, app, createInstallPreflight, createInstallerRequests, join, mkdirSync, writeFileSync, rmSync,
         installerRequests: null, installRelease: null, installVersion: null, installOperationId: '', readyOnQuit: null,
@@ -52,12 +54,13 @@ try {
         setUpdateState: (state: object) => { context.updateState = state }, log: { error: noop, warn: noop },
         quitCleanupComplete: false, quitCleanupStarted: false,
         flushGlobalBrowserProfileStorage: async () => { flushes++ },
-        globalShortcut: { unregisterAll: noop }, browserRecordingOverlayManager: { dispose: noop }, nativeOverlayManager: { dispose: noop }, browserViewManager: { dispose: noop }, browserClientRuntime: null, disposeUpdater: noop,
+        globalShortcut: { unregisterAll: noop }, browserRecordingOverlayManager: { dispose: noop }, nativeOverlayManager: { dispose: () => { stages.push(visible ? 'chat exposed' : 'overlay released') } }, browserViewManager: { dispose: noop }, browserClientRuntime: null, disposeUpdater: noop,
         assistantUtilityWindowManager: { dispose: async () => undefined },
         setupServices: { onboarding: { isAccessAllowed: () => true }, auth: { dispose: async () => undefined }, responseTiming: { dispose: async () => undefined }, analytics: { capture: noop, flush: async () => undefined, shutdown: async () => undefined } },
         disposeAgentControlBroker: async () => undefined, disposeBrowserThreatProtectionService: async () => undefined,
         disposeAssistantService: async () => undefined, disposeDeveloperWorkflowTasks: async () => undefined,
-        rendererHangRecorder: { dispose: noop }, mainWindow: { isDestroyed: () => false, isVisible: () => true },
+        rendererHangRecorder: { dispose: noop }, mainWindow: { isDestroyed: () => false, isVisible: () => visible,
+            hide: () => { visible = false; stages.push('owner hidden') }, show: () => { visible = true } },
         dialog: { showErrorBox: () => { throw Error('Unexpected persistence failure') } }, createWindow: noop, ensureIpcHandlersRegistered: noop
     }
     let releaseTelemetry!: () => void
@@ -80,10 +83,13 @@ try {
     assert.equal(existsSync(join(requests, `${first}.ready`)), false)
     assert.equal(existsSync(join(requests, `${first}.later`)), true)
     assert.equal(releases, 1, 'Failed preparation releases runtime admission exactly once')
+    assert.equal(visible, true, 'Failed preparation must leave the review available')
     prepareFails = false
     assert.equal((await attempt(second)).completed, true)
     const deadline = Date.now() + 500
     while (!existsSync(join(requests, `${second}.ready`)) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5))
+    assert.deepEqual(stages, ['owner hidden', 'overlay released'], 'Never expose a disconnected chat during native overlay teardown')
+    assert.equal(visible, false)
     assert.equal(timingSaved, true, 'Local persistence must proceed even while analytics is pending')
     assert.equal(flushes, 1, 'A failed pre-quit attempt must not abort the next successful quit')
     assert.equal(preparations, 2)

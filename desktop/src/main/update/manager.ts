@@ -512,6 +512,7 @@ async function releaseInstallationResources() {
     rmSync(installerFlag('pending'), { force: true }); rmSync(installerFlag('ready'), { force: true })
     await installRelease?.(); installRelease = null
 }
+export function isUpdateQuitScheduled() { return isInstallingUpdate && installQuitScheduled }
 export function shouldAbortUpdateQuit() { const blocked = abortUpdateQuit; abortUpdateQuit = false; return blocked }
 export async function cancelPendingAppInstallation(message: string, abortScheduledQuit = true) {
     if (!isInstallingUpdate) return

@@ -1,13 +1,21 @@
 import { useAppUpdates } from '@/lib/app-updates'
-import { AgentUpdateDialog } from './AgentUpdateDialog'
+import { createPortal } from 'react-dom'
+import { AgentUpdateDialog, InstallHandoff } from './AgentUpdateDialog'
 
 export function UpdateInstallConfirmation() {
     const { installConfirmationVersion, installPlan, installPreflightPending, pendingAction, actionError,
         cancelInstallUpdate, confirmInstallUpdate, refreshInstallPlan } = useAppUpdates()
-    // The accepted IPC result can arrive before Electron finishes persisting
-    // and quitting. Keep the installation surface up through that handoff.
-    return installConfirmationVersion || pendingAction === 'install' ? <AgentUpdateDialog kind="install" plan={installPlan}
-        checking={installPreflightPending} busy={pendingAction === 'install'} error={actionError}
-        onLater={cancelInstallUpdate} onRefresh={() => void refreshInstallPlan()}
-        onConfirm={stopBlockers => { void confirmInstallUpdate(stopBlockers) }} /> : null
+    const installing = pendingAction === 'install'
+    if (!installConfirmationVersion && !installing) return null
+    // The native dialog lives in a separate window. Cover the owner as well
+    // while saving, including a portal reset or a delayed Electron shutdown.
+    return <>
+        {installing && createPortal(<div className="install-owner-cover" aria-hidden="true">
+            <InstallHandoff />
+        </div>, document.body)}
+        <AgentUpdateDialog kind="install" plan={installPlan}
+            checking={installPreflightPending} busy={installing} error={actionError}
+            onLater={cancelInstallUpdate} onRefresh={() => void refreshInstallPlan()}
+            onConfirm={stopBlockers => { void confirmInstallUpdate(stopBlockers) }} />
+    </>
 }

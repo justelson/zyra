@@ -16,9 +16,29 @@ try {
         const wait = async (predicate, message) => { const end = Date.now() + 3000; while (!predicate() && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 20)); if (!predicate()) throw Error(message) }
         await wait(() => window.__updateFixture?.actions(), 'Real update provider mounts')
         const fixture = window.__updateFixture
+        const schedule = window.setTimeout
+        let renew
+        window.setTimeout = (task, ms, ...args) => {
+            if (ms > 45_000 && ms <= 50_000) renew = task
+            return schedule(task, ms, ...args)
+        }
         fixture.settleInitial()
         fixture.emit({ enabled: false, externalInstaller: { id: 'native-fixture', version: '0.7.2', agentServerUpdate: true } })
         await wait(() => document.querySelector('dialog')?.open && fixture.actions().installPlan?.state === 'ready', 'Native request opens the actual confirmation with reviewed idle state')
+        await wait(() => typeof renew === 'function', 'Open review schedules a fresh observation before expiry')
+        window.setTimeout = schedule
+        const initial = fixture.actions().installPlan
+        renew()
+        await wait(() => fixture.actions().installPlan && fixture.actions().installPlan !== initial, 'Renewal obtains a fresh plan')
+        if (fixture.calls.includes('install')) throw Error('Review renewal started an install')
+        // A suspended renderer can miss its timer. A late click may only
+        // request another review, never submit a stale plan or auto-confirm.
+        const expired = fixture.actions().installPlan
+        const realNow = Date.now
+        Date.now = () => realNow() + 65_000
+        try { await fixture.actions().confirmInstallUpdate(false) } finally { Date.now = realNow }
+        if (fixture.calls.includes('install')) throw Error('Expired plan reached the installer')
+        await wait(() => fixture.actions().installPlan && fixture.actions().installPlan !== expired, 'The open review is refreshed')
         fixture.failInstall()
         await fixture.actions().confirmInstallUpdate(false)
         await wait(() => fixture.actions().pendingAction === null, 'Failed install releases pending action')
@@ -42,6 +62,11 @@ try {
         await fixture.actions().confirmInstallUpdate(false)
         await wait(() => document.querySelector('dialog[open][data-installing] [role="status"]')?.textContent.includes('Starting installation'), 'Successful confirmation stays in handoff until quit')
         if (document.querySelector('dialog button')) throw Error('Installation was left actionable after acceptance')
+        const handoff = document.querySelector('dialog[open][data-installing]')
+        handoff.close() // simulate losing the native overlay before the main window exits
+        if (!document.querySelector('body > .install-owner-cover .install-handoff')) throw Error('Missing owner-window handoff after overlay removal')
+        fixture.emit({ errorContext: 'install', message: 'Could not finish saving' })
+        await wait(() => !document.querySelector('.install-owner-cover'), 'A failed shutdown restores the owner')
         console.log('PASS actual update provider/confirmation/modal: native and automatic failures stay visible on one surface without implicit retries')
     }
     await writeFile(join(directory, 'main.cjs'), `const{app,BrowserWindow}=require('electron');app.setPath('userData',${JSON.stringify(join(directory, 'profile'))});const timer=setTimeout(()=>app.exit(1),15000);app.whenReady().then(async()=>{const win=new BrowserWindow({show:false,width:900,height:700,webPreferences:{offscreen:true,sandbox:true,contextIsolation:true,nodeIntegration:false,backgroundThrottling:false}});await win.loadFile(${JSON.stringify(join(directory, 'index.html'))});const result=await win.webContents.executeJavaScript(${JSON.stringify(`(${check})()`)});console.log('PASS hidden install failure feedback');clearTimeout(timer);win.destroy();app.exit(0)}).catch(error=>{console.error(error);app.exit(1)});`)

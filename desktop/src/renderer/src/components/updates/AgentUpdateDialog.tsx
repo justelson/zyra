@@ -11,6 +11,14 @@ export const updateBlockerRows = [
     ['workspaceRequests', 'Desktop operations', Wrench], ['externalTools', 'External tool sessions', Server]
 ] as const
 
+export function InstallHandoff({ titleId, descriptionId }: { titleId?: string; descriptionId?: string }) {
+    return <div className="install-handoff" role="status">
+        <Loader2 size={24} className="motion-safe:animate-spin" aria-hidden="true" />
+        <h2 id={titleId}>Starting installation…</h2>
+        <p id={descriptionId}>Zyra is saving your work and closing for the update.</p>
+    </div>
+}
+
 export function AgentUpdateDialog({ plan, kind, busy = false, checking = false, error, onLater, onConfirm, onRefresh }: {
     plan: AgentUpdatePlan | null
     kind: 'install' | 'runtime'
@@ -38,11 +46,7 @@ export function AgentUpdateDialog({ plan, kind, busy = false, checking = false, 
     return <NativeOverlayPortal onReady={() => { if (ref.current && !ref.current.open) { ref.current.showModal(); ref.current.querySelector<HTMLButtonElement>('[data-update-later]')?.focus() } }}>
         <dialog ref={ref} className="update-install-confirmation" data-installing={installing || undefined} aria-labelledby={titleId} aria-describedby={descriptionId} aria-busy={busy || checking}
             onCancel={event => { event.preventDefault(); cancel() }}>
-            {installing ? <div className="install-handoff" role="status">
-                <Loader2 size={24} className="motion-safe:animate-spin" aria-hidden="true" />
-                <h2 id={titleId}>Starting installation…</h2>
-                <p id={descriptionId}>Zyra is saving your work and closing for the update.</p>
-            </div> : <>
+            {installing ? <InstallHandoff titleId={titleId} descriptionId={descriptionId} /> : <>
             <header>
                 <div className="agent-update-heading"><h2 id={titleId}>{plan?.repair ? 'Repair installation?' : kind === 'install' ? 'Install update?' : 'Update agent?'}</h2>
                     <SettingsInfoTooltip label="About this update">{plan?.repair ? 'The prior agent has stopped. Repair replaces files without starting work. Later keeps the installation paused.' : 'Save unsent messages and unsaved edits first. Stop all ends agent-owned work in this installation only. Chat history stays. Later keeps work running.'}</SettingsInfoTooltip>

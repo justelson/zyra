@@ -5,6 +5,17 @@
 }
 .update-install-confirmation::backdrop { background: #0008; backdrop-filter: blur(3px); }
 .update-install-confirmation[data-installing]::backdrop { background: var(--settings-bg, #141414); backdrop-filter: none; }
+.install-owner-cover {
+    position: fixed; inset: 0; z-index: 2147483647; display: grid; place-items: center;
+    background: linear-gradient(var(--settings-bg, #141414), var(--settings-bg, #141414)), #141414;
+    color: var(--settings-text); -webkit-app-region: no-drag;
+}
+.install-owner-cover .install-handoff {
+    box-sizing: border-box; width: min(440px, calc(100vw - 24px)); border-radius: 9px;
+    border: 1px solid var(--settings-border-strong); background: var(--settings-popover); box-shadow: 0 20px 70px #0005;
+}
+.install-owner-cover h2 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -.015em; }
+.install-owner-cover p { margin: 6px 0 0; font-size: 12px; line-height: 18px; color: var(--settings-text-secondary); }
 .install-handoff { display: grid; justify-items: center; text-align: center; padding: 32px 20px; }
 .install-handoff svg { margin-bottom: 14px; color: var(--accent-primary); }
 .update-install-confirmation .install-handoff p { white-space: normal; }

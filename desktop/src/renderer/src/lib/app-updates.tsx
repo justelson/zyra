@@ -273,6 +273,17 @@ export function AppUpdatesProvider({ children }: { children: ReactNode }) {
             setActionError(error instanceof Error ? error.message : 'Could not check the agent.')
         } finally { if (generation === preflightGeneration.current) setInstallPreflightPending(false) }
     }
+    // A backgrounded review may outlive its one-minute plan. Renew only
+    // the observation, never consent or a stop-blockers decision.
+    useEffect(() => {
+        if (!installConfirmationVersion || !installPlan || installPlan.state === 'unknown' || pendingAction || installPreflightPending) return
+        const expires = Date.parse(installPlan.expiresAt)
+        if (!Number.isFinite(expires)) return
+        const timer = window.setTimeout(() => {
+            if (installPlanRef.current === installPlan) void refreshInstallPlan()
+        }, Math.max(1_000, expires - Date.now() - 10_000))
+        return () => window.clearTimeout(timer)
+    }, [installPlan, installConfirmationVersion, pendingAction, installPreflightPending])
     // Every renderer entry point reviews the agent before any installer IPC.
     const installUpdate = async (): Promise<DevScopeUpdateActionResult | null> => {
         if (pendingActionRef.current) return null
@@ -297,7 +308,12 @@ export function AppUpdatesProvider({ children }: { children: ReactNode }) {
         const version = installConfirmationRef.current
         const plan = installPlanRef.current
         if (!version || version !== installableUpdateVersion(stateRef.current) || pendingActionRef.current || installPreflightPending || !plan || plan.state === 'unknown') return null
-        if (plan.state === 'blocked' && !stopBlockers) return null
+        if (plan !== installPlan || (plan.state === 'blocked') !== stopBlockers) return null
+        const expires = Date.parse(plan.expiresAt)
+        if (!Number.isFinite(expires) || expires <= Date.now() + 2_000) {
+            await refreshInstallPlan()
+            return null
+        }
         const result = await runAction('install', () => window.devscope.updates.installUpdate({ planId: plan.id, stopBlockers }))
         if (result?.accepted && result.completed) {
             installConfirmationRef.current = null; setInstallConfirmationVersion(null)

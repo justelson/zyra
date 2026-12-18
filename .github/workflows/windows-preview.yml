@@ -32,6 +32,7 @@ on:
 
 permissions:
   contents: read
+  actions: read # Verify the sibling job on this exact run attempt before upload.
 
 # Supersede only this PR/target. Direct requests use their exact SHA as scope.
 # An unrelated contributor's request must not cancel an in-flight installer.
@@ -41,7 +42,13 @@ concurrency:
 
 jobs:
   preview:
-    name: Requested Windows installer
+    # Two hosted machines: Electron/latency checks never share a profile, CPU,
+    # native modules or generated inputs with packaging. Queue checks first.
+    name: Windows preview (${{ matrix.lane }})
+    strategy:
+      fail-fast: true
+      matrix:
+        lane: [checks, package]
     runs-on: windows-2025
     timeout-minutes: 75
     env:
@@ -70,6 +77,7 @@ jobs:
           if ($env:ZYRA_BUILD_SOURCE_PR -and $env:ZYRA_BUILD_SOURCE_PR -cnotmatch '^[1-9][0-9]*$') { throw 'Source PR must be a positive number.' }
           if ($env:ZYRA_BUILD_REQUEST_ID -and $env:ZYRA_BUILD_REQUEST_ID -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$') { throw 'Invalid explicit request identity.' }
           if ($env:ZYRA_BUILD_TARGET -ne 'windows-x64') { throw 'Unsupported dev preview target.' }
+          "npm_config_cache=$env:RUNNER_TEMP/preview-npm" >> $env:GITHUB_ENV
 
       - name: Check out trusted workflow tools
         uses: actions/checkout@v4
@@ -106,40 +114,99 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
+      # Hash the original locks, before the run-specific version rewrite.
+      # Restore only npm's content-addressed downloads, never installed trees,
+      # npx executables, native build outputs, credentials or installer files.
+      - name: Restore npm downloads
+        id: npm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/preview-npm/_cacache
+          key: preview-npm-v1-${{ runner.os }}-${{ runner.arch }}-node22-${{ hashFiles('source/package-lock.json', 'source/desktop/package-lock.json') }}
+
       - name: Prepare isolated preview version
         run: node ../control/desktop/scripts/release/build-preview.mjs prepare .
 
       - name: Install root dependencies
-        run: npm ci --ignore-scripts --no-audit --no-fund
+        run: npm ci --ignore-scripts --no-audit --no-fund --prefer-offline
 
       - name: Install Desktop dependencies
-        run: npm --prefix desktop ci --no-audit --no-fund
+        run: npm --prefix desktop ci --no-audit --no-fund --prefer-offline
 
       - name: Check preview isolation contracts
+        if: matrix.lane == 'package'
         run: npm --prefix desktop run test:preview-infra
 
       - name: Verify requested Dev channel behavior
+        if: matrix.lane == 'checks'
         run: npm --prefix desktop run test:dev-preview-behavior
 
       - name: Typecheck packaged Desktop contracts
+        if: matrix.lane == 'package'
         run: npm --prefix desktop run typecheck
 
       - name: Verify public source privacy
+        if: matrix.lane == 'package'
         run: npm run privacy-check
 
       - name: Verify native terminal ABI
+        if: matrix.lane == 'package'
         run: npm --prefix desktop run test:native-abi
 
       - name: Validate source after tests before branding generation
         run: node ../control/desktop/scripts/release/build-preview.mjs validate .
 
+      - name: Save npm downloads once on a cold run
+        if: matrix.lane == 'checks' && steps.npm-cache.outputs.cache-primary-key && steps.npm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/preview-npm/_cacache
+          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
+
       - name: Prepare native icons
+        if: matrix.lane == 'package'
         run: python -m pip install --disable-pip-version-check Pillow==11.3.0 && npm --prefix desktop run brand:release-assets -- --preview
 
       - name: Build and validate personal preview
+        if: matrix.lane == 'package'
         run: node ../control/desktop/scripts/release/build-preview.mjs build .
 
+      # A downstream `needs` job would require transferring the unapproved
+      # installer. Keep it on this VM until the checks job (including cleanup)
+      # has succeeded. Partial reruns cannot borrow a previous attempt's result.
+      - name: Require successful checks for this attempt
+        id: join
+        if: matrix.lane == 'package' || github.run_attempt != '1'
+        timeout-minutes: 20
+        uses: actions/github-script@v8
+        env:
+          PREVIEW_LANE: ${{ matrix.lane }}
+        with:
+          retries: 2
+          script: |
+            const attempt = Number(process.env.GITHUB_RUN_ATTEMPT)
+            const peer = process.env.PREVIEW_LANE === 'checks' ? 'package' : 'checks'
+            for (;;) {
+              const { data } = await github.request('GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}/jobs', {
+                ...context.repo, run_id: context.runId, attempt_number: attempt
+              })
+              const matches = data.jobs.filter(job => job.name === `Windows preview (${peer})`)
+              const [job] = matches
+              if (matches.length !== 1 || job.run_id !== context.runId || job.head_sha !== context.sha ||
+                  (job.run_attempt != null && job.run_attempt !== attempt)) {
+                throw new Error('Preview checks not uniquely identified for this attempt. Re-run all jobs together.')
+              }
+              // A checks-only rerun must not turn green without an installer job.
+              if (peer === 'package') return
+              if (job.status === 'completed') {
+                if (job.conclusion !== 'success') throw new Error(`Preview checks: ${job.conclusion}`)
+                break
+              }
+              await new Promise(resolve => setTimeout(resolve, 15000))
+            }
+
       - name: Upload installer and checksums
+        if: matrix.lane == 'package' && steps.join.outcome == 'success'
         id: installer
         uses: actions/upload-artifact@v4
         with:
@@ -150,6 +217,7 @@ jobs:
           retention-days: 7
 
       - name: Upload small provenance record
+        if: matrix.lane == 'package' && steps.join.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: zyra-preview-provenance-${{ github.run_id }}-${{ github.run_attempt }}
@@ -160,6 +228,7 @@ jobs:
           retention-days: 7
 
       - name: Show download and source identity
+        if: matrix.lane == 'package'
         shell: pwsh
         env:
           ARTIFACT_URL: ${{ steps.installer.outputs.artifact-url }}

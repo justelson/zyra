@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 
 const desktop = fileURLToPath(new URL('../', import.meta.url))
 const { scripts } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url)))
+const hosted = process.env.GITHUB_ACTIONS === 'true'
 const checks = scripts['test:dev-preview-behavior:serial'].split(' && ')
 
 // Keep a single source of truth. Unknown checks stay on the UI lane, and
@@ -35,17 +36,26 @@ function run(check) {
 
 async function runPlan(plan) {
     for (const lanes of plan) {
+        const phaseStart = performance.now()
         let failed = false
         const results = await Promise.allSettled(lanes.map(async lane => {
             for (const check of lane) {
                 if (failed) return
+                const start = performance.now()
                 try { await run(check) }
                 catch (error) { failed = true; throw error }
+                finally {
+                    if (hosted) console.log(`Preview timing: ${check} - ${Math.round(performance.now() - start)} ms`)
+                }
             }
         }))
+        if (hosted) {
+            const phase = lanes.length === 1 ? 'exclusive' : 'parallel'
+            console.log(`Preview timing: ${phase} behavior checks - ${Math.round(performance.now() - phaseStart)} ms`)
+        }
         const failure = results.find(result => result.status === 'rejected')
         if (failure) throw failure.reason
     }
 }
 
-await runPlan(previewPlan(process.env.GITHUB_ACTIONS === 'true'))
+await runPlan(previewPlan(hosted))

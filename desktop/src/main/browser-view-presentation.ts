@@ -6,6 +6,7 @@ type ManagedBrowserPresentation = {
     presentationScale: number
     controlViewport: { width: number; height: number; visible: boolean }
     controlViewportListeners: Set<() => void>
+    onControl?: () => void
     retainedForAgent: boolean
 }
 
@@ -16,9 +17,9 @@ function apply(entry: ManagedBrowserPresentation): void {
     entry.guest.setZoomFactor(Math.max(0.01, entry.userZoomFactor * entry.presentationScale))
 }
 
-export function registerManagedBrowserPresentation(guest: WebContents): void {
+export function registerManagedBrowserPresentation(guest: WebContents, onControl?: () => void): void {
     if (managedPresentations.has(guest.id)) return
-    managedPresentations.set(guest.id, { guest, userZoomFactor: 1, presentationScale: 1, controlViewport: { width: 1200, height: 800, visible: false }, controlViewportListeners: new Set(), retainedForAgent: false })
+    managedPresentations.set(guest.id, { guest, onControl, userZoomFactor: 1, presentationScale: 1, controlViewport: { width: 1200, height: 800, visible: false }, controlViewportListeners: new Set(), retainedForAgent: false })
     guest.once('destroyed', () => managedPresentations.delete(guest.id))
 }
 
@@ -39,6 +40,7 @@ export function setManagedBrowserControlViewport(guest: WebContents, viewport: {
 export function subscribeManagedBrowserControlViewport(guest: WebContents, listener: () => void): () => void {
     const entry = managedPresentations.get(guest.id)
     if (!entry) return () => {}
+    entry.onControl?.()
     entry.retainedForAgent = true
     // Hidden control needs live animation frames only for the duration of a lease.
     if (!entry.controlViewportListeners.size && !guest.isDestroyed()) guest.setBackgroundThrottling(false)

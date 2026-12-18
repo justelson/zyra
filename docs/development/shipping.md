@@ -14,6 +14,35 @@ Source changes and installer publication are separate operations. Use short-live
 
 [Fast validation](fast-validation.md) names the owning tests. Quick checks are not full release acceptance. Unknown or cross-platform behavior needs explicit broader validation; do not claim it passed from a focused test.
 
+## Preview commands
+
+Run from the repository root. The local development session and the personal Windows installer are separate choices.
+
+| Goal | Command |
+| --- | --- |
+| Iterate on UI in an isolated Electron session with renderer hot reload | `npm run preview:local` |
+| Inspect the local launch plan without starting anything | `npm run preview:local -- --dry-run` |
+| Check the committed source and see whether a build already exists | `npm run preview:ship -- --dry-run` |
+| Request or attach to a build and return its link without downloading | `npm run preview:ship -- --no-wait` |
+| Watch the exact build and obtain a verified installer | `npm run preview:ship` |
+| Also request an authorized Windows upgrade with native confirmation | `npm run preview:ship -- --install` |
+| Read current jobs, timings and last recorded local stage | `npm run preview:status` |
+| Compare installed Preview and active server to the hosted receipt | `npm run preview:status -- --inspect` |
+| Continue monitoring or resume a download, never dispatch | `npm run preview:resume` |
+| Continue through an explicitly authorized upgrade | `npm run preview:resume -- --install` |
+
+**Local iteration.** Use installed root and Desktop development dependencies. Launch from a trusted checkout. The temporary profile and agent namespace are disposable; quit the session normally to discard its data. No personal chats or credentials are copied. It is not a sandbox: code and tools still run as the OS user. Only renderer changes support hot reload; restart the development session for agent or main process changes. Exercise the installed build separately before claiming packaged acceptance.
+
+**Before shipping.** Use Node 22, Git, `gh` authenticated to GitHub.com and Python 3.8+ on PATH as `python` for safe ZIP extraction. No global Zyra command or new token is needed. Use a trusted checkout. Finish scoped tests and any required final-head reviews first. The commands never commit, push, approve reviews or merge. The matching public branch must already point to HEAD; `--pr N` instead checks an open in-repository PR at that exact SHA and passes the PR to the helper. New shipments reject dirty work by default. `--sha <full-lowercase-HEAD>` explicitly chooses the committed snapshot **excluding** local changes. Status or non-installing resume may name a previous SHA. The source, helper and automation branch come from the relay's `scripts/ci/relay/wrangler.jsonc`.
+
+**Recovery.** Keep `docs.local/preview/<sha>/delivery.json` with the ignored per-run and attempt evidence. It is a local record, never permission to install. Use `npm run --silent preview:status -- --offline --json` for an offline snapshot. Otherwise the hosted run is refreshed. `--json` emits an envelope with `ok`, source SHA, stage, remote identity, receipt and available results; failures report `ok: false` and an error. Exit 1 indicates an error; 2 means a requested installation or activation is still pending. A successful status lookup alone does not mean a successful build. Use `--help` for flags.
+
+The shipper locks concurrent local requests per commit and records a unique request before dispatch. After lost acknowledgement use `preview:resume`: it matches the exact request, never an unrelated same-commit run. For an initial request without local state it searches the helper's retention window for the matching SHA. Queued runs are watched, successful runs are reused, and failed, cancelled, expired or uncertain deliveries are not retried automatically. `npm run preview:ship -- --retry` is an explicit new request after a known terminal run. Never use it to resolve an uncertain dispatch. A changed run attempt stops a pinned delivery; inspect the run and the stored receipt rather than silently switching artifacts.
+
+Six workers fetch 4 MiB ranges, retry transient failures and reuse completed chunks for the same artifact and digest. Servers without range support use a single download. Both Actions archives must match their GitHub digests. The installer and independent provenance must agree on the exact manifest, checksums, request, source, helper revision, target and run attempt. A matching installed build needs only the small provenance check for `--install`. The upgrade path requires an existing recognized per-user Preview install, an idle verified agent, root and Desktop dependencies, and at least 3 GiB free on the installation and temporary volumes after download (more for large payloads). A verified installer and small provenance archive are retained; newly downloaded redundant installer ZIPs are discarded. On an interrupted native launch inspect the installer and installed identity before proceeding. A missing or uncertain registration blocks unattended upgrades; install the verified build manually for first setup. If Preview itself is running the delivery turn, finish that work before continuing the install from a separate terminal. Never simulate native consent. If activation is pending, use the background agent controls below and recheck `preview:status -- --inspect`.
+
+**Helper rollout.** Deploy the reviewed `.github/workflows/windows-preview.yml` and `desktop/scripts/release/build-preview.mjs` to the trusted helper automation branch as a separate authorized change. Updating the source checkout alone does not change hosted automation. Dispatch remains manual. Two Windows runners isolate behavior checks from packaging. Only npm's content-addressed download cache is reused, keyed by the original lockfiles. Package validation, privacy, ABI checks, and native fresh/repeat install probes remain mandatory. The package runner waits for successful checks on the same run, attempt and helper commit before upload. Rerun **all** jobs together; a partial retry is not a valid installer. Compare job and substep timings on the first live run. Parallelism needs two available runner slots and can consume more runner minutes.
+
 ## Pre-install agent handoff
 
 Native update entry points flag the bundled agent update before installation. A custom Zyra dialog lists observed blockers and offers **Stop all and update** or **Later**. Stop applies only to the selected Runtime namespace and instance. Unknown state, older connected clients or unconfirmed cleanup block installation. Later does not schedule installation when a turn ends.

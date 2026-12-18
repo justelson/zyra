@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
+import { load as loadWorkflow } from 'js-yaml'
 import { readFile, writeFile, mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
+import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { previewVersion, previewBuilderConfig, preparePreview, previewRequestIdentity, validatePreviewWorktree } from './release/build-preview.mjs'
@@ -233,6 +235,77 @@ assert.match(workflow, /default: windows-x64/)
 assert.match(workflow, /brand:release-assets -- --preview/)
 assert.match(workflow, /persist-credentials: false/)
 assert.doesNotMatch(workflow, /gh release|release:package|build-tui-release/)
+const definition = loadWorkflow(workflow)
+assert.deepEqual(Object.keys(definition.on), ['workflow_dispatch'])
+assert.deepEqual(definition.permissions, { contents: 'read', actions: 'read' })
+assert.deepEqual(Object.keys(definition.jobs), ['preview'])
+const { strategy, steps, name } = definition.jobs.preview
+assert.deepEqual(strategy.matrix, { lane: ['checks', 'package'] })
+assert.equal(strategy['fail-fast'], true)
+assert.equal(name, 'Windows preview (${{ matrix.lane }})')
+const packageOnly = "matrix.lane == 'package'"
+const step = command => {
+    const matches = steps.filter(s => s.run?.includes(command))
+    assert.equal(matches.length, 1, command)
+    return matches[0]
+}
+const restore = steps.find(s => s.uses?.startsWith('actions/cache/restore@'))
+const save = steps.find(s => s.uses?.startsWith('actions/cache/save@'))
+assert.ok(steps.indexOf(steps.find(s => s.with?.path === 'source')) < steps.indexOf(restore))
+assert.ok(steps.indexOf(restore) < steps.indexOf(step('build-preview.mjs prepare .')), 'Cache key must precede run-specific version rewrites')
+assert.match(restore.with.key, /hashFiles\('source\/package-lock.json', 'source\/desktop\/package-lock.json'\)/)
+assert.equal(restore.with['restore-keys'], undefined)
+assert.equal(save.with.key, '${{ steps.npm-cache.outputs.cache-primary-key }}')
+for (const cache of [restore, save]) assert.equal(cache.with.path, '${{ runner.temp }}/preview-npm/_cacache')
+for (const command of ['build-preview.mjs prepare .', 'npm ci --ignore-scripts', 'npm --prefix desktop ci', 'build-preview.mjs validate .'])
+    assert.equal(step(command).if, undefined, `Both worktrees must run ${command}`)
+assert.equal(step('run test:dev-preview-behavior').if, "matrix.lane == 'checks'")
+const validate = steps.indexOf(step('build-preview.mjs validate .'))
+for (const command of ['run test:preview-infra', 'run typecheck', 'run privacy-check', 'run test:native-abi']) {
+    assert.equal(step(command).if, packageOnly)
+    assert.ok(steps.indexOf(step(command)) < validate)
+}
+assert.ok(steps.indexOf(step('run test:dev-preview-behavior')) < validate)
+const gate = steps.find(s => s.uses?.startsWith('actions/github-script@'))
+const buildStep = step('build-preview.mjs build .')
+assert.equal(buildStep.if, packageOnly)
+assert.ok(validate < steps.indexOf(buildStep) && steps.indexOf(buildStep) < steps.indexOf(gate))
+assert.equal(gate.id, 'join')
+assert.equal(gate.if, `${packageOnly} || github.run_attempt != '1'`)
+assert.equal(gate.env.PREVIEW_LANE, '${{ matrix.lane }}')
+assert.ok(gate['timeout-minutes'] > 0)
+assert.doesNotMatch(workflow, /continue-on-error/)
+const uploads = steps.filter(s => s.uses?.startsWith('actions/upload-artifact@'))
+assert.equal(uploads.length, 2)
+for (const upload of uploads) {
+    assert.equal(upload.if, `${packageOnly} && steps.join.outcome == 'success'`)
+    assert.ok(steps.indexOf(gate) < steps.indexOf(upload))
+    assert.ok(upload.with.name.endsWith('-${{ github.run_id }}-${{ github.run_attempt }}'))
+}
+
+// Exercise the actual inline join, without a token, network, runner or real timers.
+const join = new (async () => {}).constructor('github', 'context', 'process', 'setTimeout', gate.with.script)
+const context = { repo: { owner: 'example', repo: 'helper' }, runId: 123, sha: 'b'.repeat(40) }
+const success = { name: 'Windows preview (checks)', run_id: 123, run_attempt: 2, head_sha: context.sha,
+    status: 'completed', conclusion: 'success' }
+async function simulateJoin(lane, ...polls) {
+    const github = { request: async (route, params) => {
+        assert.equal(route, 'GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}/jobs')
+        assert.deepEqual(params, { ...context.repo, run_id: 123, attempt_number: 2 })
+        assert.ok(polls.length, 'Unexpected poll')
+        return { data: { jobs: polls.shift() } }
+    } }
+    await join(github, context, { env: { GITHUB_RUN_ATTEMPT: '2', PREVIEW_LANE: lane } }, resolve => resolve())
+    assert.equal(polls.length, 0, 'No upload while checks are pending')
+}
+await simulateJoin('package', [{ ...success, status: 'in_progress', conclusion: null }], [success])
+await simulateJoin('checks', [{ ...success, name: 'Windows preview (package)', status: 'in_progress', conclusion: null }])
+await assert.rejects(simulateJoin('checks', [success]), /Preview checks/)
+for (const jobs of [[], [success, success], ...[
+    { name: 'Other' }, { run_id: 456 }, { run_attempt: 1 }, { head_sha: 'a'.repeat(40) },
+    { conclusion: 'failure' }, { conclusion: 'cancelled' }, { conclusion: 'skipped' }, { conclusion: null }
+].map(change => [{ ...success, ...change }])]) await assert.rejects(simulateJoin('package', jobs), /Preview checks/)
+
 const root = await mkdtemp(path.join(tmpdir(), 'zyra-preview-contract-'))
 try {
     await mkdir(path.join(root, 'desktop'))
@@ -272,7 +345,13 @@ try {
     }
     assert.equal(git('rev-parse', 'HEAD'), sha, 'CI-only version derivation does not invent a source commit')
     await assert.rejects(validatePreviewWorktree(root, { ...env, ZYRA_BUILD_SOURCE_SHA: 'a'.repeat(40) }), /does not match requested SHA/)
-    await validatePreviewWorktree(root, env)
+    // Exercise only the CLI's non-building validation phase on the disposable fixture.
+    const summary = path.join(root, '.release', 'timings.md')
+    const timing = execFileSync(process.execPath, [fileURLToPath(new URL('./release/build-preview.mjs', import.meta.url)), 'validate', root], {
+        encoding: 'utf8', env: { ...process.env, ...env, GITHUB_ACTIONS: 'true', RUNNER_ENVIRONMENT: 'github-hosted', GITHUB_STEP_SUMMARY: summary }
+    }).trim()
+    assert.match(timing, /^Preview timing: Validate source after tests - \d+ ms$/)
+    assert.equal(await readFile(summary, 'utf8'), `- ${timing}\n`)
     await mkdir(path.join(root, 'desktop', 'node_modules'), {recursive:true})
     await writeFile(path.join(root, 'desktop', 'node_modules', 'generated-fixture'), 'expected derived dependency output')
     await validatePreviewWorktree(root, env)

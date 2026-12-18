@@ -1,4 +1,4 @@
-import { mayActivateBrowserShell } from './browser-input-ownership'
+import { isBackgroundBrowserInput, mayActivateBrowserShell, setBackgroundBrowserPage } from './browser-input-ownership'
 import { handleGuestAppShortcut, isRecordingShortcut } from './keybindings'
 import { randomUUID } from 'node:crypto'
 import { addNativeWindowView } from './native-view-layers'
@@ -169,6 +169,11 @@ export class BrowserPopupManager {
             if (!ownerWindow || !id || id.length > 100) return { success: false as const, error: 'The Browser window identity is invalid.' }
             const popup = [...(this.activeByOwner.get(ownerWindow) || [])].find((candidate) => candidate.id === id && !candidate.disposed)
             if (!popup || popup.shellWindow.isDestroyed()) return { success: false as const, error: 'That Browser window has closed.' }
+            if (isBackgroundBrowserInput(popup.pageContents)) {
+                setBackgroundBrowserPage(popup.pageContents, false)
+                popup.shellWindow.setSkipTaskbar(false)
+                popup.shellWindow.setFocusable(true)
+            }
             if (popup.shellWindow.isMinimized()) popup.shellWindow.restore()
             popup.shellWindow.show()
             popup.shellWindow.focus()
@@ -375,7 +380,7 @@ export class BrowserPopupManager {
                 }
             }
             if (intent.kind === 'tab') {
-                this.options.requestTab(ownerWindow, sourceGuestWebContentsId, details.url === 'about:blank' ? '' : details.url, intent.activate)
+                this.options.requestTab(ownerWindow, sourceGuestWebContentsId, details.url === 'about:blank' ? '' : details.url, intent.activate && !isBackgroundBrowserInput(sourceContents))
                 return { action: 'deny' }
             }
             if (this.managedCount(ownerWindow) >= MAX_MANAGED_BROWSER_POPUPS) {
@@ -447,6 +452,13 @@ export class BrowserPopupManager {
                 manuallyLoad = true
             }
             pageContents = pageView.webContents
+            // Keep script-created windows in the Browser window list. Only a
+            // user selecting one should give it a taskbar entry or show it.
+            if (isBackgroundBrowserInput(sourceContents)) {
+                shellWindow.setSkipTaskbar(true)
+                shellWindow.setFocusable(false)
+                setBackgroundBrowserPage(pageContents, true)
+            }
             popup = {
                 id,
                 ownerWindow,
@@ -555,7 +567,7 @@ export class BrowserPopupManager {
         })
         shellWindow.webContents.on('did-finish-load', () => {
             publish()
-            if (!shellWindow.isDestroyed()) {
+            if (!shellWindow.isDestroyed() && !isBackgroundBrowserInput(pageContents)) {
                 // The user may have switched apps while the popup shell loaded.
                 if (popup.activateOnReady && this.isForegroundSource(sourceContents, popup.ownerWindow)) {
                     shellWindow.show()

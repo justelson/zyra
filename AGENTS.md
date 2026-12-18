@@ -90,6 +90,11 @@ This project is Zyra, a local CLI built on top of the Pi SDK.
 - Run syntax checks or the relevant smoke test before calling work done.
 - Commit meaningful checkpoints when asked, but do not include generated dependency folders, private local memory, sessions, or raw private exports.
 
+## Preview delivery
+
+- For a fast local UI iteration use `npm run preview:local` (disposable development profile). For an explicitly requested Windows Dev build follow `docs/development/shipping.md`. Finish the requested review and owning tests, verify intended pushed HEAD, then use `npm run preview:ship -- --dry-run` and `npm run preview:ship`. Add `-- --install` to the latter only for an authorized upgrade. Use `-- --no-wait` for dispatch/link only.
+- Prefer `npm run preview:status` and `npm run preview:resume` after interruption. Never create another run just because a request timed out, replace an installer from another run, automate the consent click or stop active work. Verify installed and active identity with `npm run preview:status -- --inspect`. Record feature acceptance separately. No command authorizes commit, push, merge or stable publication.
+
 ## Cross-surface behavior
 
 - Follow `docs/development/surface-parity.md` for shared host/model/chat/configuration changes. Preserve native interfaces while keeping canonical behavior consistent.

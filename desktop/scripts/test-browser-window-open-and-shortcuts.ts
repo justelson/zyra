@@ -143,7 +143,7 @@ assert.match(workspaceSource, /const removeOverlayListener3 = addOverlayEventLis
 assert.match(nativeOverlayEventsSource, /getOverlayEventDocuments\(\)[\s\S]*document\.addEventListener\(type, listener as EventListener, options\)[\s\S]*document\.removeEventListener\(type, listener as EventListener, options\)/, 'the shared overlay listener tracks native documents and cleans up each registration')
 assert.match(workspaceSource, /previousTabId !== tabId[\s\S]*webviewRefs\.current\.get\(previousTabId\)\?\.blur\(\)/, 'tab switches release keyboard focus from the hidden previous guest')
 assert.match(workspaceSource, /fullscreenTab && fullscreenTab !== tabId[\s\S]*setFullScreen\(false\)/, 'switching away from a fullscreen tab restores the normal window and Browser shell')
-assert.match(browserViewManagerSource, /input\.key === 'Escape' && record\.ownerWindow\.isFullScreen\(\)[\s\S]*record\.ownerWindow\.setFullScreen\(false\)/, 'guest-focused Escape exits Browser fullscreen')
+assert.match(browserViewManagerSource, /input\.key === 'Escape' && record\.enteredWindowFullscreen && record\.ownerWindow\.isFullScreen\(\)[\s\S]*record\.ownerWindow\.setFullScreen\(false\)/, 'guest-focused Escape only exits fullscreen entered by this Browser page')
 assert.match(apiSource, /DevScopeBrowserOpenTabRequest[\s\S]*DevScopeBrowserShortcutEvent/, 'tab and shortcut events have shared contracts')
 assert.match(workspaceSource, /onBrowserOpenTabRequested/, 'renderer owns main-requested tab creation')
 const workspaceStateSource = readFileSync(path.join(desktopRoot, 'src/renderer/src/pages/assistant/assistant-browser-workspace-state.ts'), 'utf8')

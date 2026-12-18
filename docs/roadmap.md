@@ -1,5 +1,9 @@
 # Zyra roadmap
 
+The next Windows Preview isolates hidden Browser control from the taskbar window. The native background Browser fixture covers startup, input, popup visibility and returning the same page to the Inspector.
+
+Windows Preview delivery: local iteration, exact-source dispatch and recovery, verified parallel downloads, and guarded upgrade inspection are maintained in [shipping](development/shipping.md#preview-commands). The two-runner workflow requires a separate helper rollout. Verify with `test:preview-delivery`, `test:ci-relay`, and Desktop `test:preview-infra`; hosted timings and the next native upgrade are separate acceptance checks.
+
 Windows Preview Dev.92 targets durable turn receipts, recovery after worker loss, bounded context handoffs, a capability-gated Persistent toggle, responsive model discovery, and a timed work status above the composer. Browser automation keeps input on the page. Check with `test:long-turn-reliability`, `test:agent-server`, Desktop `test:activity-rail`, `test:reasoning-options` and the native background browser fixture. Live provider and extended fault-injection acceptance are separate from packaging.
 
 The next Windows Preview simplifies delegation across Chat and the terminal. A task inherits the parent model, effort and permitted tools. Named agents keep their identity across follow-ups, inactive sessions unload, and isolated checkouts with work are retained. Ordinary commands remain stoppable after yielding. Thread Details shows running work across chats, and the terminal supports `/jobs`. Browser guests throttle when idle and terminal output batches only when needed. Owning checks include `test:delegated-tasks`, `test:managed-bash` and Desktop `test:assistant-background-processes`.

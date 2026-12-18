@@ -5,6 +5,11 @@
   "description": "Local Zyra coding assistant CLI.",
   "type": "module",
   "scripts": {
+    "preview:local": "node scripts/preview/local.mjs",
+    "preview:ship": "node scripts/preview/ship.mjs ship",
+    "preview:status": "node scripts/preview/ship.mjs status",
+    "preview:resume": "node scripts/preview/ship.mjs resume",
+    "test:preview-delivery": "node --test --test-concurrency=1 scripts/preview/*.test.mjs",
     "test:terminal-host": "node scripts/test-terminal-host.mjs",
     "test:tui-model-catalog": "node scripts/test-tui-model-catalog.mjs",
     "test:terminal-model-parity": "node scripts/test-terminal-model-parity.mjs",

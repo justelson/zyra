@@ -40,6 +40,16 @@ app.whenReady().then(async () => {
     const surface = new BrowserSurfaceHost({ send() { throw new Error('Hidden requests must not use the selected chat renderer') }, resolveTarget: id => broker.targets.get(id).target, executeHidden: (request, signal) => manager!.executeHiddenControlRequest(owner!, request, signal) })
     broker.setBrowserSurfaceController(surface)
     const blankFirst = process.env.ZYRA_BACKGROUND_TEST_BLANK === '1'
+    // Count startup too. A denied foreground request can flash the taskbar
+    // without ever delivering a BrowserWindow focus event.
+    let activations = 0, attention = 0, mounts = 0
+    owner.on('focus', () => { activations++ })
+    if (process.platform === 'win32') {
+        owner.hookWindowMessage(0x0086, wParam => { if (wParam[0]) attention++ }) // WM_NCACTIVATE
+    }
+    const content = owner.contentView
+    const addChild = content.addChildView.bind(content)
+    content.addChildView = (view, index) => { mounts++; addChild(view, index) }
     const opened = await broker.handleToolOperation(principal, { operation: 'open_tab', ...(blankFirst ? {} : { url }), reveal: false }, undefined, { backgrounded }) as any
     const target = opened.target
     trace('Hidden tab opened')
@@ -47,8 +57,14 @@ app.whenReady().then(async () => {
     const guest = entry.guest
     // Tab transitions send blur even when the app is in the background. Spy on
     // the real command boundary without activating any desktop window.
-    let activations = 0
-    owner.on('focus', () => { activations++ })
+    assert.equal(mounts, 0, 'opening a background tab must never mount a native child on the taskbar window')
+    const parked = () => {
+        const host = (manager as any).backgroundHost
+        assert(host && !host.isDestroyed() && !host.isVisible() && !host.isFocusable())
+        assert(host.contentView.children.some((child: WebContentsView) => child.webContents === guest))
+        assert.notEqual(BrowserWindow.fromWebContents(guest), owner, 'background CDP input stays off the taskbar window')
+    }
+    parked()
     let shellFocusRequests = 0, pageFocusRequests = 0
     const originalShellFocus = owner.webContents.focus
     const originalPageFocus = guest.focus
@@ -67,14 +83,8 @@ app.whenReady().then(async () => {
         assert.equal(pageFocusRequests, 0, 'background focus commands must not activate the Browser owner')
         owner.isFocused = () => true
         owner.isVisible = () => true
-        guest.isFocused = () => false
-        await (manager as any).command({ sender: owner.webContents }, { tabId: target.tabId, type: 'blur' })
-        assert.equal(shellFocusRequests, 0, 'tab updates preserve another input already focused inside Zyra')
-        guest.isFocused = () => true
-        await (manager as any).command({ sender: owner.webContents }, { tabId: target.tabId, type: 'blur' })
         await (manager as any).command({ sender: owner.webContents }, { tabId: target.tabId, type: 'focus' })
-        assert.equal(shellFocusRequests, 1, 'an actual foreground Browser blur can hand focus back')
-        assert.equal(pageFocusRequests, 1, 'explicit foreground Browser focus still works')
+        assert.equal(pageFocusRequests, 0, 'even a focused owner cannot focus a hidden agent tab')
     } finally {
         owner.webContents.focus = originalShellFocus
         guest.focus = originalPageFocus
@@ -83,45 +93,6 @@ app.whenReady().then(async () => {
         guest.isFocused = originalPageFocused
     }
     console.log('PASS: Browser shell command preserves inactive app and existing input ownership')
-    // Exercise the actual popup creation + ready lifecycle while spying on
-    // activation methods so this regression check never flashes the desktop.
-    const popupManager = new BrowserPopupManager({
-        createShellWindow: () => new BrowserWindow({ show: false }), requestTab() {}
-    })
-    try {
-        for (const [initialFocus, readyFocus, sourceFocus, disposition, expectedActive] of [
-            [false, false, true, 'new-window', 0],
-            [true, false, true, 'new-window', 0],
-            [true, true, false, 'new-window', 0],
-            [true, true, true, 'new-window', 1],
-            [true, true, true, 'background-tab', 0]
-        ] as const) {
-            owner.isFocused = () => initialFocus
-            owner.isVisible = () => true
-            guest.isFocused = () => sourceFocus
-            const popup = (popupManager as any).createPopup(owner, guest, guest.id, {
-                url: 'about:blank', disposition, referrer: { url: '', policy: 'default' }, features: ''
-            }, {}, Symbol('fixture'))
-            if (popup.pageContents.isLoading()) await new Promise<void>(resolve => popup.pageContents.once('did-stop-loading', () => resolve()))
-            let active = 0, inactive = 0, focused = 0
-            popup.shellWindow.show = () => { active++ }
-            popup.shellWindow.showInactive = () => { inactive++ }
-            popup.pageContents.focus = () => { focused++ }
-            owner.isFocused = () => readyFocus
-            popup.shellWindow.webContents.emit('did-finish-load')
-            assert.equal(active, expectedActive, `popup activation: ${initialFocus}/${readyFocus}/${sourceFocus}/${disposition}`)
-            assert.equal(focused, expectedActive)
-            assert.equal(inactive, 1 - expectedActive)
-            ;(popupManager as any).disposePopup(popup, true)
-            popup.shellWindow.destroy()
-        }
-    } finally {
-        owner.isFocused = originalWindowFocused
-        owner.isVisible = originalWindowVisible
-        guest.isFocused = originalPageFocused
-    }
-    console.log('PASS: Browser popups preserve background attention and explicit foreground behavior')
-
     if (!blankFirst) assert.equal(guest.getURL(), url)
     assert.equal(owner.isVisible(), false, 'background control does not reveal the user window')
     const measure = async () => {
@@ -184,6 +155,23 @@ app.whenReady().then(async () => {
     assert.equal(await guest.executeJavaScript('document.querySelector("input").value'), 'Continued in the background', 'real hidden input continues after its renderer releases the page')
     assert.equal(owner.isVisible(), false, 'granting access and typing never reveal the owner window')
 
+    const hiddenPopups = new BrowserPopupManager({
+        createShellWindow: () => new BrowserWindow({ show: false }), requestTab() {}
+    })
+    const hiddenPopup = (hiddenPopups as any).createPopup(owner, guest, guest.id, {
+        url: 'about:blank', disposition: 'new-window', referrer: { url: '', policy: 'default' }, features: ''
+    }, {}, Symbol('background'))
+    if (hiddenPopup.pageContents.isLoading()) await new Promise<void>(resolve => hiddenPopup.pageContents.once('did-stop-loading', () => resolve()))
+    let shows = 0
+    hiddenPopup.shellWindow.show = hiddenPopup.shellWindow.showInactive = () => { shows++ }
+    hiddenPopup.shellWindow.webContents.emit('did-finish-load')
+    assert.equal(shows, 0, 'a background popup must not show even in inactive mode')
+    assert.equal(hiddenPopup.shellWindow.isFocusable(), false)
+    assert.equal((hiddenPopups as any).listWindows(owner).length, 1, 'a hidden popup is still discoverable')
+    ;(hiddenPopups as any).disposePopup(hiddenPopup, true)
+    hiddenPopup.shellWindow.destroy()
+    assert.equal(attention, 0, 'background browser activity must not request Windows caption activation')
+    assert.equal(mounts, 0, 'hidden navigation, automation and release must stay detached')
     assert.equal(activations, 0, 'real automated clicks and typing never activate the native owner')
     const native = broker.targets.get(target.targetId).driver as any
     const originalCommand = native.command.bind(native)
@@ -191,9 +179,70 @@ app.whenReady().then(async () => {
     native.command = (...args: any[]) => { presentationCommands.push(args[1]); return originalCommand(...args) }
     ;(manager as any).reportSlot({ sender: owner.webContents }, { tabId: target.tabId, revision: 1, bounds: { x: 0, y: 0, width: 640, height: 480 }, contentSize: null, active: true, visible: true })
     await native.syncControlPresentation(guest)
+    assert.equal(BrowserWindow.fromWebContents(guest), owner, 'the visible inspector owns the original page')
+    owner.webContents.focus = () => { shellFocusRequests++ }
+    guest.focus = () => { pageFocusRequests++ }
+    try {
+        owner.isFocused = () => true
+        owner.isVisible = () => true
+        guest.isFocused = () => false
+        await (manager as any).command({ sender: owner.webContents }, { tabId: target.tabId, type: 'blur' })
+        assert.equal(shellFocusRequests, 0, 'tab updates preserve another input already focused inside Zyra')
+        guest.isFocused = () => true
+        await (manager as any).command({ sender: owner.webContents }, { tabId: target.tabId, type: 'blur' })
+        await (manager as any).command({ sender: owner.webContents }, { tabId: target.tabId, type: 'focus' })
+        assert.equal(shellFocusRequests, 1, 'an actual foreground Browser blur can hand focus back')
+        assert.equal(pageFocusRequests, 1, 'explicit foreground Browser focus still works')
+    } finally {
+        owner.webContents.focus = originalShellFocus
+        guest.focus = originalPageFocus
+        owner.isFocused = originalWindowFocused
+        owner.isVisible = originalWindowVisible
+        guest.isFocused = originalPageFocused
+    }
+    // Exercise the actual popup creation + ready lifecycle while spying on
+    // activation methods so this regression check never flashes the desktop.
+    const popupManager = new BrowserPopupManager({
+        createShellWindow: () => new BrowserWindow({ show: false }), requestTab() {}
+    })
+    try {
+        for (const [initialFocus, readyFocus, sourceFocus, disposition, expectedActive] of [
+            [false, false, true, 'new-window', 0],
+            [true, false, true, 'new-window', 0],
+            [true, true, false, 'new-window', 0],
+            [true, true, true, 'new-window', 1],
+            [true, true, true, 'background-tab', 0]
+        ] as const) {
+            owner.isFocused = () => initialFocus
+            owner.isVisible = () => true
+            guest.isFocused = () => sourceFocus
+            const popup = (popupManager as any).createPopup(owner, guest, guest.id, {
+                url: 'about:blank', disposition, referrer: { url: '', policy: 'default' }, features: ''
+            }, {}, Symbol('fixture'))
+            if (popup.pageContents.isLoading()) await new Promise<void>(resolve => popup.pageContents.once('did-stop-loading', () => resolve()))
+            let active = 0, inactive = 0, focused = 0
+            popup.shellWindow.show = () => { active++ }
+            popup.shellWindow.showInactive = () => { inactive++ }
+            popup.pageContents.focus = () => { focused++ }
+            owner.isFocused = () => readyFocus
+            popup.shellWindow.webContents.emit('did-finish-load')
+            assert.equal(active, expectedActive, `popup activation: ${initialFocus}/${readyFocus}/${sourceFocus}/${disposition}`)
+            assert.equal(focused, expectedActive)
+            assert.equal(inactive, 1 - expectedActive)
+            ;(popupManager as any).disposePopup(popup, true)
+            popup.shellWindow.destroy()
+        }
+    } finally {
+        owner.isFocused = originalWindowFocused
+        owner.isVisible = originalWindowVisible
+        guest.isFocused = originalPageFocused
+    }
+    console.log('PASS: Browser popups preserve background attention and explicit foreground behavior')
+
     assert(presentationCommands.includes('Emulation.clearDeviceMetricsOverride'), 'revealing a controlled page restores its native viewport immediately')
     ;(manager as any).releaseFromRenderer({ sender: owner.webContents }, target.tabId)
     await native.syncControlPresentation(guest)
+    parked()
     assert(presentationCommands.includes('Emulation.setDeviceMetricsOverride'), 'releasing the page restores its hidden control viewport')
     native.command = originalCommand
     const cancelled = new AbortController()
@@ -255,6 +304,7 @@ app.whenReady().then(async () => {
     }
     surface.dispose()
     manager.dispose()
+    assert.equal((manager as any).backgroundHost, null, 'no orphaned native host after disposal')
     broker.dispose()
     owner.destroy()
     server.closeAllConnections()

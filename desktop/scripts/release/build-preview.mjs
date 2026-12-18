@@ -1,6 +1,6 @@
 import { spawn, execFileSync } from 'node:child_process'
 import { createReadStream } from 'node:fs'
-import { mkdir, readFile, writeFile, readdir, stat, copyFile, lstat, readlink, mkdtemp, rm } from 'node:fs/promises'
+import { appendFile, mkdir, readFile, writeFile, readdir, stat, copyFile, lstat, readlink, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
@@ -242,6 +242,21 @@ function run(command, args, cwd, env) {
     })
 }
 
+async function timed(label, task) {
+    const start = performance.now()
+    try {
+        return await task()
+    } finally {
+        const line = `Preview timing: ${label} - ${Math.round(performance.now() - start)} ms`
+        console.log(line)
+        // Diagnostics must never replace the original build/validation error.
+        if (process.env.RUNNER_ENVIRONMENT === 'github-hosted' && process.env.GITHUB_STEP_SUMMARY) {
+            await appendFile(process.env.GITHUB_STEP_SUMMARY, `- ${line}\n`)
+                .catch(() => console.warn('Could not append Preview timing to the step summary'))
+        }
+    }
+}
+
 async function build(root, env) {
     assertHostedInstallLocation(process.platform, env)
     const desktop = path.join(root, 'desktop')
@@ -255,19 +270,19 @@ async function build(root, env) {
     const upload = path.join(output, 'upload')
     const buildEnv = { ...env, ZYRA_BUILD_DISTRIBUTION: 'preview', CSC_IDENTITY_AUTO_DISCOVERY: 'false', ZYRA_EXPECT_SIGNED: '0' }
     for (const key of ['CSC_LINK', 'CSC_KEY_PASSWORD', 'APPLE_API_KEY', 'APPLE_API_KEY_CONTENT', 'APPLE_API_KEY_ID', 'APPLE_API_ISSUER', 'EVS_ACCOUNT_NAME', 'EVS_PASSWD']) delete buildEnv[key]
-    await validatePreviewWorktree(root, env)
-    await run('npx.cmd', ['--no-install', 'electron-vite', 'build'], desktop, buildEnv)
-    await run(process.execPath, ['scripts/release/prepare-release-resources.mjs', '--platform=windows'], desktop, buildEnv)
-    await validatePreviewWorktree(root, env)
-    await run('npx.cmd', ['--no-install', 'electron-builder', '--win', '--x64', '--publish', 'never', '--config', '../.release/preview-builder.json'], desktop, buildEnv)
-    await validatePreviewWorktree(root, env)
-    await run(process.execPath, ['scripts/release/validate-packaged-app.mjs', '--platform=windows', `--version=${version}`, `--raw-dir=${raw}`, '--executable-name=Zyra Preview', '--expected-distribution=preview', `--expected-source-sha=${env.ZYRA_BUILD_SOURCE_SHA}`], desktop, buildEnv)
-    await run(process.execPath, ['scripts/release/verify-platform-signature.mjs', '--platform=windows', `--version=${version}`, `--raw-dir=${raw}`, `--marker=${output}/signature.json`, '--expected-signed=false'], desktop, buildEnv)
+    await timed('Validate source before compilation', () => validatePreviewWorktree(root, env))
+    await timed('Bundle Desktop', () => run('npx.cmd', ['--no-install', 'electron-vite', 'build'], desktop, buildEnv))
+    await timed('Prepare release resources', () => run(process.execPath, ['scripts/release/prepare-release-resources.mjs', '--platform=windows'], desktop, buildEnv))
+    await timed('Validate source before packaging', () => validatePreviewWorktree(root, env))
+    await timed('Package Windows installer', () => run('npx.cmd', ['--no-install', 'electron-builder', '--win', '--x64', '--publish', 'never', '--config', '../.release/preview-builder.json'], desktop, buildEnv))
+    await timed('Validate source after packaging', () => validatePreviewWorktree(root, env))
+    await timed('Validate packaged application', () => run(process.execPath, ['scripts/release/validate-packaged-app.mjs', '--platform=windows', `--version=${version}`, `--raw-dir=${raw}`, '--executable-name=Zyra Preview', '--expected-distribution=preview', `--expected-source-sha=${env.ZYRA_BUILD_SOURCE_SHA}`], desktop, buildEnv))
+    await timed('Verify platform signature', () => run(process.execPath, ['scripts/release/verify-platform-signature.mjs', '--platform=windows', `--version=${version}`, `--raw-dir=${raw}`, `--marker=${output}/signature.json`, '--expected-signed=false'], desktop, buildEnv))
     const installers = (await readdir(raw)).filter(name => /^Zyra-Preview-.*-Windows-x64\.exe$/.test(name))
     if (installers.length !== 1) throw new Error('Preview build did not produce exactly one installer')
     const installer = installers[0]
     console.log(`Preview Desktop archive: ${(await stat(path.join(raw, 'win-unpacked', 'resources', 'app.asar'))).size} bytes`)
-    await run(process.execPath, ['scripts/release/validate-preview-install.mjs', `--installer=${path.join(raw, installer)}`, `--version=${version}`, `--source-sha=${env.ZYRA_BUILD_SOURCE_SHA}`], desktop, buildEnv)
+    await timed('Fresh and repeat install validation', () => run(process.execPath, ['scripts/release/validate-preview-install.mjs', `--installer=${path.join(raw, installer)}`, `--version=${version}`, `--source-sha=${env.ZYRA_BUILD_SOURCE_SHA}`], desktop, buildEnv))
     const hash = createHash('sha256')
     for await (const chunk of createReadStream(path.join(raw, installer))) hash.update(chunk)
     const sha256 = hash.digest('hex')
@@ -292,9 +307,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     const root = path.resolve(process.argv[3] || '.')
     if (process.env.GITHUB_ACTIONS !== 'true') throw new Error('Use the explicitly requested hosted preview workflow, not local packaging')
     if (phase === 'prepare') {
-        const result = await preparePreview(root, process.env)
+        const result = await timed('Prepare version', () => preparePreview(root, process.env))
         console.log(`Prepared ${result.version} from ${process.env.ZYRA_BUILD_SOURCE_SHA}`)
-    } else if (phase === 'validate') await validatePreviewWorktree(root, process.env)
-    else if (phase === 'build') await build(root, process.env)
+    } else if (phase === 'validate') await timed('Validate source after tests', () => validatePreviewWorktree(root, process.env))
+    else if (phase === 'build') await timed('Build and validate total', () => build(root, process.env))
     else throw new Error('Expected prepare, validate or build phase')
 }

@@ -1,10 +1,11 @@
-import { mayActivateBrowserShell } from './browser-input-ownership'
+import { mayActivateBrowserShell, setBackgroundBrowserPage } from './browser-input-ownership'
 import { handleGuestAppShortcut, isRecordingShortcut } from './keybindings'
 import { observeHiddenPage, wakeBrowserPage } from './browser-page-idle'
 import { browserControlOverlayScript } from './browser-control-overlay'
 import { captureBrowserTabPreview } from './browser-page-capture'
 import { addNativeWindowView } from './native-view-layers'
 import {
+    BaseWindow,
     BrowserWindow,
     WebContentsView,
     dialog,
@@ -200,6 +201,7 @@ export class BrowserViewManager implements BrowserViewTransferHost {
     private readonly observedWindows = new WeakSet<BrowserWindow>()
     private readonly presentationObservers = new Set<(presentation: BrowserViewPresentation) => void>()
     private incognitoSession: { session: Session; tabIds: Set<string> } | null = null
+    private backgroundHost: BaseWindow | null = null
     private registered = false
     private disposed = false
 
@@ -220,12 +222,13 @@ export class BrowserViewManager implements BrowserViewTransferHost {
             const ownerId = this.options.resolveOwnerId(ownerWindow)
             if (!ownerId || ownerId.startsWith('accessory:') || ownerWindow.isDestroyed()) throw new Error('The Browser owner window is unavailable.')
             if (this.options.canUseBrowser?.() === false) throw new Error('Complete setup before using Browser.')
-            record = this.createRecord({ tabId: request.tabId, threadId, sessionMode: normalizeSessionMode(request.sessionMode), ownerWindow, ownerId })
+            record = this.createRecord({ tabId: request.tabId, threadId, sessionMode: normalizeSessionMode(request.sessionMode), ownerWindow, ownerId }, true)
             record.view.setBounds({ x: 0, y: 0, width: 1200, height: 800 })
             this.publishPresentation(record)
         }
         if (record.ownerWindow !== ownerWindow || record.threadId !== threadId) throw new Error('The Browser tab belongs to another owner.')
         record.agentOwned = true
+        if (!record.view.getVisible()) this.presentView(record, false)
         await wakeBrowserPage(record.view.webContents)
         this.cancelRelease(record.tabId)
         await record.ready
@@ -469,7 +472,7 @@ export class BrowserViewManager implements BrowserViewTransferHost {
         return { created: true, state: this.readState(record) }
     }
 
-    private createRecord(input: { tabId: string; threadId: string; sessionMode: BrowserSessionMode; ownerWindow: BrowserWindow; ownerId: string }): BrowserViewRecord {
+    private createRecord(input: { tabId: string; threadId: string; sessionMode: BrowserSessionMode; ownerWindow: BrowserWindow; ownerId: string }, agentOwned = false): BrowserViewRecord {
         const browserSession = input.sessionMode === 'incognito'
             ? this.acquireIncognitoSession(input.tabId)
             : getGlobalBrowserSession()
@@ -512,7 +515,7 @@ export class BrowserViewManager implements BrowserViewTransferHost {
             navigationStartedAt: 0,
             allowedNavigationUrl: null,
             controlOverlay: { controlled: false, cursor: null },
-            agentOwned: false,
+            agentOwned,
             ready: Promise.resolve(),
             disposed: false
         }
@@ -520,16 +523,20 @@ export class BrowserViewManager implements BrowserViewTransferHost {
         try {
             this.records.set(record.tabId, record)
             this.observeWindow(record.ownerWindow)
-            addNativeWindowView(record.ownerWindow, view, 'browser')
             view.setBackgroundColor('#ffffff')
             view.setBounds({ x: 0, y: 0, width: 1, height: 1 })
             view.setVisible(false)
+            if (!agentOwned) addNativeWindowView(record.ownerWindow, view, 'browser')
             trustedBrowserGuests.register(record.ownerWindow.webContents.id, page)
             if (record.ownerId.startsWith('accessory:')) {
                 // User browser tools need guest ownership, not an agent-control target or grant.
                 trustedBrowserGuests.bind(record.ownerWindow.webContents.id, page.id, record.tabId, record.threadId, record.sessionMode)
             }
-            registerManagedBrowserPresentation(page)
+            registerManagedBrowserPresentation(page, () => {
+                if (record.disposed) return
+                record.agentOwned = true
+                if (!view.getVisible()) this.presentView(record, false)
+            })
             registerBrowserPermissionTarget(page, record.ownerWindow.webContents)
             this.options.popupManager.registerGuest(record.ownerWindow, page, page.id)
             this.installPageLifecycle(record)
@@ -544,6 +551,7 @@ export class BrowserViewManager implements BrowserViewTransferHost {
             return record
         } catch (error) {
             this.records.delete(record.tabId)
+            this.unparkView(view)
             try { record.ownerWindow.contentView.removeChildView(view) } catch {}
             if (!page.isDestroyed()) page.close({ waitForBeforeUnload: false })
             this.releaseIncognitoSession(record.tabId)
@@ -704,6 +712,7 @@ export class BrowserViewManager implements BrowserViewTransferHost {
             const pending = this.pendingTransfers.get(record.tabId)
             if (pending) this.rejectTransfer(pending, new Error('The live Browser tab closed during transfer.'))
             if (!wasDisposed) {
+                this.unparkView(record.view)
                 revokeBrowserLocalFilesForTab(pageSession, record.tabId)
                 this.releaseIncognitoSession(record.tabId)
             }
@@ -781,9 +790,9 @@ export class BrowserViewManager implements BrowserViewTransferHost {
         } else if (command.type === 'focus') {
             // Background tab/agent updates must not ask Windows to activate or
             // flash the app. Native focus transfers belong to its active owner.
-            if (window.isFocused() && window.isVisible() && !window.isMinimized()) page.focus()
+            if (record.view.getVisible() && mayActivateBrowserShell(window, page)) page.focus()
         } else if (command.type === 'blur') {
-            if (window.isFocused() && window.isVisible() && !window.isMinimized() && page.isFocused()) window.webContents.focus()
+            if (record.view.getVisible() && mayActivateBrowserShell(window, page) && page.isFocused()) window.webContents.focus()
         } else if (command.type === 'capture') {
             snapshotDataUrl = await captureBrowserTabPreview(page)
         } else if (command.type === 'control-overlay') {
@@ -992,8 +1001,11 @@ export class BrowserViewManager implements BrowserViewTransferHost {
         let developerOwnerMoved = false
         const threatProtection = getBrowserThreatProtectionService()
         try {
-            sourceWindow.contentView.removeChildView(record.view)
-            viewRemovedFromSource = true
+            this.unparkView(record.view)
+            if (sourceWindow.contentView.children.includes(record.view)) {
+                sourceWindow.contentView.removeChildView(record.view)
+                viewRemovedFromSource = true
+            }
             addNativeWindowView(destinationWindow, record.view, 'browser')
             viewAddedToDestination = true
             record.ownerWindow = destinationWindow
@@ -1033,10 +1045,50 @@ export class BrowserViewManager implements BrowserViewTransferHost {
         this.publishState(record, 'ownership')
     }
 
+    // A detached WebContentsView has no native input surface for CDP clicks.
+    // Give hidden automation a separate, never-shown native host. It has no
+    // renderer, taskbar entry, parent, or right to accept keyboard focus.
+    private parkView(view: WebContentsView): void {
+        if (!this.backgroundHost || this.backgroundHost.isDestroyed()) {
+            this.backgroundHost = new BaseWindow({
+                show: false, focusable: false, skipTaskbar: true, frame: false,
+                width: 1200, height: 800
+            })
+        }
+        if (!this.backgroundHost.contentView.children.includes(view)) this.backgroundHost.contentView.addChildView(view)
+        setBackgroundBrowserPage(view.webContents, true)
+    }
+
+    private unparkView(view: WebContentsView): void {
+        setBackgroundBrowserPage(view.webContents, false)
+        const host = this.backgroundHost
+        if (!host || host.isDestroyed()) return
+        if (host.contentView.children.includes(view)) host.contentView.removeChildView(view)
+        if (!host.contentView.children.length) {
+            this.backgroundHost = null
+            host.destroy()
+        }
+    }
+
+    private presentView(record: BrowserViewRecord, visible: boolean): void {
+        const { ownerWindow, view } = record
+        if (visible) {
+            this.unparkView(view)
+            if (!ownerWindow.contentView.children.includes(view)) addNativeWindowView(ownerWindow, view, 'browser')
+            view.setVisible(true)
+        } else {
+            view.setVisible(false)
+            if (record.agentOwned || isManagedBrowserRetainedForAgent(view.webContents)) {
+                if (ownerWindow.contentView.children.includes(view)) ownerWindow.contentView.removeChildView(view)
+                this.parkView(view)
+            }
+        }
+    }
+
     private applyCurrentSlot(record: BrowserViewRecord): void {
         const slot = this.slotsByOwner.get(record.ownerWindow.webContents.id)?.get(record.tabId)
         if (!slot) {
-            record.view.setVisible(false)
+            this.presentView(record, false)
             this.publishPresentation(record)
             return
         }
@@ -1052,7 +1104,7 @@ export class BrowserViewManager implements BrowserViewTransferHost {
                 : 1
             setManagedBrowserPresentationScale(record.view.webContents, scale)
         }
-        record.view.setVisible(Boolean(slot.active && slot.visible && slot.bounds))
+        this.presentView(record, Boolean(slot.active && slot.visible && slot.bounds))
         this.publishPresentation(record)
     }
 
@@ -1071,7 +1123,7 @@ export class BrowserViewManager implements BrowserViewTransferHost {
     private scheduleRelease(record: BrowserViewRecord, ownerWindow: BrowserWindow): void {
         if (record.agentOwned || isManagedBrowserRetainedForAgent(record.view.webContents)) {
             this.slotsByOwner.get(ownerWindow.webContents.id)?.delete(record.tabId)
-            record.view.setVisible(false)
+            this.presentView(record, false)
             this.publishPresentation(record)
             return
         }
@@ -1109,6 +1161,7 @@ export class BrowserViewManager implements BrowserViewTransferHost {
         this.records.delete(record.tabId)
         const pending = this.pendingTransfers.get(record.tabId)
         if (pending) this.rejectTransfer(pending, new Error('The Browser tab closed during transfer.'))
+        this.unparkView(record.view)
         try { record.ownerWindow.contentView.removeChildView(record.view) } catch {}
         const page = record.view.webContents
         if (!page.isDestroyed()) page.close({ waitForBeforeUnload: false })
@@ -1209,7 +1262,7 @@ export class BrowserViewManager implements BrowserViewTransferHost {
             this.slotsByOwner.delete(ownerWebContentsId)
             for (const record of this.records.values()) {
                 if (record.ownerWindow !== window) continue
-                record.view.setVisible(false)
+                this.presentView(record, false)
                 this.publishPresentation(record)
                 this.scheduleRelease(record, window)
             }

@@ -565,6 +565,7 @@ export function normalizeCodexUsageStats(data, source, auth = {}) {
     codeReview: normalizeCodexLimitWindow(data?.code_review_rate_limit?.primary_window),
     codeReviewWindows,
     limitWindows: extractCodexUsageLimitWindows(data),
+    creditBalance: data?.credits?.unlimited === true ? undefined : firstNumber(data?.credits?.balance),
     availableResetCount: firstNumber(data?.rate_limit_reset_credits?.available_count),
   };
 }

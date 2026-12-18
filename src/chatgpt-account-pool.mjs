@@ -244,6 +244,8 @@ export class ChatGptAccountPool {
       values[entry.key] = { ...entry.credential, pool: { ...entry.credential.pool, id, usage: {
         primary: sanitize(usage.primary) || (usage.partial ? sanitize(entry.credential.pool?.usage?.primary) : null),
         secondary: sanitize(usage.secondary) || (usage.partial ? sanitize(entry.credential.pool?.usage?.secondary) : null),
+        creditBalance: Number.isFinite(usage.creditBalance) ? usage.creditBalance
+          : usage.partial ? entry.credential.pool?.usage?.creditBalance ?? null : null,
         availableResetCount: Number.isFinite(usage.availableResetCount) && usage.availableResetCount >= 0
           ? Math.floor(usage.availableResetCount)
           : usage.partial ? entry.credential.pool?.usage?.availableResetCount ?? null : null,

@@ -1,0 +1,1153 @@
+.provider-insights {
+    container: insights / inline-size;
+    min-width: 0;
+    --bg: var(--settings-bg);
+    --surface: var(--settings-section);
+    --lift: var(--settings-popover);
+    --line: var(--settings-border);
+    --soft: var(--settings-divider);
+    --text: var(--settings-text);
+    --sub: var(--settings-text-secondary);
+    --muted: var(--settings-text-muted);
+    --accent: #aa9bff;
+    --a: #9787f7;
+    --b: #65cdc1;
+    --c: #f1b47c;
+    --d: #779eea;
+    --e: #e88daa;
+    --green: #6dd2ac;
+    --grid: var(--settings-border-strong);
+    --shade: var(--settings-row-hover);
+    --warn: #f4b47d;
+    color: var(--text);
+    font-size: 14px;
+    line-height: 1.5;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.016em;
+}
+:is(.light, [data-theme='light'], .theme-light) .provider-insights {
+    --accent: #6851cd;
+    --a: #8470e6;
+    --b: #22978c;
+    --c: #c27735;
+    --d: #6492ed;
+    --green: #128467;
+    --warn: #aa5117;
+}
+.insights-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 235;
+    background: #05050988;
+    display: flex;
+    justify-content: flex-end;
+}
+.provider-insights#sheet {
+    width: min(488px, 100%);
+    height: 100%;
+    overflow-y: auto;
+    background: var(--settings-popover);
+    border-left: 1px solid var(--line);
+    box-shadow: -10px 0 50px #0003;
+    animation: insight-enter 0.18s ease-out;
+}
+body.zyra-reduce-motion .provider-insights#sheet {
+    animation: none;
+}
+@keyframes insight-enter {
+    from {
+        transform: translateX(45px);
+        opacity: 0.45;
+    }
+}
+@media (prefers-reduced-motion: reduce) {
+    .provider-insights#sheet {
+        animation: none;
+    }
+}
+:where(.provider-insights) * {
+    box-sizing: border-box;
+}
+:where(.provider-insights) button,
+:where(.provider-insights) select {
+    font: inherit;
+    color: inherit;
+    letter-spacing: inherit;
+    cursor: pointer;
+    outline-offset: 3px;
+}
+:where(.provider-insights) button {
+    background: none;
+    border: none;
+    padding: 0;
+}
+:where(.provider-insights) button:focus-visible,
+:where(.provider-insights) select:focus-visible {
+    outline: 2px solid var(--accent);
+}
+:where(.provider-insights) button,
+:where(.provider-insights) select,
+:where(.provider-insights) .control {
+    transition:
+        background 0.14s,
+        color 0.14s;
+}
+:where(.provider-insights) svg {
+    display: block;
+    flex-shrink: 0;
+}
+:where(.provider-insights) .pageTitle,
+:where(.provider-insights) h2,
+:where(.provider-insights) p {
+    margin: 0;
+}
+:where(.provider-insights) .pageTitle {
+    font-size: 29px;
+    letter-spacing: -0.052em;
+    font-weight: 610;
+}
+:where(.provider-insights) h2 {
+    font-size: 17px;
+    font-weight: 590;
+    letter-spacing: -0.035em;
+}
+:where(.provider-insights) .sub,
+:where(.provider-insights) .toolbar,
+:where(.provider-insights) .actions,
+:where(.provider-insights) .control,
+:where(.provider-insights) .icon,
+:where(.provider-insights) .views,
+:where(.provider-insights) .seg,
+:where(.provider-insights) #legend,
+:where(.provider-insights) .sheetTop,
+:where(.provider-insights) .key,
+:where(.provider-insights) .name,
+:where(.provider-insights) .num,
+:where(.provider-insights) .change,
+:where(.provider-insights) .detailrow,
+:where(.provider-insights) footer {
+    display: flex;
+    align-items: center;
+}
+:where(.provider-insights) .toolbar,
+:where(.provider-insights) .sub,
+:where(.provider-insights) .sheetTop,
+:where(.provider-insights) footer,
+:where(.provider-insights) .detailrow {
+    justify-content: space-between;
+}
+:where(.provider-insights) .icon {
+    width: 30px;
+    height: 30px;
+    justify-content: center;
+    border-radius: 6px;
+    color: var(--sub);
+}
+:where(.provider-insights) .icon:hover,
+:where(.provider-insights) .control:hover,
+:where(.provider-insights) .choose:hover {
+    background: var(--lift);
+    color: var(--text);
+}
+:where(.provider-insights) .toolbar {
+    margin: 34px 0 24px;
+}
+:where(.provider-insights) .actions,
+:where(.provider-insights) .views {
+    gap: 9px;
+}
+:where(.provider-insights) .control,
+:where(.provider-insights) .choose {
+    height: 35px;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-size: 13px;
+    font-weight: 480;
+    background: var(--surface);
+    color: var(--text);
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    padding: 0 12px;
+    position: relative;
+}
+:where(.provider-insights) .choose svg,
+:where(.provider-insights) .control svg {
+    color: var(--sub);
+}
+:where(.provider-insights) .choose svg:last-child {
+    width: 14px;
+    margin-left: 4px;
+}
+:where(.provider-insights) .choose select {
+    opacity: 0;
+    inset: 0;
+    position: absolute;
+    width: 100%;
+    height: 100%;
+}
+:where(.provider-insights) .choose:focus-within {
+    outline: 1px solid var(--accent);
+}
+:where(.provider-insights) option {
+    background: var(--lift);
+    color: var(--text);
+}
+:where(.provider-insights) .analysis {
+    border: 1px solid var(--line);
+    border-radius: 13px;
+    background: var(--surface);
+    overflow: hidden;
+}
+:where(.provider-insights) #metrics {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    border-bottom: 1px solid var(--line);
+}
+:where(.provider-insights) .stat {
+    padding: 20px 26px;
+    position: relative;
+    text-align: left;
+    min-width: 0;
+}
+:where(.provider-insights) .stat + .stat {
+    border-left: 1px solid var(--line);
+}
+:where(.provider-insights) .stat:hover,
+:where(.provider-insights) .row:hover {
+    background: var(--shade);
+}
+:where(.provider-insights) .stat.selected {
+    background: color-mix(in srgb, var(--a) 6%, transparent);
+    box-shadow: inset 0 -2px 0 var(--a);
+}
+:where(.provider-insights) .key {
+    color: var(--sub);
+    gap: 8px;
+    font-size: 13px;
+    font-weight: 470;
+}
+:where(.provider-insights) .key svg {
+    width: 15px;
+}
+:where(.provider-insights) .selected .key {
+    color: var(--accent);
+}
+:where(.provider-insights) .num {
+    gap: 12px;
+    margin-top: 7px;
+    flex-wrap: wrap;
+}
+:where(.provider-insights) .num strong,
+:where(.provider-insights) .large {
+    font-size: clamp(24px, 2.1vw, 31px);
+    letter-spacing: -0.052em;
+    font-weight: 560;
+    line-height: 1.22;
+}
+:where(.provider-insights) .change {
+    font-size: 12px;
+    font-weight: 490;
+    gap: 2px;
+    color: var(--sub);
+}
+:where(.provider-insights) .change svg {
+    width: 14px;
+}
+:where(.provider-insights) .plus {
+    color: var(--green);
+}
+:where(.provider-insights) .plot {
+    position: relative;
+    padding: 22px 26px 20px;
+}
+:where(.provider-insights) .plot .sub {
+    margin-bottom: 21px;
+}
+:where(.provider-insights) #legend {
+    gap: 20px;
+    flex-wrap: wrap;
+    font-size: 12px;
+    color: var(--sub);
+}
+:where(.provider-insights) .swatch {
+    width: 9px;
+    height: 9px;
+    border-radius: 2px;
+    display: inline-block;
+    margin-right: 7px;
+}
+:where(.provider-insights) .seg {
+    background: var(--bg);
+    border-radius: 7px;
+    padding: 3px;
+    gap: 1px;
+    border: 1px solid var(--soft);
+}
+:where(.provider-insights) .seg button {
+    display: grid;
+    place-items: center;
+    font-size: 12px;
+    color: var(--muted);
+    height: 26px;
+    min-width: 30px;
+    border-radius: 4px;
+    font-weight: 490;
+}
+:where(.provider-insights) .seg button:hover {
+    color: var(--text);
+}
+:where(.provider-insights) .seg button[aria-pressed='true'] {
+    background: var(--lift);
+    box-shadow:
+        0 1px 2px #0001,
+        inset 0 0 0 1px var(--line);
+    color: var(--text);
+}
+:where(.provider-insights) #series .choose,
+:where(.provider-insights) #interval .choose {
+    background: none;
+    border: 0;
+    color: var(--sub);
+    height: 30px;
+    padding: 0 4px;
+    font-size: 12px;
+    gap: 2px;
+}
+:where(.provider-insights) #graph {
+    height: clamp(218px, 27vh, 292px);
+    outline-offset: 5px;
+    cursor: crosshair;
+    position: relative;
+}
+:where(.provider-insights) #graph svg {
+    overflow: visible;
+}
+:where(.provider-insights) #graph text {
+    font-size: 11px;
+    fill: var(--muted);
+}
+:where(.provider-insights) .column {
+    transition: opacity 0.12s;
+}
+:where(.provider-insights) #graph.hover .column:not(.over) {
+    opacity: 0.49;
+}
+:where(.provider-insights) .tooltip {
+    background: var(--lift);
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    padding: 13px 15px;
+    z-index: 4;
+    box-shadow: 0 8px 30px #0003;
+    position: fixed;
+    width: min(236px, 95vw);
+    pointer-events: none;
+    font-size: 12px;
+}
+:where(.provider-insights) .tooltip small {
+    color: var(--muted);
+    display: block;
+    font-size: 11px;
+}
+:where(.provider-insights) .tooltip .detailrow {
+    padding: 3px 0;
+    border: 0;
+    font-size: 12px;
+}
+:where(.provider-insights) .tooltip b {
+    display: block;
+    margin-bottom: 5px;
+    font-weight: 560;
+}
+:where(.provider-insights) .tooltip .detailrow:last-child {
+    border-top: 1px solid var(--line);
+    padding-top: 8px;
+    margin-top: 5px;
+    color: var(--text);
+}
+:where(.provider-insights) .below {
+    display: grid;
+    grid-template-columns: 1.86fr 1fr;
+    margin-top: 36px;
+    gap: 36px;
+}
+:where(.provider-insights) .breakdown {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+}
+:where(.provider-insights) #group {
+    display: flex;
+    align-items: center;
+    gap: 18px;
+}
+:where(.provider-insights) #group button {
+    position: relative;
+    height: 34px;
+    color: var(--muted);
+    font-size: 12.5px;
+    font-weight: 500;
+}
+:where(.provider-insights) #group button:hover,
+:where(.provider-insights) #group button[aria-pressed='true'] {
+    color: var(--text);
+}
+:where(.provider-insights) #group button[aria-pressed='true']::after {
+    content: '';
+    position: absolute;
+    inset: auto 0 1px;
+    height: 2px;
+    border-radius: 1px;
+    background: var(--a);
+}
+:where(.provider-insights) #table {
+    margin-top: 15px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto repeat(var(--row-slots, 1), 1fr);
+}
+:where(.provider-insights) .row {
+    display: grid;
+    grid-template-columns: minmax(145px, 1.5fr) minmax(90px, 1fr) 0.7fr 0.7fr 15px;
+    gap: 12px;
+    width: 100%;
+    align-items: center;
+    padding: 14px 0;
+    border-top: 1px solid var(--soft);
+    font-size: 13px;
+    text-align: right;
+}
+:where(.provider-insights) .row.head {
+    font-size: 12px;
+    color: var(--muted);
+    border: none;
+    padding: 5px 0 10px;
+    pointer-events: none;
+}
+:where(.provider-insights) .row > :first-child,
+:where(.provider-insights) .row > :nth-child(2) {
+    text-align: left;
+}
+:where(.provider-insights) .row > svg {
+    color: var(--muted);
+    width: 14px;
+    justify-self: end;
+}
+:where(.provider-insights) .name {
+    gap: 11px;
+    font-weight: 500;
+    min-width: 0;
+}
+:where(.provider-insights) .name img,
+:where(.provider-insights) .name svg {
+    width: 15px;
+    height: 15px;
+    object-fit: contain;
+    flex-shrink: 0;
+}
+:where(.provider-insights) .name span {
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    overflow: hidden;
+}
+:where(.provider-insights) .share {
+    display: grid;
+    grid-template-columns: 1fr 46px;
+    align-items: center;
+    gap: 8px;
+    color: var(--sub);
+    font-size: 12px;
+}
+:where(.provider-insights) .track {
+    background: var(--line);
+    height: 5px;
+    border-radius: 5px;
+    display: block;
+    overflow: hidden;
+}
+:where(.provider-insights) .track i {
+    display: block;
+    height: 100%;
+    background: var(--a);
+    border-radius: 5px;
+}
+:where(.provider-insights) .share span {
+    text-align: right;
+}
+:where(.provider-insights) #predictions {
+    border-left: 1px solid var(--line);
+    padding-left: 36px;
+    min-width: 0;
+}
+:where(.provider-insights) #predictions > .sub {
+    height: 34px;
+}
+:where(.provider-insights) .predNum {
+    display: flex;
+    gap: 11px;
+    align-items: baseline;
+    margin: 19px 0 13px;
+}
+:where(.provider-insights) .predNum span,
+:where(.provider-insights) .quiet {
+    color: var(--muted);
+    font-size: 13px;
+}
+:where(.provider-insights) .ticks {
+    display: flex;
+    height: 28px;
+    gap: 3px;
+    margin: 0 0 16px;
+}
+:where(.provider-insights) .ticks i {
+    flex: 1;
+    border-radius: 2px;
+    background: var(--line);
+}
+:where(.provider-insights) .ticks .on {
+    background: var(--b);
+}
+:where(.provider-insights) .detailrow {
+    font-size: 13px;
+    padding: 9px 0;
+    color: var(--sub);
+    border-top: 1px solid var(--soft);
+    gap: 8px;
+}
+:where(.provider-insights) .detailrow strong {
+    color: var(--text);
+    font-weight: 510;
+}
+:where(.provider-insights) footer {
+    gap: 10px;
+    margin: 34px 0;
+    padding-top: 18px;
+    border-top: 1px solid var(--soft);
+    color: var(--muted);
+    font-size: 12px;
+    flex-wrap: wrap;
+}
+:where(.provider-insights) .sheetTop {
+    position: sticky;
+    top: 0;
+    background: var(--surface);
+    border-bottom: 1px solid var(--line);
+    padding: 18px 24px;
+}
+:where(.provider-insights) #detail {
+    padding: 4px 25px 25px;
+}
+:where(.provider-insights) #detail h3 {
+    font-size: 14px;
+    font-weight: 560;
+    margin: 25px 0 9px;
+}
+:where(.provider-insights) #detail .quiet {
+    line-height: 1.6;
+    margin: 18px 0;
+}
+:where(.provider-insights) .sheetTop h2 {
+    font-size: 19px;
+}
+:where(.provider-insights) .mini {
+    display: flex;
+    gap: 2px;
+    height: 9px;
+    overflow: hidden;
+    border-radius: 3px;
+    margin: 14px 0 20px;
+}
+@media (prefers-reduced-motion: reduce) {
+    :where(.provider-insights) * {
+        transition: none !important;
+        animation: none !important;
+    }
+}
+:where(.provider-insights) #legend {
+    gap: 6px 17px;
+}
+:where(.provider-insights) #legend button {
+    white-space: nowrap;
+    padding: 4px 0;
+}
+:where(.provider-insights) #legend button:hover {
+    color: var(--text);
+}
+:where(.provider-insights) #legend button[aria-pressed='false'] {
+    opacity: 0.5;
+    text-decoration: line-through;
+}
+:where(.provider-insights) .wave {
+    transition: opacity 0.15s;
+}
+:where(.provider-insights) .views {
+    flex-shrink: 0;
+}
+:where(.provider-insights) .plot .sub {
+    gap: 15px;
+}
+:where(.provider-insights) .views .choose {
+    white-space: nowrap;
+}
+:where(.provider-insights) #series .choose {
+    color: var(--text);
+}
+:where(.provider-insights) #sources {
+    position: relative;
+}
+:where(.provider-insights) #toolMenu {
+    position: absolute;
+    top: calc(100% + 7px);
+    right: 0;
+    z-index: 6;
+    padding: 5px;
+    width: 176px;
+    background: var(--lift);
+    border-radius: 9px;
+    box-shadow: 0 10px 25px #0003;
+    border: 1px solid var(--line);
+    font-size: 13px;
+}
+:where(.provider-insights) #toolMenu label {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 8px;
+    border-radius: 4px;
+    cursor: pointer;
+}
+:where(.provider-insights) #toolMenu label:hover {
+    background: var(--shade);
+}
+:where(.provider-insights) #toolMenu label:first-child {
+    border-bottom: 1px solid var(--line);
+    border-radius: 0;
+}
+:where(.provider-insights) #toolMenu input {
+    margin: 0;
+    accent-color: var(--a);
+}
+:where(.provider-insights) #pages:not(:empty) {
+    margin-top: auto;
+    border-top: 1px solid var(--soft);
+    display: flex;
+    align-items: center;
+    padding-top: 12px;
+    color: var(--muted);
+    font-size: 12px;
+    gap: 4px;
+}
+:where(.provider-insights) #pages > span {
+    margin-right: auto;
+}
+:where(.provider-insights) #pages button {
+    width: 27px;
+    height: 27px;
+}
+:where(.provider-insights) #pages [aria-pressed='true'] {
+    color: var(--text);
+    background: var(--lift);
+}
+:where(.provider-insights) button:disabled {
+    opacity: 0.35;
+    cursor: default;
+}
+:where(.provider-insights) #mix,
+:where(.provider-insights) #detailMix {
+    margin-top: 30px;
+    padding-top: 22px;
+    border-top: 1px solid var(--line);
+}
+:where(.provider-insights) #mix .mixStats {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 20px;
+}
+:where(.provider-insights) #mix .detailrow {
+    border: 0;
+    padding: 0;
+}
+:where(.provider-insights) #mix .mini {
+    margin-bottom: 14px;
+}
+:where(.provider-insights) .sheetTop {
+    z-index: 2;
+}
+:where(.provider-insights) .sheetTop .name {
+    font-weight: 580;
+}
+:where(.provider-insights) #overview {
+    padding-top: 17px;
+}
+:where(.provider-insights) #resetDay {
+    color: var(--accent);
+    white-space: nowrap;
+    font-size: 12px;
+}
+:where(.provider-insights) .focusStat {
+    align-items: flex-end;
+    gap: 8px;
+}
+:where(.provider-insights) .focusStat .num {
+    margin-top: 4px;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+}
+:where(.provider-insights) .focusStat strong {
+    font-size: 30px;
+}
+:where(.provider-insights) .reference {
+    font-size: 11px;
+    text-align: right;
+    color: var(--muted);
+}
+:where(.provider-insights) .reference span {
+    display: block;
+    color: var(--sub);
+    font-size: 14px;
+    font-weight: 520;
+    margin-bottom: 3px;
+}
+:where(.provider-insights) #trend {
+    height: clamp(142px, 20vh, 202px);
+    margin: 17px 0 8px;
+    cursor: crosshair;
+}
+:where(.provider-insights) #trend svg {
+    overflow: visible;
+}
+:where(.provider-insights) #trend text {
+    font-size: 10px;
+    fill: var(--muted);
+}
+:where(.provider-insights) #trend.hover .pin {
+    display: none;
+}
+:where(.provider-insights) .trendCaption {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--muted);
+    flex-wrap: wrap;
+    gap: 4px;
+}
+:where(.provider-insights) .trendCaption .swatch {
+    width: 7px;
+    height: 7px;
+}
+:where(.provider-insights) #facts {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    overflow: hidden;
+    margin-top: 22px;
+}
+:where(.provider-insights) #facts button {
+    padding: 12px 15px;
+    text-align: left;
+}
+:where(.provider-insights) #facts button:hover {
+    background: var(--shade);
+}
+:where(.provider-insights) #facts button[aria-pressed='true'] {
+    background: color-mix(in srgb, var(--a) 8%, transparent);
+}
+:where(.provider-insights) #facts button[aria-pressed='true'] span {
+    color: var(--accent);
+}
+:where(.provider-insights) #facts button:nth-child(even) {
+    border-left: 1px solid var(--line);
+}
+:where(.provider-insights) #facts button:nth-child(n + 3) {
+    border-top: 1px solid var(--line);
+}
+:where(.provider-insights) #facts span {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    color: var(--sub);
+}
+:where(.provider-insights) #facts svg {
+    width: 14px;
+}
+:where(.provider-insights) #facts strong {
+    display: block;
+    margin-top: 3px;
+    font-size: 18px;
+    font-weight: 550;
+    letter-spacing: -0.035em;
+}
+:where(.provider-insights) .attrib {
+    display: grid;
+    align-items: center;
+    grid-template-columns: 1.8fr 1fr 44px 0.85fr;
+    gap: 12px;
+    padding: 10px 0;
+    font-size: 12px;
+    border-top: 1px solid var(--soft);
+    text-align: right;
+}
+:where(.provider-insights) .attrib .name {
+    font-size: 13px;
+    text-align: left;
+    gap: 8px;
+}
+:where(.provider-insights) .attrib > span:nth-child(3) {
+    color: var(--sub);
+}
+:where(.provider-insights) .attrib strong {
+    font-weight: 540;
+}
+:where(.provider-insights) #detailMix h2 {
+    font-size: 14px;
+}
+:where(.provider-insights) #detailMix .quiet {
+    margin: 0;
+    font-size: 12px;
+}
+:where(.provider-insights) #detailMix .mini {
+    margin: 12px 0;
+}
+:where(.provider-insights) #detail .tooltip {
+    font-size: 12px;
+}
+@container insights (max-width:1050px) {
+    :where(.provider-insights) .below {
+        gap: 25px;
+        grid-template-columns: 1.9fr 1fr;
+    }
+    :where(.provider-insights) #predictions {
+        padding-left: 25px;
+    }
+    :where(.provider-insights) .stat {
+        padding: 19px;
+    }
+    :where(.provider-insights) .num {
+        gap: 7px;
+    }
+    :where(.provider-insights) .row {
+        gap: 8px;
+    }
+}
+@container insights (max-width:930px) {
+    :where(.provider-insights) .plot .sub {
+        flex-direction: column-reverse;
+        align-items: start;
+        gap: 10px;
+    }
+    :where(.provider-insights) .views {
+        width: 100%;
+        justify-content: end;
+    }
+    :where(.provider-insights) #series {
+        margin-right: auto;
+    }
+    :where(.provider-insights) #mix .mixStats {
+        grid-template-columns: 1fr;
+        gap: 9px;
+    }
+}
+@container insights (max-width:860px) {
+    :where(.provider-insights) .below {
+        grid-template-columns: 1fr;
+    }
+    :where(.provider-insights) #predictions {
+        border: 0;
+        border-top: 1px solid var(--line);
+        padding: 20px 0 0;
+    }
+    :where(.provider-insights) .stat {
+        padding: 15px 12px;
+    }
+    :where(.provider-insights) .num {
+        gap: 4px;
+        flex-direction: column;
+        align-items: start;
+    }
+    :where(.provider-insights) .plot {
+        padding: 18px;
+    }
+    :where(.provider-insights) .toolbar {
+        margin: 22px 0;
+    }
+    :where(.provider-insights) .change {
+        font-size: 11px;
+    }
+    :where(.provider-insights) #legend {
+        gap: 9px;
+    }
+    :where(.provider-insights) .key {
+        font-size: 12px;
+    }
+}
+@container insights (max-width:480px) {
+    :where(.provider-insights) #detail {
+        padding: 0 16px 24px;
+    }
+    :where(.provider-insights) .sheetTop {
+        padding: 14px 16px;
+    }
+    :where(.provider-insights) .attrib {
+        grid-template-columns: 1fr 46px 70px;
+        gap: 6px;
+    }
+    :where(.provider-insights) .attrib .track {
+        display: none;
+    }
+    :where(.provider-insights) .focusStat strong {
+        font-size: 24px;
+    }
+    :where(.provider-insights) .views {
+        gap: 4px;
+        flex-wrap: wrap;
+    }
+    :where(.provider-insights) #toolMenu {
+        right: auto;
+        left: 0;
+    }
+    :where(.provider-insights) .actions {
+        flex-wrap: wrap;
+    }
+    :where(.provider-insights) #facts button {
+        padding: 12px;
+    }
+    :where(.provider-insights) .reference {
+        max-width: 42%;
+    }
+    :where(.provider-insights) .num {
+        row-gap: 2px;
+    }
+    :where(.provider-insights) #legend {
+        gap: 2px 12px;
+    }
+    :where(.provider-insights) .row .name {
+        font-size: 11px;
+    }
+    :where(.provider-insights) #mix .quiet {
+        font-size: 11px;
+    }
+}
+@container insights (max-width:620px) {
+    :where(.provider-insights) .toolbar {
+        display: block;
+    }
+    :where(.provider-insights) .actions {
+        margin-top: 11px;
+        gap: 7px;
+    }
+    :where(.provider-insights) .control,
+    :where(.provider-insights) .choose {
+        padding: 0 9px;
+        gap: 5px;
+        font-size: 12px;
+    }
+    :where(.provider-insights) .control span {
+        display: none;
+    }
+    :where(.provider-insights) .pageTitle {
+        font-size: 24px;
+    }
+    :where(.provider-insights) #metrics {
+        grid-template-columns: 1fr 1fr;
+    }
+    :where(.provider-insights) .stat:nth-child(3) {
+        border-left: none;
+    }
+    :where(.provider-insights) .stat:nth-child(n + 3) {
+        border-top: 1px solid var(--line);
+    }
+    :where(.provider-insights) .num {
+        flex-direction: row;
+        align-items: center;
+        gap: 6px;
+    }
+    :where(.provider-insights) .num strong {
+        font-size: 21px;
+    }
+    :where(.provider-insights) .plot {
+        padding: 12px;
+    }
+    :where(.provider-insights) .plot .sub {
+        align-items: start;
+        gap: 12px;
+        flex-direction: column-reverse;
+        margin-bottom: 15px;
+    }
+    :where(.provider-insights) .views {
+        width: 100%;
+        justify-content: space-between;
+    }
+    :where(.provider-insights) #legend {
+        font-size: 11px;
+    }
+    :where(.provider-insights) #graph {
+        height: 190px;
+    }
+    :where(.provider-insights) .below {
+        margin-top: 21px;
+    }
+    :where(.provider-insights) .row {
+        grid-template-columns: minmax(120px, 1.6fr) 0.7fr 0.7fr 12px;
+        font-size: 12px;
+    }
+    :where(.provider-insights) .row > :nth-child(2) {
+        display: none;
+    }
+    :where(.provider-insights) .name {
+        gap: 6px;
+    }
+    :where(.provider-insights) .name img {
+        width: 16px;
+    }
+    :where(.provider-insights) .seg button {
+        font-size: 11px;
+    }
+    :where(.provider-insights) #group {
+        gap: 13px;
+    }
+    :where(.provider-insights) #group button {
+        font-size: 12px;
+    }
+    :where(.provider-insights) h2 {
+        font-size: 16px;
+    }
+    :where(.provider-insights) .ticks {
+        gap: 2px;
+    }
+    :where(.provider-insights) .sub {
+        gap: 4px;
+    }
+}
+.provider-insights .toolbar {
+    margin: 0 0 18px;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+.provider-insights .actions {
+    flex-wrap: wrap;
+}
+.provider-insights .pageTitle {
+    font-size: 23px;
+    letter-spacing: -0.035em;
+}
+.provider-insights .usage-measurement-coverage {
+    margin-top: 18px;
+}
+.provider-insights .tooltip {
+    max-height: 80vh;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    z-index: 20;
+    background: var(--settings-popover);
+}
+.provider-insights .tooltip .detailrow > span {
+    min-width: 0;
+}
+.provider-insights #legend {
+    max-height: 92px;
+    overflow: auto;
+    min-width: 0;
+}
+.provider-insights #legend button {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.provider-insights #mix .mixStats {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 208px), 1fr));
+}
+.provider-insights #toolMenu {
+    width: 220px;
+    max-width: 90vw;
+    background: var(--settings-popover);
+}
+.provider-insights #toolMenu small {
+    margin-left: auto;
+    color: var(--sub);
+}
+.provider-insights #toolMenu input {
+    appearance: auto;
+}
+.provider-insights .sheetTop {
+    background: var(--settings-popover);
+    gap: 10px;
+}
+.provider-insights #detailName {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.provider-insights #detailName .name {
+    display: flex;
+}
+.provider-insights .stat strong {
+    overflow-wrap: anywhere;
+}
+.provider-insights .name {
+    overflow: hidden;
+}
+.provider-insights .row {
+    min-height: 50px;
+}
+.provider-insights .row.head {
+    min-height: 32px;
+}
+.provider-insights #pages {
+    flex-wrap: wrap;
+}
+.provider-insights .below {
+    grid-template-columns: minmax(0, 1.86fr) minmax(0, 1fr);
+}
+.provider-insights #group {
+    flex-wrap: wrap;
+}
+.provider-insights footer a {
+    color: var(--accent);
+}
+.provider-insights .breakdown > .sub {
+    flex-wrap: wrap;
+}
+.provider-insights .row > span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+@container insights (max-width:860px) {
+    .provider-insights .below {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+@container insights (max-width:670px) {
+    .provider-insights #toolMenu {
+        right: auto;
+        left: 0;
+    }
+    .provider-insights .views {
+        flex-wrap: wrap;
+    }
+}
+@container insights (max-width:400px) {
+    .provider-insights .row {
+        grid-template-columns: minmax(74px, 1.5fr) 1fr 1fr 12px;
+        gap: 5px;
+    }
+    .provider-insights .stat .key {
+        font-size: 11px;
+        gap: 4px;
+    }
+    .provider-insights .key svg {
+        width: 12px;
+    }
+    .provider-insights .control,
+    .provider-insights .choose {
+        padding: 0 6px;
+    }
+    .provider-insights #metrics .stat {
+        padding: 12px 8px;
+    }
+    .provider-insights #trend {
+        height: 155px;
+    }
+}

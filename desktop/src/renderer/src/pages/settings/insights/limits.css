@@ -1,0 +1,1061 @@
+:where(.provider-insights) #accountPick {
+    position: relative;
+}
+:where(.provider-insights) #accountPick .name,
+:where(.provider-insights) .balance .name {
+    gap: 9px;
+    white-space: nowrap;
+}
+:where(.provider-insights) #accountPick .name span,
+:where(.provider-insights) .balance .name span {
+    color: var(--muted);
+    font-weight: 430;
+    margin-left: 1px;
+}
+:where(.provider-insights) #pickBtn > svg {
+    width: 14px;
+    margin-left: 6px;
+}
+:where(.provider-insights) #periodPick:empty {
+    display: none;
+}
+:where(.provider-insights) #periodPick {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(116px, 1fr);
+    margin: calc(-1 * var(--py)) calc(-1 * var(--px)) 17px;
+    border-bottom: 1px solid var(--line);
+    overflow-x: auto;
+    border-radius: 12px 0 0 0;
+    scrollbar-width: thin;
+}
+:where(.provider-insights) #periodPick > div {
+    position: relative;
+    display: block;
+    align-content: center;
+    --hue: var(--accent);
+    padding: 17px var(--px);
+    min-height: 98px;
+    text-align: left;
+    color: var(--sub);
+    font-size: 13px;
+    line-height: 1.4;
+}
+:where(.provider-insights) #periodPick > div:has([data-period='5-hour']) {
+    --hue: var(--b);
+}
+:where(.provider-insights) #periodPick > div + div {
+    border-left: 1px solid var(--line);
+}
+:where(.provider-insights) #periodPick .windowChoice:has(.pickWindow:hover) {
+    background: var(--shade);
+}
+:where(.provider-insights) #periodPick > div:has([aria-pressed='true']) {
+    box-shadow: inset 0 -2px var(--hue);
+    background: color-mix(in srgb, var(--hue) 5%, transparent);
+}
+:where(.provider-insights) #periodPick .pickWindow[aria-pressed='true'] {
+    color: var(--hue);
+}
+:where(.provider-insights) .pickWindow:after,
+:where(.provider-insights) .balance .identity:after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+}
+:where(.provider-insights) #periodPick .pickWindow,
+:where(.provider-insights) #periodPick .singleWindow > span {
+    display: block;
+    margin-bottom: 4px;
+    font-weight: 510;
+}
+:where(.provider-insights) #periodPick strong {
+    font-size: 26px;
+    letter-spacing: -0.045em;
+    color: var(--text);
+    font-weight: 560;
+}
+:where(.provider-insights) #periodPick small {
+    font-size: 12px;
+    color: var(--muted);
+    display: inline-block;
+    margin-left: 15px;
+}
+@container history (max-width:560px) {
+    :where(.provider-insights) #periodPick small {
+        display: block;
+        margin: 3px 0 0;
+    }
+    :where(.provider-insights) #periodPick > div {
+        padding: 14px var(--px);
+    }
+}
+
+:where(.provider-insights) .forecastBox {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 314px;
+    background: var(--surface);
+    border-radius: 13px;
+    border: 1px solid var(--line);
+}
+:where(.provider-insights) .history {
+    container: history / inline-size;
+    --py: 23px;
+    --px: 28px;
+    padding: var(--py) var(--px) 19px;
+    min-width: 0;
+}
+:where(.provider-insights) #amount {
+    font-size: 14px;
+    color: var(--sub);
+    font-weight: 460;
+}
+:where(.provider-insights) #amount strong {
+    font-size: 33px;
+    color: var(--text);
+    letter-spacing: -0.055em;
+    font-weight: 560;
+    margin-right: 5px;
+    line-height: 1.2;
+}
+:where(.provider-insights) #forecastKey,
+:where(.provider-insights) #forecastKey span,
+:where(.provider-insights) #impact,
+:where(.provider-insights) .status {
+    display: flex;
+    align-items: center;
+}
+:where(.provider-insights) #forecastKey {
+    gap: 20px;
+    font-size: 12px;
+    color: var(--sub);
+}
+:where(.provider-insights) #forecastKey span::before {
+    content: '';
+    width: 21px;
+    border-top: 2px solid var(--accent);
+    margin-right: 7px;
+}
+:where(.provider-insights)#limitsPage:has([data-period='5-hour'][aria-pressed='true']) #forecastKey span:first-child::before {
+    border-color: var(--b);
+}
+:where(.provider-insights) #forecastKey span:last-child::before {
+    border-top: 2px dashed var(--tone);
+}
+:where(.provider-insights) #capacityChart {
+    height: clamp(230px, 30vh, 315px);
+    margin-top: 9px;
+    cursor: crosshair;
+    outline-offset: 5px;
+}
+:where(.provider-insights) #capacityChart text {
+    fill: var(--muted);
+    font-size: 11px;
+}
+:where(.provider-insights) #capacityChart .currentLabel {
+    fill: var(--text);
+    font-weight: 530;
+}
+:where(.provider-insights) #outlook {
+    border-left: 1px solid var(--line);
+    padding: 22px 26px 24px;
+    display: flex;
+    flex-direction: column;
+}
+:where(.provider-insights) #outlook h2 {
+    font-size: 15px;
+}
+:where(.provider-insights) #outlook .forecastHeading {
+    justify-content: flex-start;
+    gap: 3px;
+    flex-wrap: wrap;
+}
+:where(.provider-insights) #outlook .icon {
+    color: var(--muted);
+    width: 25px;
+}
+:where(.provider-insights) #outlook .icon svg {
+    width: 14px;
+}
+:where(.provider-insights) .warning {
+    --tone: var(--warn);
+}
+:where(.provider-insights) .good {
+    --tone: var(--green);
+}
+:where(.provider-insights) .idle {
+    --tone: var(--muted);
+}
+:where(.provider-insights) .critical {
+    --tone: #ff938d;
+}
+:where(.provider-insights) .idle {
+    --tone: var(--sub);
+}
+:where(.provider-insights) #impact {
+    margin-top: 23px;
+    color: var(--tone);
+}
+:where(.provider-insights) #impact strong {
+    font-size: 21px;
+    color: inherit;
+    font-weight: 560;
+    letter-spacing: -0.04em;
+    line-height: 1.25;
+}
+:where(.provider-insights) #outlook p {
+    margin: 7px 0 14px;
+    font-size: 13px;
+    color: var(--sub);
+}
+:where(.provider-insights) .paceFacts {
+    margin-top: auto;
+}
+:where(.provider-insights) .paceFacts .detailrow strong {
+    white-space: nowrap;
+}
+:where(.provider-insights) .paceFacts .detailrow {
+    padding: 11px 0;
+}
+:where(.provider-insights) #outlook .pacePick {
+    margin-left: auto;
+    margin-right: -5px;
+    gap: 4px;
+    background: none;
+    border: 0;
+    color: var(--accent);
+    font-size: 12px;
+    height: 32px;
+    padding: 0 5px;
+    white-space: nowrap;
+}
+:where(.provider-insights) #outlook .pacePick svg {
+    width: 13px;
+    color: inherit;
+    margin: 0;
+}
+:where(.provider-insights) #outlook .pacePick:hover {
+    background: var(--shade);
+}
+:where(.provider-insights) .noWindow {
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-direction: column;
+    gap: 11px;
+    color: var(--sub);
+    cursor: auto;
+}
+:where(.provider-insights) .allLimits {
+    margin-top: 32px;
+}
+:where(.provider-insights) #providerFilter .choose {
+    background: none;
+    border: none;
+    font-size: 13px;
+    gap: 4px;
+    color: var(--sub);
+    padding: 0;
+}
+:where(.provider-insights) .accountHeading {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+}
+:where(.provider-insights) #syncUsage {
+    color: var(--muted);
+    width: 27px;
+    height: 27px;
+}
+:where(.provider-insights) #syncUsage svg {
+    width: 14px;
+    height: 14px;
+}
+:where(.provider-insights) #syncUsage:hover {
+    color: var(--text);
+}
+:where(.provider-insights) #balances {
+    margin-top: 12px;
+}
+:where(.provider-insights) .balance {
+    display: grid;
+    align-items: center;
+    grid-template-columns: 1fr 2fr 1.05fr 15px;
+    gap: 16px;
+    width: 100%;
+    text-align: left;
+    padding: 14px 0;
+    font-size: 13px;
+    border-top: 1px solid var(--soft);
+}
+:where(.provider-insights) .balance.labels {
+    border: 0;
+    font-size: 12px;
+    color: var(--muted);
+    padding: 4px 0 11px;
+}
+:where(.provider-insights) .balance {
+    position: relative;
+}
+:where(.provider-insights) .balance:has(.identity:hover) {
+    background: var(--shade);
+}
+:where(.provider-insights)#limitsPage .flipBalance,
+:where(.provider-insights) #detail .profile button.flipBalance {
+    position: relative;
+    z-index: 1;
+    font: inherit;
+    letter-spacing: inherit;
+    color: inherit;
+    text-align: inherit;
+    min-height: 24px;
+    border-radius: 4px;
+}
+:where(.provider-insights) .flipBalance:is(:hover, :focus-visible) {
+    background: var(--shade);
+    box-shadow: 0 0 0 3px var(--shade);
+    text-decoration: underline;
+    text-underline-offset: 4px;
+    text-decoration-thickness: 1px;
+}
+:where(.provider-insights) .mobileMode {
+    display: none;
+}
+@container insights (max-width:840px) {
+    :where(.provider-insights) .mobileMode {
+        display: inline;
+    }
+    :where(.provider-insights) .quota b {
+        margin-right: 0;
+    }
+    :where(.provider-insights) .quota {
+        flex-shrink: 0;
+    }
+    :where(.provider-insights) .quota .flipBalance {
+        white-space: nowrap;
+    }
+}
+:where(.provider-insights) .balance > svg {
+    width: 14px;
+    color: var(--muted);
+}
+:where(.provider-insights) .balance .identity[aria-pressed='true'] .name,
+:where(.provider-insights) .balance:has(.identity[aria-pressed='true']) > svg {
+    color: var(--accent);
+}
+:where(.provider-insights) .quotas {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+}
+:where(.provider-insights) .quota {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    font-size: 12px;
+    color: var(--sub);
+}
+:where(.provider-insights) .quota svg {
+    flex: none;
+    width: 34px;
+    height: 34px;
+    color: var(--accent);
+}
+:where(.provider-insights) .quota.short svg {
+    color: var(--b);
+}
+:where(.provider-insights) .quota b {
+    font-size: 15px;
+    font-weight: 550;
+    color: var(--text);
+    margin-right: 4px;
+}
+:where(.provider-insights) .quota small {
+    display: block;
+    font-size: 11px;
+    color: var(--muted);
+}
+:where(.provider-insights) .quota:only-child:not(.short) {
+    grid-column: 2;
+}
+:where(.provider-insights) .status {
+    color: var(--tone);
+}
+@container insights (max-width:1010px) {
+    :where(.provider-insights) .forecastBox {
+        grid-template-columns: minmax(0, 1fr) 279px;
+    }
+    :where(.provider-insights) .history {
+        --py: 18px;
+        --px: 20px;
+    }
+    :where(.provider-insights) #outlook {
+        padding: 18px 20px;
+    }
+    :where(.provider-insights) .balance {
+        grid-template-columns: 1fr 1.9fr 1.05fr 12px;
+        gap: 10px;
+    }
+    :where(.provider-insights) .quota {
+        gap: 7px;
+    }
+    :where(.provider-insights) #forecastKey {
+        gap: 10px;
+    }
+}
+@container insights (max-width:840px) {
+    :where(.provider-insights) .forecastBox {
+        display: block;
+    }
+    :where(.provider-insights) #periodPick {
+        border-radius: 12px 12px 0 0;
+    }
+    :where(.provider-insights) #outlook {
+        border: 0;
+        border-top: 1px solid var(--line);
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 4px 30px;
+    }
+    :where(.provider-insights) #outlook .sub {
+        justify-content: start;
+        gap: 6px;
+    }
+    :where(.provider-insights) #impact {
+        margin: 3px 0 0;
+    }
+    :where(.provider-insights) #outlook p {
+        margin: 2px 0 0;
+    }
+    :where(.provider-insights) .paceFacts {
+        grid-area: 1/2/3/3;
+        margin: 0;
+    }
+    :where(.provider-insights) .paceFacts .detailrow {
+        padding: 7px 0;
+    }
+    :where(.provider-insights) .paceFacts .detailrow:first-child {
+        border: 0;
+    }
+    :where(.provider-insights) .balance {
+        grid-template-columns: 1fr 1.6fr 14px;
+        gap: 4px 12px;
+    }
+    :where(.provider-insights) .balance.labels {
+        display: none;
+    }
+    :where(.provider-insights) .quotas {
+        grid-area: 1/2/3/3;
+    }
+    :where(.provider-insights) .balance .status {
+        grid-area: 2/1/3/2;
+        font-size: 12px;
+    }
+    :where(.provider-insights) .balance > svg {
+        grid-area: 1/3/3/4;
+    }
+}
+@container insights (max-width:670px) {
+    :where(.provider-insights)#limitsPage .toolbar {
+        display: block;
+    }
+    :where(.provider-insights)#limitsPage .actions {
+        margin-top: 13px;
+        justify-content: space-between;
+    }
+    :where(.provider-insights) .history {
+        --px: 15px;
+        padding-bottom: 12px;
+    }
+    :where(.provider-insights) #amount strong {
+        font-size: 27px;
+    }
+    :where(.provider-insights) #amount {
+        font-size: 13px;
+    }
+    :where(.provider-insights) #capacityChart {
+        height: 222px;
+    }
+    :where(.provider-insights) #outlook {
+        display: block;
+        padding: 14px 16px 18px;
+    }
+    :where(.provider-insights) #outlook .sub {
+        justify-content: space-between;
+    }
+    :where(.provider-insights) #impact {
+        margin-top: 7px;
+    }
+    :where(.provider-insights) #impact strong {
+        font-size: 19px;
+    }
+    :where(.provider-insights) #outlook p {
+        margin: 5px 0 12px;
+    }
+    :where(.provider-insights) .allLimits {
+        margin-top: 23px;
+    }
+    :where(.provider-insights) .balance {
+        grid-template-columns: minmax(120px, 1fr) auto 12px;
+        gap: 13px 8px;
+        padding: 15px 0;
+    }
+    :where(.provider-insights) .balance .status {
+        grid-area: 1/2/2/3;
+        text-align: right;
+        justify-content: end;
+    }
+    :where(.provider-insights) .balance > svg {
+        grid-area: 1/3/2/4;
+    }
+    :where(.provider-insights) .quotas {
+        grid-area: 2/1/3/-1;
+    }
+    :where(.provider-insights) .quota:only-child:not(.short) {
+        grid-column: 1;
+    }
+    :where(.provider-insights) .quota b {
+        font-size: 14px;
+    }
+    :where(.provider-insights) .quota svg {
+        width: 30px;
+        height: 30px;
+    }
+    :where(.provider-insights) #periodPick strong {
+        font-size: 23px;
+    }
+    :where(.provider-insights) #periodPick small {
+        font-size: 11px;
+    }
+    :where(.provider-insights) #pickBtn .name {
+        display: flex;
+    }
+    :where(.provider-insights) #pickBtn .name span {
+        display: inline;
+    }
+    :where(.provider-insights) #pickBtn .name {
+        gap: 5px;
+    }
+}
+@container insights (max-width:495px) {
+    :where(.provider-insights) #forecastKey {
+        font-size: 11px;
+        gap: 12px;
+    }
+    :where(.provider-insights) #forecastKey span::before {
+        width: 15px;
+        margin-right: 5px;
+    }
+    :where(.provider-insights) .history .sub {
+        align-items: flex-start;
+        flex-direction: column;
+        gap: 9px;
+    }
+    :where(.provider-insights) #capacityChart {
+        margin-top: 12px;
+    }
+    :where(.provider-insights)#limitsPage .actions {
+        gap: 6px;
+    }
+    :where(.provider-insights) #pickBtn {
+        padding: 0 8px;
+    }
+    :where(.provider-insights) #pickBtn > svg {
+        margin-left: 1px;
+    }
+}
+@container insights (max-width:365px) {
+    :where(.provider-insights) #pickBtn {
+        font-size: 11px;
+    }
+    :where(.provider-insights) .balance .name {
+        gap: 5px;
+    }
+    :where(.provider-insights) .balance {
+        gap: 10px 5px;
+    }
+    :where(.provider-insights) .quota {
+        gap: 6px;
+    }
+    :where(.provider-insights) .quota small {
+        font-size: 10px;
+    }
+}
+
+:where(.provider-insights) #poolRules,
+:where(.provider-insights) .profile button:not(.control, .icon) {
+    color: var(--accent);
+    font-size: 13px;
+}
+:where(.provider-insights) #poolRules {
+    padding-right: 17px;
+    border-right: 1px solid var(--line);
+    margin-right: 9px;
+    color: var(--sub);
+}
+:where(.provider-insights) #poolRules:hover,
+:where(.provider-insights) .profile button:hover {
+    color: var(--text);
+}
+:where(.provider-insights) .identity small,
+:where(.provider-insights) .accountMeta,
+:where(.provider-insights) .profile small,
+:where(.provider-insights) .profile p,
+:where(.provider-insights) .sheetTop .name > span {
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 430;
+}
+:where(.provider-insights) .identity {
+    min-width: 0;
+}
+:where(.provider-insights) .identity small {
+    display: block;
+    font-size: 11px;
+    margin: 4px 0 0 24px;
+}
+:where(.provider-insights) .identity .name {
+    overflow: hidden;
+}
+:where(.provider-insights) #pickBtn {
+    max-width: 235px;
+}
+:where(.provider-insights) .profile .accountMeta {
+    margin: 20px 0;
+}
+:where(.provider-insights) .profile p {
+    line-height: 1.65;
+    margin: 10px 0 17px;
+}
+:where(.provider-insights) .profile .caution {
+    color: var(--warn);
+}
+:where(.provider-insights) .windowLine {
+    padding: 23px 0;
+}
+:where(.provider-insights) .windowLine + .windowLine {
+    border-top: 1px solid var(--line);
+}
+:where(.provider-insights) .windowHead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    color: var(--sub);
+    font-size: 13px;
+}
+:where(.provider-insights) #detail .windowHead h3 {
+    font-size: 14px;
+    margin: 0 0 2px;
+    font-weight: 520;
+    color: var(--text);
+}
+:where(.provider-insights) .windowHead strong {
+    font-size: 28px;
+    line-height: 1.35;
+    font-weight: 550;
+    letter-spacing: -0.05em;
+    color: var(--text);
+}
+:where(.provider-insights) .windowHead > div:last-child {
+    text-align: right;
+    color: var(--text);
+}
+:where(.provider-insights) .profile small {
+    display: block;
+    margin-top: 3px;
+}
+:where(.provider-insights) .windowPlot {
+    height: clamp(146px, 21vh, 210px);
+    margin-top: 10px;
+    cursor: crosshair;
+    outline-offset: 3px;
+}
+:where(.provider-insights) .windowPlot text {
+    fill: var(--muted);
+    font-size: 11px;
+}
+:where(.provider-insights) .windowPlot .currentLabel {
+    fill: var(--sub);
+}
+:where(.provider-insights) .windowLine:only-child .windowPlot {
+    height: clamp(185px, 33vh, 300px);
+}
+:where(.provider-insights) .plotLegend,
+:where(.provider-insights) .plotLegend span {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    font-size: 12px;
+    color: var(--sub);
+}
+:where(.provider-insights) .plotLegend {
+    gap: 18px;
+}
+:where(.provider-insights) .plotLegend span:before {
+    content: '';
+    width: 19px;
+    border-top: 2px solid var(--muted);
+}
+:where(.provider-insights) .plotLegend span + span:before {
+    border-top-style: dashed;
+}
+:where(.provider-insights) #syncAccount {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+}
+:where(.provider-insights) .profile select {
+    background: var(--lift);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 7px 9px;
+    max-width: 60%;
+    color: var(--text);
+}
+:where(.provider-insights) .profile input[type='checkbox'] {
+    appearance: none;
+    cursor: pointer;
+    border-radius: 14px;
+    height: 20px;
+    width: 34px;
+    background: var(--line);
+    margin: 0;
+    padding: 3px;
+    flex-shrink: 0;
+}
+:where(.provider-insights) .profile input:checked {
+    background: var(--a);
+}
+:where(.provider-insights) .profile input[type='checkbox']:before {
+    content: '';
+    display: block;
+    border-radius: 50%;
+    background: white;
+    width: 14px;
+    height: 14px;
+    box-shadow: 0 1px 3px #0003;
+}
+:where(.provider-insights) .profile input:checked:before {
+    transform: translateX(14px);
+}
+:where(.provider-insights) #accountFunds #reviewCredits {
+    color: var(--accent);
+}
+:where(.provider-insights) #syncAccount svg {
+    width: 13px;
+}
+@container insights (max-width:850px) {
+    :where(.provider-insights)#limitsPage .actions {
+        flex-wrap: wrap;
+    }
+    :where(.provider-insights) #pickBtn {
+        max-width: 190px;
+    }
+    :where(.provider-insights) .balance .identity small {
+        margin-left: 0;
+    }
+}
+@container insights (max-width:670px) {
+    :where(.provider-insights) #poolRules {
+        font-size: 12px;
+        padding-right: 8px;
+        margin: 0;
+    }
+    :where(.provider-insights) .allLimits .actions {
+        margin: 0;
+    }
+    :where(.provider-insights)#limitsPage .toolbar .actions {
+        justify-content: flex-start;
+    }
+    :where(.provider-insights)#limitsPage #pickBtn {
+        max-width: 45vw;
+    }
+    :where(.provider-insights) .allLimits > .sub {
+        flex-wrap: wrap;
+    }
+    :where(.provider-insights) .balance .identity small {
+        font-size: 10px;
+    }
+    :where(.provider-insights) .balance > .windowName {
+        display: none;
+    }
+    :where(.provider-insights) .balance .balanceMeter {
+        grid-row: 1;
+    }
+    :where(.provider-insights) .profile select {
+        font-size: 12px;
+    }
+    :where(.provider-insights) .profile .actions {
+        flex-wrap: wrap;
+    }
+}
+
+:where(.provider-insights) #detailName:has(#accountSettings),
+:where(.provider-insights) #detailName:has(#returnAccount) {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    flex: 1;
+}
+:where(.provider-insights) #accountSettings,
+:where(.provider-insights) .creditTotal,
+:where(.provider-insights) #accountFunds button {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font: inherit;
+    font-size: 13px;
+    font-weight: 470;
+}
+:where(.provider-insights) #accountSettings {
+    margin: 0 13px 0 auto;
+    color: var(--sub);
+    padding: 6px 8px;
+    border-radius: 6px;
+}
+:where(.provider-insights) #accountSettings:hover {
+    color: var(--text);
+    background: var(--shade);
+}
+:where(.provider-insights) #accountFunds {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 18px;
+    border-top: 1px solid var(--line);
+    padding: 13px 0 0;
+    color: var(--sub);
+    font-size: 13px;
+}
+:where(.provider-insights) #accountFunds button {
+    padding: 6px 0;
+    color: var(--accent);
+}
+:where(.provider-insights) #accountFunds button:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+}
+:where(.provider-insights) #accountFunds svg {
+    width: 15px;
+}
+:where(.provider-insights) .creditTotal b {
+    font-weight: 570;
+    color: var(--text);
+    margin-right: -3px;
+}
+:where(.provider-insights) #returnAccount {
+    margin-left: -6px;
+    flex: none;
+}
+:where(.provider-insights) .prefs .accountMeta,
+:where(.provider-insights) .settingRow,
+:where(.provider-insights) .memberRow,
+:where(.provider-insights) .strategyRow,
+:where(.provider-insights) .selectionHeading {
+    display: flex;
+    gap: 14px;
+    align-items: center;
+    justify-content: space-between;
+}
+:where(.provider-insights) .prefs .accountMeta {
+    margin: 22px 0;
+}
+:where(.provider-insights) .prefs .accountMeta small {
+    margin-left: 26px;
+}
+:where(.provider-insights) .accountMeta .name {
+    font-size: 16px;
+}
+:where(.provider-insights) .accountMeta .name > span {
+    font-size: 14px;
+    color: var(--sub);
+}
+:where(.provider-insights) .prefs .accountMeta > div {
+    min-width: 0;
+}
+:where(.provider-insights) #detail .prefs h3 {
+    font-weight: 550;
+    font-size: 15px;
+    letter-spacing: -0.02em;
+    margin: 26px 0 8px;
+}
+:where(.provider-insights) .settingRow,
+:where(.provider-insights) .memberRow,
+:where(.provider-insights) .strategyRow {
+    border-top: 1px solid var(--soft);
+    padding: 15px 0;
+    font-size: 13px;
+    color: var(--text);
+    text-align: left;
+    width: 100%;
+    line-height: 1.5;
+    font-weight: 480;
+}
+:where(.provider-insights) .prefs small {
+    color: var(--sub);
+    font-weight: 410;
+    font-size: 12px;
+}
+:where(.provider-insights) .settingRow button {
+    flex: none;
+}
+:where(.provider-insights) .primaryLabel {
+    font-size: 12px;
+    color: var(--green);
+}
+:where(.provider-insights) .profile #managePool {
+    color: var(--text);
+}
+:where(.provider-insights) .profile #managePool:hover {
+    color: var(--accent);
+}
+:where(.provider-insights) #managePool svg {
+    color: var(--muted);
+}
+:where(.provider-insights) .selectionHeading {
+    align-items: baseline;
+}
+:where(.provider-insights) .strategyRow,
+:where(.provider-insights) .memberRow {
+    justify-content: flex-start;
+    cursor: pointer;
+    gap: 12px;
+}
+:where(.provider-insights) .strategyRow input,
+:where(.provider-insights) .profile .memberRow input[type='checkbox'] {
+    appearance: auto;
+    accent-color: var(--a);
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    padding: 0;
+    flex: none;
+    cursor: pointer;
+}
+:where(.provider-insights) .profile .memberRow input:before {
+    display: none;
+}
+:where(.provider-insights) .memberRow small {
+    margin: 0 0 0 auto;
+}
+:where(.provider-insights) .memberRow:has(:disabled) {
+    opacity: 0.55;
+    cursor: default;
+}
+:where(.provider-insights) .strategyRow:has(:checked) > span {
+    color: var(--accent);
+}
+:where(.provider-insights) .strategyRow:hover,
+:where(.provider-insights) .memberRow:hover {
+    background: var(--shade);
+}
+:where(.provider-insights) .strategyRow small {
+    color: var(--sub);
+}
+@container insights (max-width:410px) {
+    :where(.provider-insights) #accountSettings span {
+        display: none;
+    }
+    :where(.provider-insights) #accountSettings {
+        margin-right: 4px;
+    }
+    :where(.provider-insights) #accountFunds,
+    :where(.provider-insights) #accountFunds button,
+    :where(.provider-insights) .creditTotal {
+        font-size: 12px;
+        gap: 5px;
+    }
+    :where(.provider-insights) .prefs .settingRow {
+        flex-wrap: wrap;
+        gap: 8px;
+    }
+    :where(.provider-insights) .settingRow:has([role='switch']) {
+        flex-wrap: nowrap;
+    }
+}
+
+body.light .provider-insights .critical {
+    --tone: #b33434;
+}
+.provider-insights .identity {
+    min-width: 0;
+}
+.provider-insights #accountPick,
+.provider-insights #accountPick .choose {
+    max-width: 100%;
+    min-width: 0;
+}
+.provider-insights .flipBalance {
+    cursor: pointer;
+}
+.provider-insights #outlook .pacePick {
+    gap: 2px;
+}
+.provider-insights .quota {
+    min-width: 0;
+}
+.provider-insights .balance .status button {
+    position: relative;
+    z-index: 2;
+    color: inherit;
+}
+.provider-insights .profile .windowHead strong {
+    color: var(--text);
+}
+.provider-insights .profile .accountMeta button {
+    padding: 4px;
+}
+.provider-insights .profile .memberRow span {
+    overflow-wrap: anywhere;
+}
+.provider-insights .profile .accountMeta input {
+    background: var(--bg);
+}
+.provider-insights .profile .memberRow input[type='checkbox'] {
+    appearance: auto;
+}
+.provider-insights .profile .windowPlot {
+    position: relative;
+}
+.provider-insights #poolRules {
+    border: 0;
+    padding-right: 0;
+}
+.provider-insights .balance .quotas {
+    min-width: 0;
+}
+.provider-insights #limitsPage {
+    min-width: 0;
+}
+.provider-insights .history .noWindow {
+    color: var(--muted);
+}
+@container insights (max-width:520px) {
+    .provider-insights .quota {
+        gap: 4px;
+        flex-wrap: wrap;
+    }
+    .provider-insights .balance .status {
+        max-width: 110px;
+    }
+    .provider-insights .quota svg {
+        width: 24px;
+        height: 24px;
+    }
+    .provider-insights .balance .name {
+        font-size: 12px;
+    }
+    .provider-insights .windowHead {
+        gap: 6px;
+    }
+    .provider-insights .allLimits > .sub {
+        flex-wrap: wrap;
+    }
+}

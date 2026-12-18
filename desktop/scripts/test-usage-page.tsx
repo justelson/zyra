@@ -9,7 +9,7 @@ import tailwindcss from 'tailwindcss'
 import config from '../tailwind.config.js'
 
 const directory = await mkdtemp(join(tmpdir(), 'zyra-usage-ui-'))
-const output = resolve(import.meta.dir, '../../docs.local/ui-review/usage-page')
+const output = join(directory,'screenshots')
 const source = resolve(import.meta.dir, '../src/renderer/src')
 const harness = `
 import React,{act} from 'react'
@@ -37,31 +37,22 @@ const flush=()=>act(async()=>{await new Promise(resolve=>setTimeout(resolve,30))
 const find=(selector,text)=>[...document.querySelectorAll(selector)].find(node=>node.textContent.trim()===text)
 const click=async node=>{check(node,'control exists');await act(async()=>node.click());await flush()}
 const select=async(label,value)=>{
- const labels={cost:'Cost',tokens:'Tokens',model:'Model',harness:'Tool',provider:'Provider',daily:'Daily',weekly:'Weekly',cumulative:'Cumulative',activity:'Activity',all:'All time',7:'7 days',30:'30 days',90:'90 days',365:'1 year'}
- const trigger=document.querySelector('button[aria-label="'+label+'"]');check(trigger,label+' themed chooser exists');await click(trigger)
- const menu=document.querySelector('[role="menu"][aria-label="'+label+'"]');check(menu,label+' themed menu opens')
- if(label==='Usage metric')check(!menu.textContent.includes('Limits'),'Limits remains a sibling page')
- if(label==='Group usage by')check(![...menu.querySelectorAll('button')].some(row=>row.textContent.trim()==='Day'),'marked Day option is removed')
- await click([...menu.querySelectorAll('[role="menuitemradio"]')].find(row=>row.textContent.trim()===labels[value]))
- check(!document.querySelector('[role="menu"][aria-label="'+label+'"]'),'selection closes its menu')
- check(trigger.textContent.trim()===labels[value],'selected option updates its trigger')
- await click(trigger)
- const reopened=document.querySelector('[role="menu"][aria-label="'+label+'"]')
- check(reopened.querySelector('[aria-checked="true"]').textContent.trim()===labels[value],'themed menu reflects the selected option')
- check(getComputedStyle(reopened).backgroundColor!=='rgba(0, 0, 0, 0)','menu has an opaque themed background')
- await act(async()=>document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true})));await flush()
- check(!document.querySelector('[role="menu"][aria-label="'+label+'"]'),'Escape closes the themed menu')
+ const el=document.querySelector('select[aria-label="'+label+'"]')
+ check(el,label+' chooser exists')
+ await act(async()=>{el.value=value;el.dispatchEvent(new Event('change',{bubbles:true}))});await flush()
+ check(el.value===value,label+' selection reflects the change')
 }
-window.fixtureResize=async()=>{await flush();window.dispatchEvent(new Event('resize'));await flush()}
+const key=async(el,k)=>{await act(async()=>el.dispatchEvent(new KeyboardEvent('keydown',{key:k,bubbles:true})));await flush()}
+window.fixtureResize=async()=>{await flush();await flush()}
 window.fixtureGeometry=()=>{
- const page=document.querySelector('.usage-page-content').getBoundingClientRect(),overview=document.querySelector('.usage-overview').getBoundingClientRect(),headline=document.querySelector('.usage-headline-column').getBoundingClientRect(),chart=document.querySelector('.usage-trend').getBoundingClientRect()
+ const page=document.querySelector('.zyra-settings-page-column').getBoundingClientRect(),chart=document.querySelector('#graph').getBoundingClientRect()
  check(document.documentElement.scrollWidth<=innerWidth+1,'page has no horizontal overflow')
- check(document.querySelectorAll('.zyra-settings-page-column').length===1,'usage has exactly one shared settings frame')
- check(page.width<=760,'usage matches the normal settings width')
- check(parseFloat(getComputedStyle(document.querySelector('[data-usage-headline]')).fontSize)<=26,'usage total stays within settings typography')
- if(overview.width>=680)check(chart.left>headline.right-1&&Math.abs(chart.top-headline.top)<2,'wide overview has summary beside chart');else check(chart.top>headline.bottom,'narrow overview stacks chart')
- const tooltip=document.querySelector('[data-usage-tooltip]');if(tooltip){const rect=tooltip.getBoundingClientRect();check(rect.left>=0&&rect.right<=innerWidth+1,'tooltip stays in viewport')}
- return {width:innerWidth,page:page.width,chart:chart.width,overview:overview.height}
+ check(document.querySelectorAll('.zyra-settings-page-column').length===1&&page.width<=1111,'one shared Providers frame')
+ check(chart.width>200&&chart.right<=page.right+1&&chart.left>=page.left-1,'chart fits parent')
+ const stats=document.querySelectorAll('#metrics .stat')
+ check(stats.length===4&&stats[3].getBoundingClientRect().right<=page.right+1,'metrics fit the column')
+ const tooltip=document.querySelector('.tooltip');if(tooltip){const rect=tooltip.getBoundingClientRect();check(rect.left>=0&&rect.right<=innerWidth+1,'tooltip stays in viewport')}
+ return {width:innerWidth,page:page.width,chart:chart.width}
 }
 window.fixtureScreenshotReady=false
 async function run(){
@@ -75,69 +66,76 @@ async function run(){
  check(document.body.textContent.includes('Loading usage...')&&document.querySelector('[aria-label="Refresh usage"]').disabled,'initial loading keeps the page shell and prevents duplicate refresh')
  releaseInitial();hold=null;await flush()
  check(requests.length===1&&requests[0].harness==='all'&&requests[0].days===30,'default scope follows real usage hook contract')
- check(![...document.querySelectorAll('h2')].some(node=>node.textContent==='Usage overview'),'marked redundant overview heading is removed')
- check(!document.querySelector('.usage-tool-summary p,.usage-tool-summary small'),'tool summaries contain only source and selected value')
- check(!document.querySelector('.usage-distribution-track,.usage-distribution-legend'),'token totals do not duplicate values in bars and legends')
- check(document.querySelector('[aria-label="Measurement coverage"]'),'coverage has a separate readable measurement summary')
- check(!document.querySelector('select'),'Usage uses themed settings menus instead of OS-native dropdowns')
- check(document.querySelectorAll('.usage-tool-summary').length===6,'six tools remain visible as compact rows')
- check(document.querySelector('.usage-tool-list').getBoundingClientRect().height<=200,'tool list is compact rather than repeated metadata blocks')
- check(document.querySelectorAll('.usage-totals dt').length===4&&document.querySelectorAll('.usage-token-total').length===1,'one processed total and four named components form the token hierarchy')
- check(document.querySelector('[aria-label="Measurement coverage"]').textContent.includes('6 of 7 records'),'coverage distinguishes missing token counts and prices without duplicating totals')
- check(document.querySelector('[data-usage-headline]').textContent.includes('15')&&document.querySelector('[data-usage-headline]').textContent.includes('*'),'partial costs marked in headline')
+ check(document.querySelector('[aria-label="Measurement coverage"]').textContent.includes('6 of 7 records'),'coverage distinguishes missing token counts and prices')
+ check(document.querySelector('.stat.selected').textContent.includes('15')&&document.querySelector('.stat.selected').textContent.includes('*'),'partial costs marked in headline')
  check(document.body.textContent.includes('Unmetered'),'missing token counts remain unknown')
- check(document.querySelector('.usage-tool-summary:nth-child(2) img'),'Zyra tool uses its logo');
  check(document.body.textContent.includes('ChatGPT')&&document.body.textContent.includes('OpenAI'),'same model distinguishes providers')
- await select('Usage metric','tokens')
- check(requests.length===1,'metric switch reuses same source data')
- const plot=document.querySelector('.usage-trend-plot')
- await act(async()=>{plot.focus();plot.dispatchEvent(new FocusEvent('focusin',{bubbles:true}))});await flush()
- check(document.querySelector('[data-usage-tooltip]')?.textContent.includes('Unmetered'),'keyboard inspect preserves missing measurement')
- await act(async()=>plot.dispatchEvent(new KeyboardEvent('keydown',{key:'Home',bubbles:true})));await flush()
+ for(const metric of document.querySelectorAll('.stat')){
+  await click(metric)
+  check(metric.getAttribute('aria-pressed')==='true'&&document.querySelectorAll('#graph .wave').length===2,'each metric supports both model series '+JSON.stringify([metric.textContent,metric.getAttribute('aria-pressed'),document.querySelectorAll('#graph .wave').length,document.querySelector('#graph')?.clientWidth]))
+ }
+ await click(document.querySelector('.stat'))
+ check(requests.length===1,'metric switch reuses source data')
+ const plot=document.querySelector('#graph')
+ await key(plot,'End')
+ check(document.querySelector('.tooltip')?.textContent.includes('Unmetered'),'keyboard inspect preserves missing measurement')
  window.fixtureGeometry()
- await click(document.querySelector('[aria-label^="Usage source:"]'))
- check(!document.querySelector('.usage-source-details')&&!document.querySelector('[role="menu"][aria-label="Usage sources"]').textContent.includes('Source coverage'),'marked source coverage section is removed')
- const rows=[...document.querySelectorAll('[role="menuitemradio"]')]
- check(document.activeElement===rows[0],'source menu gets keyboard focus')
- await act(async()=>rows[0].dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true})))
- check(document.activeElement===rows[1],'source choices support arrow navigation')
- await click(rows.find(row=>row.textContent.includes('Codex')))
- check(requests.at(-1).harness==='codex'&&document.querySelector('[data-usage-headline]').textContent.includes('310'),'source selection updates real hook data')
+ await key(plot,'Enter')
+ check(document.querySelector('#sheet #trend .wave')&&document.querySelector('#resetDay'),'date opens detail with a chart and selected range')
+ await click(document.querySelector('#resetDay'))
+ await click(document.querySelector('#facts button:nth-child(2)'))
+ check(document.querySelector('#overview').textContent.includes('Model cost'),'independent detail metric')
+ await click(document.querySelector('[aria-label="Close details"]'))
+ await click(document.querySelector('#toolButton'))
+ const inputs=document.querySelectorAll('#toolMenu input')
+ check(inputs[0]===document.activeElement,'source selector receives focus')
+ await key(inputs[0],'ArrowDown')
+ check(inputs[1]===document.activeElement,'source selector supports arrow keys')
+ for(const input of [...inputs].slice(1))if(!input.parentElement.textContent.includes('Codex'))await click(input)
+ check(document.querySelector('#toolButton').textContent.includes('Codex')&&document.querySelector('.stat').textContent.includes('310'),'multi-select filters real day buckets')
+ await key(inputs[0],'Escape')
  await select('Usage period','7')
- check(requests.at(-1).days===7,'period changes request scope')
- await select('Group usage by','harness')
- const names=[...document.querySelectorAll('.usage-table-name strong')].map(node=>node.textContent)
- check(names.length===1&&names[0]==='Codex','tool breakdown follows the selected source')
- await select('Chart view','weekly')
- check(document.querySelector('.usage-trend').textContent.includes('Weekly processed tokens'),'weekly chart view is functional')
- await select('Chart view','cumulative')
- check(document.querySelector('.usage-trend').textContent.includes('Cumulative processed tokens'),'cumulative chart view is functional')
- await select('Chart view','daily')
+ check(requests.at(-1).days===7,'period requests correct range')
+ await click(find('#group button','Tool'))
+ check(document.querySelectorAll('#table button').length===1&&document.querySelector('#table button').textContent.includes('Codex'),'breakdown follows selected tools')
+ await click(document.querySelector('[aria-label="Bar chart"]'))
+ for(const [view,count] of [['weekly',1],['cumulative',7],['daily',7]]){
+  await select('Chart view',view)
+  check(document.querySelectorAll('#graph .column').length===count,'date grouping '+view)
+ }
+ await select('Show usage by','compare')
+ check(document.querySelectorAll('#graph .column rect').length===14,'paired current and prior bars')
+ await select('Show usage by','provider')
+ await click(document.querySelector('#legend button'))
+ check(document.querySelectorAll('#table button').length===1,'hiding a series filters the table')
+ await click(document.querySelector('#legend button[aria-pressed=false]'))
+ await click(document.querySelector('#table button'))
+ check(document.querySelector('#sheet #trend .wave'),'row opens its own daily series')
+ await click(document.querySelector('[aria-label="Close details"]'))
  fail=true;await click(document.querySelector('[aria-label="Refresh usage"]'))
- check(document.body.textContent.includes('Showing the last successful refresh.')&&document.querySelector('[data-usage-headline]'),'refresh error retains last valid summary')
- fail=false;await click(document.querySelector('[aria-label="Refresh usage"]'))
- indexing=true;await click(document.querySelector('[aria-label="Refresh usage"]'))
- check(document.querySelector('.usage-toolbar .usage-indexing')?.textContent==='Indexing history...'&&document.querySelector('[data-usage-headline]'),'incomplete history is labeled beside source controls while retaining known totals')
+ check(document.body.textContent.includes('Showing the last successful refresh.')&&document.querySelector('#metrics'),'refresh error retains last valid summary')
+ fail=false;indexing=true;await click(document.querySelector('[aria-label="Refresh usage"]'))
+ check(document.body.textContent.includes('Indexing local history')&&document.querySelector('#metrics'),'indexing retains known totals')
  indexing=false;await click(document.querySelector('[aria-label="Refresh usage"]'))
- check(!document.querySelector('.usage-indexing'),'completed indexing clears its pending label')
- check(window.fixturePoolRequests.length===0&&window.fixtureOverviewRequests.length===0,'Usage does not mount or refresh the separate account limits surface')
- await select('Usage metric','cost')
- await click(document.querySelector('[aria-label^="Usage source:"]'))
- await click(find('[role="menuitemradio"]','All local tools'))
- await select('Usage period','30')
- window.fixtureGeometry();
+ check(!document.body.textContent.includes('Indexing local history'),'completed indexing clears its pending label')
+ check(window.fixturePoolRequests.length===0&&window.fixtureOverviewRequests.length===0,'Usage never requests account limits')
  await act(async()=>root.unmount());
  localStorage.setItem('zyra:usage-page:v1',JSON.stringify({metric:'limits',days:7,harness:'codex',breakdown:'day',chartView:'weekly'}));
  const restored=createRoot(document.getElementById('root'));
  await act(async()=>restored.render(<MemoryRouter initialEntries={['/settings/providers/usage?setting='+createSettingsSectionTargetId('Breakdown')]}><ProvidersSettings view="usage"/></MemoryRouter>));await flush();
  check(document.querySelector('[data-settings-search-target="'+createSettingsSectionTargetId('Breakdown')+'"]'),'usage search retains its Breakdown target');
- check(document.querySelector('button[aria-label="Usage metric"]').textContent==='Cost','saved Limits mode falls back to usage cost');
- check(document.querySelector('button[aria-label="Usage period"]').textContent==='7 days'&&document.querySelector('[aria-label="Usage source: Codex"]'),'legacy Limits preference preserves source and period');
- check(document.querySelectorAll('.usage-tool-summary').length===1&&document.querySelector('.usage-tool-summary').textContent.includes('Codex'),'restored source displays only its matching cached summary');
- check(document.querySelector('button[aria-label="Group usage by"]').textContent==='Model'&&document.querySelector('button[aria-label="Chart view"]').textContent==='Weekly','removed Day preference migrates to Model while preserving the chart choice');
- await click(document.querySelector('[aria-label^="Usage source:"]'))
- await click(find('[role="menuitemradio"]','All local tools'))
+ check(document.querySelector('.stat.selected').textContent.includes('Model cost'),'legacy Limits preference falls back to cost')
+ check(document.querySelector('[aria-label="Usage period"]').value==='7'&&document.querySelector('[aria-label="Usage source: Codex"]'),'legacy preference preserves scope')
+ check(document.querySelector('#group [aria-pressed=true]').textContent==='Model'&&document.querySelector('[aria-label="Chart view"]').value==='weekly','removed day preference migrates to model')
+ await click(document.querySelector('#toolButton'));await click(document.querySelector('#toolMenu input'));await click(document.querySelector('#toolButton'))
  await select('Usage period','30')
+ await select('Chart view','daily')
+ await click(find('#group button','Tool'))
+ check(document.querySelectorAll('#table button').length===4,'first four tools')
+ const top=document.querySelector('#pages').getBoundingClientRect().top
+ await click(document.querySelector('[aria-label="Next page"]'))
+ check(document.querySelectorAll('#table button').length===2&&Math.abs(document.querySelector('#pages').getBoundingClientRect().top-top)<2,'last two tools, stable pager')
+ await click(document.querySelector('[aria-label="Previous page"]'))
  window.fixtureScreenshotReady=true
  console.log('USAGE_UI_READY')
 }
@@ -156,7 +154,7 @@ try {
 
  await writeFile(join(directory,'test.js'),bundled)
  const css=await postcss([tailwindcss({...config,content:['./src/renderer/src/pages/settings/**/*.{ts,tsx}','./src/renderer/src/components/ui/*.{ts,tsx}']})]).process('@tailwind base;@tailwind utilities;',{from:undefined})
- const pageCss=await readFile(join(source,'pages/settings/usage/UsagePage.css'),'utf8')
+ const pageCss=(await Promise.all(['usage/UsagePage.css','insights/insights.css'].map(name=>readFile(join(source,'pages/settings',name),'utf8')))).join('\n')
  await writeFile(join(directory,'test.html'),`<style>:root{--settings-bg:#0e151a;--settings-text:#d9ddd8;--settings-text-secondary:#a0aaa7;--settings-text-muted:#717e83;--settings-text-faint:#59676d;--settings-divider:#293138;--settings-control:#1d262d;--settings-nav-active:#33404a;--settings-row-hover:#1d262d;--settings-track:#293138;--settings-surface:#172027;--settings-section:#10181e;--settings-border:#293138;--settings-border-strong:#3b464e;--settings-control-hover:#26323a;--surface-floating:#172027;--surface-divider:#293138;--accent-primary:#ffad40;--accent-secondary:#8095d0;--status-success:#6bce96;--status-warning:#ffad40;--status-error:#ec7581;--color-bg:#0e151a;--color-text:#d9ddd8;--color-text-muted:#717e83;--color-text-secondary:#a0aaa7}body{background:var(--settings-bg);color:var(--settings-text);font:13px Arial}${css.css}\n${pageCss}</style><div id="root"></div><script type="module" src="test.js"></script>`)
  await mkdir(output,{recursive:true})
  await writeFile(join(directory,'main.cjs'),`

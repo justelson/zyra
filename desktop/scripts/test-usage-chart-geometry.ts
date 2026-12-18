@@ -289,14 +289,14 @@ test('every supported metric, period, tool, breakdown and chart view survives sa
 
 test('invalid preference fields default independently without discarding valid settings', () => {
     const valid: UsagePagePreferences = { metric: 'tokens', days: 90, harness: 'pi', breakdown: 'provider', chartView: 'weekly' }
-    const corrupt: Record<keyof UsagePagePreferences, unknown[]> = {
+    const corrupt: Partial<Record<keyof UsagePagePreferences, unknown[]>> = {
         metric: ['spend', '', 1, null, {}, ['tokens']],
         days: [0, 14, -7, '7', null, {}, [7]],
         harness: ['future-tool', '', 'constructor', '__proto__', 7, null, {}],
         breakdown: ['day', 'tool', '', 1, null, {}, ['day']],
         chartView: ['monthly', '', 1, null, {}, ['daily']]
     }
-    for (const field of Object.keys(corrupt) as Array<keyof UsagePagePreferences>) for (const invalid of corrupt[field]) {
+    for (const field of Object.keys(corrupt) as Array<keyof UsagePagePreferences>) for (const invalid of corrupt[field]!) {
         withStore(JSON.stringify({ ...valid, [field]: invalid }), () => {
             assert.deepEqual(readUsagePreferences(), { ...valid, [field]: defaults[field] }, `${field}: ${JSON.stringify(invalid)}`)
         })

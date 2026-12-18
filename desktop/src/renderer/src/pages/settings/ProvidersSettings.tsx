@@ -9,7 +9,7 @@ const ProviderLimits = lazy(() => import('./AccountSettings'))
 const ProviderUsage = lazy(() => import('./UsageSettings'))
 
 export default function ProvidersSettings({ view = 'connections' }: { view?: 'connections' | 'models' | 'limits' | 'usage' }) {
-    return <SettingsPageContainer title="Providers" description="Connect providers and choose the models Zyra uses." navigation={<SettingsPageTabs family="providers" />}>
+    return <SettingsPageContainer className={view === 'usage' || view === 'limits' ? '!max-w-[1110px]' : undefined} title="Providers" description="Connect providers and choose the models Zyra uses." navigation={<SettingsPageTabs family="providers" />}>
         <Suspense key={view} fallback={view === 'limits' ? <ChatGptLimitsLoading /> : <SettingsNotice>Opening provider settings…</SettingsNotice>}>
             {view === 'connections' ? <ProviderConnections /> : view === 'models' ? <ProviderModelsPage /> : view === 'limits' ? <ProviderLimits /> : <ProviderUsage />}
         </Suspense>

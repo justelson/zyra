@@ -20,14 +20,14 @@ globalThis.IS_REACT_ACT_ENVIRONMENT=true
 const check=(v,m)=>{if(!v)throw Error(m)}
 const tick=()=>act(async()=>{await new Promise(r=>setTimeout(r,30))})
 const wait=async(fn,m)=>{for(let i=0;i<80&&!fn();i++)await tick();check(fn(),m)}
-const usage={usedPercent:44,resetAt:'2026-12-01T00:00:00Z',windowSeconds:604800}
+const usage={usedPercent:44,resetAt:new Date(Date.now()+3600000).toISOString(),windowSeconds:604800}
 let dual=false,multi=false,reads=0,cancelCalls=0,pending,holdPool=false,releasePool,holdOverview=false,releaseOverview,failPool=false,primaryCount=3,otherCount=7,omitUsage=false,holdUsage=false,releaseUsage
 const calls=[],resetReads=[],redemptions=[]
 let holdResets=false,releaseResets,resetFailure=false,badScope=false
 const overviewFor=id=>({rateLimitsByLimitId:{},resetCredits:id==='expired'?[{id:'expired-credit',title:'Expired fixture reset',available:true,status:'available',expiresAt:'2030-01-01T00:00:00Z'}]:[],availableResetCount:id==='expired'?7:0,fetchedAt:'2026-10-01T00:00:00Z'})
 const accounts=()=>[
- {id:'primary',alias:'Primary fixture',primary:true,enabled:true,plan:'plus',state:'ready',usage:omitUsage?null:{secondary:usage,availableResetCount:primaryCount,...(multi?{primary:{...usage,windowSeconds:3600}}:{})}},
- {id:'expired',alias:'Expired fixture',primary:false,enabled:true,plan:'plus',state:'needs-sign-in',usage:omitUsage?null:{secondary:usage,availableResetCount:otherCount,...(dual?{primary:{...usage,windowSeconds:18000}}:{})}}
+ {id:'primary',alias:'Primary fixture',primary:true,enabled:true,plan:'plus',state:'ready',usage:omitUsage?null:{updatedAt:new Date().toISOString(),secondary:usage,availableResetCount:primaryCount,...(multi?{primary:{...usage,windowSeconds:3600}}:{})}},
+ {id:'expired',alias:'Expired fixture',primary:false,enabled:true,plan:'plus',state:'needs-sign-in',usage:omitUsage?null:{updatedAt:new Date().toISOString(),secondary:usage,availableResetCount:otherCount,...(dual?{primary:{...usage,windowSeconds:18000}}:{})}}
 ]
 const status={chatgpt:{configured:true,verified:true},apiKey:{configured:false,verified:false},defaultMethod:'chatgpt'}
 window.devscope={onboarding:{
@@ -50,51 +50,58 @@ try{
  await wait(button,'real Limits follows loading')
  check(!document.querySelector('[data-chatgpt-limits-loading]'),'loading is removed when account data arrives')
  const usageHeader=()=>document.querySelector('[data-chatgpt-usage-header]')
- const checkHeader=()=>{const header=usageHeader();check(header?.nextElementSibling?.matches('[data-chatgpt-usage-group]')&&/^(Weekly limits|Account limits)$/.test(header.querySelector('h3')?.textContent)&&[...header.querySelectorAll('button')].some(b=>b.textContent.trim()==='Refresh'),'a simple period heading and refresh sit above the actual account list');check(!header.querySelector('[data-chatgpt-mode-toggle], [role=meter], [aria-expanded]')&&!document.querySelector('[data-chatgpt-summary-value], [data-chatgpt-summary-collapse]'),'the heading cannot resemble a third account or pooled quota');check([...document.querySelectorAll('[data-chatgpt-usage-window]')].every(w=>w.textContent.includes('Unavailable')?!w.querySelector('[data-chatgpt-usage-donut]'):!!w.querySelector('[data-chatgpt-usage-donut][role=meter]')&&w.querySelector('[data-chatgpt-reset-time]')?.textContent.startsWith('Resets in ')),'each account owns its usage donut and reset time; unavailable usage does not pretend to be zero')}
+ const checkHeader=()=>{const header=usageHeader();check(header?.nextElementSibling?.matches('[data-chatgpt-usage-group]')&&header.querySelector('h2')?.textContent==='Accounts'&&header.querySelector('#syncUsage'),'a simple period heading and refresh sit above the actual account list');check(!header.querySelector('[data-chatgpt-mode-toggle], [role=meter], [aria-expanded]')&&!document.querySelector('[data-chatgpt-summary-value], [data-chatgpt-summary-collapse]'),'the heading cannot resemble a third account or pooled quota');check([...document.querySelectorAll('[data-chatgpt-usage-window]')].every(w=>w.textContent.includes('Unavailable')?!w.querySelector('[data-chatgpt-usage-donut]'):!!w.querySelector('[data-chatgpt-usage-donut][role=meter]')&&w.querySelector('[data-chatgpt-reset-time]')?.textContent.startsWith('Resets in ')),'each account owns its usage donut and reset time; unavailable usage does not pretend to be zero')}
  checkHeader()
- const accountMenu=document.querySelector('[data-chatgpt-usage-account="primary"] button[title^="Usage options"]')
- check(accountMenu?.textContent.trim()===''&&accountMenu.querySelector('svg.lucide-ellipsis'),'account controls use a small accessible overflow menu rather than a boxed Options label')
+ const openAccount=async id=>{
+  await act(async()=>document.querySelector('[data-chatgpt-usage-account="'+id+'"] .identity').click())
+  const control=document.querySelector('#sheet [data-chatgpt-reset-owner="'+id+'"]')
+  check(control&&document.querySelectorAll('[data-chatgpt-reset-owner]').length===1,'one reset owner under this account’s charts')
+  return control
+ }
+ const closeAccount=async()=>act(async()=>document.querySelector('#sheet [aria-label="Close details"]').click())
  check(!usageHeader().querySelector('[data-chatgpt-reset-time]'),'independent account reset times are not presented as a shared reset')
  check(!document.querySelector('[data-chatgpt-usage-account="primary"]').textContent.includes('Ready'),'healthy account rows do not show a redundant Ready pill')
  check(document.querySelector('[data-chatgpt-usage-account="expired"]').textContent.includes('Sign in again'),'actionable sign-in warnings remain visible')
  check(button().tagName==='BUTTON','Sign in again must start an action here, not navigate to Connections')
- const primaryResets=document.querySelector('[data-chatgpt-usage-account="primary"] [data-chatgpt-reset-owner]')
- const otherResets=document.querySelector('[data-chatgpt-usage-account="expired"] [data-chatgpt-reset-owner]')
- check(primaryResets?.textContent==='3 resets left'&&!primaryResets.querySelector('svg'),'primary reset text uses its own count, not the global overview zero, without an icon')
- check(otherResets?.textContent==='7 resets left'&&!otherResets.querySelector('svg'),'every account displays its own reset count')
+ const primaryResets=await openAccount('primary')
+ check(primaryResets.textContent==='3 resets left'&&!primaryResets.querySelector('svg'),'primary reset text uses its own count')
  await act(async()=>primaryResets.querySelector('button').click())
- await wait(()=>document.querySelector('[role=dialog]'),'clicking reset text opens the real dialog')
- await wait(()=>document.querySelector('[role=dialog]')?.textContent.includes('No reset credits'),'the empty reset list must render without crashing')
+ await wait(()=>document.querySelector('.zyra-settings-dialog'),'clicking reset text opens the real dialog')
+ await wait(()=>document.querySelector('.zyra-settings-dialog')?.textContent.includes('No reset credits'),'the empty reset list must render without crashing')
  check(resetReads[0]==='primary','the primary dialog still pins its explicit account identity')
- await act(async()=>document.querySelector('[role=dialog] [aria-label="Close dialog"]').click())
- check(!document.querySelector('[role=dialog]'),'the real reset dialog closes without leaving a broken page')
+ await act(async()=>document.querySelector('.zyra-settings-dialog [aria-label="Close dialog"]').click())
+ check(!document.querySelector('.zyra-settings-dialog'),'the real reset dialog closes without leaving a broken page')
+ await closeAccount()
+ const otherResets=await openAccount('expired')
+ check(otherResets.textContent==='7 resets left','every account displays its own reset count')
  badScope=true
  await act(async()=>otherResets.querySelector('button').click())
- await wait(()=>document.querySelector('[role=dialog]')?.textContent.includes('Reload Zyra'),'older bridges fail closed instead of showing the primary inventory')
- check(!document.querySelector('[role=dialog]').textContent.includes('Expired fixture reset')&&redemptions.length===0,'unverified account data cannot be shown or consumed')
- await act(async()=>document.querySelector('[role=dialog] [aria-label="Close dialog"]').click())
+ await wait(()=>document.querySelector('.zyra-settings-dialog')?.textContent.includes('Reload Zyra'),'older bridges fail closed instead of showing the primary inventory')
+ check(!document.querySelector('.zyra-settings-dialog').textContent.includes('Expired fixture reset')&&redemptions.length===0,'unverified account data cannot be shown or consumed')
+ await act(async()=>document.querySelector('.zyra-settings-dialog [aria-label="Close dialog"]').click())
  badScope=false;holdResets=true
  await act(async()=>otherResets.querySelector('button').click())
  await wait(()=>releaseResets,'non-primary inventory can be delayed')
- check(resetReads.at(-1)==='expired'&&document.querySelector('[role=dialog]').textContent.includes('Expired fixture'),'non-primary text opens a dialog for that exact account')
- check(document.querySelector('[role=dialog]').textContent.includes('Checking reset credits')&&!document.querySelector('[role=dialog]').textContent.includes('No reset credits'),'pending modal data cannot flash the empty list')
- await act(async()=>document.querySelector('[role=dialog] [aria-label="Close dialog"]').click())
+ check(resetReads.at(-1)==='expired'&&document.querySelector('.zyra-settings-dialog').textContent.includes('Expired fixture'),'non-primary text opens a dialog for that exact account')
+ check(document.querySelector('.zyra-settings-dialog').textContent.includes('Checking reset credits')&&!document.querySelector('.zyra-settings-dialog').textContent.includes('No reset credits'),'pending modal data cannot flash the empty list')
+ await act(async()=>document.querySelector('.zyra-settings-dialog [aria-label="Close dialog"]').click())
  await act(async()=>{holdResets=false;releaseResets()})
- check(!document.querySelector('[role=dialog]'),'a late reset read cannot reopen a closed dialog')
+ check(!document.querySelector('.zyra-settings-dialog'),'a late reset read cannot reopen a closed dialog')
  resetFailure='inventory'
  await act(async()=>otherResets.querySelector('button').click())
- await wait(()=>document.querySelector('[role=dialog]')?.textContent.includes('Synthetic reset read failed'),'inventory errors remain inside the dialog')
- check(!document.querySelector('[role=dialog]').textContent.includes('No reset credits'),'failed inventory is not an empty inventory')
+ await wait(()=>document.querySelector('.zyra-settings-dialog')?.textContent.includes('Synthetic reset read failed'),'inventory errors remain inside the dialog')
+ check(!document.querySelector('.zyra-settings-dialog').textContent.includes('No reset credits'),'failed inventory is not an empty inventory')
  resetFailure=false
- await act(async()=>[...document.querySelectorAll('[role=dialog] button')].find(b=>b.textContent==='Retry').click())
- await wait(()=>document.querySelector('[role=dialog]')?.textContent.includes('Expired fixture reset'),'inventory retry recovers')
+ await act(async()=>[...document.querySelectorAll('.zyra-settings-dialog button')].find(b=>b.textContent==='Retry').click())
+ await wait(()=>document.querySelector('.zyra-settings-dialog')?.textContent.includes('Expired fixture reset'),'inventory retry recovers')
  check(redemptions.length===0,'opening and retrying the dialog never consumes a reset')
- await act(async()=>[...document.querySelectorAll('[role=dialog] button')].find(b=>b.textContent==='Review').click())
- check(document.querySelector('[role=dialog]').textContent.includes('Approve and use reset')&&redemptions.length===0,'review is a separate explicit approval step')
- await act(async()=>[...document.querySelectorAll('[role=dialog] button')].find(b=>b.textContent==='Approve and use reset').click())
+ await act(async()=>[...document.querySelectorAll('.zyra-settings-dialog button')].find(b=>b.textContent==='Review').click())
+ check(document.querySelector('.zyra-settings-dialog').textContent.includes('Approve and use reset')&&redemptions.length===0,'review is a separate explicit approval step')
+ await act(async()=>[...document.querySelectorAll('.zyra-settings-dialog button')].find(b=>b.textContent==='Approve and use reset').click())
  await wait(()=>redemptions.length===1,'synthetic approved reset dispatches once')
  check(redemptions[0].accountId==='expired'&&redemptions[0].creditId==='expired-credit'&&redemptions[0].confirmed===true,'approval pins the selected credit and non-primary account')
- await act(async()=>document.querySelector('[role=dialog] [aria-label="Close dialog"]').click())
+ await act(async()=>document.querySelector('.zyra-settings-dialog [aria-label="Close dialog"]').click())
+ await closeAccount()
  await act(async()=>{button().click();button().click()})
  check(calls.length===1,'rapid repeated clicks start only one sign-in')
  check(calls[0].accountId==='expired'&&calls[0].signInMethod==='browser'&&calls[0].analyticsAction==='replace','existing OAuth bridge receives the exact expired account, not the primary')
@@ -109,10 +116,10 @@ try{
  await act(async()=>{holdPool=false;releasePool()})
  await wait(()=>!button().disabled,'reconnect completes')
  check(reads>before,'successful reconnect refreshes the pool')
- check(!document.querySelector('[role=dialog]'),'Limits completes sign-in without a blocking success dialog')
+ check(!document.querySelector('.zyra-settings-dialog'),'Limits completes sign-in without a blocking success dialog')
  await act(async()=>{holdOverview=false;releaseOverview()})
  const toggle=document.querySelector('[data-chatgpt-usage-account="primary"] [data-chatgpt-mode-toggle]')
- check(toggle.textContent.includes('remaining')&&!toggle.querySelector('svg'),'the usage text itself is the toggle, without swap arrows')
+ check(toggle.textContent.includes('left')&&!toggle.querySelector('svg'),'the usage text itself is the toggle, without swap arrows')
  await act(async()=>toggle.click())
  check(document.querySelector('[role=meter]').getAttribute('aria-label').includes(' used for '),'account text switches the meter to used')
  check(document.querySelector('[data-chatgpt-usage-donut][role=meter]').getAttribute('aria-valuenow')==='44'&&document.querySelector('[data-chatgpt-usage-window] [data-chatgpt-usage-donut]').getAttribute('data-value')==='44','account donuts follow the used text')
@@ -121,12 +128,12 @@ try{
  await act(async()=>rowToggle.click())
  check(document.querySelector('[role=meter]').getAttribute('aria-label').includes(' remaining for '),'account text switches the shared display back')
  check(document.querySelector('[data-chatgpt-usage-window] [data-chatgpt-usage-donut]').getAttribute('data-value')==='56','the account donut switches back to remaining with the shared mode')
- const refresh=()=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Refresh'||b.textContent.trim()==='Refreshing…')
+ const refresh=()=>document.querySelector('#syncUsage')
  holdPool=true;releasePool=null
  await act(async()=>refresh().click())
  await wait(()=>releasePool,'background usage request is held')
  check(refresh().disabled,'refresh cannot be submitted repeatedly while loading')
- check(!document.querySelector('[data-chatgpt-limits-loading]')&&document.querySelector('[data-chatgpt-usage-account="primary"]').textContent.includes('3 resets left'),'background loading keeps the last good Limits layout and values')
+ check(!document.querySelector('[data-chatgpt-limits-loading]')&&document.querySelector('[data-chatgpt-usage-account="primary"]').textContent.includes('Primary fixture'),'background loading keeps the last good Limits layout and values')
  await act(async()=>{holdPool=false;failPool=true;releasePool()})
  await wait(()=>document.body.textContent.includes('Synthetic refresh failure'),'refresh failure is visible')
  check(document.querySelectorAll('[data-chatgpt-usage-account]').length===2&&!document.body.textContent.includes('View resets'),'refresh errors must not replace existing accounts with the legacy layout')
@@ -135,10 +142,11 @@ try{
  await wait(()=>!document.body.textContent.includes('Synthetic refresh failure'),'retry recovers in place')
  primaryCount=1;otherCount=null
  dual=true;await render('comparison')
- check(document.querySelector('[data-chatgpt-usage-account="primary"] [data-chatgpt-reset-owner]').textContent==='1 reset left','singular reset wording is correct')
- check(document.querySelector('[data-chatgpt-usage-account="expired"] [data-chatgpt-reset-owner]').textContent==='— resets left','unknown reset data is not shown as zero')
- check(document.querySelectorAll('[data-chatgpt-reset-owner]').length===2,'dual windows do not duplicate account reset counts')
- check(document.querySelector('[data-chatgpt-usage-comparison]'),'test also covers the dual-window layout')
+ check((await openAccount('primary')).textContent==='1 reset left','singular reset wording is correct')
+ await closeAccount()
+ check((await openAccount('expired')).textContent==='— resets left','unknown reset data is not shown as zero')
+ check(document.querySelectorAll('#sheet .windowPlot').length===2,'both reported windows get charts')
+ await closeAccount()
  checkHeader()
  check(document.querySelectorAll('[data-chatgpt-usage-header]').length===1,'dual windows keep one account-list heading without an overall average')
  await act(async()=>button().click())
@@ -160,7 +168,7 @@ try{
  failPool=true
  await render('cold-error',false)
  await wait(()=>document.body.textContent.includes('Synthetic refresh failure')&&!document.querySelector('[data-chatgpt-limits-loading]'),'cold load reports a real error')
- check(!document.body.textContent.includes('View resets')&&!document.body.textContent.includes('Usage limits')&&!document.body.textContent.includes('Connect a ChatGPT account'),'cold errors must not masquerade as legacy or empty account states')
+ check(!document.body.textContent.includes('View resets')&&!document.querySelector('.forecastBox')&&!document.body.textContent.includes('Connect a ChatGPT account'),'cold errors must not masquerade as legacy or empty account states')
  failPool=false
  await act(async()=>refresh().click())
  await wait(button,'cold-load retry recovers into Limits')
@@ -176,23 +184,26 @@ try{
  check(reads===afterNavigation,'an unmounted page cannot start a follow-up usage request')
  check(!document.querySelector('[data-chatgpt-limits-loading]')&&document.querySelectorAll('[data-chatgpt-usage-account]').length===2,'late completion cannot replace the current Limits screen')
  primaryCount=0;await render('zero')
- check(document.querySelector('[data-chatgpt-usage-account="primary"] [data-chatgpt-reset-owner]').textContent==='0 resets left','a reported zero remains a real zero')
+ check((await openAccount('primary')).textContent==='0 resets left','a reported zero remains a real zero')
+ await closeAccount()
  usage.usedPercent=0;await render('usage-zero')
  check(document.querySelector('[role=meter]').getAttribute('aria-valuenow')==='100','reported zero usage displays a full remaining donut')
  await act(async()=>document.querySelector('[data-chatgpt-usage-account="primary"] [data-chatgpt-mode-toggle]').click())
+ await wait(()=>document.querySelector('[role=meter] .chatgpt-usage-ring').getAttribute('stroke-dasharray')==='0 100','ring animation settles')
  check(document.querySelector('[role=meter]').getAttribute('aria-valuenow')==='0'&&document.querySelector('[role=meter] .chatgpt-usage-ring').getAttribute('stroke-dasharray')==='0 100','zero used draws an empty ring rather than a false sliver')
  usage.usedPercent=100;await render('usage-full')
  check(document.querySelector('[role=meter]').getAttribute('aria-valuenow')==='0','fully used quota displays zero remaining')
  usage.usedPercent=null;await render('usage-unknown')
  check(!document.querySelector('[data-chatgpt-usage-donut]')&&[...document.querySelectorAll('[data-chatgpt-usage-window]')].every(window=>window.textContent.includes('Unavailable')),'missing usage stays unavailable instead of becoming a zero or full donut')
- multi=true;dual=true;await render('three-groups')
- check(document.querySelectorAll('[data-chatgpt-usage-group]').length===3,'fixture exercises three distinct quota periods')
- for(const id of ['primary','expired'])check(document.querySelectorAll('[data-chatgpt-reset-owner="'+id+'"]').length===1,'each account owns exactly one reset count and dialog across all period groups')
+ usage.usedPercent=44;multi=true;dual=true;await render('three-groups')
+ check(new Set([...document.querySelectorAll('[data-chatgpt-usage-window]')].map(w=>w.dataset.chatgptUsageWindow)).size===3,'fixture exercises three distinct quota periods')
+ await openAccount('primary');await closeAccount()
+ await openAccount('expired')
  const readsBeforeMulti=resetReads.length,redemptionsBeforeMulti=redemptions.length
  await act(async()=>document.querySelector('[data-chatgpt-reset-owner="expired"] button').click())
- await wait(()=>document.querySelector('[role=dialog]')?.textContent.includes('Expired fixture reset'),'the single multi-group reset control opens its exact account')
+ await wait(()=>document.querySelector('.zyra-settings-dialog')?.textContent.includes('Expired fixture reset'),'the single multi-group reset control opens its exact account')
  check(resetReads.length===readsBeforeMulti+1&&resetReads.at(-1)==='expired'&&redemptions.length===redemptionsBeforeMulti,'multi-group modal reads once without consuming a reset')
- await act(async()=>document.querySelector('[role=dialog] [aria-label="Close dialog"]').click())
+ await act(async()=>document.querySelector('.zyra-settings-dialog [aria-label="Close dialog"]').click())
  await act(async()=>root.unmount())
  console.log('LIMITS_RECONNECT_PASS')
 }catch(e){console.error('LIMITS_RECONNECT_FAIL',e.stack||String(e))}

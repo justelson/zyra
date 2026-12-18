@@ -89,11 +89,13 @@ export class ChromeExtensionDriver implements AgentControlDriver {
     }
 
     async act(target: RegisteredControlTarget, action: ControlAction, context: DriverActionContext): Promise<{ changed: boolean }> {
+        // Older extensions implement focus by raising the entire Chrome window.
+        if (action.type === 'focus') throw new AgentControlError('CONTROL_CAPABILITY_DENIED', 'Paired Chrome control stays in the background.')
         const trusted = target.trustedIdentity as ChromeTrustedTab
         const result = await this.pairing.request(trusted.pairId, {
             type: 'action', tabId: trusted.tabId, documentId: trusted.documentId,
             observationRevision: context.revision,
-            allowWindowFocus: context.allowWindowFocus === true,
+            allowWindowFocus: false,
             action
         }, action.type === 'stroke' ? Math.min(30_000, Math.max(15_000, action.points.length * 55 + (action.durationMs || 400) + 2_000)) : undefined, context.signal) as Record<string, unknown>
         if (result.documentId && result.documentId !== trusted.documentId) trusted.documentId = safeString(result.documentId, 192)

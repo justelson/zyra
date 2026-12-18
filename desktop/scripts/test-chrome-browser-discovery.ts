@@ -31,6 +31,16 @@ try {
     await post(second,'/v1/respond',{requestId:polls[1].requests[0].requestId,ok:true,result:{count:0}})
     await refresh
     const anchor: any = { target: { kind: 'chrome-tab' }, trustedIdentity: (targets.get(registration.targets[0].targetId) as any).trustedIdentity }
+    const context = { revision: 1, allowWindowFocus: true } as any
+    await assert.rejects(driver.act(anchor, { type: 'focus' }, context), { code: 'CONTROL_CAPABILITY_DENIED' })
+    const drag = driver.act(anchor, { type: 'drag', fromX: 1, fromY: 1, toX: 10, toY: 10 }, context)
+    const pendingAction = await post(first, '/v1/poll')
+    assert.equal(pendingAction.requests.length, 1, 'focus never reaches a paired Chrome extension')
+    const request = pendingAction.requests[0]
+    assert.equal(request.operation.action.type, 'drag')
+    assert.equal(request.operation.allowWindowFocus, false, 'older extensions cannot acquire foreground on drag')
+    await post(first, '/v1/respond', { requestId: request.requestId, ok: true, result: { changed: true } })
+    assert.equal((await drag).changed, true)
     const opening = driver.openTab(anchor, 'https://example.test/new')
     const pendingOpen = await post(first, '/v1/poll')
     assert.equal(pendingOpen.requests[0].operation.type, 'open-tab')

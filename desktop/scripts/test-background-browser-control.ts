@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { AgentControlBroker } from '../src/main/agent-control/agent-control-broker'
+import { browserTaskbarGuard } from '../src/main/agent-control/browser-taskbar'
 import { BrowserSurfaceHost } from '../src/main/agent-control/browser-surface-host'
 import { FakeControlDriver } from '../src/main/agent-control/drivers/fake-driver'
 
@@ -50,16 +51,37 @@ try {
     assert(clicked.observation.revision > observed.observation.revision, 'background chats retain and use target-local Browser authority')
     const list = await broker.handleToolOperation(principal, { operation: 'list_targets' }, undefined, { backgrounded: true }) as any
     assert(list.targets.every((entry: any) => entry.kind === 'zyra-browser'))
+    const flashes: boolean[] = []
+    let focused = false, closed = false
+    const inactiveWindow = { isFocused: () => focused, isDestroyed: () => closed, flashFrame: (flag: boolean) => { flashes.push(flag) } }
+    const settle = () => new Promise<void>(resolve => setImmediate(resolve))
+    const clearAttention = browserTaskbarGuard(() => inactiveWindow)
+    broker.on('browser-activity', clearAttention)
+    await broker.handleToolOperation(principal, { operation: 'list_targets', targetKind: 'zyra-browser' })
+    await settle()
+    assert.deepEqual(flashes, [false], 'Zyra Browser clears attention without foregrounding the window')
     const chromeDriver = new FakeControlDriver('chrome-tab')
     const chromeId = broker.targets.createTargetId('chrome-tab')
     const chrome = { kind: 'chrome-tab' as const, targetId: chromeId, pairId: 'pair:fixture', tabToken: 'tab:fixture', origin: 'https://example.test', accessMode: 'control' as const }
     broker.registerTarget({ target: chrome, driver: chromeDriver, trustedIdentity: {} })
+    assert.throws(() => broker.requestGrant({ principal, targetId: chromeId, capabilities: ['window.focus'] }), { code: 'CONTROL_CAPABILITY_DENIED' })
     const chromeGrantRequest = broker.requestGrant({ principal, targetId: chromeId, capabilities: ['observe.structure', 'pointer.click', 'tab.manage'], maxActions: 10 })
     const chromeGrant = broker.approvePendingGrant({ pendingRequestId: chromeGrantRequest.requestId, targetId: chromeId, capabilities: chromeGrantRequest.capabilities, durationMs: 60000, maxActions: 10 })
     broker.revokeForegroundPrincipal(principal)
     assert.equal(chromeGrant.state, 'active', 'switching chats retains exact paired Chrome grants')
     const chromeList = await broker.handleToolOperation(principal, { operation: 'list_targets', targetKind: 'chrome-tab' }, undefined, { backgrounded: true }) as any
     assert.equal(chromeList.targets[0].targetId, chromeId)
+    await settle()
+    assert.deepEqual(flashes, [false, false], 'Chrome discovery clears a pending taskbar flash too')
+    clearAttention()
+    focused = true
+    await settle()
+    focused = false
+    clearAttention()
+    closed = true
+    await settle()
+    assert.deepEqual(flashes, [false, false], 'skip windows focused or closed since the operation')
+    broker.off('browser-activity', clearAttention)
     const chromeObservation = await broker.handleToolOperation(principal, { operation: 'observe', targetId: chromeId, grantId: chromeGrant.grantId }, undefined, { backgrounded: true }) as any
     await broker.handleToolOperation(principal, { operation: 'act', version: 1, requestId: 'click:chrome', targetId: chromeId, grantId: chromeGrant.grantId,
         observationRevision: chromeObservation.observation.revision, action: { type: 'click', elementRef: 'fixture:button' } }, undefined, { backgrounded: true })

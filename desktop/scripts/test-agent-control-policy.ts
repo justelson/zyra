@@ -90,7 +90,8 @@ const readOnlyChromeTarget = { ...broker.targets.get(chromeTargetId).target, acc
 assert.doesNotThrow(() => assertCapabilitiesSupportedByTarget(['observe.structure', 'observe.screenshot'], readOnlyChromeTarget))
 assert.throws(() => assertCapabilitiesSupportedByTarget(['pointer.click'], readOnlyChromeTarget), /read-only access/)
 assert.throws(() => assertCapabilitiesSupportedByTarget(['window.focus'], readOnlyChromeTarget), /read-only access/)
-assert.doesNotThrow(() => assertCapabilitiesSupportedByTarget(['pointer.drag', 'window.focus'], { ...readOnlyChromeTarget, accessMode: 'control' }))
+assert.doesNotThrow(() => assertCapabilitiesSupportedByTarget(['pointer.drag'], { ...readOnlyChromeTarget, accessMode: 'control' }))
+assert.throws(() => assertCapabilitiesSupportedByTarget(['window.focus'], { ...readOnlyChromeTarget, accessMode: 'control' }), /unavailable for chrome-tab/)
 const autoChromeGrantPromise = broker.handleToolOperation(principal, {
     operation: 'request_grant', targetId: chromeTargetId, capabilities: ['observe.structure'], durationMs: 30_000, maxActions: 2
 }, undefined, { permissionMode: 'auto-review' })

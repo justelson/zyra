@@ -558,12 +558,11 @@ await assert.rejects(
     }),
     (error: any) => error.code === 'CONTROL_SCOPE_DENIED'
 )
-await broker.handleToolOperation(principal, {
+await assert.rejects(broker.handleToolOperation(principal, {
     operation: 'open_external', targetId, grantId: managedGrant.grantId, url: 'http://127.0.0.1/external'
-})
+}, undefined, { permissionMode: 'full-access' }), { code: 'CONTROL_CAPABILITY_DENIED' })
 await broker.handleToolOperation(principal, { operation: 'close_tab', targetId, grantId: managedGrant.grantId })
-assert.deepEqual(browserTabCommands.map((entry) => entry.mode), ['refresh', 'external'])
-assert.equal(browserTabCommands.at(-1)?.url, 'http://127.0.0.1/external')
+assert.deepEqual(browserTabCommands.map((entry) => entry.mode), ['refresh'], 'even full access never dispatches the OS browser launcher')
 assert.deepEqual(closedBrowserTabs, [targetId])
 assert.equal(broker.targets.list().some((entry) => entry.target.targetId === targetId), false, 'a synchronous renderer target-removal callback can complete during close')
 assert.equal(broker.grants.list().find((entry) => entry.grantId === managedGrant.grantId)?.state, 'revoked', 'closing a Browser tab immediately ends its tab-management authority')

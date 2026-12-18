@@ -1,6 +1,6 @@
 # Zyra roadmap
 
-The next Windows Preview isolates hidden Browser control from the taskbar window. The native background Browser fixture covers startup, input, popup visibility and returning the same page to the Inspector.
+The next Windows Preview isolates hidden Browser control from the taskbar window. Paired Chrome grants exclude window focus. Agents use inactive paired tabs or share a link instead of launching the system browser. The native background Browser fixture covers startup, input, popup visibility and returning the same page to the Inspector.
 
 Windows Preview delivery: local iteration, exact-source dispatch and recovery, verified parallel downloads, and guarded upgrade inspection are maintained in [shipping](development/shipping.md#preview-commands). The two-runner workflow requires a separate helper rollout. Verify with `test:preview-delivery`, `test:ci-relay`, and Desktop `test:preview-infra`; hosted timings and the next native upgrade are separate acceptance checks.
 

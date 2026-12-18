@@ -10,6 +10,7 @@ import {
 } from '../../../shared/agent-control/protocol'
 import { AgentControlError } from '../../agent-control/control-errors'
 import { bindTrustedBrowserTarget, getAgentControlBroker } from '../../agent-control'
+import { browserTaskbarGuard } from '../../agent-control/browser-taskbar'
 import { BrowserSurfaceHost } from '../../agent-control/browser-surface-host'
 import { isWindowsControlOverlayWindow } from '../../agent-control/windows-control-overlay'
 import type { BrowserViewManager } from '../../browser-view-manager'
@@ -51,6 +52,7 @@ export function createAgentControlHandlers(mainWindow: BrowserWindow, getMainWin
         const window = getMainWindow()
         return window && !window.isDestroyed() && !window.webContents.isDestroyed() ? window : null
     }
+    if (process.platform === 'win32') broker.on('browser-activity', browserTaskbarGuard(currentMainWindow))
     const browserSurface = new BrowserSurfaceHost({
         ...(browserViews ? { executeHidden: (request, signal) => {
             const targetOwnerId = request.targetId ? broker.targets.get(request.targetId).ownerWebContentsId : undefined

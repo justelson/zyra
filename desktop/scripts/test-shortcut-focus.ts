@@ -9,7 +9,7 @@ import { subscribeAssistantComposerFocus } from '../src/renderer/src/pages/assis
 // Execute the actual native guest input callback without booting Desktop,
 // opening a page, reading a user profile, or attaching control services.
 const noop = () => {}
-mock.module('electron', () => ({ BrowserWindow: class {}, WebContentsView: class {}, dialog: {}, nativeImage: {} }))
+mock.module('electron', () => ({ BaseWindow: class {}, BrowserWindow: class {}, WebContentsView: class {}, dialog: {}, nativeImage: {} }))
 mock.module('electron-log', () => ({ default: { info: noop, debug: noop, warn: noop, error: noop } }))
 mock.module('../src/main/ipc/trusted-ipc', () => ({ ipcMain: { handle: noop, on: noop } }))
 mock.module('../src/main/agent-control', () => ({ bindTrustedBrowserTarget: noop, transferTrustedBrowserTargetOwner: noop }))

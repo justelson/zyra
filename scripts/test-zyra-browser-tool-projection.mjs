@@ -47,6 +47,9 @@ applyBrowserLoaderOnlyState(projected)
 
 const sessionRef = { current: projected }
 const tools = createBrowserToolSet({ sessionRef })
+for (const tool of tools.filter(tool => tool.name.startsWith('browser_'))) {
+  assert.doesNotMatch(JSON.stringify(tool.parameters), /"window\.focus"|"focus"|"open_external"/, tool.name)
+}
 const loader = tools.find((tool) => tool.name === BROWSER_LOADER_TOOL_NAME)
 assert(loader, 'browser_use must be registered')
 await loader.execute('tool-call:load', { action: 'load' })

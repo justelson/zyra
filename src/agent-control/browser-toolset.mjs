@@ -16,7 +16,7 @@ export const BROWSER_TOOLSET_NAMES = Object.freeze([
 const LEGACY_BROWSER_TOOL_NAME = "browser_control";
 
 const operation = (...values) => Type.Union(values.map((value) => Type.Literal(value)));
-const capability = Type.Union(CONTROL_CAPABILITIES.map((value) => Type.Literal(value)));
+const capability = Type.Union(CONTROL_CAPABILITIES.filter(value => value !== "window.focus").map((value) => Type.Literal(value)));
 const observationMode = operation("visual", "structure", "both");
 const button = operation("left", "middle", "right");
 const sideEffect = operation(
@@ -30,7 +30,6 @@ const waitCondition = Type.Union([
   Type.Object({ type: Type.Literal("url-changed"), from: Type.Optional(Type.String()) }, { additionalProperties: false }),
 ]);
 const action = Type.Union([
-  Type.Object({ type: Type.Literal("focus") }, { additionalProperties: false }),
   Type.Object({ type: Type.Literal("move"), x: Type.Number(), y: Type.Number(), durationMs: Type.Optional(Type.Number()) }, { additionalProperties: false }),
   Type.Object({ type: Type.Literal("click"), elementRef: Type.Optional(Type.String()), x: Type.Optional(Type.Number()), y: Type.Optional(Type.Number()), button: Type.Optional(button), clickCount: Type.Optional(Type.Number()), sideEffect: Type.Optional(sideEffect) }, { additionalProperties: false }),
   Type.Object({ type: Type.Literal("drag"), fromX: Type.Number(), fromY: Type.Number(), toX: Type.Number(), toY: Type.Number(), durationMs: Type.Optional(Type.Number()), button: Type.Optional(button) }, { additionalProperties: false }),
@@ -45,7 +44,7 @@ const action = Type.Union([
 
 const browserUseSchema = Type.Object({ action: operation("load", "unload", "status") }, { additionalProperties: false });
 const browserTabsSchema = Type.Object({
-  operation: operation("list", "open", "reveal", "layout", "resize", "refresh", "close", "open_external"),
+  operation: operation("list", "open", "reveal", "layout", "resize", "refresh", "close"),
   targetId: Type.Optional(Type.String()),
   targetKind: Type.Optional(operation("zyra-browser", "chrome-tab")),
   primaryTargetId: Type.Optional(Type.String()),
@@ -107,13 +106,13 @@ export function createBrowserToolSet(options = {}) {
     bridgeTool({
       name: "browser_tabs",
       label: "Browser tabs",
-      description: "Discover, open, reveal, arrange, resize, refresh, close, or externally hand off Browser tabs. Honor the requested browser surface. To open a paired Chrome tab, use targetKind=chrome-tab with the exact existing targetId, its tab.manage grantId and the requested HTTP(S) url; it opens inactive in that Chrome window. Chrome tools and grants keep working when another Zyra chat is selected. New in-app tabs use the normal saved profile; incognito is opt-in. Keep in-app browsing hidden by default. Reveal tabs or change Inspector layout only when the user asks to see them. Access and observation do not require opening the Inspector. These tools need no external browser skill, script or MCP setup. Closing requires tab.manage; refreshing requires navigate; external handoff requires tab.manage plus the exact allowed origin.",
+      description: "Discover, open, reveal, arrange, resize, refresh or close Browser tabs. Honor the requested browser surface. To open a paired Chrome tab, use targetKind=chrome-tab with the exact existing targetId, its tab.manage grantId and the requested HTTP(S) url; it opens inactive in that Chrome window. Chrome tools and grants keep working when another Zyra chat is selected. New in-app tabs use the normal saved profile; incognito is opt-in. Keep in-app browsing hidden by default. Reveal tabs or change Inspector layout only when the user asks to see them. Access and observation do not require opening the Inspector. These tools need no external browser skill, script or MCP setup. Closing requires tab.manage. Refreshing requires navigate. Never activate a browser window or use OS launch commands as a fallback. If pairing is unavailable, give the user a link to open.",
       parameters: browserTabsSchema,
       client: options.client,
       timeoutMs: 60_000,
       toOperation: (input) => ({
         ...input,
-        operation: ({ list: "list_targets", open: "open_tab", reveal: "reveal_tab", layout: "set_tab_layout", resize: "resize_inspector", refresh: "refresh_tab", close: "close_tab", open_external: "open_external" })[input.operation],
+        operation: ({ list: "list_targets", open: "open_tab", reveal: "reveal_tab", layout: "set_tab_layout", resize: "resize_inspector", refresh: "refresh_tab", close: "close_tab" })[input.operation],
       }),
     }),
     bridgeTool({

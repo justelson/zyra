@@ -1205,7 +1205,13 @@ export class AgentControlBroker extends EventEmitter {
         }
         const lifetime = this.userWindowsTurn(principal)
         if (options.backgrounded) backgroundBrowserOperation(principal, operation, target, Boolean(lifetime))
-        if (!isWindowsControlOperation(operation, target)) return this.executeToolOperation(principal, operation, signal, options)
+        if (!isWindowsControlOperation(operation, target)) {
+            const browser = target?.kind === 'chrome-tab' || target?.kind === 'zyra-browser'
+                || operation.operation === 'open_tab' || operation.operation === 'list_targets'
+            if (browser) this.emit('browser-activity')
+            try { return await this.executeToolOperation(principal, operation, signal, options) }
+            finally { if (browser) this.emit('browser-activity') }
+        }
         const controller = new AbortController()
         this.windowsRequests.set(controller, principal)
         const boundedSignal = AbortSignal.any([controller.signal, ...(lifetime ? [lifetime.signal] : []), ...(signal ? [signal] : [])])
@@ -1361,9 +1367,10 @@ export class AgentControlBroker extends EventEmitter {
                 if (!grant.allowedOrigins?.includes(origin)) {
                     throw new AgentControlError('CONTROL_SCOPE_DENIED', 'The external URL is outside the grant origin scope.')
                 }
-                await this.browserSurface.commandTab(principal, target, 'external', url, signal)
-                this.completeBrowserTabCommand(principal, target, grant, 'Approved URL opened in the default browser.')
-                return { completed: true, targetId: target.targetId, tabId: target.tabId, url }
+                // Legacy requests must not fall back to shell.openExternal, which
+                // lets the OS activate the default browser even for a hidden tab.
+                throw new AgentControlError('CONTROL_CAPABILITY_DENIED',
+                    'Automatic external launches can interrupt the user. Use an inactive paired Chrome tab with its own grant or share a link for the user to open.')
             }
             case 'set_tab_layout': {
                 if (principal.type !== 'root') throw new AgentControlError('CONTROL_CAPABILITY_DENIED', 'Child agents cannot change the visible Browser layout.')

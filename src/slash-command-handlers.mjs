@@ -38,7 +38,7 @@ import { normalizeZyraAuthMethod, providerForZyraAuthMethod } from "./auth-metho
 import { importClaudeAgentPreviews, previewClaudeAgentImports } from "./agents/claude-importer.mjs";
 import { normalizeModelSelector } from "./agents/model-router.mjs";
 import { formatAgentDoctorReport } from "./agents/definition-validator.mjs";
-import { getSlashCommand, parseSlashInput } from "./slash-commands.mjs";
+import { getSlashCommand, groupActions, parseSlashInput } from "./slash-commands.mjs";
 import { normalizeWebToolsMode } from "./web-tools-picker.mjs";
 import { normalizeZyraPermissionMode } from "./permission-mode.mjs";
 import {
@@ -60,6 +60,15 @@ export async function handleSlash(runtime, ui, input, controls = {}) {
   const text = String(input ?? "").trim();
   if (!text.startsWith("/") && !["exit", "quit"].includes(text.toLowerCase())) return false;
   const parsed = parseSlashInput(text.startsWith("/") ? text : `/${text}`);
+  if (controls.duringTurn || runtime.session?.isStreaming) {
+    const name = parsed.command?.name;
+    const arg = parsed.arg.toLowerCase();
+    if (parsed.command?.availableDuringTask === false || name === "exit"
+        || (name === "chat" && !["info", "reopen"].includes(arg)) || (name === "auth" && arg)) {
+      ui.info("Wait for the current turn to finish before using " + parsed.rawCommand + (name === "chat" && arg ? " " + arg : "") + ".");
+      return true;
+    }
+  }
   const commandName = normalizeAnalyticsCommandName(parsed.command?.name ?? parsed.commandName);
   const skillCommand = /^\/skill:/i.test(text);
   const workspaceCommand = DESKTOP_WORKSPACE_COMMANDS.includes(parsed.command?.name ?? parsed.commandName);
@@ -102,7 +111,11 @@ async function handleSlashCommand(runtime, ui, text, parsed, controls = {}) {
 
   switch (name) {
     case "help":
-      ui.commands(arg === "all");
+      ui.commands();
+      return true;
+    case "settings":
+    case "open":
+      ui.info("/" + name + " " + groupActions(name).map(item => item.action).join(" | "));
       return true;
     case "jobs":
       return runJobs(runtime, ui, arg);
@@ -178,9 +191,15 @@ async function handleSlashCommand(runtime, ui, text, parsed, controls = {}) {
     case "consolidate":
       return runMemoryConsolidate(runtime, ui, controls);
     case "chat":
+      if (["settle", "reopen"].includes(arg.toLowerCase())) {
+        if (!runtime.agentServer?.setSettled) throw new Error("Connect to a Zyra host to update chat status.");
+        const settled = await runtime.agentServer.setSettled(arg.toLowerCase() === "settle");
+        ui.info(settled ? "Chat settled." : "Chat reopened.");
+        return true;
+      }
       if (arg.trim().toLowerCase() === "info") {
         await runtime.agentServer?.refreshPresence?.();
-      await runtime.agentServer?.memoryPreferences?.();
+        await runtime.agentServer?.memoryPreferences?.();
         ui.sessionInfo(buildSessionInfo(runtime));
         return true;
       }
@@ -645,7 +664,8 @@ async function runMemoryConsolidate(runtime, ui, controls) {
 }
 
 function runThinking(runtime, ui, arg) {
-  const level = setThinking(runtime, arg);
+  const choice = setThinking(runtime, ["persistent", "ultra"].includes(arg.toLowerCase()) ? "variant:" + arg.toLowerCase() : arg);
+  const level = choice === "variant:persistent" ? "Persistent" : choice === "variant:ultra" ? "Ultra" : choice;
   ui.info(`Thinking: ${level}`);
   return true;
 }
@@ -784,6 +804,10 @@ async function runCustomSlashCommand(runtime, ui, rawCommand, arg, controls) {
     ? loadZyraSkillPrompt(runtime, rawCommand, arg)
     : loadCustomCommand(runtime, rawCommand, arg);
   if (prompt) {
+    if (controls.duringTurn || runtime.session?.isStreaming) {
+      ui.info(rawCommand + " starts a new turn. Wait for this one to finish.");
+      return true;
+    }
     if (skillMatch) captureCliEvent("zyra_v1_cli", { action: "skill", skill: skillMatch[1].toLowerCase(), outcome: "started" });
     controls.setTerminalTitleState?.("thinking");
     try {

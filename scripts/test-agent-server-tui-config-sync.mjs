@@ -13,7 +13,7 @@ const { createZyraTuiClientRuntime } = await import('../src/agent-server/tui-run
 const canonical = 'chat:tui-config';
 const chat = { canonicalChatId: canonical, project: dir, cwd: dir, title: 'Synthetic settings sync' };
 const catalog = { record: { metadata: {} }, history: async () => ({ entries: [] }), registerProject: () => dir, find: async () => chat, resolveAlias: v => v || '', recordAttachment() {},
-  updateChat: async () => chat, list: async () => [chat], snapshot: () => ({ projects: [{ path: dir }] }) };
+  updateChat: async (_, patch) => Object.assign(chat, patch), list: async () => [chat], snapshot: () => ({ projects: [{ path: dir }] }) };
 class Worker extends EventEmitter {
   config = { model: 'openai-codex/gpt-5.6-sol', thinking: 'high', codexServiceTier: 'default', runtimeMode: 'approval-required', profile: 'default', webSearch: false, webFetch: false };
   calls = []; alive = true; rejectNext = false; holdNext = false; rejectHeld = null;
@@ -21,11 +21,17 @@ class Worker extends EventEmitter {
   publish(patch) { Object.assign(this.config, patch); this.emit('event', { type: 'session_config', ...this.config }); }
   async request(type, payload) {
     this.calls.push({ type, payload });
+    if (type === 'managed_bash.list') return { jobs: [] };
     if (type === 'connect') return { threadId: canonical, cwd: dir, config: { ...this.config }, messages: [], usage: { cost: .5, costComplete: true } };
     if (type === 'configure') {
       if (this.rejectNext) { this.rejectNext = false; throw new Error('Synthetic configure rejection'); }
       if (this.holdNext) { this.holdNext = false; return new Promise((_, reject) => { this.rejectHeld = reject; }); }
       this.publish(payload); return { config: { ...this.config } };
+    }
+    if (type === 'prompt' && payload.prompt === 'live') {
+      chat.settled = false;
+      this.emit('event', { type: 'agent_start' });
+      return new Promise(resolve => { this.finish = () => { this.emit('event', { type: 'agent_end', messages: [] }); resolve({}); }; });
     }
     if (type === 'prompt' && payload.predictPrompts) return { predictionTurn: { suggestions: ['test it again', 'what changed?', '/exit'] } };
     return { ok: true };
@@ -33,8 +39,8 @@ class Worker extends EventEmitter {
   dispose() { this.alive = false; }
   sendControlResponse() {}
 }
-const worker = new Worker();
-const server = new ZyraAgentServer({ stateDirectory: dir, channel: "desktop", root: process.cwd(), catalog, createWorker: () => worker });
+let worker = new Worker();
+const server = new ZyraAgentServer({ stateDirectory: dir, channel: "desktop", root: process.cwd(), catalog, createWorker: () => worker.alive ? worker : (worker = new Worker()) });
 async function until(predicate) {
   for (let i = 0; i < 200; i++) { if (predicate()) return; await new Promise(resolve => setTimeout(resolve, 10)); }
   assert.ok(predicate(), 'Canonical configuration did not propagate');
@@ -169,10 +175,69 @@ try {
   await until(() => !tui.getPromptPrediction());
   assert.doesNotMatch(render(32), /what changed/);
   editor.dispose();
+  const { renderStatusLine } = await import('../src/status-line.mjs');
+  const { getSlashSuggestions } = await import('../src/slash-suggestions.mjs');
+  const notes = [];
+  const ui = { info: msg => notes.push(msg), commands: () => notes.push('help') };
+  const model = 'openai-codex/gpt-6.3-astra';
+  worker.publish({ model, modelInfo: { id: model, supportedEfforts: ['high', 'variant:persistent'] } });
+  await until(() => tui.session.model.id === 'gpt-6.3-astra');
+  assert.ok(getSlashSuggestions(tui, '/thinking p').some(item => item.value === 'persistent'));
+  await handleSlash(tui, ui, '/thinking persistent');
+  await until(() => worker.config.thinking === 'variant:persistent');
+  assert.match(stripAnsi(renderStatusLine(tui, 100)), /Persistent/);
+  await phone.request('catalog.update', { session: canonical, settled: true });
+  await until(() => tui.agentServer.isSettled());
+  for (const width of [32, 116]) assert.match(stripAnsi(renderStatusLine(tui, width)), /Settled/);
+  await handleSlash(tui, ui, '/chat reopen');
+  assert.equal((await desktop.request('catalog.get', { session: canonical })).chat.settled, false);
+  await handleSlash(tui, ui, '/chat settle');
+  assert.equal((await phone.request('catalog.get', { session: canonical })).chat.settled, true);
+  await desktop.detach(canonical);
+  const options = { session: canonical, project: dir, filesystemScope: { projectId: 'desktop', revision: 2 }, followStream: true };
+  const owner = [...server.clients.values()].find(c => c.clientId === 'test:config-desktop');
+  owner.canControl = true;
+  const first = tui.session.prompt('live');
+  first.catch(() => {});
+  await until(() => worker.finish);
+  const fragment = text => ({ type: 'message_update', message: { role: 'assistant', id: 'live:1', content: [{ type: 'text', text }] } });
+  worker.emit('event', fragment('before'));
+  await assert.rejects(desktop.attach(options), { code: 'AGENT_SERVER_SESSION_BUSY' });
+  const snapshot = await desktop.attach({ ...options, observeExisting: true });
+  assert.ok(snapshot.observing && snapshot.replay.some(entry => entry.event?.type === 'message_update'));
+  await assert.rejects(desktop.request('session.request', { sessionKey: canonical, type: 'configure', payload: { runtimeMode: 'full-access' } }), { code: 'AGENT_SERVER_AUTH_FAILED' });
+  worker.emit('event', fragment('during'));
+  worker.emit('event', { type: 'tool_execution_start', toolCallId: 'tool-test', toolName: 'read', args: {} });
+  await until(() => desktopEvents.some(e => e.toolCallId === 'tool-test'));
+  assert.equal(desktopEvents.filter(e => e.message?.content?.[0]?.text === 'during').length, 1);
+  assert.equal(tui.session.isStreaming, true);
+  assert.doesNotMatch(stripAnsi(renderStatusLine(tui, 80)), /Settled/);
+  await handleSlash(tui, ui, '/help');
+  await handleSlash(tui, ui, '/jobs');
+  await handleSlash(tui, ui, '/compact');
+  assert.deepEqual(notes.slice(-3), ['help', 'No running commands in this chat.', 'Wait for the current turn to finish before using /compact.']);
+  worker.emit('event', { type: 'tool_execution_end', toolCallId: 'tool-test', toolName: 'read', result: {} });
+  worker.finish();
+  await first;
+  await desktop.attach(options);
+  const second = desktop.request('session.request', { sessionKey: canonical, type: 'prompt', payload: { prompt: 'live' }, requestContext: { turnId: 'desktop:live' } });
+  second.catch(() => {});
+  await until(() => worker.finish && tui.session.isStreaming);
+  await handleSlash(tui, ui, '/jobs');
+  worker.emit('event', fragment('reverse'));
+  await until(() => tuiEvents.some(event => event.message?.content?.[0]?.text === 'reverse'));
+  await until(() => phoneEvents.some(event => event.message?.content?.[0]?.text === 'reverse'));
+  worker.finish();
+  await second;
+  await until(() => !tui.session.isStreaming);
+  await tui.session.prompt('back to terminal');
+  assert.ok(worker.calls.some(call => call.payload.prompt === 'back to terminal'));
+  assert.equal(tui.session.isStreaming, false);
+
   isolation.assertOffline();
   console.log('TUI canonical permissions/model/thinking/tier propagation and stale-field isolation: passed');
 } finally {
   await tui?.session.dispose(); phone?.close(); desktop?.close(); await server.stop();
   isolation.restore();
-  rmSync(dir, { recursive: true, force: true });
+  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
 }

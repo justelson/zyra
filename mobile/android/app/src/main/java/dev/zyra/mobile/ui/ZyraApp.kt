@@ -29,6 +29,7 @@ import kotlinx.coroutines.delay
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable fun ZyraApp(vm: MobileSession, scannedLink: String, consumedLink: () -> Unit) {
     val state by vm.state.collectAsStateWithLifecycle()
+    val settlements by vm.preferences.settlements.collectAsStateWithLifecycle()
     val appearance by vm.preferences.appearance.collectAsStateWithLifecycle()
     val modelPicker by vm.modelPicker.state.collectAsStateWithLifecycle()
     var setup by rememberSaveable { mutableStateOf(false) }
@@ -66,6 +67,9 @@ import kotlinx.coroutines.delay
                         Text(if (state.page == "chats") state.machines.find { it.id == state.machineFilter }?.name ?: "All machines"
                             else listOf(projectLabel(state.activeProject, state.projectArtwork["${state.machine?.id}:${state.activeProject}"]), state.machine?.name.orEmpty()).filter { it.isNotBlank() }.joinToString(" · "),
                             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                        if (state.page == "chat" && !state.session.running && state.selectedCatalogChat?.let {
+                                it.machineId == state.machine?.id && it.id == state.session.id && ChatSettlement.isSettled(it, settlements)
+                            } == true) Text("Settled", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, maxLines = 1)
                         if (state.page == "chat") PermissionStatus(state.session.config.runtimeMode) { permissions = true }
                         if (state.page == "chats") AppIcon(R.drawable.ic_chevron_down, "Choose machine", Modifier.size(12.dp))
                     }

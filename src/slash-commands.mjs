@@ -2,10 +2,33 @@ export { CODEX_MODES } from "./terminal-speeds.mjs";
 export const STATUS_LINE_MODES = ["default", "minimal", "full", "off"];
 export const NOTIFICATION_MODES = ["unfocused", "always", "off"];
 export const INTERRUPT_MODES = ["steer", "queue"];
-const essentials = ["speed", "models", "thinking", "new", "chat", "access", "usage", "compact", "jobs", "help", "exit"];
+const menu = ["speed", "models", "thinking", "new", "chat", "access", "usage", "login", "logout", "jobs", "compact", "agents", "open", "settings", "themes", "help", "exit"];
+// One public vocabulary for the picker and help. Older direct spellings still parse.
+export const groups = {
+  chat: { switch: "chat", info: "session", copy: "session copy", older: "older", settle: "chat settle", reopen: "chat reopen" },
+  usage: { limits: "usage", resets: "codexresetlist", redeem: "codexresets" },
+  agents: { list: "agents", run: "agent", subtask: "subtask", workflows: "workflows", workflow: "workflow", doctor: "agents doctor", import: "agents import claude" },
+  open: { browser: "browser", files: "explore-files", changes: "diff-ui", details: "details-ui", resources: "resources", agents: "subagents-ui", terminal: "terminal-ui" },
+  settings: { account: "auth", profile: "profile", memory: "memory", consolidate: "consolidate", web: "web", search: "websearch", fetch: "webfetch", notifications: "notifications", statusline: "statusline", interrupt: "interrupt", analytics: "analytics", diagnostics: "diagnostics", reload: "reload" },
+};
+const labels = {
+  "chat switch": "switch chats", "chat info": "show thread details", "chat copy": "copy thread ID",
+  "chat settle": "mark this chat settled", "chat reopen": "move back to active chats",
+  "agents doctor": "check agent definitions", "agents import": "preview agent imports",
+};
+export function groupActions(name) {
+  const entries = Object.hasOwn(groups, name) ? Object.entries(groups[name]) : [];
+  return entries.map(([action, target]) => {
+    const command = getSlashCommand(target.split(" ")[0]);
+    return { action, target, description: labels[name + " " + action] || command.description,
+      submitOnEnter: target === name || target.startsWith(name + " ") || (!["agent", "subtask", "workflow"].includes(target) && command.submitOnEnter === true) };
+  });
+}
 export const ACCESS_MODES = ["supervised", "auto", "edits", "full"];
 
 const slashCommands = [
+  { name: "open", description: "open Desktop tools and files" },
+  { name: "settings", description: "account, memory, web and terminal" },
   {
     name: "help",
     aliases: ["commands"],
@@ -20,9 +43,9 @@ const slashCommands = [
   },
   {
     name: "agents",
-    description: "inspect and manage child agents",
+    description: "agents, subtasks and workflows",
     panelLabel: "/agents [doctor|import claude]",
-    submitOnEnter: true,
+    submitOnEnter: false,
   },
   {
     name: "agent",
@@ -49,6 +72,7 @@ const slashCommands = [
   },
   {
     name: "compact",
+    availableDuringTask: false,
     description: "summarize this chat to free context",
     panelLabel: "/compact [notes]",
     submitOnEnter: true,
@@ -56,6 +80,7 @@ const slashCommands = [
   },
   {
     name: "consolidate",
+    availableDuringTask: false,
     description: "consolidate Zyra memory",
     submitOnEnter: true,
     terminalState: "compacting",
@@ -107,8 +132,8 @@ const slashCommands = [
   },
   {
     name: "chat",
-    description: "switch chats",
-    submitOnEnter: true,
+    description: "switch, inspect, settle or reopen",
+    submitOnEnter: false,
   },
   {
     name: "older",
@@ -126,7 +151,7 @@ const slashCommands = [
   {
     name: "thinking",
     aliases: ["effort"],
-    description: "choose reasoning effort",
+    description: "choose a thinking level",
     panelLabel: "/thinking [level]",
   },
   {
@@ -230,8 +255,8 @@ const slashCommands = [
   {
     name: "usage",
     aliases: ["codexusage"],
-    description: "check limits and reset times",
-    submitOnEnter: true,
+    description: "limits, reset times and credits",
+    submitOnEnter: false,
   },
   {
     name: "codexresets",
@@ -248,20 +273,23 @@ const slashCommands = [
   },
   {
     name: "login",
+    availableDuringTask: false,
     description: "connect API or subscription",
     panelLabel: "/login [subscription|api]",
     inlineArgs: ["subscription", "api"],
-    submitOnEnter: true,
+    submitOnEnter: false,
   },
   {
     name: "logout",
+    availableDuringTask: false,
     description: "disconnect API or subscription",
     panelLabel: "/logout [subscription|api]",
     inlineArgs: ["subscription", "api"],
-    submitOnEnter: true,
+    submitOnEnter: false,
   },
   {
     name: "reload",
+    availableDuringTask: false,
     aliases: ["realod"],
     description: "reload Zyra from disk and resume",
     submitOnEnter: true,
@@ -285,29 +313,29 @@ for (const command of slashCommands) {
   }
 }
 
-export function listSlashCommands(options = {}) {
-  if (options.essentials) return essentials.map(name => commandLookup.get(name));
-  const includeHidden = Boolean(options.includeHidden);
-  return slashCommands.filter((command) => includeHidden || !command.hidden);
+export function listSlashCommands() {
+  return menu.map(name => commandLookup.get(name));
 }
 
 export function listSlashCommandSuggestions(prefix = "") {
-  const normalizedPrefix = normalizeSlashCommand(prefix);
-  return listSlashCommands({ essentials: !normalizedPrefix })
-    .filter((command) => command.suggest !== false)
-    .flatMap((command) => {
-      const matchingNames = [command.name, ...(command.aliases ?? [])]
-        .filter((name) => normalizeSlashCommand(name).startsWith(normalizedPrefix));
-      const name = matchingNames.includes(command.name) ? command.name : matchingNames[0];
-      if (!name) return [];
-      return [{
-        value: `/${name}`,
-        label: `/${name}`,
-        description: command.description,
-        kind: "command",
-        submitOnEnter: command.submitOnEnter === true,
-      }];
-    });
+  const query = normalizeSlashCommand(prefix);
+  const entries = listSlashCommands().filter(c => c.name.startsWith(query))
+    .map(c => ({ value: "/" + c.name, label: "/" + c.name, description: c.description, kind: "command", submitOnEnter: c.submitOnEnter === true }));
+  if (query && !entries.length) {
+    const alias = listSlashCommands().find(c => c.aliases?.some(a => a.startsWith(query)));
+    if (alias) {
+      const value = "/" + alias.aliases.find(a => a.startsWith(query));
+      return [{ value, label: "/" + alias.name, description: alias.description, kind: "command", submitOnEnter: alias.submitOnEnter === true }];
+    }
+    for (const root of menu) {
+      for (const item of groupActions(root)) {
+        if (!item.action.startsWith(query) && !item.target.startsWith(query)) continue;
+        const value = "/" + root + " " + item.action;
+        entries.push({ value, label: value, description: item.description, kind: "command", submitOnEnter: item.submitOnEnter });
+      }
+    }
+  }
+  return entries;
 }
 
 export function getSlashCommand(command) {
@@ -317,7 +345,13 @@ export function getSlashCommand(command) {
 export function parseSlashInput(input) {
   const text = String(input ?? "").trim();
   const [rawCommand, ...rest] = text.split(/\s+/);
-  const commandName = normalizeSlashCommand(rawCommand);
+  let commandName = normalizeSlashCommand(rawCommand);
+  const action = groupActions(commandName).find(item => item.action === rest[0]?.toLowerCase());
+  if (action) {
+    const [target, ...args] = action.target.split(" ");
+    commandName = target;
+    rest.splice(0, 1, ...args);
+  }
   return {
     text,
     rawCommand,

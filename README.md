@@ -75,7 +75,9 @@ zyra --update                # install the latest release
 
 Resumed chats keep their permission mode. An explicit startup flag overrides it for that chat; use `/access` to change it inside the TUI.
 
-Type `/` for common actions. Start typing a command name to search everything, including project commands and `/skill:` entries. Use `/help all` for the full built-in list. `/speed` shows the current model's available speeds. The old `/mode` shortcut still works.
+Type `/` or `/help` for the same command list. Type to filter, use arrows to move, and press Tab to complete. A space shows options. The picker includes `/login` and `/logout`. Use `/settings` for preferences, `/open` for Desktop tools, and `/agents` for agents and workflows. Older spellings still work. Project commands and `/skill:` entries appear as you type.
+
+Use `/speed` for response speeds and `/thinking persistent` on models offering Persistent. `/chat settle` and `/chat reopen` update the shared inbox. Settled chats show a label in the status line and chat picker. During a reply you can use commands such as `/jobs`, `/chat info`, `/usage limits` and `/themes`. Actions requiring an idle chat explain when to retry.
 
 When connected to Desktop, the terminal follows the Prompt prediction switch in Settings > Beta. Tab inserts an editable suggestion without sending it. With several choices, use the arrow keys or tap Tab then 1 to 5 to preview another. Esc hides suggestions and Tab restores them.
 

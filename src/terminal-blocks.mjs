@@ -77,38 +77,13 @@ export function renderStatusBox(status = {}, theme = fallbackTheme, terminalColu
 export function renderCommandsBox(theme = fallbackTheme, terminalColumns = 100, commands = [], all = false) {
   const width = standardPanelWidth(terminalColumns);
   const contentWidth = Math.max(24, width - 4);
-  const commandWidth = all ? 25 : 11;
-  if (!all) return renderBox([
-    `${bold}${theme.primary}Commands${reset}`,
-    ...commands.map(command => commandRow("/" + command.name, command.description, theme, commandWidth)),
+  return renderBox([
+    `${bold}${theme.primary}Slash commands${reset}`,
+    ...commands.map(command => commandRow("/" + command.name, command.description, theme, 11)),
     "",
-    `${theme.muted}Type to filter all commands. Tab completes.${reset}`,
-    commandRow("/help all", "show the full list", theme, commandWidth),
-    commandRow("@file", "attach a project file", theme, commandWidth),
+    `${theme.muted}Type to filter. Tab completes. Space shows options.${reset}`,
+    commandRow("@file", "attach a project file", theme, 11),
   ], theme, width, contentWidth);
-  const rows = [
-    `${bold}${theme.primary}>_ Slash commands${reset}`,
-    `${theme.muted}Type a command, or use Tab / arrow keys to complete suggestions.${reset}`,
-    "",
-    ...renderRegisteredCommandRows(commands, theme, commandWidth),
-    commandRow("/reload --soft", "reload commands, themes, prompt, and memory only", theme, commandWidth),
-    "",
-    commandRow("@file", "search and attach project files in prompts", theme, commandWidth),
-    commandRow("/<custom>", "run .zyra/commands/<custom>.md", theme, commandWidth),
-    "",
-    commandRow("zyra auth", "show account, plan, and Codex limits", theme, commandWidth),
-    commandRow("zyra onboarding", "replay first-run setup", theme, commandWidth),
-    commandRow("zyra --update", "update this Zyra install from GitHub", theme, commandWidth),
-    commandRow("zyra -p \"...\"", "print one answer and exit", theme, commandWidth),
-  ];
-  return renderBox(rows, theme, width, contentWidth);
-}
-
-function renderRegisteredCommandRows(commands, theme, commandWidth) {
-  if (!commands.length) return [];
-  return commands.map((command) => {
-    return commandRow(command.panelLabel ?? `/${command.name}`, command.description, theme, commandWidth);
-  });
 }
 
 export function renderAccountStatusBox(account = {}, theme = fallbackTheme, terminalColumns = 100) {

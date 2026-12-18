@@ -18,8 +18,31 @@ try {
   models[0].zyraModelInfo = { serviceTiers: ["fast", "ultrafast"] };
   runtime.codexServiceTier = "priority";
   const menu = getSlashSuggestions(runtime, "/").map(item => item.value);
-  assert.ok(menu.length <= 12 && menu.includes("/speed") && menu.includes("/usage") && !menu.includes("/mode"));
-  assert.ok(getSlashSuggestions(runtime, "/diag").some(item => item.value === "/diagnostics"));
+  assert.ok(menu.includes("/login") && menu.includes("/logout") && menu.includes("/speed") && menu.includes("/usage") && !menu.includes("/mode"));
+  assert.ok(getSlashSuggestions(runtime, "/diag").some(item => item.value === "/settings diagnostics"));
+  const { parseSlashInput, listSlashCommands } = await import('../src/slash-commands.mjs');
+  assert.deepEqual(menu, listSlashCommands().map(c => "/" + c.name));
+  assert.deepEqual(getSlashSuggestions(runtime, "/chat ").map(x => x.value), ["switch", "info", "copy", "older", "settle", "reopen"]);
+  assert.equal(parseSlashInput("/settings diagnostics json").command.name, "diagnostics");
+  assert.equal(parseSlashInput("/settings diagnostics json").arg, "json");
+  assert.equal(parseSlashInput("/chat settle").arg, "settle");
+  assert.equal(parseSlashInput("/open files a b").arg, "a b");
+  assert.equal(parseSlashInput("/agents run abc task").command.name, "agent");
+  assert.equal(parseSlashInput("/usage limits").command.name, "usage");
+  assert.equal(parseSlashInput("/mode fast").command.name, "speed");
+  assert.equal(applySlashSuggestion("/settings statusline ",getSlashSuggestions(runtime,"/settings statusline minimal")[0]), "/settings statusline minimal");
+  const themes = getSlashSuggestions(runtime, "/themes ");
+  assert.ok(themes.length >= 70 && themes.every(item => item.previewTheme && item.preview));
+  assert.ok(themes.some(item => item.value === "rose-pine-dawn"));
+  const { EditorComponent } = await import('../src/tui/components/editor.mjs');
+  const { stripAnsi } = await import('../src/tui/render-utils.mjs');
+  const editor = new EditorComponent({ project: temporary, suggestions: text => getSlashSuggestions(runtime, text) });
+  editor.setText('/themes rose');
+  for (const width of [32, 40, 80]) {
+    const rows = editor.render(width).map(stripAnsi);
+    assert.ok(rows.filter(row => row.includes('rose-pine')).every(row => row.length <= width), 'theme swatches must fit the terminal');
+  }
+  editor.dispose();
   for (const cmd of ["/speed ", "/mode "]) {
     const speeds = getSlashSuggestions(runtime, cmd);
     assert.deepEqual(speeds.map(item => item.value), ["normal", "fast", "ultrafast"]);

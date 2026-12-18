@@ -1,3 +1,4 @@
+import { watchChatSettlement } from "./tui-settlement.mjs";
 import { createTuiModelCatalog, createTuiModelRefresher, resolveTuiModel } from './tui-model-catalog.mjs';
 import { responseSpeeds } from "../terminal-speeds.mjs";
 import { createTuiPredictions } from './tui-predictions.mjs';
@@ -68,6 +69,7 @@ export async function createZyraTuiClientRuntime(options = {}) {
   const saved = sharedRoot && !sessionSelector && !options.noSession ? newChatDefaults(sharedRoot) : {};
   const localThreadId = `tui-thread:${randomUUID()}`;
   const attached = await client.attach({
+    observeExisting: true, followStream: true,
     project,
     cwd: project,
     session: sessionSelector,
@@ -76,7 +78,7 @@ export async function createZyraTuiClientRuntime(options = {}) {
     model: options.model || saved.model || preferences.model,
     thinking: options.thinking || saved.thinking || preferences.thinking,
     codexServiceTier: requestedChatConfig.codexServiceTier || saved.codexServiceTier || preferences.codexServiceTier,
-    ...(saved.runtimeMode && !options.profile ? { runtimeMode: saved.runtimeMode } : {}),
+    ...(!sessionSelector && !options.noSession ? { runtimeMode: (!options.profile && saved.runtimeMode) || "auto-review" } : {}),
     profile: options.profile || saved.profile || preferences.profile || "default",
     ...requestedPermissionFields,
     webSearch: options.webSearch != null || process.env.ZYRA_WEBSEARCH || process.env.ZYRA_WEB_SEARCH ? preferences.webSearch : saved.webSearch ?? preferences.webSearch,
@@ -153,6 +155,9 @@ export async function createZyraTuiClientRuntime(options = {}) {
 
   let currentPresence = asRecord(attached.presence);
   let activeTurnId = asString(asRecord(attached.activeRequestContext)?.turnId) || activeTurnFromPresence(currentPresence);
+  const settlement = watchChatSettlement(client, canonicalChatId, () => Boolean(activeTurnId), () => {
+    for (const listener of eventListeners) listener({ type: "zyra_settlement_changed" });
+  });
   const predictions = createTuiPredictions(sharedRoot, canonicalChatId, () => {
     for (const listener of eventListeners) listener({ type: "zyra_prediction_changed" });
   });
@@ -235,6 +240,7 @@ export async function createZyraTuiClientRuntime(options = {}) {
     // cannot reopen the completed response while compaction finishes.
     if (!replay && !event.transportOnly && requestContext?.turnId && requestContext.turnId !== settledTurnId
       && event.type !== "zyra_server_turn_completed" && event.type !== "agent_settled") {
+      if (activeTurnId !== requestContext.turnId) settlement.started();
       activeTurnId = requestContext.turnId;
       currentPresence = {
         ...(currentPresence || {}),
@@ -255,6 +261,7 @@ export async function createZyraTuiClientRuntime(options = {}) {
         state: "ready",
         activeTurnId: null,
       };
+      void settlement.refresh();
       queueMicrotask(() => { void drainUserInputContinuations(); });
     }
     if (event.type === "zyra_server_turn_completed") return;
@@ -400,12 +407,12 @@ export async function createZyraTuiClientRuntime(options = {}) {
     return currentPresence;
   };
 
-  const ensureAttached = async () => {
+  const ensureAttached = async (observeExisting = true) => {
     if (remotelyAttached) return;
     if (reattachPromise) return reattachPromise;
     recoveringSnapshot = true;
     reattachPromise = (async () => {
-      const result = await client.attach({ project: currentProject, cwd: currentProject, session: canonicalChatId, localThreadId, lastSequence: latestSequence });
+      const result = await client.attach({ observeExisting, followStream: true, project: currentProject, cwd: currentProject, session: canonicalChatId, localThreadId, lastSequence: latestSequence });
       const read = await client.request("catalog.history", { session: canonicalChatId, project: currentProject, limit: TUI_RESUME_HISTORY_ENTRY_LIMIT }, { timeoutMs: 35_000 });
       if (disposed) return;
       const history = asRecord(read.history);
@@ -436,6 +443,7 @@ export async function createZyraTuiClientRuntime(options = {}) {
       for (const event of result.pendingAttention || []) dispatch(event, undefined, true);
       const buffered = recoveryBuffer; recoveryBuffer = []; recoveryBufferBytes = 0;
       remotelyAttached = true; recoveringSnapshot = false;
+      void settlement.refresh();
       const overflow = recoveryOverflow; recoveryOverflow = false;
       for (const entry of buffered.sort((a, b) => a.sequence - b.sequence)) {
         if ((Number(entry.sequence) || 0) <= latestSequence) continue;
@@ -594,8 +602,15 @@ export async function createZyraTuiClientRuntime(options = {}) {
         throw error;
       }
       if (!["AGENT_SERVER_SESSION_NOT_FOUND", "AGENT_SERVER_AUTH_FAILED"].includes(String(error?.code || ""))) throw error;
-      remotelyAttached = false;
-      await ensureAttached();
+      if (error.code === "AGENT_SERVER_AUTH_FAILED") {
+        // Promote a live observer without resetting its transcript, active turn or cursor.
+        const result = await client.attach({ followStream: true, project: currentProject, cwd: currentProject,
+          session: canonicalChatId, localThreadId, lastSequence: latestSequence });
+        for (const entry of result.replay || []) consumeServerEntry(entry, true);
+      } else {
+        remotelyAttached = false;
+        await ensureAttached(false);
+      }
       return send();
     }
   };
@@ -826,6 +841,7 @@ export async function createZyraTuiClientRuntime(options = {}) {
       clearTimeout(reconnectTimer);
       void client.request('session.view', { session: canonicalChatId, viewId: 'main', viewing: false }).catch(() => undefined);
       disposed = true;
+      settlement.dispose();
       predictions.dispose();
       client.off("session-event", onServerEvent);
       client.off("disconnect", onDisconnect);
@@ -982,6 +998,8 @@ export async function createZyraTuiClientRuntime(options = {}) {
         namespaceId: client.paths.namespaceId, connection: client.connectionStatus.connection,
         runtimeRevision: client.serverRuntimeRevision }),
       canonicalChatId,
+      isSettled: settlement.isSettled,
+      setSettled: settlement.setSettled,
       activeTurnId: () => activeTurnId,
       presence: () => currentPresence,
       refreshPresence,
@@ -1025,6 +1043,7 @@ export async function listCanonicalZyraChats(options = {}) {
       path: chat.sessionPath,
       id: chat.canonicalChatId,
       cwd: chat.cwd,
+      settled: chat.settled === true,
       name: chat.title,
       firstMessage: chat.title,
       created: new Date(chat.createdAt),

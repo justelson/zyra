@@ -1,10 +1,9 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import desktopPalettes from "./terminal-palettes.mjs";
 
 const reset = "\x1b[0m";
 const terminalThemeMarker = Symbol.for("zyra.terminalTheme");
-const ROOT = path.resolve(process.env.ZYRA_ROOT || path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."));
 export const DEFAULT_TERMINAL_THEME = "rose-pine";
 
 const localBuiltInThemes = [
@@ -118,7 +117,7 @@ const localBuiltInThemes = [
   },
 ];
 
-const builtInThemes = [...localBuiltInThemes, ...loadUiCatalogThemes()];
+const builtInThemes = [...localBuiltInThemes, ...desktopPalettes.filter(p => !localBuiltInThemes.some(theme => theme.name === p.id)).map(themeFromUiCatalog)];
 
 export function buildTerminalTheme(themeInput = {}) {
   if (themeInput?.[terminalThemeMarker]) return themeInput;
@@ -232,21 +231,6 @@ function getDefaultTheme() {
 
 function resolveBuiltIn(name) {
   return builtInThemes.find((theme) => theme.name === name) ?? localBuiltInThemes[0];
-}
-
-function loadUiCatalogThemes() {
-  const file = path.join(ROOT, "apps", "zyra-ui", "src", "renderer", "src", "lib", "settings-theme-catalog.ts");
-  if (!existsSync(file)) return [];
-  try {
-    const text = readFileSync(file, "utf8");
-    const match = text.match(/export const THEMES\s*=\s*([\s\S]*?)\s*as const satisfies/);
-    if (!match) return [];
-    const catalog = Function(`"use strict"; return (${match[1]});`)();
-    if (!Array.isArray(catalog)) return [];
-    return catalog.map(themeFromUiCatalog).filter(Boolean);
-  } catch {
-    return [];
-  }
 }
 
 function themeFromUiCatalog(theme) {

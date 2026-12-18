@@ -715,7 +715,7 @@ export function loadSettings(source?: Record<string, unknown>): Settings {
                 assistantTitleAutoRegenerateTurns: normalizeAssistantAutoTitleTurnInterval(candidate.assistantTitleAutoRegenerateTurns),
                 assistantDefaultPromptTemplate: sanitizeString(candidate.assistantDefaultPromptTemplate, 32_000, false),
                 assistantProductProfile: normalizeSpeakingStyle(parsed.assistantProductProfile),
-                assistantDefaultRuntimeMode: sanitizeAssistantDefaultRuntimeMode(candidate.assistantDefaultRuntimeMode),
+                assistantDefaultRuntimeMode: sanitizeAssistantDefaultRuntimeMode(candidate.assistantDefaultRuntimeMode ?? 'auto-review'),
                 assistantDefaultEffort: sanitizeAssistantDefaultEffort(candidate.assistantDefaultEffort),
                 assistantDefaultFastMode: candidate.assistantDefaultFastMode === 'ultrafast' ? 'ultrafast' : !!candidate.assistantDefaultFastMode,
                 assistantReasoningSummary: normalizeAssistantReasoningSummaryMode(candidate.assistantReasoningSummary),

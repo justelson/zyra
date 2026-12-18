@@ -571,10 +571,18 @@ export class ZyraAgentServer extends EventEmitter {
       this.pluginAuthority.assertAllowed(session.sessionKey, session.pluginSkillSources);
       if (session.connectPromise) await session.connectPromise;
       if (session.disposed) throw new AgentServerProtocolError("Chat is no longer active.", "AGENT_SERVER_SESSION_NOT_FOUND");
-      session.attach(client);
+      session.attach(client, client.surface === "mobile");
       return this.attachmentSnapshot(session, params.lastSequence, params.recoverTurnId);
     }
     const session = this.requireSession(params.sessionKey);
+    if (method === "session.detach" && session.observers.has(client)) {
+      session.detach(client);
+      return { detached: true, sessionKey: session.sessionKey };
+    }
+    if (method === "session.request" && session.observers.has(client)
+        && ["managed_bash.list", "preferences.get"].includes(params.type)) {
+      return session.request(client, params.type, {}, undefined);
+    }
     if (!session.clients.has(client)) {
       throw new AgentServerProtocolError("Client is not attached to this canonical chat.", "AGENT_SERVER_AUTH_FAILED");
     }
@@ -760,7 +768,7 @@ export class ZyraAgentServer extends EventEmitter {
     return {
       state: turnRunning ? "running" : session.hasBackgroundAgentWork() ? "background" : "ready",
       activeTurnId: turnRunning ? activeTurnId : null,
-      clients: [...session.clients].map((client) => ({ clientId: client.clientId, surface: client.surface, ...(client.displayName ? { displayName: client.displayName } : {}) })),
+      clients: [...session.clients, ...session.observers].map((client) => ({ clientId: client.clientId, surface: client.surface, ...(client.displayName ? { displayName: client.displayName } : {}) })),
       viewers: this.chatAttention.viewers(sessionKey),
       backgroundWorkActive: session.hasBackgroundWork(),
       attention: [...session.pendingUserInputRequestIds].some(id => session.pendingUserInputModes.get(id) !== 'async') ? "user-input" : session.pendingApprovalRequestIds.size > 0 ? "approval" : null,
@@ -838,13 +846,26 @@ export class ZyraAgentServer extends EventEmitter {
     this.pluginAuthority.assertAllowed(provisionalKey, params.pluginSkillSources || []);
     if (session?.revocationPromise) await session.revocationPromise;
     if (session?.disposed) session = null;
+    // A second surface can watch the existing canonical worker without
+    // changing its roots, loading plugins, or gaining request authority.
+    const stream = params.observeExisting === true && (client.canControl || client.surface === 'tui');
+    let watching = [];
     if (session?.requiresAuthorityReconnect(connectionPayload)) {
+      if (stream && requested && session.connectedResult && !session.clients.has(client)
+          && (session.clients.size || session.activeRequests > 0 || session.hasBackgroundWork())) {
+        this.pluginAuthority.assertAllowed(session.sessionKey, session.pluginSkillSources);
+        session.observe(client);
+        return { ...this.attachmentSnapshot(session, params.lastSequence, params.recoverTurnId), observing: true };
+      }
       if (session.activeRequests > 0 || session.hasBackgroundWork()) {
         throw new AgentServerProtocolError(
           "Chat filesystem scope changed while canonical work is still active.",
           "AGENT_SERVER_SESSION_BUSY"
         );
       }
+      // On a later, authorized idle scope switch, keep the old readers
+      // streaming. Each writer must still reattach under its own scope.
+      watching = [...session.observers, ...session.streamClients].filter(peer => peer !== client);
       session.dispose("Chat filesystem scope changed; reconnecting with the saved scope.");
       this.removeSession(session);
       session = null;
@@ -865,7 +886,7 @@ export class ZyraAgentServer extends EventEmitter {
     try {
       const connected = await session.connect({
         ...(client.surface === 'mobile' && this.paths.channel === 'desktop' && !params.session && !requested
-          ? newChatDefaults(this.paths.stateDirectory) : {}),
+          ? { runtimeMode: 'auto-review', ...newChatDefaults(this.paths.stateDirectory) } : {}),
         ...params,
         ...(client.surface === 'mobile' && !params.session ? { persistNewSession: true } : {}),
         cwd: sessionCwd,
@@ -908,7 +929,13 @@ export class ZyraAgentServer extends EventEmitter {
       }
       throw error;
     }
-    session.attach(client);
+    for (const peer of watching) {
+      if (!peer.socket.writable || session.clients.has(peer) || session.sessionKey !== provisionalKey) continue;
+      // Joined phones follow the host's worker, with the same authorization as session.join.
+      if (peer.surface === "mobile") session.attach(peer, true);
+      else session.observe(peer);
+    }
+    session.attach(client, client.surface === "mobile" || stream || params.followStream === true);
     this.threads.registerAgentThreads(session);
     void this.threads.pump().catch(error => this.emit('worker-error', { sessionKey: session.sessionKey, error }));
     return this.attachmentSnapshot(session, params.lastSequence, params.recoverTurnId);
@@ -1135,6 +1162,8 @@ class ServerOwnedSession {
     this.worker = options.createWorker({ root: options.root, cwd: options.cwd });
     this.idleTimeoutMs = options.idleTimeoutMs;
     this.clients = new Set();
+    this.observers = new Set();
+    this.streamClients = new Set();
     this.foregroundTuiClient = null;
     this.controlOwners = new Map();
     this.eventWindow = new ReplayWindow();
@@ -1318,7 +1347,16 @@ class ServerOwnedSession {
     }
   }
 
-  attach(client) {
+  observe(client) {
+    clearTimeout(this.idleTimer);
+    this.idleTimer = null;
+    this.observers.add(client);
+    this.server.broadcastCatalogChanged({ canonicalChatId: this.sessionKey, presence: true });
+  }
+
+  attach(client, stream = false) {
+    this.observers.delete(client);
+    if (stream) this.streamClients.add(client);
     clearTimeout(this.idleTimer);
     this.idleTimer = null;
     this.clients.add(client);
@@ -1332,6 +1370,8 @@ class ServerOwnedSession {
   }
 
   detach(client) {
+    this.streamClients.delete(client);
+    this.observers.delete(client);
     this.clients.delete(client);
     if (this.foregroundTuiClient === client) this.foregroundTuiClient = [...this.clients].find((candidate) => candidate.surface === 'tui') || null;
     client.attachedSessionIds.delete(this.sessionKey);
@@ -1719,11 +1759,14 @@ class ServerOwnedSession {
     for (const client of this.clients) {
       this.server.send(client, { type: "session.event", sessionKey: this.sessionKey, ...entry });
     }
+    for (const observer of this.observers) {
+      this.server.send(observer, { type: "session.event", sessionKey: this.sessionKey, ...entry });
+    }
     // A visible Desktop thread can still be hydrating. Send the receipt over
     // its private session stream before presence, never over catalog.changed.
     if (event?.type === 'zyra_server_prompt_accepted') {
       for (const reader of this.server.chatAttention.desktopReaders(this.sessionKey)) {
-        if (!this.clients.has(reader)) this.server.send(reader, { type: "session.event", sessionKey: this.sessionKey, ...entry });
+        if (!this.clients.has(reader) && !this.observers.has(reader)) this.server.send(reader, { type: "session.event", sessionKey: this.sessionKey, ...entry });
       }
     }
     this.server.chatAttention.observe(this, event);
@@ -1975,7 +2018,7 @@ class ServerOwnedSession {
   }
 
   canIdle() {
-    return !this.disposed && !this.clients.size && !this.hasAttachedChildClients() && !this.activeRequests
+    return !this.disposed && !this.clients.size && !this.observers.size && !this.hasAttachedChildClients() && !this.activeRequests
       && !this.managedJobIds.size && !this.hasBackgroundAgentWork(true) && this.latestTurn?.state !== "running"
       && !this.pendingApprovalRequestIds.size
       && ![...this.pendingUserInputRequestIds].some(id => this.pendingUserInputModes.get(id) !== "async");
@@ -2030,6 +2073,8 @@ class ServerOwnedSession {
     }
     for (const client of this.clients) client.attachedSessionIds.delete(this.sessionKey);
     this.clients.clear();
+    this.streamClients.clear();
+    this.observers.clear();
     this.controlOwners.clear();
   }
 }

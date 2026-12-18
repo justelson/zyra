@@ -364,7 +364,7 @@ export class DesktopAgentServerConnection {
         return asRecord(result['chat']) as CanonicalAgentChat | null
     }
 
-    async attach(worker: ZyraAgentServerWorker, payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+    async attach(worker: ZyraAgentServerWorker, payload: Record<string, unknown>, observeExisting = true): Promise<Record<string, unknown>> {
         if (worker.isDisposed()) throw new Error('Zyra agent-server worker is detached.')
         const attachmentKeys = new Set(
             [payload['threadId'], payload['providerThreadId'], payload['localThreadId']]
@@ -375,6 +375,7 @@ export class DesktopAgentServerConnection {
             const client = await this.getClient()
             if (worker.isDisposed()) throw new Error('Zyra agent-server worker is detached.')
             const result = await client.attach({
+                observeExisting, followStream: true,
                 project: payload['cwd'],
                 cwd: payload['cwd'],
                 filesystemScope: payload['filesystemScope'],
@@ -462,6 +463,13 @@ export class DesktopAgentServerConnection {
             return await request()
         } catch (error: any) {
             if (error?.code !== 'AGENT_SERVER_SESSION_NOT_FOUND' && error?.code !== 'AGENT_SERVER_AUTH_FAILED') throw error
+            // A read-only stream is still live. Acquire write authority via
+            // normal attachment without reporting a transport disconnection.
+            if (error.code === 'AGENT_SERVER_AUTH_FAILED' && worker.connectPayload && worker.sessionKey) {
+                await this.attach(worker, worker.connectPayload, false)
+                worker.flushReplay()
+                return request()
+            }
             this.markWorkerRemoteDetached(worker)
             await this.ensureAttached(worker)
             return request()
@@ -637,7 +645,7 @@ export class DesktopAgentServerConnection {
         const client = await this.getClient()
         await client.connect()
         if (worker.sessionKey && this.workers.get(worker.sessionKey)?.has(worker)) return
-        await this.attach(worker, worker.connectPayload)
+        await this.attach(worker, worker.connectPayload, false)
         worker.flushReplay()
     }
 

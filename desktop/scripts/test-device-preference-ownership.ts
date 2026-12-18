@@ -75,8 +75,8 @@ try {
     assert.equal(await service.getAssistantPromptPredictionEnabled(), false, 'prediction needs explicit opt-in')
     assert.deepEqual(
         await service.getNewChatWebDefaults(),
-        { webSearch: true, webFetch: true, model: '', effort: 'medium', runtimeMode: 'approval-required' },
-        'ordinary new installs start with both web tools enabled'
+        { webSearch: true, webFetch: true, model: '', effort: 'medium', runtimeMode: 'auto-review' },
+        'new installs start with Auto review and both web tools enabled'
     )
     assert.equal(
         await service.getAssistantTitleModel(),

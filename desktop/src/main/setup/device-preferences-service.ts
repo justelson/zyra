@@ -442,7 +442,7 @@ export class DevicePreferencesService {
             webFetch: record.shared.assistantDefaultWebFetch !== false,
             model: typeof record.shared.assistantDefaultModel === 'string' ? record.shared.assistantDefaultModel : '',
             effort: record.shared.assistantDefaultEffort as import('../../shared/assistant/contracts').AssistantReasoningEffort || 'medium',
-            runtimeMode: record.shared.assistantDefaultRuntimeMode as import('../../shared/assistant/contracts').AssistantRuntimeMode || 'approval-required'
+            runtimeMode: record.shared.assistantDefaultRuntimeMode as import('../../shared/assistant/contracts').AssistantRuntimeMode || 'auto-review'
         }
     }
 

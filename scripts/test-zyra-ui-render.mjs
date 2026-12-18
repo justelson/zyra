@@ -1375,23 +1375,15 @@ function runStaticPanelsThroughHostRegression() {
   });
   ui.commands();
   const short = ui._debugRenderLinesForTests(90).map(stripAnsi).join("\n");
-  assert.match(short, /\/help all/);
-  assert.doesNotMatch(short, /\/websearch/);
+  assert.match(short, /Slash commands/);
+  assert.doesNotMatch(short, /\/help all|\/websearch/);
+  for (const name of ["login", "logout", "settings", "open", "chat", "usage", "speed", "thinking"]) assert.ok(short.includes("/" + name));
   ui.commands(true);
   const plain = ui._debugRenderLinesForTests(90).map(stripAnsi).join("\n");
   assert.match(plain, /Zyra thread/);
-  assert.match(plain, /Slash commands/);
-  assert.match(plain, /\/memory\s+toggle memory logging for this chat/);
   assert.match(plain, /Web\s+:\s+all on/);
-  assert.match(plain, /\/web\s+choose web tools/);
-  assert.match(plain, /\/websearch \[on\|off\]\s+toggle web search/);
-  assert.match(plain, /\/webfetch \[on\|off\]\s+toggle page fetching/);
-  assert.doesNotMatch(plain, /\/memory search/);
-  assert.doesNotMatch(plain, /\/memory sources/);
-  assert.doesNotMatch(plain, /\/memory jobs/);
-  assert.doesNotMatch(plain, /\/memory reset/);
-  assert.match(plain, /\/compact \[notes\]\s+summarize this chat to free context/);
-  assert.match(plain, /\/consolidate\s+consolidate Zyra memory/);
+  assert.doesNotMatch(plain, /\/websearch|\/webfetch|\/help all/);
+  assert.match(plain, /\/compact\s+summarize this chat to free context/);
 }
 
 function runResizeFullRedrawRegression() {
@@ -2871,7 +2863,8 @@ function runSessionCommandRenameRegression() {
   assert.equal(new Set(canonicalNames).size, canonicalNames.length, "the root slash menu should show each command once");
   for (const advanced of ["/session", "/memory", "/web", "/websearch", "/webfetch", "/consolidate"]) {
     assert.ok(!values.includes(advanced));
-    assert.ok(getSlashSuggestions(runtime, advanced).some(item => item.value === advanced));
+    assert.ok(getSlashCommand(advanced), "legacy spelling remains accepted");
+    assert.ok(getSlashSuggestions(runtime, advanced).some(item => /^\/(chat|settings) /.test(item.value)), "search points to the standard spelling");
   }
   assert.equal(values.includes("/chat"), true);
   assert.equal(values.includes("/status"), false);

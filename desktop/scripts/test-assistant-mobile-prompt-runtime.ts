@@ -33,7 +33,7 @@ replaceAssistantSnapshot(db, snapshot)
 const record = () => ({ session: snapshot.sessions[0]!, thread: snapshot.sessions[0]!.threads[0]! })
 const deps = {
     findThreadRecord: record, findSessionByThreadId: () => record().session, requireThread: () => record().thread,
-    assistantTextBuffers: new Map(), isAssistantTextSuppressed: () => false, flushAssistantTextDelta: noop,
+    assistantTextBuffers: new Map(), isAssistantTextSuppressed: () => false, flushAssistantTextDelta: noop, flushAssistantActivityDelta: noop,
     updateLatestTurnAssistantMessage: noop,
     appendEvent: (type: any, occurredAt: string, payload: Record<string, unknown>) => {
         const sequence = snapshot.snapshotSequence + 1
@@ -81,6 +81,14 @@ worker.receive({ sequence: 8, occurredAt: replayAt, requestContext: { ...origin,
 assert.equal(record().thread.messages.at(-1)?.text, 'Second phone prompt', 'a durable user end event recovers a missing start event')
 assert.equal(record().thread.messages.at(-1)?.createdAt, replayAt, 'replay preserves server time instead of moving a user boundary to the current time')
 assert.equal(record().thread.latestTurn?.id, origin.turnId, 'historical replay does not start a fresh running clock')
+const remote = { ...origin, localThreadId: 'tui-thread:remote', turnId: 'turn:from-terminal' }
+worker.receive({ sequence: 9, occurredAt: replayAt, requestContext: remote, event: { type: 'zyra_server_prompt_accepted', message: { role: 'user', content: [{ type: 'text', text: 'From terminal' }] } } }, false)
+const partial = { id: 'tui-answer', role: 'assistant', content: [{ type: 'text', text: 'Still writing' }] }
+worker.receive({ sequence: 10, requestContext: remote, event: { type: 'message_start', message: { ...partial, content: [] } } }, false)
+worker.receive({ sequence: 11, requestContext: remote, event: { type: 'message_update', message: partial, assistantMessageEvent: { type: 'text_delta', delta: 'Still writing', contentIndex: 0 } } }, false)
+assert.ok(record().thread.messages.some(m => m.text === 'Still writing'), 'partial terminal reply visible on Desktop before completion')
+worker.receive({ sequence: 12, requestContext: remote, event: { type: 'message_end', message: { ...partial, content: [{ type: 'text', text: 'Still writing and done' }] } } }, false)
+assert.deepEqual(record().thread.messages.filter(m => m.text.startsWith('Still writing')).map(m => m.text), ['Still writing and done'])
 runtime.dispose()
 db.close()
 console.log('Mobile prompt: worker -> runtime -> service -> SQLite history -> visible turn boundary and fresh timer: ok')

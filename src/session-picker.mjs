@@ -57,7 +57,7 @@ export async function selectSession(sessions, options = {}) {
     rows.forEach((session, offset) => {
       const index = start + offset;
       const active = index === selected;
-      const title = truncate((session.name || session.firstMessage || "(no messages)").replace(/\s+/g, " "), width - 34);
+      const title = truncate((session.settled ? "[Settled] " : "") + (session.name || session.firstMessage || "(no messages)").replace(/\s+/g, " "), width - 34);
       const row = `${pad(session.id.slice(0, 8), 10)} ${pad(formatTime(session.modified), 12)} ${pad(String(session.messageCount), 6)} ${title}`;
       lines.push(active ? `${inverse}${row.padEnd(Math.min(width, 92), " ")}${reset}` : ` ${theme.success}${session.id.slice(0, 8)}${reset} ${theme.muted}${pad(formatTime(session.modified), 12)} ${pad(String(session.messageCount), 6)}${reset} ${title}`);
     });

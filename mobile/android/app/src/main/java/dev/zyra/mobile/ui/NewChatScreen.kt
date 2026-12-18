@@ -30,7 +30,7 @@ import dev.zyra.mobile.data.*
     val dictationEnabled by vm.preferences.dictation.collectAsStateWithLifecycle()
     val machineId = NewChatDraft.machine(state.machines.map { it.id }, selectedMachine, state.machineFilter ?: state.machine?.id)
     val machine = state.machines.find { it.id == machineId }
-    var draftPermission by rememberSaveable(machineId) { mutableStateOf("approval-required") }
+    var draftPermission by rememberSaveable(machineId) { mutableStateOf("auto-review") }
     val paths = state.machineProjects[machineId].orEmpty()
     val mark: (String) -> ProjectMark? = { state.projectArtwork["$machineId:$it"] }
     val choices = projectChoices(paths, mark)
@@ -40,7 +40,7 @@ import dev.zyra.mobile.data.*
         connection = if (connected) ConnectionState.Connected else ConnectionState.Offline)
     LaunchedEffect(machineId, paths) { machineId?.let { vm.loadProjectArtworkFor(it, paths.take(96)) } }
     LaunchedEffect(state.newChatDraftRevision) {
-        if (consumedRevision != state.newChatDraftRevision) { draft = ""; draftPermission = "approval-required"; consumedRevision = state.newChatDraftRevision }
+        if (consumedRevision != state.newChatDraftRevision) { draft = ""; draftPermission = "auto-review"; consumedRevision = state.newChatDraftRevision }
     }
     fun enter(action: String) {
         if (machineId != null && project != null) vm.createFromDraft(machineId, project, draft, action, runtimeMode = draftPermission)

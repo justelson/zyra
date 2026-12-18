@@ -27,6 +27,7 @@ import java.io.ByteArrayOutputStream
 import java.util.UUID
 
 data class MobileState(
+    val selectedCatalogChat: Chat? = null,
     val newChatAction: String? = null, val newChatDraftRevision: Int = 0,
     val regeneratingTitles: Set<String> = emptySet(),
     val pairingRevision: Int = 0, val initialized: Boolean = false, val pairingBusy: Boolean = false, val pairingError: String? = null, val pairedHostId: String? = null,
@@ -480,7 +481,8 @@ class MobileSession(private val app: ZyraApplication) : AutoCloseable {
             val search = searchPages.filter { (id, page) -> (state.machineFilter == null || id == state.machineFilter) && page.query == state.chatQuery }.values
             val visible = ChatCatalog.merge(catalogPages, state.machineFilter, state.chatQuery)
             val currentTitle = ChatTitles.current(catalogPages, state.machine?.id, state.session.id, state.title)
-            state.copy(title = currentTitle, searchMatches = search.flatMap { it.matches }, searchIndexing = search.any { it.indexing }, chats = visible,
+            val selected = catalogPages[state.machine?.id]?.chats?.find { it.id == state.session.id }
+            state.copy(selectedCatalogChat = selected ?: state.selectedCatalogChat?.takeIf { it.machineId == state.machine?.id && it.id == state.session.id }, title = currentTitle, searchMatches = search.flatMap { it.matches }, searchIndexing = search.any { it.indexing }, chats = visible,
             nextChatCursor = ChatCatalogPaging.cursor(catalogPages, state.machineFilter, state.chatQuery)) }
     }
     private suspend fun fetchCatalog(machine: Machine, connection: HostConnection, append: Boolean = false) {
@@ -496,6 +498,7 @@ class MobileSession(private val app: ZyraApplication) : AutoCloseable {
         val chats = (if (append) previous?.chats.orEmpty() else emptyList()) + parseChats(response, machine.id)
         catalogPages[machine.id] = ChatPage(chats.distinctBy { it.key }, response.optJSONObject("nextCursor")?.toString(), query)
         publishCatalog()
+        if (!append) refreshSelectedChat(machine.id, connection, chats)
         migrateSettlements(machine, connection, chats)
         refreshCatalogMetadata(machine, connection, query, params, response)
         chats.map { it.project }.distinct().filterNot(::isPersonalChat).forEach { project -> loadProjectArtwork(machine, connection, project) }
@@ -509,6 +512,26 @@ class MobileSession(private val app: ZyraApplication) : AutoCloseable {
         if (query.isBlank() && !append) withContext(Dispatchers.IO) { cache.put("chats:${machine.id}:list", response.toString()) }
     }
     private val catalogMetadataJobs = linkedMapOf<String, Job>()
+    private var selectedChatRead: Job? = null
+    private fun refreshSelectedChat(machineId: String, connection: HostConnection, chats: List<Chat>) {
+        val current = mutable.value
+        val id = current.session.id
+        if (current.machine?.id != machineId || id.isBlank() || host !== connection) return
+        selectedChatRead?.cancel()
+        // A search filter or the newest page can exclude the open conversation.
+        if (chats.any { it.id == id }) return
+        val epoch = navigation
+        selectedChatRead = scope.launch {
+            try {
+                val result = resolved(connection, connection.request("catalog.get", JSONObject().put("session", id)))
+                val selected = result.optJSONObject("chat")?.let { Chat.parse(it, machineId) }
+                if (epoch == navigation && host === connection) mutable.update {
+                    if (it.machine?.id == machineId && it.session.id == id) it.copy(selectedCatalogChat = selected) else it
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { /* Retry on the next catalog event or reconnect. */ }
+        }
+    }
     private val settlementMigrations = mutableSetOf<String>()
     private fun migrateSettlements(machine: Machine, connection: HostConnection, chats: List<Chat>) {
         val candidates = chats.filter { it.settled != null && preferences.settlements.value.containsKey(it.key) &&
@@ -769,6 +792,8 @@ class MobileSession(private val app: ZyraApplication) : AutoCloseable {
             val draft = withContext(Dispatchers.IO) { cache.get("draft:$machineId:$canonical") }.orEmpty()
             if (epoch != navigation || host !== connection || mutable.value.machine?.id != machineId) return
             mutable.update { it.copy(session = view, draft = draftHydration.attached(id, canonical, draftRevision, it.draft, draft)) }
+            publishCatalog()
+            refreshSelectedChat(machineId, connection, emptyList())
             setDraft(mutable.value.draft)
             dictation.rebind(machineId to canonical, dictationRequest(connection, machineId, canonical))
             if (mutable.value.page == "plugins") bindPlugins()

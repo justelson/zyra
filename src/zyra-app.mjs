@@ -302,6 +302,7 @@ async function runMain() {
     runtime.agentServer?.setUserInputHandler?.((request, options) => ui.requestUserInput?.(request, options) || { answers: {}, cancelled: true });
     const forward = (event) => {
       timingDisplay?.observe(event);
+      if (event.type === "zyra_settlement_changed") { ui.refreshInput?.(); return; }
       if (event.type === "session_config" || event.type === "zyra_prediction_changed") {
         ui.refreshModelSuggestions?.();
         ui.refreshInput?.();
@@ -635,7 +636,8 @@ async function runMain() {
           return false;
         }
         if (text.startsWith("/")) {
-          ui.info("Slash commands wait until the active run finishes. Use Escape to stop first.");
+          await handleSlash(runtime, ui, text, { duringTurn: true });
+          ui.refreshInput?.();
           return false;
         }
         const mode = await queueZyraMidRunInput(runtime, text, {

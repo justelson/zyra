@@ -32,7 +32,7 @@ export function readRememberedChoices(fallback?: AssistantRememberedChoices, opt
         if (saved) return saved
         const settings = JSON.parse(localStorage.getItem('devscope-settings') || '{}')
         const seeded = normalizeRememberedChoices({ model: settings.assistantDefaultModel ?? fallback?.model ?? '',
-            effort: settings.assistantDefaultEffort ?? fallback?.effort ?? 'medium', runtimeMode: settings.assistantDefaultRuntimeMode ?? fallback?.runtimeMode ?? 'approval-required' })
+            effort: settings.assistantDefaultEffort ?? fallback?.effort ?? 'medium', runtimeMode: settings.assistantDefaultRuntimeMode ?? fallback?.runtimeMode ?? 'auto-review' })
             || fallback || { model: '', effort: 'medium', runtimeMode: 'approval-required' }
         localStorage.setItem(ASSISTANT_REMEMBERED_CHOICES_KEY, JSON.stringify(seeded))
         return seeded

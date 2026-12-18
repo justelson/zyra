@@ -30,7 +30,7 @@ internal val LocalChatStatusNow = staticCompositionLocalOf<Long?> { null }
             ChatProjectArtwork(chat, artwork)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(chat.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(listOf(projectLabel(chat.project, artwork), chat.modelLabel, machineName.orEmpty()).filter { it.isNotBlank() }.joinToString(" · "),
+                Text(listOf("Settled", projectLabel(chat.project, artwork), chat.modelLabel, machineName.orEmpty()).filter { it.isNotBlank() }.joinToString(" · "),
                     style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (chat.tuiOpen) AppIcon(R.drawable.ic_terminal, "Open in terminal", Modifier.size(14.dp))

@@ -28,7 +28,7 @@ export const DEFAULT_DEVICE_SETTINGS = {
     assistantTextStreamingMode: 'stream', assistantToolOutputDefaultMode: 'minimized', assistantAllowCollapseWhileWorking: false,
     assistantShowActionStats: false, assistantChatDisplayMode: 'minimal', assistantDefaultModel: '', assistantTitleModel: DEFAULT_ASSISTANT_TITLE_MODEL,
     assistantTitleAutoRegenerate: false, assistantTitleAutoRegenerateTurns: DEFAULT_ASSISTANT_AUTO_TITLE_TURNS, assistantDefaultPromptTemplate: '',
-    assistantProductProfile: 'concise', assistantDefaultRuntimeMode: 'approval-required', assistantDefaultEffort: 'medium', assistantDefaultFastMode: false,
+    assistantProductProfile: 'concise', assistantDefaultRuntimeMode: 'auto-review', assistantDefaultEffort: 'medium', assistantDefaultFastMode: false,
     assistantReasoningSummary: DEFAULT_ASSISTANT_REASONING_SUMMARY, assistantContextCompactionThresholdTokens: DEFAULT_ASSISTANT_CONTEXT_COMPACTION_THRESHOLD_TOKENS,
     assistantModelCompactionOverrides: {} as Record<string, number>,
     assistantPromptPredictionEnabled: false,

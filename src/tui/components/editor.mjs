@@ -212,7 +212,8 @@ export class EditorComponent {
       const label = i === this.selectedIndex ? `${inverse}${item.label}${reset}` : `${this.theme.primary}${item.label}${reset}`;
       const descriptionStyle = this.theme.menuDescriptionFg ?? this.theme.muted;
       const gap = " ".repeat(Math.max(1, labelWidth - visibleWidth(item.label) + 2));
-      const space = width - 2 - visibleWidth(item.label) - gap.length;
+      const previewWidth = item.preview ? visibleWidth(item.preview) + 2 : 0;
+      const space = width - 2 - visibleWidth(item.label) - gap.length - previewWidth;
       const description = space > 3 ? truncatePlain(item.description ?? "", space) : "";
       const left = `${marker} ${label}${gap}${descriptionStyle}${description}${reset}`;
       lines.push(alignMenuPreview(left, item.preview, width, this.theme));
@@ -1165,7 +1166,8 @@ function renderInputActivityLine(frame = 0, theme = fallbackTheme, label = "work
 function alignMenuPreview(left, preview, width, theme = fallbackTheme) {
   if (!preview) return left;
   const hint = `${theme.muted}${preview}${reset}`;
-  const gap = Math.max(2, width - visibleWidth(left) - visibleWidth(hint));
+  const gap = width - visibleWidth(left) - visibleWidth(hint);
+  if (gap < 2) return left;
   return `${left}${" ".repeat(gap)}${hint}`;
 }
 

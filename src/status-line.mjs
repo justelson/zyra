@@ -27,8 +27,9 @@ export function renderStatusLine(runtime, width = Math.max(24, (process.stdout.c
 
   const session = runtime.session;
   const model = session.model;
-  const modelLabel = model?.id ?? "no-model";
-  const thinking = getZyraThinkingLevel(runtime);
+  const modelLabel = (runtime.agentServer?.isSettled?.() ? "Settled" + sep : "") + (model?.id ?? "no-model");
+  const effort = getZyraThinkingLevel(runtime);
+  const thinking = effort === "variant:persistent" ? "Persistent" : effort === "variant:ultra" ? "Ultra" : effort;
   const codexMode = formatCodexMode(runtime);
   const permissionMode = formatPermissionMode(runtime.permissionMode);
   const activity = String(state.activity ?? "").trim();

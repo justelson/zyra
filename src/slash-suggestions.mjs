@@ -2,13 +2,13 @@ import { getZyraAvailableModels, getZyraAvailableThinkingLevels, getZyraThinking
 import { applyFileMentionSuggestion, getFileMentionSuggestions } from "./file-mentions.mjs";
 import { getModelCompatibilityLabel } from "./model-compatibility.mjs";
 import { responseSpeeds, selectedSpeed } from "./terminal-speeds.mjs";
-import { ACCESS_MODES, getSlashCommand, INTERRUPT_MODES, listSlashCommandSuggestions, NOTIFICATION_MODES, STATUS_LINE_MODES } from "./slash-commands.mjs";
+import { ACCESS_MODES, groupActions, getSlashCommand, INTERRUPT_MODES, listSlashCommandSuggestions, NOTIFICATION_MODES, STATUS_LINE_MODES } from "./slash-commands.mjs";
 
 // Return cached choices immediately, then refresh only while the picker is in use.
 export function createSlashSuggestions(runtime, onModelsChanged) {
   let nextDiscovery = 0;
   return (text) => {
-    if (/^\/(?:models|speed|mode|tier|service-tier|codex-mode) /i.test(text) && runtime.agentServer?.refreshModels && Date.now() >= nextDiscovery) {
+    if (/^\/(?:models|thinking|effort|speed|mode|tier|service-tier|codex-mode) /i.test(text) && runtime.agentServer?.refreshModels && Date.now() >= nextDiscovery) {
       nextDiscovery = Date.now() + 60_000;
       void runtime.agentServer.refreshModels().then(onModelsChanged, () => {
         // Keep the last good catalog. /models refresh reports explicit failures.
@@ -28,6 +28,18 @@ export function getSlashSuggestions(runtime, text) {
   if (!text.startsWith("/")) return [];
 
   const query = text.toLowerCase();
+  const [root, action, ...args] = query.slice(1).split(" ");
+  const actions = groupActions(root);
+  if (actions.length && action !== undefined) {
+    if (!args.length) return actions.filter(item => item.action.startsWith(action)).map(item => ({
+      value: item.action, label: item.action, kind: "argument", description: item.description, submitOnEnter: item.submitOnEnter,
+    }));
+    const entry = actions.find(item => item.action === action);
+    if (!entry || entry.target.includes(" ") || entry.target === root) return [];
+    return getSlashSuggestions(runtime, "/" + entry.target + " " + args.join(" ")).map(item => ({
+      ...item, replacement: "/" + root + " " + action + " " + item.value + (item.submitOnEnter ? "" : " "),
+    }));
+  }
   if (query.startsWith("/agent ")) {
     const prefix = query.slice("/agent ".length);
     if (!prefix.includes(" ")) {
@@ -70,12 +82,14 @@ export function getSlashSuggestions(runtime, text) {
 
   if (/^\/(thinking|effort) /.test(query)) {
     const prefix = query.slice(query.indexOf(" ") + 1);
-    const active = getZyraThinkingLevel(runtime);
+    const display = level => ["variant:persistent", "variant:ultra"].includes(level) ? level.slice(8) : level;
+    const active = display(getZyraThinkingLevel(runtime));
     return getZyraAvailableThinkingLevels(runtime)
+      .map(display)
       .filter((level) => level.startsWith(prefix))
       .map((level) => ({
         value: level,
-        label: level,
+        label: level === "persistent" ? "Persistent" : level === "ultra" ? "Ultra" : level,
         description: level === active ? "active" : "thinking effort",
         kind: "argument",
         selected: level === active,
@@ -205,9 +219,7 @@ export function getSlashSuggestions(runtime, text) {
     return prefix ? models : [...models, custom];
   }
 
-  if (query === "/") return listSlashCommandSuggestions().filter(item =>
-    !(item.value === "/speed" && responseSpeeds(runtime).length === 1 && selectedSpeed(runtime) === "normal")
-    && !(runtime.session?.isStreaming && getSlashCommand(item.value)?.availableDuringTask === false));
+  if (query === "/") return listSlashCommandSuggestions();
   const prefix = query.slice(1);
   const customCommands = listCustomCommands(runtime)
     .filter((command) => !getSlashCommand(command.name))
@@ -225,12 +237,12 @@ export function getSlashSuggestions(runtime, text) {
     kind: "skill",
     submitOnEnter: false,
   }));
-  return [...listSlashCommandSuggestions(prefix), ...customCommands, ...skills]
-    .filter((item) => item.label.slice(1).startsWith(prefix));
+  return [...listSlashCommandSuggestions(prefix), ...[...customCommands, ...skills].filter(item => item.label.slice(1).startsWith(prefix))];
 }
 
 export function applySlashSuggestion(text, item) {
   if (!item) return text;
+  if (item.replacement) return item.replacement;
 
   if (item.kind === "file-mention") {
     return applyFileMentionSuggestion(text, item);

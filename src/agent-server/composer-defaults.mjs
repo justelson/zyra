@@ -54,9 +54,15 @@ export function writeComposerDefaults(root, patch) {
 }
 export function watchComposerDefaults(root, onChange) {
   mkdirSync(directory(root), { recursive: true, mode: 0o700 });
-  const watcher = watch(directory(root), { persistent: false }, (_, filename) => {
-    if (!filename || Object.hasOwn(fields, filename)) onChange();
+  // Windows can coalesce a whole atomic rename batch into a single event
+  // named after the temporary file. Re-read the validated slots once per
+  // burst, including when the watcher only reports the temporary name.
+  let timer;
+  const watcher = watch(directory(root), { persistent: false }, () => {
+    clearTimeout(timer);
+    timer = setTimeout(onChange, 16);
+    timer.unref?.();
   });
   watcher.on('error', () => watcher.close());
-  return () => watcher.close();
+  return () => { clearTimeout(timer); watcher.close(); };
 }

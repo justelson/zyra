@@ -8,7 +8,7 @@ import electronPath from 'electron'
 
 const desktop = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const directory = await mkdtemp(join(tmpdir(), 'zyra-final-response-'))
-const evidence = resolve(desktop, '../docs.local/reviews/final-response-collapse')
+const evidence = process.env.GITHUB_ACTIONS === 'true' ? join(directory, 'evidence') : resolve(desktop, '../docs.local/reviews/final-response-collapse')
 const success = 'Final response disclosure: final phase collapse before text, animated zero height, reopen, both modes and live turn preserved: ok'
 try {
     await mkdir(evidence, { recursive: true })

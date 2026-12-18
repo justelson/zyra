@@ -19,7 +19,7 @@ try {
   const content = Object.keys(bundle.metafile.inputs).filter(path => !path.includes('node_modules')).map(path => resolve(desktop, path));
   const css = await postcss([tailwind({ ...config, content })]).process(cssSource, { from: undefined });
   await writeFile(join(temp, 'index.html'), `<!doctype html><style>${tokens}${css.css}body{margin:0;background:#111;color:#eee}</style><div id="root"></div><script>${bundle.outputFiles[0].text}</script>`);
-  const evidence = resolve(desktop, '../docs.local/reviews/reasoning-control-research');
+  const evidence = process.env.GITHUB_ACTIONS === 'true' ? join(temp, 'evidence') : resolve(desktop, '../docs.local/reviews/reasoning-control-research');
   await mkdir(evidence, { recursive: true });
   await writeFile(join(temp, 'main.cjs'), `const {app,BrowserWindow}=require('electron');app.disableHardwareAcceleration();app.setPath('userData',${JSON.stringify(join(temp,'profile'))});
   const timeout=setTimeout(()=>{console.error('Reasoning fixture timed out');app.exit(1)},30000);

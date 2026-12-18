@@ -15,6 +15,24 @@ try {
     { provider: 'openai-codex', id: 'gpt-5.6-terra', name: 'GPT-5.6 Terra' },
   ];
   const runtime = { project: temporary, session: { model: models[0], modelRegistry: { getAvailable: () => models } } };
+  models[0].zyraModelInfo = { serviceTiers: ["fast", "ultrafast"] };
+  runtime.codexServiceTier = "priority";
+  const menu = getSlashSuggestions(runtime, "/").map(item => item.value);
+  assert.ok(menu.length <= 12 && menu.includes("/speed") && menu.includes("/usage") && !menu.includes("/mode"));
+  assert.ok(getSlashSuggestions(runtime, "/diag").some(item => item.value === "/diagnostics"));
+  for (const cmd of ["/speed ", "/mode "]) {
+    const speeds = getSlashSuggestions(runtime, cmd);
+    assert.deepEqual(speeds.map(item => item.value), ["normal", "fast", "ultrafast"]);
+    assert.ok(speeds[1].selected);
+    assert.equal(applySlashSuggestion(cmd, speeds[2]), cmd + "ultrafast");
+  }
+  runtime.session.model = models[1];
+  assert.ok(!getSlashSuggestions(runtime, "/speed ").some(item => item.value === "ultrafast"));
+  runtime.session.model = models[0];
+  const routes = ["example", "example-fast", "example-ultra-fast"].map(id => ({ provider: "opencode-harness", id }));
+  const oc = { session: { model: routes[2], modelRegistry: { getAvailable: () => routes } } };
+  assert.deepEqual(getSlashSuggestions(oc, "/speed ").map(item => item.value), ["normal", "fast", "ultrafast"]);
+  assert.equal(getSlashSuggestions(oc, "/speed ")[2].selected, true);
   const suggestions = getSlashSuggestions(runtime, '/models ');
   assert.ok(suggestions.length >= 2);
   for (const item of suggestions) {

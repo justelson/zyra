@@ -2,7 +2,7 @@
 export default {
   "version": 1,
   "source": "https://developers.openai.com/api/docs/pricing",
-  "fetchedAt": "2026-09-29T23:45:46.430Z",
+  "fetchedAt": "2026-12-18T09:30:04.787Z",
   "models": {
     "gpt-6-astra": {
       "tiers": {
@@ -18,36 +18,6 @@ export default {
             "cacheRead": 2,
             "cacheWrite": 25,
             "output": 75
-          },
-          "inputTokensAbove": 272000
-        },
-        "batch": {
-          "short": {
-            "input": 5,
-            "cacheRead": 0.5,
-            "cacheWrite": 6.25,
-            "output": 25
-          },
-          "long": {
-            "input": 10,
-            "cacheRead": 1,
-            "cacheWrite": 12.5,
-            "output": 37.5
-          },
-          "inputTokensAbove": 272000
-        },
-        "flex": {
-          "short": {
-            "input": 5,
-            "cacheRead": 0.5,
-            "cacheWrite": 6.25,
-            "output": 25
-          },
-          "long": {
-            "input": 10,
-            "cacheRead": 1,
-            "cacheWrite": 12.5,
-            "output": 37.5
           },
           "inputTokensAbove": 272000
         },
@@ -80,6 +50,36 @@ export default {
             "output": 450
           },
           "inputTokensAbove": 272000
+        },
+        "batch": {
+          "short": {
+            "input": 5,
+            "cacheRead": 0.5,
+            "cacheWrite": 6.25,
+            "output": 25
+          },
+          "long": {
+            "input": 10,
+            "cacheRead": 1,
+            "cacheWrite": 12.5,
+            "output": 37.5
+          },
+          "inputTokensAbove": 272000
+        },
+        "flex": {
+          "short": {
+            "input": 5,
+            "cacheRead": 0.5,
+            "cacheWrite": 6.25,
+            "output": 25
+          },
+          "long": {
+            "input": 10,
+            "cacheRead": 1,
+            "cacheWrite": 12.5,
+            "output": 37.5
+          },
+          "inputTokensAbove": 272000
         }
       }
     },
@@ -97,6 +97,36 @@ export default {
             "cacheRead": 0.2,
             "cacheWrite": 5,
             "output": 15
+          },
+          "inputTokensAbove": 272000
+        },
+        "fast": {
+          "short": {
+            "input": 4,
+            "cacheRead": 0.2,
+            "cacheWrite": 5,
+            "output": 20
+          },
+          "long": {
+            "input": 8,
+            "cacheRead": 0.4,
+            "cacheWrite": 10,
+            "output": 30
+          },
+          "inputTokensAbove": 272000
+        },
+        "ultrafast": {
+          "short": {
+            "input": 12,
+            "cacheRead": 0.6,
+            "cacheWrite": 15,
+            "output": 60
+          },
+          "long": {
+            "input": 24,
+            "cacheRead": 1.2,
+            "cacheWrite": 30,
+            "output": 90
           },
           "inputTokensAbove": 272000
         },
@@ -127,21 +157,6 @@ export default {
             "cacheRead": 0.1,
             "cacheWrite": 2.5,
             "output": 7.5
-          },
-          "inputTokensAbove": 272000
-        },
-        "fast": {
-          "short": {
-            "input": 4,
-            "cacheRead": 0.2,
-            "cacheWrite": 5,
-            "output": 20
-          },
-          "long": {
-            "input": 8,
-            "cacheRead": 0.4,
-            "cacheWrite": 10,
-            "output": 30
           },
           "inputTokensAbove": 272000
         }
@@ -164,6 +179,21 @@ export default {
           },
           "inputTokensAbove": 272000
         },
+        "fast": {
+          "short": {
+            "input": 0.2,
+            "cacheRead": 0.02,
+            "cacheWrite": 0.25,
+            "output": 1
+          },
+          "long": {
+            "input": 0.4,
+            "cacheRead": 0.04,
+            "cacheWrite": 0.5,
+            "output": 1.5
+          },
+          "inputTokensAbove": 272000
+        },
         "batch": {
           "short": {
             "input": 0.05,
@@ -191,21 +221,6 @@ export default {
             "cacheRead": 0.01,
             "cacheWrite": 0.125,
             "output": 0.375
-          },
-          "inputTokensAbove": 272000
-        },
-        "fast": {
-          "short": {
-            "input": 0.2,
-            "cacheRead": 0.02,
-            "cacheWrite": 0.25,
-            "output": 1
-          },
-          "long": {
-            "input": 0.4,
-            "cacheRead": 0.04,
-            "cacheWrite": 0.5,
-            "output": 1.5
           },
           "inputTokensAbove": 272000
         }
@@ -228,6 +243,21 @@ export default {
           },
           "inputTokensAbove": 272000
         },
+        "fast": {
+          "short": {
+            "input": 4,
+            "cacheRead": 0.4,
+            "cacheWrite": 5,
+            "output": 20
+          },
+          "long": {
+            "input": 8,
+            "cacheRead": 0.8,
+            "cacheWrite": 10,
+            "output": 30
+          },
+          "inputTokensAbove": 272000
+        },
         "batch": {
           "short": {
             "input": 1,
@@ -255,21 +285,6 @@ export default {
             "cacheRead": 0.2,
             "cacheWrite": 2.5,
             "output": 7.5
-          },
-          "inputTokensAbove": 272000
-        },
-        "fast": {
-          "short": {
-            "input": 4,
-            "cacheRead": 0.4,
-            "cacheWrite": 5,
-            "output": 20
-          },
-          "long": {
-            "input": 8,
-            "cacheRead": 0.8,
-            "cacheWrite": 10,
-            "output": 30
           },
           "inputTokensAbove": 272000
         }
@@ -279,61 +294,61 @@ export default {
       "tiers": {
         "standard": {
           "short": {
-            "input": 4,
-            "cacheRead": 0.4,
-            "cacheWrite": 5,
-            "output": 20
-          },
-          "long": {
-            "input": 8,
-            "cacheRead": 0.8,
-            "cacheWrite": 10,
+            "input": 5,
+            "cacheRead": 0.5,
+            "cacheWrite": 6.25,
             "output": 30
           },
-          "inputTokensAbove": 272000
-        },
-        "batch": {
-          "short": {
-            "input": 2,
-            "cacheRead": 0.2,
-            "cacheWrite": 2.5,
-            "output": 10
-          },
           "long": {
-            "input": 4,
-            "cacheRead": 0.4,
-            "cacheWrite": 5,
-            "output": 15
-          },
-          "inputTokensAbove": 272000
-        },
-        "flex": {
-          "short": {
-            "input": 2,
-            "cacheRead": 0.2,
-            "cacheWrite": 2.5,
-            "output": 10
-          },
-          "long": {
-            "input": 4,
-            "cacheRead": 0.4,
-            "cacheWrite": 5,
-            "output": 15
+            "input": 10,
+            "cacheRead": 1,
+            "cacheWrite": 12.5,
+            "output": 45
           },
           "inputTokensAbove": 272000
         },
         "fast": {
           "short": {
-            "input": 8,
-            "cacheRead": 0.8,
-            "cacheWrite": 10,
-            "output": 40
+            "input": 10,
+            "cacheRead": 1,
+            "cacheWrite": 12.5,
+            "output": 60
           },
           "long": {
-            "input": 16,
-            "cacheRead": 1.6,
-            "cacheWrite": 20,
-            "output": 60
+            "input": 20,
+            "cacheRead": 2,
+            "cacheWrite": 25,
+            "output": 90
+          },
+          "inputTokensAbove": 272000
+        },
+        "batch": {
+          "short": {
+            "input": 2.5,
+            "cacheRead": 0.25,
+            "cacheWrite": 3.125,
+            "output": 15
+          },
+          "long": {
+            "input": 5,
+            "cacheRead": 0.5,
+            "cacheWrite": 6.25,
+            "output": 22.5
+          },
+          "inputTokensAbove": 272000
+        },
+        "flex": {
+          "short": {
+            "input": 2.5,
+            "cacheRead": 0.25,
+            "cacheWrite": 3.125,
+            "output": 15
+          },
+          "long": {
+            "input": 5,
+            "cacheRead": 0.5,
+            "cacheWrite": 6.25,
+            "output": 22.5
           },
           "inputTokensAbove": 272000
         }
@@ -356,6 +371,21 @@ export default {
           },
           "inputTokensAbove": 272000
         },
+        "fast": {
+          "short": {
+            "input": 4,
+            "cacheRead": 0.4,
+            "cacheWrite": 5,
+            "output": 24
+          },
+          "long": {
+            "input": 8,
+            "cacheRead": 0.8,
+            "cacheWrite": 10,
+            "output": 36
+          },
+          "inputTokensAbove": 272000
+        },
         "batch": {
           "short": {
             "input": 1,
@@ -383,21 +413,6 @@ export default {
             "cacheRead": 0.2,
             "cacheWrite": 2.5,
             "output": 9
-          },
-          "inputTokensAbove": 272000
-        },
-        "fast": {
-          "short": {
-            "input": 4,
-            "cacheRead": 0.4,
-            "cacheWrite": 5,
-            "output": 24
-          },
-          "long": {
-            "input": 8,
-            "cacheRead": 0.8,
-            "cacheWrite": 10,
-            "output": 36
           },
           "inputTokensAbove": 272000
         }
@@ -420,6 +435,21 @@ export default {
           },
           "inputTokensAbove": 272000
         },
+        "fast": {
+          "short": {
+            "input": 0.4,
+            "cacheRead": 0.04,
+            "cacheWrite": 0.5,
+            "output": 2.4
+          },
+          "long": {
+            "input": 0.8,
+            "cacheRead": 0.08,
+            "cacheWrite": 1,
+            "output": 3.6
+          },
+          "inputTokensAbove": 272000
+        },
         "batch": {
           "short": {
             "input": 0.1,
@@ -447,21 +477,6 @@ export default {
             "cacheRead": 0.02,
             "cacheWrite": 0.25,
             "output": 0.9
-          },
-          "inputTokensAbove": 272000
-        },
-        "fast": {
-          "short": {
-            "input": 0.4,
-            "cacheRead": 0.04,
-            "cacheWrite": 0.5,
-            "output": 2.4
-          },
-          "long": {
-            "input": 0.8,
-            "cacheRead": 0.08,
-            "cacheWrite": 1,
-            "output": 3.6
           },
           "inputTokensAbove": 272000
         }
@@ -484,6 +499,16 @@ export default {
           },
           "inputTokensAbove": 272000
         },
+        "fast": {
+          "short": {
+            "input": 12.5,
+            "cacheRead": 1.25,
+            "cacheWrite": null,
+            "output": 75
+          },
+          "long": null,
+          "inputTokensAbove": 272000
+        },
         "batch": {
           "short": {
             "input": 2.5,
@@ -512,16 +537,6 @@ export default {
             "cacheWrite": null,
             "output": 22.5
           },
-          "inputTokensAbove": 272000
-        },
-        "fast": {
-          "short": {
-            "input": 12.5,
-            "cacheRead": 1.25,
-            "cacheWrite": null,
-            "output": 75
-          },
-          "long": null,
           "inputTokensAbove": 272000
         }
       }
@@ -582,6 +597,16 @@ export default {
           },
           "inputTokensAbove": 272000
         },
+        "fast": {
+          "short": {
+            "input": 5,
+            "cacheRead": 0.5,
+            "cacheWrite": null,
+            "output": 30
+          },
+          "long": null,
+          "inputTokensAbove": 272000
+        },
         "batch": {
           "short": {
             "input": 1.25,
@@ -610,16 +635,6 @@ export default {
             "cacheWrite": null,
             "output": 11.25
           },
-          "inputTokensAbove": 272000
-        },
-        "fast": {
-          "short": {
-            "input": 5,
-            "cacheRead": 0.5,
-            "cacheWrite": null,
-            "output": 30
-          },
-          "long": null,
           "inputTokensAbove": 272000
         }
       }
@@ -633,27 +648,12 @@ export default {
             "cacheWrite": null,
             "output": 4.5
           },
-          "long": null,
-          "inputTokensAbove": 272000
-        },
-        "batch": {
-          "short": {
-            "input": 0.375,
-            "cacheRead": 0.0375,
+          "long": {
+            "input": 0.75,
+            "cacheRead": 0.075,
             "cacheWrite": null,
-            "output": 2.25
+            "output": 4.5
           },
-          "long": null,
-          "inputTokensAbove": 272000
-        },
-        "flex": {
-          "short": {
-            "input": 0.375,
-            "cacheRead": 0.0375,
-            "cacheWrite": null,
-            "output": 2.25
-          },
-          "long": null,
           "inputTokensAbove": 272000
         },
         "fast": {
@@ -663,7 +663,42 @@ export default {
             "cacheWrite": null,
             "output": 9
           },
-          "long": null,
+          "long": {
+            "input": 1.5,
+            "cacheRead": 0.15,
+            "cacheWrite": null,
+            "output": 9
+          },
+          "inputTokensAbove": 272000
+        },
+        "batch": {
+          "short": {
+            "input": 0.375,
+            "cacheRead": 0.0375,
+            "cacheWrite": null,
+            "output": 2.25
+          },
+          "long": {
+            "input": 0.375,
+            "cacheRead": 0.0375,
+            "cacheWrite": null,
+            "output": 2.25
+          },
+          "inputTokensAbove": 272000
+        },
+        "flex": {
+          "short": {
+            "input": 0.375,
+            "cacheRead": 0.0375,
+            "cacheWrite": null,
+            "output": 2.25
+          },
+          "long": {
+            "input": 0.375,
+            "cacheRead": 0.0375,
+            "cacheWrite": null,
+            "output": 2.25
+          },
           "inputTokensAbove": 272000
         }
       }
@@ -677,7 +712,12 @@ export default {
             "cacheWrite": null,
             "output": 1.25
           },
-          "long": null,
+          "long": {
+            "input": 0.2,
+            "cacheRead": 0.02,
+            "cacheWrite": null,
+            "output": 1.25
+          },
           "inputTokensAbove": 272000
         },
         "batch": {
@@ -687,7 +727,12 @@ export default {
             "cacheWrite": null,
             "output": 0.625
           },
-          "long": null,
+          "long": {
+            "input": 0.1,
+            "cacheRead": 0.01,
+            "cacheWrite": null,
+            "output": 0.625
+          },
           "inputTokensAbove": 272000
         },
         "flex": {
@@ -697,7 +742,12 @@ export default {
             "cacheWrite": null,
             "output": 0.625
           },
-          "long": null,
+          "long": {
+            "input": 0.1,
+            "cacheRead": 0.01,
+            "cacheWrite": null,
+            "output": 0.625
+          },
           "inputTokensAbove": 272000
         }
       }
@@ -760,27 +810,12 @@ export default {
             "cacheWrite": null,
             "output": 14
           },
-          "long": null,
-          "inputTokensAbove": 272000
-        },
-        "batch": {
-          "short": {
-            "input": 0.875,
-            "cacheRead": 0.0875,
+          "long": {
+            "input": 1.75,
+            "cacheRead": 0.175,
             "cacheWrite": null,
-            "output": 7
+            "output": 14
           },
-          "long": null,
-          "inputTokensAbove": 272000
-        },
-        "flex": {
-          "short": {
-            "input": 0.875,
-            "cacheRead": 0.0875,
-            "cacheWrite": null,
-            "output": 7
-          },
-          "long": null,
           "inputTokensAbove": 272000
         },
         "fast": {
@@ -790,7 +825,42 @@ export default {
             "cacheWrite": null,
             "output": 28
           },
-          "long": null,
+          "long": {
+            "input": 3.5,
+            "cacheRead": 0.35,
+            "cacheWrite": null,
+            "output": 28
+          },
+          "inputTokensAbove": 272000
+        },
+        "batch": {
+          "short": {
+            "input": 0.875,
+            "cacheRead": 0.0875,
+            "cacheWrite": null,
+            "output": 7
+          },
+          "long": {
+            "input": 0.875,
+            "cacheRead": 0.0875,
+            "cacheWrite": null,
+            "output": 7
+          },
+          "inputTokensAbove": 272000
+        },
+        "flex": {
+          "short": {
+            "input": 0.875,
+            "cacheRead": 0.0875,
+            "cacheWrite": null,
+            "output": 7
+          },
+          "long": {
+            "input": 0.875,
+            "cacheRead": 0.0875,
+            "cacheWrite": null,
+            "output": 7
+          },
           "inputTokensAbove": 272000
         }
       }
@@ -804,7 +874,12 @@ export default {
             "cacheWrite": null,
             "output": 168
           },
-          "long": null,
+          "long": {
+            "input": 21,
+            "cacheRead": null,
+            "cacheWrite": null,
+            "output": 168
+          },
           "inputTokensAbove": 272000
         },
         "batch": {
@@ -814,7 +889,12 @@ export default {
             "cacheWrite": null,
             "output": 84
           },
-          "long": null,
+          "long": {
+            "input": 10.5,
+            "cacheRead": null,
+            "cacheWrite": null,
+            "output": 84
+          },
           "inputTokensAbove": 272000
         }
       }
@@ -828,27 +908,12 @@ export default {
             "cacheWrite": null,
             "output": 10
           },
-          "long": null,
-          "inputTokensAbove": 272000
-        },
-        "batch": {
-          "short": {
-            "input": 0.625,
-            "cacheRead": 0.0625,
+          "long": {
+            "input": 1.25,
+            "cacheRead": 0.125,
             "cacheWrite": null,
-            "output": 5
+            "output": 10
           },
-          "long": null,
-          "inputTokensAbove": 272000
-        },
-        "flex": {
-          "short": {
-            "input": 0.625,
-            "cacheRead": 0.0625,
-            "cacheWrite": null,
-            "output": 5
-          },
-          "long": null,
           "inputTokensAbove": 272000
         },
         "fast": {
@@ -858,7 +923,42 @@ export default {
             "cacheWrite": null,
             "output": 20
           },
-          "long": null,
+          "long": {
+            "input": 2.5,
+            "cacheRead": 0.25,
+            "cacheWrite": null,
+            "output": 20
+          },
+          "inputTokensAbove": 272000
+        },
+        "batch": {
+          "short": {
+            "input": 0.625,
+            "cacheRead": 0.0625,
+            "cacheWrite": null,
+            "output": 5
+          },
+          "long": {
+            "input": 0.625,
+            "cacheRead": 0.0625,
+            "cacheWrite": null,
+            "output": 5
+          },
+          "inputTokensAbove": 272000
+        },
+        "flex": {
+          "short": {
+            "input": 0.625,
+            "cacheRead": 0.0625,
+            "cacheWrite": null,
+            "output": 5
+          },
+          "long": {
+            "input": 0.625,
+            "cacheRead": 0.0625,
+            "cacheWrite": null,
+            "output": 5
+          },
           "inputTokensAbove": 272000
         }
       }
@@ -1018,17 +1118,12 @@ export default {
             "cacheWrite": null,
             "output": 8
           },
-          "long": null,
-          "inputTokensAbove": 272000
-        },
-        "batch": {
-          "short": {
-            "input": 1,
-            "cacheRead": null,
+          "long": {
+            "input": 2,
+            "cacheRead": 0.5,
             "cacheWrite": null,
-            "output": 4
+            "output": 8
           },
-          "long": null,
           "inputTokensAbove": 272000
         },
         "fast": {
@@ -1038,7 +1133,27 @@ export default {
             "cacheWrite": null,
             "output": 14
           },
-          "long": null,
+          "long": {
+            "input": 3.5,
+            "cacheRead": 0.875,
+            "cacheWrite": null,
+            "output": 14
+          },
+          "inputTokensAbove": 272000
+        },
+        "batch": {
+          "short": {
+            "input": 1,
+            "cacheRead": null,
+            "cacheWrite": null,
+            "output": 4
+          },
+          "long": {
+            "input": 1,
+            "cacheRead": null,
+            "cacheWrite": null,
+            "output": 4
+          },
           "inputTokensAbove": 272000
         }
       }
@@ -1052,17 +1167,12 @@ export default {
             "cacheWrite": null,
             "output": 1.6
           },
-          "long": null,
-          "inputTokensAbove": 272000
-        },
-        "batch": {
-          "short": {
-            "input": 0.2,
-            "cacheRead": null,
+          "long": {
+            "input": 0.4,
+            "cacheRead": 0.1,
             "cacheWrite": null,
-            "output": 0.8
+            "output": 1.6
           },
-          "long": null,
           "inputTokensAbove": 272000
         },
         "fast": {
@@ -1072,7 +1182,27 @@ export default {
             "cacheWrite": null,
             "output": 2.8
           },
-          "long": null,
+          "long": {
+            "input": 0.7,
+            "cacheRead": 0.175,
+            "cacheWrite": null,
+            "output": 2.8
+          },
+          "inputTokensAbove": 272000
+        },
+        "batch": {
+          "short": {
+            "input": 0.2,
+            "cacheRead": null,
+            "cacheWrite": null,
+            "output": 0.8
+          },
+          "long": {
+            "input": 0.2,
+            "cacheRead": null,
+            "cacheWrite": null,
+            "output": 0.8
+          },
           "inputTokensAbove": 272000
         }
       }
@@ -1120,17 +1250,12 @@ export default {
             "cacheWrite": null,
             "output": 10
           },
-          "long": null,
-          "inputTokensAbove": 272000
-        },
-        "batch": {
-          "short": {
-            "input": 1.25,
-            "cacheRead": null,
+          "long": {
+            "input": 2.5,
+            "cacheRead": 1.25,
             "cacheWrite": null,
-            "output": 5
+            "output": 10
           },
-          "long": null,
           "inputTokensAbove": 272000
         },
         "fast": {
@@ -1140,7 +1265,27 @@ export default {
             "cacheWrite": null,
             "output": 17
           },
-          "long": null,
+          "long": {
+            "input": 4.25,
+            "cacheRead": 2.125,
+            "cacheWrite": null,
+            "output": 17
+          },
+          "inputTokensAbove": 272000
+        },
+        "batch": {
+          "short": {
+            "input": 1.25,
+            "cacheRead": null,
+            "cacheWrite": null,
+            "output": 5
+          },
+          "long": {
+            "input": 1.25,
+            "cacheRead": null,
+            "cacheWrite": null,
+            "output": 5
+          },
           "inputTokensAbove": 272000
         }
       }
@@ -1188,17 +1333,12 @@ export default {
             "cacheWrite": null,
             "output": 0.6
           },
-          "long": null,
-          "inputTokensAbove": 272000
-        },
-        "batch": {
-          "short": {
-            "input": 0.075,
-            "cacheRead": null,
+          "long": {
+            "input": 0.15,
+            "cacheRead": 0.075,
             "cacheWrite": null,
-            "output": 0.3
+            "output": 0.6
           },
-          "long": null,
           "inputTokensAbove": 272000
         },
         "fast": {
@@ -1208,7 +1348,27 @@ export default {
             "cacheWrite": null,
             "output": 1
           },
-          "long": null,
+          "long": {
+            "input": 0.25,
+            "cacheRead": 0.125,
+            "cacheWrite": null,
+            "output": 1
+          },
+          "inputTokensAbove": 272000
+        },
+        "batch": {
+          "short": {
+            "input": 0.075,
+            "cacheRead": null,
+            "cacheWrite": null,
+            "output": 0.3
+          },
+          "long": {
+            "input": 0.075,
+            "cacheRead": null,
+            "cacheWrite": null,
+            "output": 0.3
+          },
           "inputTokensAbove": 272000
         }
       }
@@ -1517,6 +1677,247 @@ export default {
             "output": 2
           },
           "long": null,
+          "inputTokensAbove": 272000
+        }
+      }
+    },
+    "gpt-6.3-astra": {
+      "tiers": {
+        "standard": {
+          "short": {
+            "input": 8,
+            "cacheRead": 0.4,
+            "cacheWrite": 10,
+            "output": 40
+          },
+          "long": {
+            "input": 16,
+            "cacheRead": 0.8,
+            "cacheWrite": 20,
+            "output": 60
+          },
+          "inputTokensAbove": 272000
+        },
+        "fast": {
+          "short": {
+            "input": 16,
+            "cacheRead": 0.8,
+            "cacheWrite": 20,
+            "output": 80
+          },
+          "long": {
+            "input": 32,
+            "cacheRead": 1.6,
+            "cacheWrite": 40,
+            "output": 120
+          },
+          "inputTokensAbove": 272000
+        },
+        "batch": {
+          "short": {
+            "input": 4,
+            "cacheRead": 0.2,
+            "cacheWrite": 5,
+            "output": 20
+          },
+          "long": {
+            "input": 8,
+            "cacheRead": 0.4,
+            "cacheWrite": 10,
+            "output": 30
+          },
+          "inputTokensAbove": 272000
+        }
+      }
+    },
+    "gpt-6.2-sol": {
+      "tiers": {
+        "standard": {
+          "short": {
+            "input": 2,
+            "cacheRead": 0.1,
+            "cacheWrite": 2.5,
+            "output": 10
+          },
+          "long": {
+            "input": 4,
+            "cacheRead": 0.2,
+            "cacheWrite": 5,
+            "output": 15
+          },
+          "inputTokensAbove": 272000
+        },
+        "fast": {
+          "short": {
+            "input": 4,
+            "cacheRead": 0.2,
+            "cacheWrite": 5,
+            "output": 20
+          },
+          "long": {
+            "input": 8,
+            "cacheRead": 0.4,
+            "cacheWrite": 10,
+            "output": 30
+          },
+          "inputTokensAbove": 272000
+        },
+        "ultrafast": {
+          "short": {
+            "input": 6,
+            "cacheRead": 0.3,
+            "cacheWrite": 7.5,
+            "output": 30
+          },
+          "long": {
+            "input": 12,
+            "cacheRead": 0.6,
+            "cacheWrite": 15,
+            "output": 45
+          },
+          "inputTokensAbove": 272000
+        },
+        "batch": {
+          "short": {
+            "input": 1,
+            "cacheRead": 0.05,
+            "cacheWrite": 1.25,
+            "output": 5
+          },
+          "long": {
+            "input": 2,
+            "cacheRead": 0.1,
+            "cacheWrite": 2.5,
+            "output": 7.5
+          },
+          "inputTokensAbove": 272000
+        }
+      }
+    },
+    "gpt-6.1-terra": {
+      "tiers": {
+        "standard": {
+          "short": {
+            "input": 1,
+            "cacheRead": 0.05,
+            "cacheWrite": 1.25,
+            "output": 5
+          },
+          "long": {
+            "input": 2,
+            "cacheRead": 0.1,
+            "cacheWrite": 2.5,
+            "output": 7.5
+          },
+          "inputTokensAbove": 272000
+        },
+        "fast": {
+          "short": {
+            "input": 2,
+            "cacheRead": 0.1,
+            "cacheWrite": 2.5,
+            "output": 10
+          },
+          "long": {
+            "input": 4,
+            "cacheRead": 0.2,
+            "cacheWrite": 5,
+            "output": 15
+          },
+          "inputTokensAbove": 272000
+        },
+        "batch": {
+          "short": {
+            "input": 0.5,
+            "cacheRead": 0.025,
+            "cacheWrite": 0.625,
+            "output": 2.5
+          },
+          "long": {
+            "input": 1,
+            "cacheRead": 0.05,
+            "cacheWrite": 1.25,
+            "output": 3.75
+          },
+          "inputTokensAbove": 272000
+        },
+        "flex": {
+          "short": {
+            "input": 0.5,
+            "cacheRead": 0.025,
+            "cacheWrite": 0.625,
+            "output": 2.5
+          },
+          "long": {
+            "input": 1,
+            "cacheRead": 0.05,
+            "cacheWrite": 1.25,
+            "output": 3.75
+          },
+          "inputTokensAbove": 272000
+        }
+      }
+    },
+    "gpt-6.2-astra": {
+      "tiers": {
+        "standard": {
+          "short": {
+            "input": 8,
+            "cacheRead": 0.4,
+            "cacheWrite": 10,
+            "output": 40
+          },
+          "long": {
+            "input": 16,
+            "cacheRead": 0.8,
+            "cacheWrite": 20,
+            "output": 60
+          },
+          "inputTokensAbove": 272000
+        },
+        "fast": {
+          "short": {
+            "input": 16,
+            "cacheRead": 0.8,
+            "cacheWrite": 20,
+            "output": 80
+          },
+          "long": {
+            "input": 32,
+            "cacheRead": 1.6,
+            "cacheWrite": 40,
+            "output": 120
+          },
+          "inputTokensAbove": 272000
+        },
+        "ultrafast": {
+          "short": {
+            "input": 24,
+            "cacheRead": 1.2,
+            "cacheWrite": 30,
+            "output": 120
+          },
+          "long": {
+            "input": 48,
+            "cacheRead": 2.4,
+            "cacheWrite": 60,
+            "output": 180
+          },
+          "inputTokensAbove": 272000
+        },
+        "batch": {
+          "short": {
+            "input": 4,
+            "cacheRead": 0.2,
+            "cacheWrite": 5,
+            "output": 20
+          },
+          "long": {
+            "input": 8,
+            "cacheRead": 0.4,
+            "cacheWrite": 10,
+            "output": 30
+          },
           "inputTokensAbove": 272000
         }
       }

@@ -1,3 +1,4 @@
+import { CODEX_MODES } from "./terminal-speeds.mjs";
 import { applyCodexServiceTier, normalizeCodexServiceTierPreference } from './codex-service-tier-preference.mjs';
 import { persistentTurn } from './persistent-mode.mjs';
 import { installPromptPredictions } from './prompt-predictions.mjs';
@@ -183,7 +184,7 @@ const ZYRA_RUNTIME_MODEL_OVERRIDES = [
   { provider: "openai", id: "gpt-5.6-terra", templateId: "gpt-5.5", name: "GPT-5.6 Terra", },
   { provider: "openai", id: "gpt-5.6-sol", templateId: "gpt-5.5", name: "GPT-5.6 Sol", },
 ];
-export const CODEX_MODES = ["normal", "fast", "cheap", "auto"];
+export { CODEX_MODES };
 
 export function getProjectSessionsDir(project = defaults.project) {
   return resolveProjectSessionsDirectory(project);

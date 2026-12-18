@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom'
 import { useState, useEffect, useRef } from 'react'
 import { CalendarDays, ChevronDown, Download, RefreshCw, SlidersHorizontal } from 'lucide-react'
 import { usageHarnessLabels, type UsageHarness, type UsageSummary, type UsageRange } from '@shared/assistant/usage-summary'
@@ -12,6 +13,7 @@ function download(s: UsageSummary) {
     setTimeout(() => URL.revokeObjectURL(url), 5000)
 }
 export function AnalysisToolbar({
+    actions,
     summary,
     days,
     selected,
@@ -20,6 +22,7 @@ export function AnalysisToolbar({
     onDays,
     onTools
 }: {
+    actions?: HTMLElement | null
     summary: UsageSummary | null
     days: UsageRange
     selected: UsageHarness[]
@@ -44,6 +47,13 @@ export function AnalysisToolbar({
     return (
         <div className="toolbar">
             <h2 className="pageTitle">Usage</h2>
+            {actions && createPortal(
+                <button type="button" className="flex items-center gap-2 rounded px-1.5 py-1 text-xs text-[var(--settings-text-muted)] hover:text-[var(--settings-text)]"
+                    title="Refresh usage" aria-label="Refresh usage" disabled={loading} onClick={refresh}>
+                    <span className="hidden sm:inline">Refresh</span>
+                    <RefreshCw size={14} className={loading ? 'motion-safe:animate-spin' : ''} />
+                </button>, actions
+            )}
             <div className="actions">
                 <div
                     id="sources"
@@ -135,9 +145,6 @@ export function AnalysisToolbar({
                 >
                     <Download size={15} />
                     <span>Export</span>
-                </button>
-                <button className="icon" aria-label="Refresh usage" title="Refresh usage" disabled={loading} onClick={refresh}>
-                    <RefreshCw size={15} className={loading ? 'motion-safe:animate-spin' : ''} />
                 </button>
             </div>
         </div>

@@ -1151,3 +1151,50 @@ body.zyra-reduce-motion .provider-insights#sheet {
         height: 155px;
     }
 }
+
+#usagePage .stat .num strong {
+    font-size: clamp(19px, 3.25cqi, 25px);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+#usagePage #legend {
+    width: 100%;
+    max-height: none;
+    overflow: visible;
+    gap: 6px 14px;
+}
+#usagePage #legend button {
+    min-width: 0;
+    max-width: min(100%, 190px);
+    white-space: nowrap;
+    line-height: 22px;
+}
+#usagePage .coverageNote {
+    color: var(--sub);
+    font-size: 12px;
+    line-height: 1.5;
+    margin: 10px 0 0;
+}
+.provider-insights .showGroups { margin: 8px 0; font-size: 12px; color: var(--accent); }
+#usagePage .findGroup {
+    width: min(180px, 100%);
+    margin-right: auto;
+    padding: 6px 10px;
+    font-size: 12px;
+    border-radius: 7px;
+    border: 1px solid var(--line);
+    background: var(--bg);
+    color: inherit;
+}
+#usagePage .breakdown > .sub { gap: 12px; }
+#usagePage .tooltip .detailrow > span:first-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+#usagePage .tooltip .detailrow > :last-child { flex-shrink: 0; }
+@container insights (max-width: 480px) {
+    #usagePage #legend button { max-width: calc(50% - 8px); }
+    #usagePage .findGroup { flex: 1; min-width: 92px; }
+    #usagePage .row > :nth-child(4) { font-size: 11px; }
+}

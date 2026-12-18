@@ -5,6 +5,12 @@ import { randomUUID } from 'node:crypto';
 // One atomic slot per preference: concurrent changes to different controls
 // cannot overwrite each other. No credentials, active chats or project state.
 const fields = {
+  assistantProductProfile: value => ['concise', 'friendly', 'direct', 'thoughtful', 'playful'].includes(value),
+  assistantDefaultWebSearch: value => typeof value === 'boolean',
+  assistantDefaultWebFetch: value => typeof value === 'boolean',
+  assistantBusyMessageMode: value => ['steer', 'queue'].includes(value),
+  assistantReasoningSummary: value => ['auto', 'concise', 'detailed'].includes(value),
+  assistantPromptPredictionEnabled: value => typeof value === "boolean",
   assistantDefaultModel: value => typeof value === 'string' && value.length <= 256,
   assistantDefaultEffort: value => typeof value === 'string' && value.length > 0 && value.length <= 1536,
   assistantDefaultRuntimeMode: value => ['approval-required', 'auto-review', 'edits-only', 'full-access'].includes(value),
@@ -25,6 +31,9 @@ export function newChatDefaults(root) {
   const saved = readComposerDefaults(root);
   const speed = saved.assistantDefaultFastMode;
   return {
+    ...(saved.assistantProductProfile ? { profile: saved.assistantProductProfile } : {}),
+    ...(saved.assistantDefaultWebSearch !== undefined ? { webSearch: saved.assistantDefaultWebSearch } : {}),
+    ...(saved.assistantDefaultWebFetch !== undefined ? { webFetch: saved.assistantDefaultWebFetch } : {}),
     ...(saved.assistantDefaultModel ? { model: saved.assistantDefaultModel } : {}),
     ...(saved.assistantDefaultEffort ? { thinking: saved.assistantDefaultEffort } : {}),
     ...(saved.assistantDefaultRuntimeMode ? { runtimeMode: saved.assistantDefaultRuntimeMode } : {}),

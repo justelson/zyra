@@ -111,7 +111,8 @@ import { responseTimingNow } from '../../shared/response-timing'
 import { inspectProjectAnalyticsCapabilities } from '../analytics/project-capabilities'
 import { classifyAnalyticsErrorCode as classifyAnalyticsError } from '../../shared/analytics/error-code'
 import { findAssistantMessageReplayDuplicateIds, preserveCanonicalUserReplayBoundaries } from '../../shared/assistant/message-reconciliation'
-import { canonicalDesktopMessageId, canonicalPiMessageSourceId } from './canonical-message-identity'
+import type { ReplayEntry } from './agent-server-attachment-recovery'
+import { canonicalDesktopMessageId, canonicalPiMessageSourceId, remoteAssistantPromptMessageId } from './canonical-message-identity'
 import { preserveAssistantMessagePhases } from '../../shared/assistant/message-phase'
 import { CanonicalMessagePhaseRecovery } from './canonical-message-phase-recovery'
 import { extractAssistantEventMessagePhase } from './assistant-message-content'
@@ -573,6 +574,16 @@ export class AssistantService {
                 log.warn('[Assistant] Could not reconcile attached chat identity', error)
             })
         })
+        this.runtime.on('viewed.prompt', (sessionKey: string, entry: ReplayEntry) => {
+            const thread = getActiveThread(getSelectedSession(this.state.snapshot))
+            const turnId = entry.requestContext?.turnId
+            if (!thread || thread.providerThreadId !== sessionKey || !turnId || entry.requestContext?.localThreadId === thread.id) return
+            const content = asCanonicalRecord(asCanonicalRecord(entry.event)?.['message'])?.['content']
+            const text = Array.isArray(content) ? content.map(part => asCanonicalRecord(part)?.['text']).filter(value => typeof value === 'string').join('') : ''
+            if (!text.trim()) return
+            this.handleRuntimeEvent({ eventId: randomUUID(), type: 'user.message.received', createdAt: entry.occurredAt || nowIso(),
+                threadId: thread.id, providerThreadId: sessionKey, turnId, payload: { messageId: remoteAssistantPromptMessageId(turnId), text } })
+        })
         this.runtime.on('chat.attention', (notice: ChatAttentionNotice) => { void this.chatNotifications.receive(notice) })
         this.runtime.on('catalog.changed', (value) => {
             const change = asCanonicalRecord(value)
@@ -654,7 +665,7 @@ export class AssistantService {
         return { success: true as const }
     }
 
-    async setThreadView(viewId: string, input: { threadId: string; viewing: boolean }, surface: 'desktop' | 'browser' = 'desktop') {
+    async setThreadView(viewId: string, input: { threadId: string; viewing: boolean; observing?: boolean }, surface: 'desktop' | 'browser' = 'desktop') {
         await this.ensureReady()
         if (!input || typeof input.threadId !== 'string' || typeof input.viewing !== 'boolean') throw new Error('Invalid chat view.')
         const record = findThreadRecord(this.state.snapshot, input.threadId)
@@ -675,7 +686,7 @@ export class AssistantService {
             this.appendEvent('thread.updated', nowIso(), { threadId: record.thread.id, patch: { lastSeenCompletedTurnId: turn.id } }, record.session.id, record.thread.id)
         }
         if (record.thread.providerThreadId) await this.runtime.reportCanonicalChatView(record.thread.providerThreadId, {
-            viewId, surface, viewing: input.viewing,
+            viewId, surface, viewing: input.viewing, observing: surface === 'desktop' && input.observing === true,
             ...(turn && ['completed', 'interrupted'].includes(turn.state) ? { seenTurnId: turn.id, seenCompletedAt: turn.completedAt } : {})
         })
         return { success: true as const }

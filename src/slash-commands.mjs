@@ -1,19 +1,20 @@
+export { CODEX_MODES } from "./terminal-speeds.mjs";
 export const STATUS_LINE_MODES = ["default", "minimal", "full", "off"];
 export const NOTIFICATION_MODES = ["unfocused", "always", "off"];
 export const INTERRUPT_MODES = ["steer", "queue"];
-export const CODEX_MODES = ["normal", "fast", "cheap", "auto"];
+const essentials = ["speed", "models", "thinking", "new", "chat", "access", "usage", "compact", "jobs", "help", "exit"];
 export const ACCESS_MODES = ["supervised", "auto", "edits", "full"];
 
 const slashCommands = [
   {
-    name: "commands",
-    aliases: ["help"],
-    description: "show controls",
+    name: "help",
+    aliases: ["commands"],
+    description: "show commands and shortcuts",
     submitOnEnter: true,
   },
   {
     name: "jobs",
-    description: "inspect or stop commands for this chat",
+    description: "view or stop running commands",
     panelLabel: "/jobs [stop cmd-id]",
     submitOnEnter: true,
   },
@@ -48,7 +49,7 @@ const slashCommands = [
   },
   {
     name: "compact",
-    description: "compact active context",
+    description: "summarize this chat to free context",
     panelLabel: "/compact [notes]",
     submitOnEnter: true,
     terminalState: "compacting",
@@ -106,7 +107,7 @@ const slashCommands = [
   },
   {
     name: "chat",
-    description: "browse or inspect canonical chats",
+    description: "switch chats",
     submitOnEnter: true,
   },
   {
@@ -125,20 +126,19 @@ const slashCommands = [
   {
     name: "thinking",
     aliases: ["effort"],
-    description: "cycle or set thinking effort",
+    description: "choose reasoning effort",
     panelLabel: "/thinking [level]",
   },
   {
-    name: "mode",
-    aliases: ["tier", "service-tier", "codex-mode"],
-    description: "set Codex mode",
-    panelLabel: "/mode [normal|fast|cheap|auto]",
-    inlineArgs: CODEX_MODES,
+    name: "speed",
+    aliases: ["mode", "tier", "service-tier", "codex-mode"],
+    description: "choose response speed",
+    panelLabel: "/speed",
   },
   {
     name: "access",
     aliases: ["permissions"],
-    description: "set tool approval mode",
+    description: "choose tool permissions",
     panelLabel: "/access [supervised|auto|edits|full]",
     inlineArgs: ACCESS_MODES,
   },
@@ -150,7 +150,7 @@ const slashCommands = [
   },
   {
     name: "models",
-    description: "pick or refresh models",
+    description: "choose a model",
     panelLabel: "/models [provider/model|refresh]",
   },
   {
@@ -228,9 +228,9 @@ const slashCommands = [
     submitOnEnter: true,
   },
   {
-    name: "codexusage",
-    aliases: ["usage"],
-    description: "show Codex quota, reset windows, and banked resets",
+    name: "usage",
+    aliases: ["codexusage"],
+    description: "check limits and reset times",
     submitOnEnter: true,
   },
   {
@@ -269,7 +269,7 @@ const slashCommands = [
   {
     name: "exit",
     aliases: ["quit"],
-    description: "leave",
+    description: "exit Zyra",
     panelLabel: "/exit, /quit",
     submitOnEnter: true,
   },
@@ -286,13 +286,14 @@ for (const command of slashCommands) {
 }
 
 export function listSlashCommands(options = {}) {
+  if (options.essentials) return essentials.map(name => commandLookup.get(name));
   const includeHidden = Boolean(options.includeHidden);
   return slashCommands.filter((command) => includeHidden || !command.hidden);
 }
 
 export function listSlashCommandSuggestions(prefix = "") {
   const normalizedPrefix = normalizeSlashCommand(prefix);
-  return listSlashCommands()
+  return listSlashCommands({ essentials: !normalizedPrefix })
     .filter((command) => command.suggest !== false)
     .flatMap((command) => {
       const matchingNames = [command.name, ...(command.aliases ?? [])]

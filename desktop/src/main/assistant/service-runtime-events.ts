@@ -2,7 +2,7 @@ import { canonicalSpeedPatch } from './canonical-live-sync'
 import { findInactiveRuntimeCompactions, reconcileRuntimeCompaction } from './compaction-reconciliation'
 import { reconcileAssistantUserInputResponseMessageIds } from '../../shared/assistant/user-input-continuation'
 import { remoteAssistantPromptMessageId } from './canonical-message-identity'
-import { settleActivityAtTurnEnd } from '../../shared/assistant/activity-settlement'
+import { managedCommandStart, settleActivityAtTurnEnd } from '../../shared/assistant/activity-settlement'
 import type {
     AssistantActivity,
     AssistantDomainEvent,
@@ -488,8 +488,8 @@ function mergeRuntimeActivity(
         tone: normalizedIncoming.tone || existing?.tone || 'tool',
         summary: normalizedIncoming.summary || existing?.summary || 'Tool activity',
         detail: normalizedIncoming.detail ?? existing?.detail,
-        turnId: turnId || existing?.turnId || null,
-        createdAt: existing?.createdAt || occurredAt,
+        turnId: payload.jobId && payload.background === true ? existing?.turnId || turnId : turnId || existing?.turnId || null,
+        createdAt: managedCommandStart(normalizedIncoming.kind || existing?.kind || 'tool', payload, existing?.createdAt || occurredAt),
         payload
     }
 }

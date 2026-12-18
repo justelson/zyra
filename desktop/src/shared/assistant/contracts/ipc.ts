@@ -368,6 +368,7 @@ export interface AssistantSelectThreadInput {
 
 export interface AssistantThreadViewInput {
     threadId: string
+    observing?: boolean
     viewing: boolean
 }
 

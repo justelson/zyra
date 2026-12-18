@@ -1,3 +1,4 @@
+import { getPricingSnapshot, installPricingSnapshot, type PricingSnapshot } from '../../../../../src/model-pricing/index.mjs'
 import { assignUsageOwnership } from '../../../shared/assistant/usage-ownership'
 import { parentPort, workerData } from 'node:worker_threads'
 import { homedir } from 'node:os'
@@ -39,13 +40,17 @@ async function refresh() {
     } catch { scanError = true }
     finally { scanning = false; scannedAt = Date.now(); parentPort!.postMessage({type:'indexed'}) }
 }
-parentPort!.on('message',async ({id,input,ownedSessionIds,projectPaths=[]}:{id:number;input:UsageSummaryInput;ownedSessionIds:string[];projectPaths?:string[]}) => {
+parentPort!.on('message',async ({id,input,ownedSessionIds,projectPaths=[],pricing}:{pricing?:PricingSnapshot;id:number;input:UsageSummaryInput;ownedSessionIds:string[];projectPaths?:string[]}) => {
     try {
         await snapshotReady
+        // Include the rates in the daily cache identity. Keep the much larger
+        // per-request index and reuse its token counters across price updates.
+        if (pricing) installPricingSnapshot(pricing)
+        const priceKey = createHash('sha256').update(JSON.stringify(getPricingSnapshot().models)).digest('hex')
         const timeZone = input.timeZone || 'UTC'
         const cli = index.roots.find(root => root.id === 'zyra-cli')!
         cli.paths = [...new Set([...cliBasePaths,...projectPaths.filter(isAbsolute).map(path => join(path,'.zyra','sessions'))])]
-        const key = createHash('sha256').update(JSON.stringify([timeZone,[...ownedSessionIds].sort(),[...projectPaths].sort()])).digest('hex')
+        const key = createHash('sha256').update(JSON.stringify([priceKey,timeZone,[...ownedSessionIds].sort(),[...projectPaths].sort()])).digest('hex')
         configurations.set(key,{timeZone,ownedSessionIds})
         while (configurations.size > 4) configurations.delete(configurations.keys().next().value!)
         const saved = snapshots.get(key)

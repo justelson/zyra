@@ -11,10 +11,10 @@ import { AnalysisPlot, type Series } from './usage/AnalysisPlot'
 import { AnalysisDetails, Breakdown, Mix, Predictions, MetricLabel, measures, type Detail } from './usage/AnalysisDetails'
 import { AnalysisToolbar } from './usage/AnalysisToolbar'
 import { UsageActivityChart } from './usage/UsageActivityChart'
-import { groups, tools, metrics, format, dates, subset, previousPeriod, identity, type Grouping } from './usage/analysis-data'
+import { compact, chartGroups, chartSeries, groups, tools, metrics, format, dates, subset, previousPeriod, identity, type Grouping } from './usage/analysis-data'
 import './usage/UsagePage.css'
 
-export default function UsageSettings() {
+export default function UsageSettings({ actions }: { actions?: HTMLElement | null }) {
     const [prefs, set] = useState(() => {
         const p = readUsagePreferences()
         if (p.chartView === 'activity') p.metric = 'tokens'
@@ -35,7 +35,7 @@ export default function UsageSettings() {
     )
     useEffect(() => saveUsagePreferences(prefs), [prefs])
     function change(patch: Partial<UsagePagePreferences>) {
-        if (patch.grouping || patch.days || patch.tools) {
+        if (patch.grouping || patch.days || patch.tools || patch.metric) {
             hide([])
             light(undefined)
         }
@@ -47,9 +47,10 @@ export default function UsageSettings() {
         const filter = (r: UsageBreakdown) => selected.includes(r.harness || 'zyra')
         const source = selected.length === tools.length ? raw : subset(raw, filter)
         const grouped = grouping !== 'total' && !compare && !!source.dayModels
-        const legend = grouped ? groups(source, dim, metric) : []
+        const legend = grouped ? chartGroups(groups(source, dim, metric)) : []
         const muted = legend.some((g) => !hidden.includes(g.id)) ? hidden : []
-        const visible = (r: UsageBreakdown) => !muted.includes(identity(r, dim))
+        const excluded = new Set(legend.filter(g => muted.includes(g.id)).flatMap(g => g.members))
+        const visible = (r: UsageBreakdown) => !excluded.has(identity(r, dim))
         const s = muted.length ? subset(source, visible) : source
         const old = days !== 'all' && prior.summary && (compare || detail) ? previousPeriod(prior.summary, raw) : null
         const previous =
@@ -59,14 +60,7 @@ export default function UsageSettings() {
                 : old.dayModels
                   ? subset(old, (r) => filter(r) && visible(r))
                   : null)
-        const series: Series[] = legend
-            .filter((g) => !muted.includes(g.id))
-            .map((g) => ({
-                id: g.id,
-                name: g.label,
-                color: g.color,
-                daily: subset(source, (r) => identity(r, dim) === g.id).daily
-            }))
+        const series: Series[] = chartSeries(source, dim, legend.filter(g => !muted.includes(g.id)))
         if (!series.length)
             series.push({ id: 'current', name: compare ? 'Current period' : metrics[metric], color: 'var(--a)', daily: s.daily })
         if (compare && previous)
@@ -76,6 +70,7 @@ export default function UsageSettings() {
     return (
         <div className="provider-insights" id="usagePage">
             <AnalysisToolbar
+                actions={actions}
                 summary={s}
                 days={days}
                 selected={selected}
@@ -115,7 +110,7 @@ export default function UsageSettings() {
                                 >
                                     <MetricLabel metric={m} />
                                     <span className="num">
-                                        <strong>{format(s.totals, m)}</strong>
+                                        <strong title={format(s.totals, m)}>{compact(s.totals, m)}</strong>
                                     </span>
                                 </button>
                             ))}
@@ -244,6 +239,12 @@ export default function UsageSettings() {
                             )}
                         </div>
                     </section>
+                    {s.totals.pricedTurns < s.totals.turns && (
+                        <p className="coverageNote">
+                            * Cost covers {s.totals.pricedTurns.toLocaleString()} of {s.totals.turns.toLocaleString()} requests.
+                            {' '}Missing prices or token counts are excluded.
+                        </p>
+                    )}
                     <div className="below">
                         <Breakdown
                             key={[dim, metric, days, ...selected, ...hidden].join(':')}
@@ -266,6 +267,7 @@ export default function UsageSettings() {
                             Model costs include reported amounts and API estimates. An asterisk marks partial measurements.
                             Requests count recorded usage entries.
                         </span>
+                        {s.pricingPending && <p role="status">Checking published model rates…</p>}
                         {s.sources?.some((a) => a.state === 'indexing') && (
                             <p role="status">Indexing local history. Totals are still growing.</p>
                         )}

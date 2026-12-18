@@ -74,10 +74,18 @@ export function renderStatusBox(status = {}, theme = fallbackTheme, terminalColu
   return renderBox(rows, theme, width, contentWidth);
 }
 
-export function renderCommandsBox(theme = fallbackTheme, terminalColumns = 100, commands = []) {
+export function renderCommandsBox(theme = fallbackTheme, terminalColumns = 100, commands = [], all = false) {
   const width = standardPanelWidth(terminalColumns);
   const contentWidth = Math.max(24, width - 4);
-  const commandWidth = 25;
+  const commandWidth = all ? 25 : 11;
+  if (!all) return renderBox([
+    `${bold}${theme.primary}Commands${reset}`,
+    ...commands.map(command => commandRow("/" + command.name, command.description, theme, commandWidth)),
+    "",
+    `${theme.muted}Type to filter all commands. Tab completes.${reset}`,
+    commandRow("/help all", "show the full list", theme, commandWidth),
+    commandRow("@file", "attach a project file", theme, commandWidth),
+  ], theme, width, contentWidth);
   const rows = [
     `${bold}${theme.primary}>_ Slash commands${reset}`,
     `${theme.muted}Type a command, or use Tab / arrow keys to complete suggestions.${reset}`,

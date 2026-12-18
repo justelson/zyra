@@ -18,7 +18,7 @@ import {
 
 const DEFAULT_CONNECT_TIMEOUT_MS = 30_000;
 const DEFAULT_ATTACH_TIMEOUT_MS = 65_000;
-const HEARTBEAT_INTERVAL_MS = 15_000;
+const HEARTBEAT_INTERVAL_MS = 10_000;
 const HEARTBEAT_TIMEOUT_MS = 5_000;
 const UPDATE_DEFERRED_CODES = new Set(["AGENT_SERVER_UPGRADE_BUSY", "AGENT_SERVER_UPGRADE_REQUIRED", "AGENT_SERVER_AUTH_FAILED"]);
 // Bound replacement across connection objects recreated by Desktop recovery.
@@ -482,6 +482,7 @@ export class ZyraAgentServerClient extends EventEmitter {
   startHeartbeat(socket) {
     if (!this.heartbeat || this.socket !== socket) return;
     this.cancelHeartbeat();
+    let misses = 0;
     const check = async () => {
       if (this.socket !== socket || !socket.writable) return;
       try {
@@ -491,6 +492,7 @@ export class ZyraAgentServerClient extends EventEmitter {
         if (observedInstance && this.instance && (observedInstance.namespaceId !== this.instance.namespaceId || observedInstance.instanceId !== this.instance.instanceId)) {
           throw Object.assign(new Error('The connected Zyra instance changed. Reconnect to confirm its state.'), { code: 'AGENT_SERVER_INSTANCE_CHANGED' });
         }
+        misses = 0;
         this.publishConnectionStatus({ phase: this.connectionStatus.updatePending ? "waiting" : "ready", connection: "connected", instance: observedInstance || this.instance, activity: state.activity, errorCode: undefined, lastConfirmedAt: new Date().toISOString() });
         if (observedInstance) await this.retryDeferredRuntimeUpdate(state, socket);
       } catch (error) {
@@ -502,11 +504,14 @@ export class ZyraAgentServerClient extends EventEmitter {
         }
         // A delayed health reply is not a broken transport. Tearing down this
         // shared pipe also detaches every active chat and cancels browser input.
-        this.publishConnectionStatus({ phase: 'checking', connection: 'connected',
+        // Retry one transient timeout promptly. Never renew lastConfirmedAt
+        // without a real response or relax the stale/installation gates.
+        if (++misses >= 2) this.publishConnectionStatus({ phase: 'checking', connection: 'connected',
           errorCode: 'AGENT_SERVER_HEARTBEAT_DELAYED' });
       }
       if (this.socket === socket) {
-        this.heartbeatTimer = setTimeout(check, this.heartbeatIntervalMs);
+        const delay = misses ? Math.min(this.heartbeatIntervalMs, 1000 * 2 ** Math.min(misses - 1, 3)) : this.heartbeatIntervalMs;
+        this.heartbeatTimer = setTimeout(check, delay);
         this.heartbeatTimer.unref?.();
       }
     };

@@ -303,13 +303,18 @@ export class DevicePreferencesService {
 
     /** Serialize remote changes with all other preference transactions. */
     shareComposerDefaults(root: string): () => void {
-        const keys = ['assistantDefaultModel', 'assistantDefaultRuntimeMode', 'assistantDefaultEffort', 'assistantDefaultFastMode']
+        const beta = 'assistantPromptPredictionEnabled'
+        const keys = [beta, 'assistantProductProfile', 'assistantDefaultWebSearch', 'assistantDefaultWebFetch',
+            'assistantReasoningSummary', 'assistantBusyMessageMode', 'assistantDefaultModel', 'assistantDefaultRuntimeMode', 'assistantDefaultEffort', 'assistantDefaultFastMode']
         const sync = () => this.enqueue(async () => {
             const record = await this.requireReadyRecord()
             const saved = readComposerDefaults(root)
-            const missing = keys.filter(key => !(key in saved) && key in record.shared)
+            // Only Desktop can opt in. Never import a terminal preference for this beta.
+            const enabled = record.shared[beta] === true
+            if (saved[beta] !== enabled) writeComposerDefaults(root, { [beta]: enabled })
+            const missing = keys.filter(key => key !== beta && !(key in saved) && key in record.shared)
             if (missing.length) writeComposerDefaults(root, Object.fromEntries(missing.map(key => [key, record.shared[key]])))
-            const patch = Object.fromEntries(Object.entries(saved).filter(([key, value]) => record.shared[key] !== value))
+            const patch = Object.fromEntries(Object.entries(saved).filter(([key, value]) => key !== beta && record.shared[key] !== value))
             const { shared, changedKeys } = partitionDevicePreferencePatch(patch, 'desktop')
             if (!changedKeys.length) return
             const next = this.withPatch(record, 'desktop', shared, {})
@@ -321,7 +326,7 @@ export class DevicePreferencesService {
             if (!record || !event.changedKeys.some(key => keys.includes(key))) return
             const saved = readComposerDefaults(root)
             const changed = event.changedKeys.filter(key => keys.includes(key) && saved[key] !== record.shared[key])
-            if (changed.length) writeComposerDefaults(root, Object.fromEntries(changed.map(key => [key, record.shared[key]])))
+            if (changed.length) writeComposerDefaults(root, Object.fromEntries(changed.map(key => [key, key === beta ? record.shared[key] === true : record.shared[key]])))
         })
         const close = watchComposerDefaults(root, sync)
         void sync()

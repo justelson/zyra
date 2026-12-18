@@ -8,6 +8,14 @@ export function isAssistantBackgroundProcessActivity(activity: AssistantActivity
     return Boolean(payload.jobId) && payload.toolLifecyclePhase !== 'start' && payload.toolLifecyclePhase !== 'update'
 }
 
+// Restored jobs can arrive hours after their command with no originating
+// turn ID. Sort them at launch, keeping completion and exit data intact.
+export function managedCommandStart(kind: string, payload: AssistantActivity['payload'], fallback: string): string {
+    if (kind !== 'command' || !payload?.jobId || payload.background !== true || typeof payload.startedAt !== 'string') return fallback
+    const start = Date.parse(payload.startedAt)
+    return Number.isFinite(start) && start < Date.parse(fallback) ? new Date(start).toISOString() : fallback
+}
+
 /** A finished foreground turn cannot keep a lost tool call animated indefinitely. */
 export function settleActivityAtTurnEnd(activity: AssistantActivity, completedAt: string, outcome: string): AssistantActivity {
     const payload = activity.payload || {}

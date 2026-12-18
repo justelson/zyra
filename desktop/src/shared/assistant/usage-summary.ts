@@ -10,7 +10,7 @@ export type UsageEntry = Pick<AssistantSessionTurnUsageEntry, 'id' | 'model' | '
 export type UsageTotals = { input: number; output: number; cached: number; cacheWrite: number; tokens: number; costUsd: number; turns: number; meteredTurns: number; pricedTurns: number }
 export type UsageBreakdown = UsageTotals & { id: string; provider: string; model: string; harness?: UsageHarness }
 export type UsageDayModel = UsageBreakdown & { date: string }
-export type UsageSummary = { predictions?: import('./prediction-usage').PredictionUsage | null; days: number; timeZone: string; fetchedAt: string; totals: UsageTotals; daily: Array<UsageTotals & { date: string }>; models: UsageBreakdown[]; /** Real date/model buckets; absent on legacy summaries, never inferred from totals. */ dayModels?: UsageDayModel[]; sources?: UsageSource[] }
+export type UsageSummary = { pricingPending?: boolean; predictions?: import('./prediction-usage').PredictionUsage | null; days: number; timeZone: string; fetchedAt: string; totals: UsageTotals; daily: Array<UsageTotals & { date: string }>; models: UsageBreakdown[]; /** Real date/model buckets; absent on legacy summaries, never inferred from totals. */ dayModels?: UsageDayModel[]; sources?: UsageSource[] }
 export const emptyUsageTotals = (): UsageTotals => ({ input: 0, output: 0, cached: 0, cacheWrite: 0, tokens: 0, costUsd: 0, turns: 0, meteredTurns: 0, pricedTurns: 0 })
 const usageTotalFields = Object.keys(emptyUsageTotals()) as Array<keyof UsageTotals>
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0
@@ -53,9 +53,11 @@ export function buildUsageSummary(turns: readonly UsageEntry[], input: UsageSumm
         if (!Number.isFinite(timestamp.getTime()) || timestamp > now) continue
         const day = daily.get(window.dayKey(timestamp))
         if (!day) continue
-        const slash = turn.model.indexOf('/')
-        const provider = slash > 0 ? turn.model.slice(0, slash) : /^(gpt-|o[1-9]|codex)/i.test(turn.model) ? 'openai-codex' : 'unknown'
-        const model = slash > 0 ? turn.model.slice(slash + 1) : turn.model || 'Unknown model'
+        // The OpenCode bridge keeps the upstream provider in the model ID.
+        const modelId = turn.model.replace(/^opencode-harness\/(?=[^/]+\/)/, '')
+        const slash = modelId.indexOf('/')
+        const provider = slash > 0 ? modelId.slice(0, slash) : /^(gpt-|o[1-9]|codex)/i.test(turn.model) ? 'openai-codex' : 'unknown'
+        const model = slash > 0 ? modelId.slice(slash + 1) : turn.model || 'Unknown model'
         const harness = turn.harness || 'zyra'
         const id = `${harness}:${provider}/${model}`
         const group = models.get(id) || { id, provider, model, harness, ...emptyUsageTotals() }
@@ -73,9 +75,15 @@ export function buildUsageSummary(turns: readonly UsageEntry[], input: UsageSumm
             // totalTokens is sometimes the current context size, not consumed tokens.
             values.tokens = values.input + values.output + values.cached + values.cacheWrite
             values.meteredTurns = [usage.inputTokens, usage.outputTokens, usage.cachedInputTokens, usage.cacheWriteTokens].some(finite) ? 1 : 0
-            const estimatedCost = estimateAssistantTurnCostUsd(turn.model, { ...usage, inputIncludesCachedTokens: includesCache }, turn.serviceTier)
+            // Claude Code's importer adds anthropic/ even for OpenAI models
+            // behind a compatible gateway. Restrict estimates to exact GPT IDs.
+            const rateId = harness === 'claude' && provider === 'anthropic' && model.startsWith('gpt-') ? model : modelId
+            const estimatedCost = estimateAssistantTurnCostUsd(rateId, { ...usage, inputIncludesCachedTokens: includesCache }, turn.serviceTier)
+            // OpenCode stores a numeric zero for both unknown rates and free
+            // routes. Require both the explicit free SKU and the recorded zero.
+            const freeRoute = provider === 'opencode' && (model.endsWith('-free') || model === 'big-pickle') && usage.costUsd === 0
             const cost = usage.costSource !== 'unpriced' && finite(usage.costUsd)
-                && (usage.costSource === 'reported' || usage.costUsd > 0 || estimatedCost === 0 || values.tokens === 0)
+                && (usage.costSource === 'reported' || freeRoute || usage.costUsd > 0 || estimatedCost === 0 || values.tokens === 0)
                 ? usage.costUsd : estimatedCost
             if (finite(cost)) { values.costUsd = cost; values.pricedTurns = 1 }
         }
@@ -109,6 +117,6 @@ export function mergeUsageSummaries(left: UsageSummary, right: UsageSummary): Us
         for (const field of usageTotalFields) row[field] += bucket[field]
         buckets.set(key, row)
     }
-    return { ...left, dayModels: complete ? [...buckets.values()] : undefined, fetchedAt: left.fetchedAt < right.fetchedAt ? left.fetchedAt : right.fetchedAt, totals, days: daily.size, daily: [...daily.values()].sort((a,b) => a.date.localeCompare(b.date)), models: [...left.models, ...right.models].sort((a,b) => b.tokens-a.tokens), sources: [...left.sources || [], ...right.sources || []] }
+    return { ...left, ...(right.pricingPending ? { pricingPending: true } : {}), dayModels: complete ? [...buckets.values()] : undefined, fetchedAt: left.fetchedAt < right.fetchedAt ? left.fetchedAt : right.fetchedAt, totals, days: daily.size, daily: [...daily.values()].sort((a,b) => a.date.localeCompare(b.date)), models: [...left.models, ...right.models].sort((a,b) => b.tokens-a.tokens), sources: [...left.sources || [], ...right.sources || []] }
 }
 export const usageProviderLabel = (provider: string) => ({ 'openai-codex': 'ChatGPT', openai: 'OpenAI', anthropic: 'Anthropic', opencode: 'OpenCode', 'opencode-zen': 'OpenCode Zen', unknown: 'Unknown provider' }[provider] || provider)

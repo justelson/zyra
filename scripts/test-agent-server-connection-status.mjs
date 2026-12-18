@@ -30,7 +30,7 @@ try {
   let retirementCode = 'AGENT_SERVER_UPGRADE_BUSY';
   let activationVersion = RUNTIME_ACTIVATION_VERSION;
   let retirementVersion = null;
-  let dropHeartbeat = false;
+  let dropHeartbeat = false, missed = 0;
   let heldCatalogRequest;
   let retireCalls = 0;
   server = net.createServer(socket => {
@@ -45,7 +45,9 @@ try {
         retirementVersion = message.params.activationVersion;
         writeAgentServerMessage(socket, { type: 'response', id: message.id, ok: false,
           error: { code: retirementCode, message: 'Synthetic deferred update' } });
-      } else if (message.method === 'server.status' && !dropHeartbeat) {
+      } else if (message.method === 'server.status' && dropHeartbeat) {
+        missed++;
+      } else if (message.method === 'server.status') {
         writeAgentServerMessage(socket, { type: 'response', id: message.id, ok: true, result: { instance } });
       } else if (message.method === 'catalog.list') {
         heldCatalogRequest = { socket, id: message.id };
@@ -121,6 +123,7 @@ try {
   healthy.on('disconnect', () => disconnects++);
   await waitFor(() => healthy.connectionStatus.errorCode === 'AGENT_SERVER_HEARTBEAT_DELAYED' || disconnects > 0,
     'missed heartbeat must report delayed status');
+  assert.ok(missed >= 2, 'retry a single timeout before showing delayed status');
   assert.equal(disconnects, 0, 'a slow status response must not disconnect live agents');
   assert.equal(healthy.socket, originalSocket, 'status timeout preserves the authenticated socket');
   assert.equal(healthy.connectionStatus.connection, 'connected');

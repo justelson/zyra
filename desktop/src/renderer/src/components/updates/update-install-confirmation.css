@@ -4,6 +4,10 @@
     background: var(--settings-popover); color: var(--settings-text); box-shadow: 0 20px 70px #0005;
 }
 .update-install-confirmation::backdrop { background: #0008; backdrop-filter: blur(3px); }
+.update-install-confirmation[data-installing]::backdrop { background: var(--settings-bg, #141414); backdrop-filter: none; }
+.install-handoff { display: grid; justify-items: center; text-align: center; padding: 32px 20px; }
+.install-handoff svg { margin-bottom: 14px; color: var(--accent-primary); }
+.update-install-confirmation .install-handoff p { white-space: normal; }
 .update-install-confirmation header { position: relative; padding: 20px 20px 16px; }
 .agent-update-heading { display: flex; align-items: center; gap: 6px; padding-right: 20px; }
 .update-install-confirmation h2 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -.015em; }

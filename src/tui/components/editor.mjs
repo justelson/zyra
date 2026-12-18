@@ -91,6 +91,7 @@ export class EditorComponent {
   }
 
   setText(text) {
+    this.cancelPredictionTab();
     this.clearPendingTextInput();
     this.buffer = String(text ?? "");
     this.cursorIndex = this.buffer.length;
@@ -113,6 +114,7 @@ export class EditorComponent {
   }
 
   resetSession() {
+    this.cancelPredictionTab();
     this.clearPendingTextInput();
     this.buffer = "";
     this.cursorIndex = 0;
@@ -181,7 +183,11 @@ export class EditorComponent {
     this.clampCursorIndex();
     const displayText = displayTextFor(this.buffer, this.pastedBlocks);
     const displayCursorIndex = displayCursorIndexFor(this.buffer, this.pastedBlocks, this.cursorIndex);
-    const editor = renderEditorLines({ prompt, text: displayText, cursorIndex: displayCursorIndex, placeholder: this.placeholderText }, width, this.theme);
+    const preview = this.prediction(turnActive);
+    const placeholder = preview && !preview.dismissed
+      ? `Tab${preview.suggestions.length > 1 ? " " + (preview.index + 1) + "/" + preview.suggestions.length : ""}  ${preview.suggestions[preview.index]}`
+      : this.placeholderText;
+    const editor = renderEditorLines({ prompt, text: displayText, cursorIndex: displayCursorIndex, placeholder }, width, this.theme);
     this.cursor = {
       row: lines.length + 1 + editor.cursor.row,
       col: editor.cursor.col,
@@ -199,12 +205,16 @@ export class EditorComponent {
     const maxVisible = this.options.maxSuggestions ?? 10;
     const startIndex = Math.max(0, Math.min(this.selectedIndex - Math.floor(maxVisible / 2), suggestions.length - maxVisible));
     const endIndex = Math.min(startIndex + maxVisible, suggestions.length);
+    const labelWidth = Math.min(Math.floor(width * 0.4), Math.max(0, ...suggestions.slice(startIndex, endIndex).map(item => visibleWidth(item.label))));
     for (let i = startIndex; i < endIndex; i += 1) {
       const item = suggestions[i];
       const marker = i === this.selectedIndex ? `${inverse}>${reset}` : `${this.theme.muted}-${reset}`;
       const label = i === this.selectedIndex ? `${inverse}${item.label}${reset}` : `${this.theme.primary}${item.label}${reset}`;
       const descriptionStyle = this.theme.menuDescriptionFg ?? this.theme.muted;
-      const left = `${marker} ${label} ${descriptionStyle}${item.description ?? ""}${reset}`;
+      const gap = " ".repeat(Math.max(1, labelWidth - visibleWidth(item.label) + 2));
+      const space = width - 2 - visibleWidth(item.label) - gap.length;
+      const description = space > 3 ? truncatePlain(item.description ?? "", space) : "";
+      const left = `${marker} ${label}${gap}${descriptionStyle}${description}${reset}`;
       lines.push(alignMenuPreview(left, item.preview, width, this.theme));
     }
     if (startIndex > 0 || endIndex < suggestions.length) {
@@ -221,6 +231,46 @@ export class EditorComponent {
     return this.cursor ?? null;
   }
 
+  prediction(busy) {
+    if (busy || this.inputLocked || this.buffer || this.pendingInsertedText || this.pastedImages.length || this.bracketedPasteText !== null) return null;
+    return this.options.getPromptPrediction?.();
+  }
+
+  cancelPredictionTab() {
+    clearTimeout(this.predictionTab?.timer);
+    this.predictionTab = null;
+  }
+
+  handlePredictionKey(str, key, turnActive) {
+    const pending = this.predictionTab;
+    this.cancelPredictionTab();
+    const preview = this.prediction(turnActive);
+    if (!preview || key?.ctrl || key?.meta || key?.alt || key?.shift) return false;
+    const { turnId, index, suggestions, dismissed } = preview;
+    if (dismissed && key?.name !== "tab") return false;
+    if (pending && pending.turnId === turnId && /^[1-5]$/.test(str) && Number(str) <= suggestions.length) {
+      preview.select(Number(str) - 1);
+    } else if (key?.name === "escape") {
+      preview.select(index, true);
+    } else if (key?.name === "left" || key?.name === "right") {
+      preview.select((index + suggestions.length + (key.name === "right" ? 1 : -1)) % suggestions.length);
+    } else if (key?.name === "tab") {
+      if (dismissed) preview.select(index);
+      else if (suggestions.length === 1 || pending?.turnId === turnId) this.setText(suggestions[index]);
+      else {
+        // Terminals do not send key-up. Allow a short Tab + digit chord.
+        const timer = setTimeout(() => {
+          this.predictionTab = null;
+          const current = this.prediction(this.options.isRunActive?.() || this.options.getBusy?.() || this.waiting);
+          if (current?.turnId === turnId && !current.dismissed && current.index === index) this.setText(suggestions[index]);
+        }, 240);
+        this.predictionTab = { turnId, timer };
+      }
+    } else return false;
+    this.invalidateInput();
+    return true;
+  }
+
   async handleKeypress(str, key) {
     const turnActive = Boolean(this.options.isRunActive?.() || this.options.getBusy?.() || this.waiting);
     if (this.inputLocked) {
@@ -229,6 +279,7 @@ export class EditorComponent {
       }
       return;
     }
+    if (this.handlePredictionKey(str, key, turnActive)) return;
     if (key?.name === "paste-start") {
       this.beginBracketedPaste();
       return;
@@ -829,7 +880,7 @@ export class EditorComponent {
   }
 
   refreshModelSuggestions() {
-    if (!/^\/models /i.test(this.buffer)) return;
+    if (!/^\/(?:$|(?:models|speed|mode|tier|service-tier|codex-mode|thinking|effort) )/i.test(this.buffer)) return;
     const selected = this.cachedSuggestions[this.selectedIndex]?.value;
     this.clearSuggestionCache();
     const choices = this.suggestionsFor(this.buffer);
@@ -856,6 +907,7 @@ export class EditorComponent {
   }
 
   dispose() {
+    this.cancelPredictionTab();
     if (this.pendingInsertTimer) clearTimeout(this.pendingInsertTimer);
   }
 }
@@ -1133,7 +1185,7 @@ function renderEditorLines({ prompt, text = "", cursorIndex = undefined, placeho
   const rowWidth = Math.max(1, width - promptWidth);
   if (!text) {
     return {
-      lines: [`${prompt}${theme.muted}${placeholder}${reset}`],
+      lines: [`${prompt}${theme.muted}${truncatePlain(placeholder, rowWidth)}${reset}`],
       cursor: { row: 0, col: promptWidth },
     };
   }

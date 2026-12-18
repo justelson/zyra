@@ -45,6 +45,36 @@ thread.messages = [
     { id: 'assistant-message-history-final', role: 'assistant', text: 'The final answer', turnId: thread.latestTurn.id, streaming: true, phase: 'final_answer', createdAt: '2026-10-06T10:00:02.000Z', updatedAt: at }
 ]
 thread.activities = [{ id: 'history-action', kind: 'command', tone: 'tool', summary: 'Checking', turnId: thread.latestTurn.id, createdAt: '2026-10-06T10:00:01.000Z', payload: { status: 'running' } }]
+// A process can finish after the response, even after the next prompt arrives.
+for (const streaming of [true, false]) {
+    const messages = thread.messages.map(m => ({ ...m, streaming: m.role === 'assistant' && streaming }))
+    if (!streaming) messages.push({ ...messages[0]!, id: 'next-user', turnId: 'next-turn', createdAt: '2026-10-06T10:00:03.000Z' })
+    const late = { ...thread.activities[0]!, id: 'late', createdAt: '2026-10-06T10:00:04.000Z',
+        payload: { jobId: 'test', background: true, status: streaming ? 'running' : 'failed' } }
+    const rows = groupTimelineRowsIntoWorkSummaries({
+        rows: buildTimelineRows(getTimelineEntries(messages, [...thread.activities, late]), streaming, at),
+        messages, isWorking: streaming, latestTurnStartedAt: at, latestAssistantMessageId: messages[1]!.id
+    })
+    const work = rows[1]
+    assert.ok(work?.kind === 'turn-work-summary')
+    const jobs = work.rows.flatMap(r => r.kind === 'activity' ? [r.activity] : 'activities' in r ? r.activities : [])
+    assert.deepEqual(jobs.filter(a => a.id === late.id).map(a => a.payload?.status), [late.payload.status])
+    assert.deepEqual(rows.map(r => r.kind === 'message' ? r.message.id : r.kind), [messages[0]!.id, 'turn-work-summary', ...messages.slice(1).map(m => m.id)])
+}
+// Replaying a background completion after a restart may lose the turn
+// reference. Its launch belongs to the first turn, before a later reply.
+{
+    const messages = thread.messages.map(m => ({ ...m, streaming: false }))
+    messages.push(...messages.map((m, i) => ({ ...m, turnId: 'later', id: 'later-' + i, createdAt: '2026-10-06T11:00:0' + i + '.000Z' })))
+    const restored = { ...thread.activities[0]!, id: 'restored', turnId: null, createdAt: '2026-10-06T18:00:00.000Z',
+        payload: { jobId: 'job', background: true, startedAt: '2026-10-06T10:00:01.500Z', status: 'failed' } }
+    const rows = groupTimelineRowsIntoWorkSummaries({ rows: buildTimelineRows(getTimelineEntries(messages, [restored]), false, null),
+        messages, isWorking: false, latestTurnStartedAt: null, latestAssistantMessageId: 'later-1' })
+    assert.deepEqual(rows.map(r => r.kind), ['message','turn-work-summary','message','message','message'])
+    const work = rows[1]!
+    assert.ok(work.kind === 'turn-work-summary' && work.turnId === thread.latestTurn!.id)
+    assert.ok(work.rows.some(r => r.kind === 'activity' && r.activity.id === 'restored' && r.activity.payload?.status === 'failed'))
+}
 const session = createAssistantSessionRecord({ sessionId: 'history-phase-session', title: 'History phase', projectPath: null, thread, createdAt: at })
 const snapshot: AssistantSnapshot = { ...createDefaultAssistantSnapshot(), selectedSessionId: session.id, sessions: [session] }
 const withoutPhase = (message: AssistantMessage) => { const { phase, ...rest } = message; return rest }

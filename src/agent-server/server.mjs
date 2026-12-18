@@ -263,12 +263,19 @@ export class ZyraAgentServer extends EventEmitter {
   }
 
   runtimeActivity() {
-    const sessions = [...new Set(this.sessions.values())].map(session => session.summary());
+    // Heartbeats need only the retirement counters. Avoid copying every
+    // attached client, request context and turn to answer an identity probe.
+    let activeTurns = 0, backgroundChats = 0, attention = 0, requests = 0;
+    for (const session of new Set(this.sessions.values())) {
+      const view = session.activitySummary?.() ?? session.summary();
+      if (view.latestTurn?.state === 'running') activeTurns++;
+      if (view.backgroundWorkActive) backgroundChats++;
+      if (view.attention) attention++;
+      requests += Number(view.activeRequests) || 0;
+    }
     return {
-      activeTurns: sessions.filter(session => session.latestTurn?.state === 'running').length,
-      backgroundChats: sessions.filter(session => session.backgroundWorkActive).length,
-      attention: sessions.filter(session => session.attention).length,
-      requests: Math.max(0, this.pendingRequests - 1, sessions.reduce((total, session) => total + (Number(session.activeRequests) || 0), 0))
+      activeTurns, backgroundChats, attention,
+      requests: Math.max(0, this.pendingRequests - 1, requests)
         + (this.memoryQueue.active ? 1 : 0),
       workspaceRequests: this.desktopWorkspaceRequests.size + this.appRequests.size,
       externalTools: this.externalTools.sessions.size
@@ -1476,13 +1483,13 @@ class ServerOwnedSession {
         completedAt: null,
         assistantMessageId: null
       };
-      this.server.broadcastCatalogChanged({ canonicalChatId: this.sessionKey, presence: true });
-      this.server.notifyDesktopWorkspaceTurn(this.sessionKey, requestContext.turnId);
       // SDK preflight may compact before it appends the canonical user message.
       // This receipt is a presentation event; the worker remains the transcript writer.
       if (type === 'prompt') this.publish({ type: "zyra_server_prompt_accepted", timingStartedAt: performance.timeOrigin + performance.now(), message: {
         role: "user", content: [{ type: "text", text: String(payload?.prompt || "") }, ...(promptImages || [])], timestamp: Date.now()
       } });
+      this.server.broadcastCatalogChanged({ canonicalChatId: this.sessionKey, presence: true });
+      this.server.notifyDesktopWorkspaceTurn(this.sessionKey, requestContext.turnId);
     }
     try {
       if (type === 'prompt') {
@@ -1712,6 +1719,13 @@ class ServerOwnedSession {
     for (const client of this.clients) {
       this.server.send(client, { type: "session.event", sessionKey: this.sessionKey, ...entry });
     }
+    // A visible Desktop thread can still be hydrating. Send the receipt over
+    // its private session stream before presence, never over catalog.changed.
+    if (event?.type === 'zyra_server_prompt_accepted') {
+      for (const reader of this.server.chatAttention.desktopReaders(this.sessionKey)) {
+        if (!this.clients.has(reader)) this.server.send(reader, { type: "session.event", sessionKey: this.sessionKey, ...entry });
+      }
+    }
     this.server.chatAttention.observe(this, event);
     if (
       publishedRequestContext
@@ -1934,16 +1948,23 @@ class ServerOwnedSession {
     }).filter((entry) => entry.sequence > afterSequence);
   }
 
+  activitySummary() {
+    return {
+      activeRequests: this.activeRequests,
+      latestTurn: this.latestTurn,
+      attention: [...this.pendingUserInputRequestIds].some(id => this.pendingUserInputModes.get(id) !== 'async') ? "user-input" : this.pendingApprovalRequestIds.size > 0 ? "approval" : null,
+      backgroundWorkActive: this.hasBackgroundWork(),
+    };
+  }
+
   summary() {
     return {
+      ...this.activitySummary(),
       sessionKey: this.sessionKey,
       clients: [...this.clients].map((client) => ({ clientId: client.clientId, surface: client.surface, ...(client.displayName ? { displayName: client.displayName } : {}) })),
-      activeRequests: this.activeRequests,
       activeRequestContext: this.activeRequestContext,
       latestTurn: this.latestTurn ? { ...this.latestTurn } : null,
-      attention: [...this.pendingUserInputRequestIds].some(id => this.pendingUserInputModes.get(id) !== 'async') ? "user-input" : this.pendingApprovalRequestIds.size > 0 ? "approval" : null,
       pendingQuestionCount: [...this.pendingUserInputRequestIds].filter(id => this.pendingUserInputModes.get(id) === 'async').length,
-      backgroundWorkActive: this.hasBackgroundWork(),
       latestSequence: this.sequence,
       alive: this.worker.isAlive()
     };

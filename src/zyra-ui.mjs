@@ -587,8 +587,8 @@ export function createZyraUi(options = {}) {
       const banner = new StartupBannerComponent(status, { ...options, theme });
       host.replaceComponents([banner], { clear: true });
     },
-    commands() {
-      appendPanel(commandsPanel(theme, host.width()));
+    commands(all = false) {
+      appendPanel(commandsPanel(theme, host.width(), all));
     },
     status(status) {
       appendPanel(statusPanel(status, theme, host.width()));

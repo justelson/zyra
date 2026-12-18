@@ -567,6 +567,16 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
         composerInsetEnd,
         bottomComposerOverlayActive
     )
+    const draftOwner = useRef<{ session: string; thread: string } | null>(null)
+    const promotingDraft = Boolean(activeComposerSessionId && activeThreadId && draftOwner.current?.session === activeComposerSessionId
+        && draftOwner.current?.thread === activeThreadId && !selectedSessionIsDraft)
+    useLayoutEffect(() => {
+        if (selectedSessionIsDraft && activeComposerSessionId && activeThreadId) {
+            draftOwner.current = { session: activeComposerSessionId, thread: activeThreadId }
+        } else if (!promotingDraft || controller.activeThread?.codexServiceTier || controller.activeThread?.latestTurn) {
+            draftOwner.current = null
+        }
+    }, [activeComposerSessionId, activeThreadId, selectedSessionIsDraft, promotingDraft, controller.activeThread?.codexServiceTier, controller.activeThread?.latestTurn])
     const activeComposerConfiguration = resolveAssistantComposerLaunchConfiguration({
         useSettingsDefaults: selectedSessionIsDraft || newChatHandoffActive,
         settings,
@@ -580,11 +590,14 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
     const selectingChat = useAssistantStoreSelector(state => Boolean(activeComposerSessionId
         && state.selectionRequestSessionId === activeComposerSessionId && state.selectionShellRequestId !== state.selectionRequestId))
     const configurationSequence = useComposerConfigurationSequence(
-        selectedSessionIsDraft && !selectingChat ? null : activeComposerSessionId,
+        // Warm the acknowledgement during drafting. First Send does not
+        // navigate, so it must not restart this request or blank the toolbar.
+        activeComposerSessionId,
         activeThreadId || null, selectionRequestId, selectingChat,
         window.devscope.assistant.selectedConfigurationSequence
     )
-    const awaitingConfiguration = useAssistantStoreSelector(state => configurationSequence === null || state.snapshot.snapshotSequence < configurationSequence)
+    const awaitingConfiguration = useAssistantStoreSelector(state => !(selectedSessionIsDraft && !selectingChat)
+        && (configurationSequence === null || state.snapshot.snapshotSequence < configurationSequence))
     const configurationLoading = awaitingConfiguration || (selectedSessionIsDraft || newChatHandoffActive || !activeComposerSessionId
         ? !preferencesHydrated && !preferencesError || (!newChatHandoffActive && controller.loading)
         : (isLoadingSelectedChat || controller.selectionHydrating || isThreadConnecting)
@@ -1542,7 +1555,8 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
                         availableModels={availableModels}
                         activeModel={activeComposerConfiguration.activeModel}
                         activeEffort={activeComposerConfiguration.activeEffort}
-                        activeFastModeEnabled={activeComposerConfiguration.activeFastModeEnabled}
+                        activeFastModeEnabled={promotingDraft && !controller.activeThread?.codexServiceTier && !controller.activeThread?.latestTurn
+                            ? undefined : activeComposerConfiguration.activeFastModeEnabled}
                         modelsLoading={controller.modelsLoading}
                         latestTurnUsage={newChatHandoffActive ? null : composerContextUsage}
                         runtimeMode={activeComposerConfiguration.runtimeMode}

@@ -296,6 +296,33 @@ function combineInterruptedWork(display: TimelineDisplayRow[], histories: Map<st
     return result
 }
 
+// A managed process can report a new timestamp after its answer or even
+// after the next prompt. Keep the actual status and group by the owning turn.
+// Only move unambiguous command rows, never notices or follow-up messages.
+function placeLateCommands(rows: TimelineRenderRow[], finals: ReadonlyMap<string, string>, working: boolean) {
+    const answers = new Map<string, TimelineRenderRow>()
+    const before = new Map<TimelineRenderRow, TimelineRenderRow[]>()
+    const moved = new Set<TimelineRenderRow>()
+    for (const row of rows) {
+        if (row.kind === 'message') {
+            const { turnId, id, role, phase } = row.message
+            if (role === 'assistant' && turnId && phase !== 'commentary' && (phase === 'final_answer' || (!working && finals.get(turnId) === id)))
+                answers.set(turnId, row)
+            continue
+        }
+        const actions = getRowActivities(row)
+        const turn = actions[0]?.turnId
+        const answer = turn && answers.get(turn)
+        if (!answer || !actions.every(a => a.kind === 'command' && a.turnId === turn && !a.turnTerminalOutcome)) continue
+        const commands = before.get(answer) || []
+        commands.push(row)
+        before.set(answer, commands)
+        moved.add(row)
+    }
+    if (!moved.size) return rows
+    return rows.flatMap(row => moved.has(row) ? [] : [...(before.get(row) || []), row])
+}
+
 export function groupTimelineRowsIntoWorkSummaries(input: {
     rows: TimelineRenderRow[]
     messages: AssistantMessage[]
@@ -317,7 +344,7 @@ export function groupTimelineRowsIntoWorkSummaries(input: {
     } = { ...input, ...prepared, latestAssistantMessageId: latestEnding?.kind === 'message' && latestEnding.peerReply?.fallback ? latestEnding.message.id : input.latestAssistantMessageId }
     // The completed turn record is authoritative. Older desktop transport
     // errors may have left a failed marker before the server finished work.
-    const rows = sourceRows.filter(row => {
+    const filteredRows = sourceRows.filter(row => {
         if (row.kind !== 'activity' || !row.activity.turnId) return true
         return !(row.activity.turnTerminalOutcome === 'failed'
             && turnUsageById?.get(row.activity.turnId)?.state === 'completed')
@@ -331,6 +358,7 @@ export function groupTimelineRowsIntoWorkSummaries(input: {
         messageById,
         resolvedAssistantIdByReference
     )
+    const rows = placeLateCommands(filteredRows, finalByTurn, isWorking)
     // A legacy latest-message pointer may still name the narration before a
     // tool-only reply. Preserve the recovered ending for every task, including
     // historical tasks followed by a new prompt.

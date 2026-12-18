@@ -47,6 +47,9 @@ assert.equal(current().lastSeenCompletedTurnId, null, 'selection alone does not 
 const sender: any = new EventEmitter(); sender.id = 7; sender.isDestroyed = () => false
 const report = (id: string, input: any) => harness.setThreadView(id, input)
 window.focused = false
+await reportDesktopThreadView(sender, { threadId: thread.id, viewing: false, observing: true }, report)
+assert.equal(canonical.at(-1)[1].observing, true)
+assert.equal(canonical.at(-1)[1].viewing, false)
 await reportDesktopThreadView(sender, { threadId: thread.id, viewing: true }, report)
 assert.equal(current().lastSeenCompletedTurnId, null, 'background desktop selection stays unread')
 window.focused = true; window.minimized = true

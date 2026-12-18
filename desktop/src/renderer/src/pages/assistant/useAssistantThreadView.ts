@@ -10,7 +10,12 @@ export function useAssistantThreadView(thread: AssistantThread | null | undefine
     useEffect(() => {
         const report = window.devscope?.assistant?.setThreadView
         if (!threadId || !report) return
-        const update = () => { void report({ threadId, viewing: document.visibilityState === 'visible' && document.hasFocus() }).catch(() => undefined) }
+        // A visible chat beside a focused terminal needs live updates, without
+        // marking completion read or suppressing its notification.
+        const update = () => {
+            const observing = document.visibilityState === 'visible'
+            void report({ threadId, observing, viewing: observing && document.hasFocus() }).catch(() => undefined)
+        }
         const hide = () => { void report({ threadId, viewing: false }).catch(() => undefined) }
         update()
         window.addEventListener('focus', update)

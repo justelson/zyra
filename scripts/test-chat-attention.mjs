@@ -43,6 +43,28 @@ try {
   const begin = turnId => { session.activeRequestContext = { turnId }; worker.emit('event', { type: 'agent_start' }); };
   const end = () => worker.emit('event', { type: 'agent_end', messages: [] });
 
+  const reader = new ZyraAgentServerClient({ stateDirectory: dir, autoStart: false, clientId: 'test:reader', surface: 'desktop' });
+  clients.push(reader);
+  await reader.connect();
+  const receipts = [];
+  reader.on('session-event', entry => receipts.push(entry));
+  const publish = () => session.publish({ type: 'zyra_server_prompt_accepted', message: { role: 'user', content: [{ type: 'text', text: 'from terminal' }] } });
+  await view(reader, true);
+  session.activeRequestContext = { turnId: 'early', localThreadId: 'tui-thread:1' };
+  publish();
+  const connection = [...server.clients.values()].find(client => client.clientId === 'test:reader');
+  connection.canControl = true;
+  await view(reader, false, { observing: true });
+  assert.equal(server.chatAttention.isViewed(id), false, 'side by side updates never claim a read');
+  publish();
+  await view(reader, false);
+  publish();
+  await reader.request('catalog.get', { session: id });
+  assert.equal(receipts.length, 1, 'only the authorized visible reader receives a preflight receipt without attaching');
+  assert.equal(receipts[0].requestContext.turnId, 'early');
+  assert.equal(receipts[0].event.message.content[0].text, 'from terminal');
+  session.pendingOperationEvents.clear();
+  session.activeRequestContext = null;
   await view(phone, true);
   begin('visible-phone'); end();
   let current = await flush();

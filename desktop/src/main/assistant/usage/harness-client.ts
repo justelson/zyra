@@ -1,5 +1,7 @@
 /// <reference types="electron-vite/node" />
 import createWorker from './harness-worker?nodeWorker'
+import { getPricingSnapshot } from '../../../../../src/model-pricing/index.mjs'
+import { refreshModelPricing } from '../../../../../src/model-pricing/refresh.mjs'
 import { app } from 'electron'
 import { join } from 'node:path'
 import type { Worker } from 'node:worker_threads'
@@ -47,11 +49,20 @@ export async function readHarnessUsage(input: UsageSummaryInput, ownedSessionIds
         next.unref()
         scheduleIdleRelease()
     }
+    // Reply with local data immediately. The visible Usage page already polls
+    // during indexing, so a new catalog can be applied without blocking a read.
+    const pricing = getPricingSnapshot()
+    let checking = true
+    void refreshModelPricing({ directory: join(app.getPath('userData'), 'model-catalog') })
+        .then(() => { checking = false }, () => { checking = false })
     const id = ++sequence, current = worker
     return new Promise((resolve,reject) => {
         const timer = setTimeout(() => { pending.delete(id); reject(new Error('Local history is still indexing. Try refreshing.')) },15_000)
         timer.unref()
-        pending.set(id,{resolve,reject,timer})
-        try { current.postMessage({id,input,ownedSessionIds,projectPaths}) } catch { clearTimeout(timer); pending.delete(id); reject(new Error('Could not request local usage.')) }
+        pending.set(id,{resolve(result) {
+            if (checking || pricing !== getPricingSnapshot()) result.summary.pricingPending = true
+            resolve(result)
+        },reject,timer})
+        try { current.postMessage({id,input,ownedSessionIds,projectPaths,pricing}) } catch { clearTimeout(timer); pending.delete(id); reject(new Error('Could not request local usage.')) }
     })
 }

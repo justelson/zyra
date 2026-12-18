@@ -1,13 +1,14 @@
 import { getZyraAvailableModels, getZyraAvailableThinkingLevels, getZyraThinkingLevel, listCustomCommands, listZyraProfiles, listZyraSkills, listZyraThemes } from "./zyra-sdk.mjs";
 import { applyFileMentionSuggestion, getFileMentionSuggestions } from "./file-mentions.mjs";
 import { getModelCompatibilityLabel } from "./model-compatibility.mjs";
-import { ACCESS_MODES, CODEX_MODES, getSlashCommand, INTERRUPT_MODES, listSlashCommandSuggestions, NOTIFICATION_MODES, STATUS_LINE_MODES } from "./slash-commands.mjs";
+import { responseSpeeds, selectedSpeed } from "./terminal-speeds.mjs";
+import { ACCESS_MODES, getSlashCommand, INTERRUPT_MODES, listSlashCommandSuggestions, NOTIFICATION_MODES, STATUS_LINE_MODES } from "./slash-commands.mjs";
 
 // Return cached choices immediately, then refresh only while the picker is in use.
 export function createSlashSuggestions(runtime, onModelsChanged) {
   let nextDiscovery = 0;
   return (text) => {
-    if (/^\/models /i.test(text) && runtime.agentServer?.refreshModels && Date.now() >= nextDiscovery) {
+    if (/^\/(?:models|speed|mode|tier|service-tier|codex-mode) /i.test(text) && runtime.agentServer?.refreshModels && Date.now() >= nextDiscovery) {
       nextDiscovery = Date.now() + 60_000;
       void runtime.agentServer.refreshModels().then(onModelsChanged, () => {
         // Keep the last good catalog. /models refresh reports explicit failures.
@@ -67,8 +68,8 @@ export function getSlashSuggestions(runtime, text) {
     return buildSimpleArgumentSuggestions(ACCESS_MODES, query.slice(command.length), "permission mode");
   }
 
-  if (query.startsWith("/thinking ")) {
-    const prefix = query.slice("/thinking ".length);
+  if (/^\/(thinking|effort) /.test(query)) {
+    const prefix = query.slice(query.indexOf(" ") + 1);
     const active = getZyraThinkingLevel(runtime);
     return getZyraAvailableThinkingLevels(runtime)
       .filter((level) => level.startsWith(prefix))
@@ -122,7 +123,7 @@ export function getSlashSuggestions(runtime, text) {
       .map((value) => ({
         value,
         label: value,
-        description: "web search",
+        description: command.includes("fetch") ? "page fetching" : "web search",
         kind: "argument",
         submitOnEnter: true,
       }));
@@ -133,15 +134,14 @@ export function getSlashSuggestions(runtime, text) {
     return buildSimpleArgumentSuggestions(STATUS_LINE_MODES, query.slice(command.length), "status line mode");
   }
 
-  if (query.startsWith("/mode ") || query.startsWith("/tier ") || query.startsWith("/service-tier ") || query.startsWith("/codex-mode ")) {
-    const command = query.startsWith("/tier ")
-      ? "/tier "
-      : query.startsWith("/service-tier ")
-        ? "/service-tier "
-        : query.startsWith("/codex-mode ")
-          ? "/codex-mode "
-          : "/mode ";
-    return buildSimpleArgumentSuggestions(CODEX_MODES, query.slice(command.length), "Codex mode");
+  if (query.includes(" ") && getSlashCommand(query.split(" ")[0])?.name === "speed") {
+    const prefix = query.slice(query.indexOf(" ") + 1).replace(/[ -]/g, "");
+    const active = selectedSpeed(runtime);
+    return responseSpeeds(runtime).filter(value => value.startsWith(prefix)).map(value => ({
+      value, label: value === "ultrafast" ? "Ultra Fast" : value === "fast" ? "Fast" : "Normal",
+      selected: active === value, description: active === value ? "active" : value === "normal" ? "standard speed" : "may cost more",
+      kind: "argument", submitOnEnter: true,
+    }));
   }
 
   if (query.startsWith("/notifications ") || query.startsWith("/notify ")) {
@@ -193,7 +193,7 @@ export function getSlashSuggestions(runtime, text) {
         const compatibilityLabel = getModelCompatibilityLabel(model);
         return {
           value: `${model.provider}/${model.id}`,
-          label: `${model.provider}/${model.id}`,
+          label: `${model.provider}/${model.id}${responseSpeeds(runtime, model).includes("ultrafast") ? "  Ultra Fast" : ""}`,
           description: compatibilityLabel
             ?? (model.provider === runtime.session.model?.provider && model.id === runtime.session.model?.id
               ? "active"
@@ -205,6 +205,9 @@ export function getSlashSuggestions(runtime, text) {
     return prefix ? models : [...models, custom];
   }
 
+  if (query === "/") return listSlashCommandSuggestions().filter(item =>
+    !(item.value === "/speed" && responseSpeeds(runtime).length === 1 && selectedSpeed(runtime) === "normal")
+    && !(runtime.session?.isStreaming && getSlashCommand(item.value)?.availableDuringTask === false));
   const prefix = query.slice(1);
   const customCommands = listCustomCommands(runtime)
     .filter((command) => !getSlashCommand(command.name))

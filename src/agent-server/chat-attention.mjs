@@ -16,12 +16,13 @@ export class CanonicalChatAttention {
     const key = `${client.connectionId || client.clientId}:${input.viewId || 'main'}`;
     const previous = this.views.get(key);
     const surface = client.surface === 'desktop' && input.surface === 'browser' ? 'browser' : client.surface;
-    if (input.viewing === true) this.views.set(key, { client, surface, canonicalChatId, expiresAt: this.now() + VIEW_LEASE_MS });
+    const passive = !input.viewing && surface === 'desktop' && client.canControl && input.observing === true;
+    if (input.viewing === true || passive) this.views.set(key, { client, surface, canonicalChatId, passive, expiresAt: this.now() + VIEW_LEASE_MS });
     else if (previous?.canonicalChatId === canonicalChatId) this.views.delete(key);
     const turn = this.server.sessions.get(canonicalChatId)?.latestTurn;
     if (input.viewing === true && turn && ['completed', 'interrupted'].includes(turn.state)) this.acknowledge(canonicalChatId, turn.id, turn.completedAt);
     else if (input.viewing === true && !turn && typeof input.seenTurnId === 'string' && input.seenTurnId.length <= 256) this.acknowledge(canonicalChatId, input.seenTurnId, input.seenCompletedAt);
-    if (previous?.canonicalChatId !== (input.viewing ? canonicalChatId : undefined)) {
+    if ((previous?.passive ? undefined : previous?.canonicalChatId) !== (input.viewing ? canonicalChatId : undefined)) {
       for (const id of new Set([previous?.canonicalChatId, canonicalChatId].filter(Boolean))) this.server.broadcastCatalogChanged({ canonicalChatId: id, presence: true });
     }
     return { viewing: this.isViewed(canonicalChatId), lastSeenCompletedTurnId: this.server.catalog.record?.metadata?.[canonicalChatId]?.lastSeenCompletedTurnId || null };
@@ -30,9 +31,17 @@ export class CanonicalChatAttention {
     const clients = new Map();
     for (const [key, view] of this.views) {
       if (view.expiresAt <= this.now() || view.client.socket?.writable === false) { this.views.delete(key); continue; }
-      if (view.canonicalChatId === canonicalChatId) clients.set(`${view.client.clientId}:${view.surface}`, { clientId: view.client.clientId, surface: view.surface });
+      if (!view.passive && view.canonicalChatId === canonicalChatId) clients.set(`${view.client.clientId}:${view.surface}`, { clientId: view.client.clientId, surface: view.surface });
     }
     return [...clients.values()];
+  }
+  desktopReaders(id) {
+    const readers = new Set();
+    for (const { canonicalChatId, client, surface, expiresAt } of this.views.values()) {
+      if (canonicalChatId === id && surface === 'desktop' && expiresAt > this.now()
+          && client.authenticated && client.canControl && client.socket?.writable) readers.add(client);
+    }
+    return readers;
   }
   isViewed(id) { return this.viewers(id).length > 0; }
   drop(client) {

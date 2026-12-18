@@ -1,5 +1,7 @@
 import { createTuiModelCatalog, createTuiModelRefresher, resolveTuiModel } from './tui-model-catalog.mjs';
-import { newChatDefaults, writeComposerDefaults } from './composer-defaults.mjs';
+import { responseSpeeds } from "../terminal-speeds.mjs";
+import { createTuiPredictions } from './tui-predictions.mjs';
+import { readComposerDefaults, newChatDefaults, writeComposerDefaults } from './composer-defaults.mjs';
 import { normalizeCodexServiceTierPreference } from '../codex-service-tier-preference.mjs';
 import { tuiHistoryCoverage, isCoveredTuiEvent, normalizeTuiQueue, tuiSnapshotEvents } from './tui-recovery.mjs';
 import { TuiApprovals } from './tui-approvals.mjs';
@@ -62,7 +64,7 @@ export async function createZyraTuiClientRuntime(options = {}) {
     const recent = await client.request("catalog.list", { project, limit: 1 });
     sessionSelector = recent.chats?.[0]?.sessionPath || recent.chats?.[0]?.canonicalChatId;
   }
-  const sharedRoot = client.paths.channel === 'desktop' ? client.paths.stateDirectory : null;
+  const sharedRoot = !options.noSession && client.paths.channel === 'desktop' ? client.paths.stateDirectory : null;
   const saved = sharedRoot && !sessionSelector && !options.noSession ? newChatDefaults(sharedRoot) : {};
   const localThreadId = `tui-thread:${randomUUID()}`;
   const attached = await client.attach({
@@ -75,10 +77,10 @@ export async function createZyraTuiClientRuntime(options = {}) {
     thinking: options.thinking || saved.thinking || preferences.thinking,
     codexServiceTier: requestedChatConfig.codexServiceTier || saved.codexServiceTier || preferences.codexServiceTier,
     ...(saved.runtimeMode && !options.profile ? { runtimeMode: saved.runtimeMode } : {}),
-    profile: preferences.profile || "default",
+    profile: options.profile || saved.profile || preferences.profile || "default",
     ...requestedPermissionFields,
-    webSearch: preferences.webSearch,
-    webFetch: preferences.webFetch,
+    webSearch: options.webSearch != null || process.env.ZYRA_WEBSEARCH || process.env.ZYRA_WEB_SEARCH ? preferences.webSearch : saved.webSearch ?? preferences.webSearch,
+    webFetch: options.webFetch != null || process.env.ZYRA_WEBFETCH || process.env.ZYRA_WEB_FETCH ? preferences.webFetch : saved.webFetch ?? preferences.webFetch,
     lastSequence: 0
   });
   const connected = asRecord(attached.connected) || {};
@@ -151,6 +153,9 @@ export async function createZyraTuiClientRuntime(options = {}) {
 
   let currentPresence = asRecord(attached.presence);
   let activeTurnId = asString(asRecord(attached.activeRequestContext)?.turnId) || activeTurnFromPresence(currentPresence);
+  const predictions = createTuiPredictions(sharedRoot, canonicalChatId, () => {
+    for (const listener of eventListeners) listener({ type: "zyra_prediction_changed" });
+  });
   let settledTurnId = currentPresence?.latestTurn?.state !== "running" ? asString(currentPresence?.latestTurn?.id) : null;
   let remotelyAttached = true;
   let reconnectDetached = () => Promise.resolve();
@@ -641,6 +646,9 @@ export async function createZyraTuiClientRuntime(options = {}) {
     if (sharedRoot && remember && !options.noSession) {
       try {
         writeComposerDefaults(sharedRoot, {
+          assistantProductProfile: patch.profile,
+          assistantDefaultWebSearch: patch.webSearch,
+          assistantDefaultWebFetch: patch.webFetch,
           assistantDefaultModel: patch.model,
           assistantDefaultEffort: patch.thinking,
           assistantDefaultRuntimeMode: patch.runtimeMode,
@@ -747,7 +755,10 @@ export async function createZyraTuiClientRuntime(options = {}) {
       let preserveServerOwnedTurn = false;
       activeTurnId = turnId;
       try {
-        return await request("prompt", {
+        const predictPrompts = promptOptions.source !== "print" && predictions.enabled();
+        const result = await request("prompt", {
+          ...(predictPrompts ? { predictPrompts } : {}),
+          ...(sharedRoot ? { reasoningSummary: readComposerDefaults(sharedRoot).assistantReasoningSummary } : {}),
           prompt,
           images: promptOptions.images,
           model: `${currentModel.provider}/${currentModel.id}`,
@@ -758,6 +769,8 @@ export async function createZyraTuiClientRuntime(options = {}) {
           webFetch: runtime.webFetch,
           turnId
         }, { turnId, localThreadId: runtime.localThreadId });
+        if (!disposed && predictPrompts && (!activeTurnId || activeTurnId === turnId) && settledTurnId === turnId) predictions.receive(turnId, result);
+        return result;
       } catch (error) {
         preserveServerOwnedTurn = isAgentServerTransportFailure(error);
         throw error;
@@ -796,7 +809,11 @@ export async function createZyraTuiClientRuntime(options = {}) {
       const previousModel = currentModel;
       currentModel = nextModel;
       try {
-        await syncRemoteChatConfig({ model: `${nextModel.provider}/${nextModel.id}` });
+        const unsupported = currentServiceTier === "ultrafast" || currentServiceTier === "priority"
+          ? !responseSpeeds(runtime, nextModel).includes(currentServiceTier === "ultrafast" ? "ultrafast" : "fast")
+            || nextModel.provider !== "openai-codex"
+          : false;
+        await syncRemoteChatConfig({ model: `${nextModel.provider}/${nextModel.id}`, ...(unsupported ? { codexServiceTier: "default" } : {}) });
       } catch (error) {
         if (currentModel === nextModel) currentModel = previousModel;
         throw error;
@@ -809,6 +826,7 @@ export async function createZyraTuiClientRuntime(options = {}) {
       clearTimeout(reconnectTimer);
       void client.request('session.view', { session: canonicalChatId, viewId: 'main', viewing: false }).catch(() => undefined);
       disposed = true;
+      predictions.dispose();
       client.off("session-event", onServerEvent);
       client.off("disconnect", onDisconnect);
       approvals.dispose();
@@ -861,6 +879,8 @@ export async function createZyraTuiClientRuntime(options = {}) {
     set: (value) => { workflowDefinitions = normalizeDefinitions(value); }
   });
   const terminalTheme = resolveTerminalTheme(preferences.terminalTheme, { root: defaults.root, project });
+  let interruptMode = options.interruptMode || process.env.ZYRA_INTERRUPT_MODE || process.env.ZYRA_INTERRUPT
+    ? preferences.interruptMode : null;
   const runtime = {
     session,
     responseTimings,
@@ -897,7 +917,19 @@ export async function createZyraTuiClientRuntime(options = {}) {
     set webFetch(value) { currentWebFetch = Boolean(value); queueRemoteChatConfigSync({ webFetch: currentWebFetch }); },
     statusLine: preferences.statusLine,
     notifications: preferences.notifications,
-    interruptMode: preferences.interruptMode,
+    get interruptMode() {
+      return interruptMode ?? (sharedRoot && readComposerDefaults(sharedRoot).assistantBusyMessageMode || preferences.interruptMode);
+    },
+    set interruptMode(value) {
+      interruptMode = value;
+      if (sharedRoot) {
+        try {
+          writeComposerDefaults(sharedRoot, { assistantBusyMessageMode: value });
+          interruptMode = null;
+        } catch { /* Use the session choice even with a read-only profile. */ }
+      }
+    },
+    getPromptPrediction: () => activeTurnId ? null : predictions.preview(settledTurnId),
     get codexServiceTier() { return currentServiceTier; },
     set codexServiceTier(value) { currentServiceTier = normalizeCodexServiceTierPreference(value) || 'default'; queueRemoteChatConfigSync({ codexServiceTier: currentServiceTier }); },
     codexServiceTierState: { get value() { return currentServiceTier; }, set value(value) { currentServiceTier = normalizeCodexServiceTierPreference(value) || 'default'; queueRemoteChatConfigSync({ codexServiceTier: currentServiceTier }); } },

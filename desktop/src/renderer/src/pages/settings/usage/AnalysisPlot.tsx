@@ -210,7 +210,7 @@ export function AnalysisPlot({
         >
             <svg aria-hidden="true" width="100%" height="100%">
                 {drawing}
-                {point && (active || selection) && (
+                {drawing && point && (active || selection) && (
                     <g className="pin">
                         {!active && selection && (
                             <rect

@@ -32,8 +32,8 @@ export class LinesPanelComponent {
   }
 }
 
-export function commandsPanel(theme = fallbackTheme, width = 100) {
-  return new LinesPanelComponent(`commands-${Date.now()}`, renderCommandsBox(theme, width, listSlashCommands()));
+export function commandsPanel(theme = fallbackTheme, width = 100, all = false) {
+  return new LinesPanelComponent(`commands-${Date.now()}`, renderCommandsBox(theme, width, listSlashCommands({ essentials: !all }), all));
 }
 
 export function statusPanel(status, theme = fallbackTheme, width = 100) {

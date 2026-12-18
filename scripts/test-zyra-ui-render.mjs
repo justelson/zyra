@@ -1374,6 +1374,10 @@ function runStaticPanelsThroughHostRegression() {
     usage: {},
   });
   ui.commands();
+  const short = ui._debugRenderLinesForTests(90).map(stripAnsi).join("\n");
+  assert.match(short, /\/help all/);
+  assert.doesNotMatch(short, /\/websearch/);
+  ui.commands(true);
   const plain = ui._debugRenderLinesForTests(90).map(stripAnsi).join("\n");
   assert.match(plain, /Zyra thread/);
   assert.match(plain, /Slash commands/);
@@ -1386,7 +1390,7 @@ function runStaticPanelsThroughHostRegression() {
   assert.doesNotMatch(plain, /\/memory sources/);
   assert.doesNotMatch(plain, /\/memory jobs/);
   assert.doesNotMatch(plain, /\/memory reset/);
-  assert.match(plain, /\/compact \[notes\]\s+compact active context/);
+  assert.match(plain, /\/compact \[notes\]\s+summarize this chat to free context/);
   assert.match(plain, /\/consolidate\s+consolidate Zyra memory/);
 }
 
@@ -2865,13 +2869,12 @@ function runSessionCommandRenameRegression() {
   const values = getSlashSuggestions(runtime, "/").map((item) => item.value);
   const canonicalNames = values.map((value) => getSlashCommand(value)?.name ?? value);
   assert.equal(new Set(canonicalNames).size, canonicalNames.length, "the root slash menu should show each command once");
-  assert.equal(values.includes("/session"), true);
+  for (const advanced of ["/session", "/memory", "/web", "/websearch", "/webfetch", "/consolidate"]) {
+    assert.ok(!values.includes(advanced));
+    assert.ok(getSlashSuggestions(runtime, advanced).some(item => item.value === advanced));
+  }
   assert.equal(values.includes("/chat"), true);
   assert.equal(values.includes("/status"), false);
-  assert.equal(values.includes("/memory"), true);
-  assert.equal(values.includes("/web"), true);
-  assert.equal(values.includes("/websearch"), true);
-  assert.equal(values.includes("/webfetch"), true);
   assert.equal(values.includes("/quit"), false, "aliases should not duplicate canonical commands in the root menu");
   assert.deepEqual(getSlashSuggestions(runtime, "/q").map((item) => item.value), ["/quit"], "typing an alias should still reveal it");
   assert.deepEqual(getSlashSuggestions(runtime, "/he").map((item) => item.value), ["/help"], "aliases should remain searchable");
@@ -2880,7 +2883,6 @@ function runSessionCommandRenameRegression() {
   assert.deepEqual(getSlashSuggestions(runtime, "/webfetch ").map((item) => item.value), ["on", "off"]);
   assert.equal(values.some((value) => value.startsWith("/memory ")), false);
   assert.equal(values.includes("/compact"), true);
-  assert.equal(values.includes("/consolidate"), true);
 }
 
 function wait(ms) {

@@ -47,7 +47,8 @@ window.fixtureResize=async()=>{await flush();await flush()}
 window.fixtureGeometry=()=>{
  const page=document.querySelector('.zyra-settings-page-column').getBoundingClientRect(),chart=document.querySelector('#graph').getBoundingClientRect()
  check(document.documentElement.scrollWidth<=innerWidth+1,'page has no horizontal overflow')
- check(document.querySelectorAll('.zyra-settings-page-column').length===1&&page.width<=1111,'one shared Providers frame')
+ check(document.querySelectorAll('.zyra-settings-page-column').length===1&&page.width<=761&&(innerWidth<850||page.width===760),'one shared Providers frame')
+ check(document.querySelector('nav [aria-label="Refresh usage"]')&&!document.querySelector('.actions [aria-label="Refresh usage"]'),'refresh lives alongside settings tabs')
  check(chart.width>200&&chart.right<=page.right+1&&chart.left>=page.left-1,'chart fits parent')
  const stats=document.querySelectorAll('#metrics .stat')
  check(stats.length===4&&stats[3].getBoundingClientRect().right<=page.right+1,'metrics fit the column')

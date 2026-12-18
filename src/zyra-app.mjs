@@ -94,7 +94,7 @@ function parse(argv) {
     } else if (arg === "--model" && args[i + 1]) {
       model = args[i + 1];
       i += 1;
-    } else if ((arg === "--mode" || arg === "--service-tier" || arg === "--tier" || arg === "--codex-tier") && args[i + 1]) {
+    } else if ((arg === "--speed" || arg === "--mode" || arg === "--service-tier" || arg === "--tier" || arg === "--codex-tier") && args[i + 1]) {
       serviceTier = args[i + 1];
       i += 1;
     } else if (arg === "--fast") {
@@ -302,6 +302,11 @@ async function runMain() {
     runtime.agentServer?.setUserInputHandler?.((request, options) => ui.requestUserInput?.(request, options) || { answers: {}, cancelled: true });
     const forward = (event) => {
       timingDisplay?.observe(event);
+      if (event.type === "session_config" || event.type === "zyra_prediction_changed") {
+        ui.refreshModelSuggestions?.();
+        ui.refreshInput?.();
+        if (event.type === "zyra_prediction_changed") return;
+      }
       handler(event);
       terminalTitle.fromEvent(event, runtime);
     };
@@ -530,10 +535,15 @@ async function runMain() {
     ]);
   };
 
+  const suggestionsFor = (owner) => createSlashSuggestions(owner, () => {
+    if (runtime === owner) ui.refreshModelSuggestions?.();
+  });
+  let suggestions = suggestionsFor(runtime);
   const replaceRuntime = (nextRuntime) => {
     unsubscribe?.();
     runtime.session.dispose();
     runtime = nextRuntime;
+    suggestions = suggestionsFor(runtime);
     runtime.agentServer?.setViewed?.(terminalFocused);
     ui.setTheme(runtime.terminalTheme);
     ui.resetSession(describeRuntime(runtime));
@@ -653,7 +663,7 @@ async function runMain() {
     }
     return false;
   }, {
-    suggestions: createSlashSuggestions(runtime, () => ui.refreshModelSuggestions?.()),
+    suggestions: text => suggestions(text),
     applySuggestion: applySlashSuggestion,
     onSuggestionSelect: (item) => {
       if (item?.kind === "theme" && item.previewTheme) {
@@ -665,6 +675,7 @@ async function runMain() {
       }
     },
     statusLine: (width, state) => renderStatusLine(runtime, width, state),
+    getPromptPrediction: () => runtime.getPromptPrediction?.(),
     isRunActive: () => activeRun || runtime.session.isStreaming,
     shouldEchoUserMessage: () => !activeRun,
     getQueuedMessages: () => getQueuedMessages(runtime),

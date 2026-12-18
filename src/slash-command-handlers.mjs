@@ -1,3 +1,4 @@
+import { responseSpeeds, selectedSpeed, openCodeRoutes } from "./terminal-speeds.mjs";
 import { formatTuiResponseTimings } from './diagnostics/tui-response-summary.mjs';
 import {
   buildSessionInfo,
@@ -100,8 +101,8 @@ async function handleSlashCommand(runtime, ui, text, parsed, controls = {}) {
   }
 
   switch (name) {
-    case "commands":
-      ui.commands();
+    case "help":
+      ui.commands(arg === "all");
       return true;
     case "jobs":
       return runJobs(runtime, ui, arg);
@@ -157,7 +158,7 @@ async function handleSlashCommand(runtime, ui, text, parsed, controls = {}) {
       return runWebFetch(runtime, ui, arg);
     case "auth":
       return runAuth(runtime, ui, arg, controls);
-    case "codexusage":
+    case "usage":
       return runCodexUsage(ui);
     case "codexresets":
       return runCodexResets(ui);
@@ -192,7 +193,7 @@ async function handleSlashCommand(runtime, ui, text, parsed, controls = {}) {
       return true;
     case "thinking":
       return runThinking(runtime, ui, arg);
-    case "mode":
+    case "speed":
       return runMode(runtime, ui, arg);
     case "access":
       return runAccess(runtime, ui, arg);
@@ -649,13 +650,25 @@ function runThinking(runtime, ui, arg) {
   return true;
 }
 
-function runMode(runtime, ui, arg) {
+async function runMode(runtime, ui, arg) {
+  const options = responseSpeeds(runtime);
+  const speed = arg.toLowerCase().replace(/[ -]/g, "");
   if (!arg) {
-    ui.info(`Mode: ${describeRuntime(runtime).codexServiceTier}. Use /mode normal|fast|cheap|auto.`);
+    ui.info(`Speed: ${selectedSpeed(runtime)}. Use /speed ${options.join(" | ")}.`);
     return true;
   }
-  const mode = setCodexMode(runtime, arg);
-  ui.info(`Mode: ${mode}. Fast uses Codex priority service tier and can cost more.`);
+  if (!options.includes(speed)) {
+    ui.info(`Available speeds for this model: ${options.join(", ")}.`);
+    return true;
+  }
+  const routes = openCodeRoutes(runtime);
+  if (routes) {
+    await setModel(runtime, "opencode-harness/" + routes[speed]);
+    ui.info("Speed: " + (speed === "ultrafast" ? "Ultra Fast" : speed) + ".");
+    return true;
+  }
+  const mode = setCodexMode(runtime, speed);
+  ui.info(`Speed: ${mode}.${speed === "normal" ? "" : " Higher speeds can cost more."}`);
   return true;
 }
 

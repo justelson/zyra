@@ -77,7 +77,7 @@ export const AssistantConversationComposerPane = memo(function AssistantConversa
     activeModel: string | undefined
     activeEffort?: AssistantReasoningEffort | null
     questionThread?: Pick<AssistantThreadShell, 'model' | 'thinking' | 'latestTurn'> | null
-    activeFastModeEnabled: AssistantSpeedPreference
+    activeFastModeEnabled?: AssistantSpeedPreference
     modelsLoading: boolean
     latestTurnUsage?: AssistantTurnUsage | null
     runtimeMode: AssistantRuntimeMode

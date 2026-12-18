@@ -91,10 +91,11 @@ function getStatusLineTheme(runtime) {
 }
 
 function formatCodexMode(runtime) {
+  if (runtime.session?.model?.provider && runtime.session.model.provider !== "openai-codex") return "";
   const tier = String(runtime.codexServiceTierState?.value ?? runtime.codexServiceTier ?? "").toLowerCase();
   if (tier === "ultrafast") return "Ultra Fast";
   if (tier === "priority" || tier === "fast") return "fast";
-  if (tier === "flex" || tier === "cheap") return "cheap";
+  if (tier === "flex" || tier === "cheap") return "flex";
   if (tier === "auto") return "auto";
   return "";
 }

@@ -34,9 +34,15 @@ export function AgentUpdateDialog({ plan, kind, busy = false, checking = false, 
         })
         return () => { remove(); document.body.style.overflow = previous }
     }, [busy, onLater])
+    const installing = busy && kind === 'install'
     return <NativeOverlayPortal onReady={() => { if (ref.current && !ref.current.open) { ref.current.showModal(); ref.current.querySelector<HTMLButtonElement>('[data-update-later]')?.focus() } }}>
-        <dialog ref={ref} className="update-install-confirmation" aria-labelledby={titleId} aria-describedby={descriptionId} aria-busy={busy || checking}
+        <dialog ref={ref} className="update-install-confirmation" data-installing={installing || undefined} aria-labelledby={titleId} aria-describedby={descriptionId} aria-busy={busy || checking}
             onCancel={event => { event.preventDefault(); cancel() }}>
+            {installing ? <div className="install-handoff" role="status">
+                <Loader2 size={24} className="motion-safe:animate-spin" aria-hidden="true" />
+                <h2 id={titleId}>Starting installation…</h2>
+                <p id={descriptionId}>Zyra is saving your work and closing for the update.</p>
+            </div> : <>
             <header>
                 <div className="agent-update-heading"><h2 id={titleId}>{plan?.repair ? 'Repair installation?' : kind === 'install' ? 'Install update?' : 'Update agent?'}</h2>
                     <SettingsInfoTooltip label="About this update">{plan?.repair ? 'The prior agent has stopped. Repair replaces files without starting work. Later keeps the installation paused.' : 'Save unsent messages and unsaved edits first. Stop all ends agent-owned work in this installation only. Chat history stays. Later keeps work running.'}</SettingsInfoTooltip>
@@ -63,6 +69,7 @@ export function AgentUpdateDialog({ plan, kind, busy = false, checking = false, 
                         {busy ? 'Preparing…' : blocked ? 'Stop all and update' : plan?.repair ? 'Repair and restart' : kind === 'install' ? 'Restart and install' : 'Update agent'}
                     </button>}
             </footer>
+            </> }
         </dialog>
     </NativeOverlayPortal>
 }

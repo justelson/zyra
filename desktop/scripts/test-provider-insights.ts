@@ -3,7 +3,7 @@ import { buildUsageSummary } from '../src/shared/assistant/usage-summary'
 import { normalizeCodexUsageStats } from '../../src/chatgpt-account.mjs'
 import type { ChatGptAccountProfile } from '../src/shared/onboarding/contracts'
 import { capture, windowsFor, forecast, hour } from '../src/renderer/src/pages/settings/insights/forecast'
-import { groups, previousPeriod, subset, usageCsv } from '../src/renderer/src/pages/settings/usage/analysis-data'
+import { chartGroups, chartSeries, groups, previousPeriod, subset, usageCsv } from '../src/renderer/src/pages/settings/usage/analysis-data'
 const now = Date.parse('2026-01-11T12:00:00Z')
 const date = (offset: number) => new Date(now + offset * hour).toISOString()
 function sample(offset: number, short: number, long: number): ChatGptAccountProfile {
@@ -67,4 +67,13 @@ assert.equal(subset(summary, (r) => r.provider === 'openai').totals.output, 9)
 assert.equal(groups(summary, 'model', 'requests')[0].share, 0.5)
 assert.equal(groups(summary, 'model', 'output')[0].share, 1)
 assert.match(usageCsv(summary), /"'=formula"/)
+const dense = buildUsageSummary(Array.from({length:54}, (_, i) => ({
+    id:String(i), model:'openai/model-'+i, requestedAt:date(-1-i), usage:{outputTokens:i+1}
+})), {days:90}, new Date(now))
+const legend = chartGroups(groups(dense, 'model', 'tokens'))
+assert.equal(legend.length, 5)
+assert.equal(legend[4].members.length, 50)
+const series = chartSeries(dense, 'model', legend)
+dense.daily.forEach((day,i) => assert.equal(series.reduce((sum,s) => sum + s.daily[i].tokens,0),day.tokens))
+assert.equal(usageCsv(dense).split('\n').length,55)
 console.log('Provider insights: observation boundaries, coupled windows, credit balance, date selection, totals and CSV pass')

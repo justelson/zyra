@@ -3009,6 +3009,7 @@ export class ZyraRuntime extends EventEmitter {
     private getAgentServerConnection(root: string): DesktopAgentServerConnection {
         if (!this.agentServerConnection) {
             this.agentServerConnection = new DesktopAgentServerConnection(root, {
+                onViewedPrompt: (sessionKey, entry) => this.emit('viewed.prompt', sessionKey, entry),
                 onChatAttention: (notice) => this.emit('chat.attention', notice),
                 handleAppOperation: async request => {
                     if (!this.appOperationHandler) throw new Error('Desktop app operations are unavailable.')

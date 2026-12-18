@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { ChevronRight } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -5,7 +6,7 @@ import { readSettingsReturnLocation, settingsDetailNavigationState } from './set
 import { preloadSettingsRoute } from './settings-route-loaders'
 import { SETTINGS_PAGE_VIEWS, settingsPageViewIsActive, type SettingsPageFamily } from './settings-page-views'
 
-export function SettingsPageTabs({ family }: { family: SettingsPageFamily }) {
+export function SettingsPageTabs({ family, trailing }: { family: SettingsPageFamily; trailing?: ReactNode }) {
     const location = useLocation()
     const { pathname } = location
     const origin = readSettingsReturnLocation(location.state)
@@ -20,6 +21,7 @@ export function SettingsPageTabs({ family }: { family: SettingsPageFamily }) {
                 {view.label}
             </Link>
         })}
+        {trailing}
     </nav>
 }
 

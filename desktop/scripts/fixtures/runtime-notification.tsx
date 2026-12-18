@@ -87,5 +87,10 @@ const assert = (condition: unknown, message: string) => { if (!condition) throw 
     await publish({ phase: 'ready', connection: 'connected', lastConfirmedAt: new Date().toISOString() })
     assert(!document.querySelector('[role="status"]'), 'Healthy connection with no pending update clears the notice')
     assert(getComputedStyle(wordmark).color === 'rgb(70, 190, 130)', 'Resolved connected wordmark stays green')
+    await publish({ phase: 'ready', connection: 'connected', lastConfirmedAt: new Date(Date.now() - 46_000).toISOString() })
+    status = { phase: 'ready', connection: 'connected', lastConfirmedAt: new Date().toISOString() }
+    window.dispatchEvent(new Event('focus'))
+    await pause()
+    assert(getComputedStyle(wordmark).color === 'rgb(70, 190, 130)', 'focus recovers a missed main-process heartbeat')
     return ['connected wordmark stays green during a pending update', 'notification stays at the upper-right edge without animation', 'informational update expires after six seconds', 'close button dismisses the update and heartbeats do not repeat it', 'connection problems persist through checking, failure and unknown status', 'disconnected and stale status never appear green', 'delayed heartbeat preserves connected identity and uses warning color', 'resolved state clears the notification']
 })()

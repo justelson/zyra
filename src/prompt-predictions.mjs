@@ -1,4 +1,4 @@
-// Private response trailer. Only the initiating desktop receives its parsed values.
+// Private response trailer. Only the initiating client receives its parsed values.
 // Keep this instruction constant across turns so the prompt prefix stays reusable.
 const marker = '[[zyra-next]]'
 const guidance = [

@@ -32,6 +32,12 @@ export const format = (t: UsageTotals, m: Measure) =>
               ? 'Unmetered'
               : formatUsageTokens(t.output) + (t.meteredTurns < t.turns ? ' *' : '')
           : formatUsageMeasurement(t, m)
+const compactUsd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', notation: 'compact', maximumFractionDigits: 2 })
+export function compact(t: UsageTotals, metric: Measure) {
+    if (metric === 'cost' && t.costUsd >= 1000) return compactUsd.format(t.costUsd) + (t.pricedTurns < t.turns ? ' *' : '')
+    if (metric === 'requests' && t.turns >= 1_000_000) return formatUsageTokens(t.turns)
+    return format(t, metric)
+}
 export const dates = (days: { date: string }[]) =>
     days.length > 1
         ? formatUsageDate(days[0].date) + ' – ' + formatUsageDate(days[days.length - 1].date)
@@ -42,7 +48,8 @@ export function groups(s: UsageSummary, mode: Dimension, m: Measure, source = s)
     const rows = groupUsageRows(s, mode, m === 'cost' ? 'cost' : 'tokens')
     const palette = ['var(--a)', 'var(--b)', 'var(--c)', 'var(--d)', 'var(--e)', '#c8d364', '#e68077', '#76badd', '#be8ad4']
     const all = source === s ? rows : groupUsageRows(source, mode, 'tokens')
-    const unique = new Set(all.map((r) => r.label))
+    const counts = new Map<string, number>()
+    for (const row of all) counts.set(row.label, (counts.get(row.label) || 0) + 1)
     const colors = new Map(
         all
             .map((r) => r.id)
@@ -53,13 +60,39 @@ export function groups(s: UsageSummary, mode: Dimension, m: Measure, source = s)
         .map((r) => ({
             ...r,
             label:
-                mode === 'model' && unique.size < all.length && all.some((o) => o.id !== r.id && o.label === r.label)
+                mode === 'model' && (counts.get(r.label) || 0) > 1
                     ? r.label + ' · ' + usageProviderLabel(r.provider || 'unknown')
                     : r.label,
             color: colors.get(r.id)!,
             share: value(s.totals, m) ? value(r.totals, m) / value(s.totals, m) : 0
         }))
         .sort((a, b) => value(b.totals, m) - value(a.totals, m))
+}
+// Keep every model in the table and export. Only the chart combines the
+// smaller series, with the same membership for every date and comparison.
+export function chartGroups(rows: ReturnType<typeof groups>) {
+    const top = rows.length > 5 ? rows.slice(0, 4) : rows
+    const items = top.map(({ id, label, color }) => ({ id, label, color, members: [id] }))
+    if (rows.length > top.length) {
+        const members = rows.slice(top.length).map(r => r.id)
+        items.push({ id: '@other', label: 'Other (' + members.length + ')', color: 'var(--muted)', members })
+    }
+    return items
+}
+export function chartSeries(source: UsageSummary, dim: Dimension, legend: ReturnType<typeof chartGroups>) {
+    const dates = new Map(source.daily.map((day, i) => [day.date, i]))
+    const members = new Map<string, UsageSummary['daily']>()
+    const series = legend.map(({ id, label, color, members: ids }) => {
+        const daily = source.daily.map(({ date }) => ({ date, ...emptyUsageTotals() }))
+        for (const member of ids) members.set(member, daily)
+        return { id, name: label, color, daily }
+    })
+    for (const row of source.dayModels || []) {
+        const day = dates.get(row.date)
+        const daily = members.get(identity(row, dim))
+        if (daily && day !== undefined) add(daily[day], row)
+    }
+    return series
 }
 const fields = Object.keys(emptyUsageTotals()) as (keyof UsageTotals)[]
 export function add(target: UsageTotals, t: UsageTotals) {

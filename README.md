@@ -75,7 +75,11 @@ zyra --update                # install the latest release
 
 Resumed chats keep their permission mode. An explicit startup flag overrides it for that chat; use `/access` to change it inside the TUI.
 
-Type `/` in a chat to find commands and discovered Agent Skills. Project commands live in `.zyra/commands`; project skills can come from `.zyra/skills`, `.agents/skills`, or `.pi/skills`. See the [agents, skills, and workflows guide](docs/guides/subagents-workflows.md).
+Type `/` for common actions. Start typing a command name to search everything, including project commands and `/skill:` entries. Use `/help all` for the full built-in list. `/speed` shows the current model's available speeds. The old `/mode` shortcut still works.
+
+When connected to Desktop, the terminal follows the Prompt prediction switch in Settings > Beta. Tab inserts an editable suggestion without sending it. With several choices, use the arrow keys or tap Tab then 1 to 5 to preview another. Esc hides suggestions and Tab restores them.
+
+Project commands live in `.zyra/commands`; project skills can come from `.zyra/skills`, `.agents/skills`, or `.pi/skills`. See the [agents, skills, and workflows guide](docs/guides/subagents-workflows.md).
 
 ## Desktop
 

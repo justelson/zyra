@@ -176,7 +176,12 @@ const render = () => flushSync(() => root.render(<SettingsProvider><Fixture /></
     if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
         check(motion?.effect?.getTiming().duration === 460 && pane.getAnimations()[0] === motion, 'New Chat keeps the original 460ms motion through ID assignment')
     }
-    centered = false; sessionId = 'other-history'; render()
+    threadId = 'new-chat-thread'; render(); await sleep()
+    confirmations.at(-1)!(snapshotSequence); await sleep()
+    latestTurnSpeed = true; controller.setFastModeEnabled(true); await sleep()
+    centered = false; defaults = false; render()
+    check(!controller.configurationLoading && controller.effectiveSpeed === true && controller.selectedModel === first, 'first send preserves confirmed draft model and speed without a loading frame')
+    threadId = undefined; defaults = true; sessionId = 'other-history'; render()
     check(!pane.getAnimations().length, 'opening saved history does not animate from the previous chat')
     check(readyBeforeConnection, 'known thread settings appear without waiting for a connection')
     const trigger = document.querySelector('.assistant-composer-footer-model-summary')!.closest('button')!

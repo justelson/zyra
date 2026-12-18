@@ -1,3 +1,4 @@
+import { managedCommandStart } from '@shared/assistant/activity-settlement'
 import { stripSidebarBrowserContext } from '@shared/assistant/browser-context'
 import { isSupportingAgentMessage } from '@shared/assistant/thread-message'
 import { visibleSkillContextMessages } from '@shared/assistant/skill-context-presentation'
@@ -813,7 +814,10 @@ export function getTimelineEntries(
     userInputs: AssistantPendingUserInput[] = []
 ): TimelineEntry[] {
     const renderedMessages = visibleSkillContextMessages(messages).filter(shouldRenderMessage)
-    const renderedActivities = activities.filter(shouldRenderActivity)
+    const renderedActivities = activities.filter(shouldRenderActivity).map(activity => {
+        const createdAt = managedCommandStart(activity.kind, activity.payload, activity.createdAt)
+        return createdAt === activity.createdAt ? activity : { ...activity, createdAt }
+    })
     const chronologicalActivities = [...renderedActivities].reverse()
     const visibleMessageIds = new Set(renderedMessages.map((message) => message.id))
     const visibleTurnIds = new Set([

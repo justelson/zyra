@@ -59,6 +59,19 @@ const table = '### Standard pricing data\n'+header+'\n| --- | --- | --- | --- | 
 assert.equal(parseOpenAIPricing(table).models['gpt-synthetic-0'].tiers.standard.long.input, 9);
 assert.throws(() => parseOpenAIPricing(table.replace('$3.00', '$oops')), /Invalid/);
 assert.throws(() => parseOpenAIPricing('login page'), /Invalid/);
+const updatedFormat = [
+  '### Standard pricing data',
+  '| Model | Short context input | Short context output | Short context cached input | Short context 30m write | Short context 12h write |',
+  '| gpt-next | $2 | $10 | $0.10 | $2.50 | $5 |',
+  '| Model | Input | Output | Cached input |',
+  '| gpt-flat | $1 | $4 | $0.20 |',
+  '### Batch pricing data', '#### Flex', '| Model | Input | Output | Cached input |', '| gpt-flat | $0.50 | $2 | $0.10 |'
+].join('\n');
+const rates = parseOpenAIPricing(updatedFormat).models;
+assert.equal(rates['gpt-next'].tiers.standard.short.cacheWrite, 2.5);
+assert.equal(rates['gpt-flat'].tiers.flex.short.input, .5);
+assert.equal(rates['gpt-flat'].tiers.standard.short.output, 4);
+assert.ok(getModelPricing('gpt-6.3-astra')?.tiers.standard.long);
 const directory = await mkdtemp(join(tmpdir(), 'zyra-pricing-'));
 try {
   let calls = 0;
@@ -69,6 +82,7 @@ try {
   };
   await refreshModelPricing({ directory, forceRefresh: true, fetchImpl });
   assert.equal(calls, 1);
+  assert.ok(getModelPricing('gpt-5'), 'refresh preserves retired rates for historical requests');
   assert.ok(JSON.parse(await readFile(join(directory, 'openai-pricing.json'))).models['gpt-synthetic-9']);
   await refreshModelPricing({ directory, fetchImpl }); assert.equal(calls, 1, 'warm pricing cache');
   const fallback = await refreshModelPricing({ directory, forceRefresh: true, fetchImpl: async () => { throw new Error('offline'); } });

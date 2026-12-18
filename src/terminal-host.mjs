@@ -4,7 +4,7 @@ const HOSTS = new Set(["preview", "stable", "source"]);
 // Keep value boundaries aligned with zyra-app's parser and permission-mode.mjs.
 // A value may itself look like --host; it belongs to the preceding option.
 const VALUE_OPTIONS = new Set([
-  "--project", "--cwd", "--thinking", "--model", "--mode", "--service-tier",
+  "--project", "--cwd", "--thinking", "--model", "--speed", "--mode", "--service-tier",
   "--tier", "--codex-tier", "--profile", "--theme", "--notifications",
   "--interrupt", "--interrupt-mode", "--midrun", "--mid-run", "--thread",
   "--session", "--permission-mode", "--permissions",

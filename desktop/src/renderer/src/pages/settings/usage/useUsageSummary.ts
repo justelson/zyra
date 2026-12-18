@@ -6,7 +6,7 @@ const pending = new Map<string, Promise<UsageSummary>>()
 export async function fetchUsageSummary(input: UsageSummaryInput, force = false): Promise<UsageSummary> {
     const key = JSON.stringify(input)
     const saved = cache.get(key)
-    if (!force && saved && Date.now() - saved.at < (saved.value.sources?.some(source => source.state === 'indexing') ? 2_000 : 30_000)) return saved.value
+    if (!force && saved && Date.now() - saved.at < (saved.value.pricingPending || saved.value.sources?.some(source => source.state === 'indexing') ? 2_000 : 30_000)) return saved.value
     const existing = pending.get(key)
     if (existing) return existing
     let timer: ReturnType<typeof setTimeout>
@@ -41,7 +41,7 @@ export function useUsageSummary(days: UsageRange, harness: UsageSummaryInput['ha
         const load = async (force = false) => {
             if (running) return
             running = true; setLoading(true); setError(null)
-            try { const value = await fetchUsageSummary(input, force); if (!disposed) { setSummary(value); indexing = !!value.sources?.some(source => source.state === 'indexing'); lastLoadedAt = Date.now() } }
+            try { const value = await fetchUsageSummary(input, force); if (!disposed) { setSummary(value); indexing = !!value.pricingPending || !!value.sources?.some(source => source.state === 'indexing'); lastLoadedAt = Date.now() } }
             catch (reason) { if (!disposed) setError(reason instanceof Error ? reason.message : 'Could not read usage.') }
             finally { running = false; if (!disposed) setLoading(false) }
         }

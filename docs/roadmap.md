@@ -1,5 +1,7 @@
 # Zyra roadmap
 
+Windows Preview Dev.102 prioritizes immediate terminal prompt sync and model-specific response speeds. The terminal follows Desktop prompt prediction, offers a smaller slash menu and keeps advanced commands searchable. This build also targets dense usage histories, pricing refresh, late command grouping and connection recovery. The Usage worker consumes the refreshed public OpenAI token table and rebuilds daily estimates from individual request counters. Missing counters and unsupported prices remain visible in coverage. The installer keeps the approved handoff visible through shutdown. Verify with the pricing, usage, runtime lifecycle, final-response history and installer feedback tests.
+
 Windows Preview Dev.101 targets the Providers Usage and Limits redesign. Usage charts, comparisons, CSV and prediction measurements use local records. Limits uses account-specific observations, labeled estimates and the existing reset confirmation flow. Test with Desktop `test:usage`, `test:chatgpt-accounts` and `test:chatgpt-limits-reconnect`. Verify the installed identity and live provider readings independently.
 
 The next Windows Preview isolates hidden Browser control from the taskbar window. Paired Chrome grants exclude window focus. Agents use inactive paired tabs or share a link instead of launching the system browser. The native background Browser fixture covers startup, input, popup visibility and returning the same page to the Inspector.

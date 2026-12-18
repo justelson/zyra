@@ -35,7 +35,9 @@ export function recoverAttachmentReplay(attachment: Record<string, unknown>, aft
 function recoverCompactions(attachment: Record<string, unknown>): ReplayEntry[] {
     const replay = Array.isArray(attachment.replay) ? attachment.replay as ReplayEntry[] : []
     if (!Array.isArray(attachment.pendingOperations)) return replay
-    const pending = (attachment.pendingOperations as ReplayEntry[]).filter(entry => (entry.event as Event)?.type === 'compaction_start')
+    const context = attachment.activeRequestContext as ReplayEntry['requestContext']
+    const pending = (attachment.pendingOperations as ReplayEntry[]).filter(entry => (entry.event as Event)?.type === 'compaction_start'
+        || ((entry.event as Event)?.type === 'zyra_server_prompt_accepted' && context?.turnId && entry.requestContext?.turnId === context.turnId))
     const unmatched = new Set<ReplayEntry>()
     let current: ReplayEntry | null = null
     for (const entry of replay) {
@@ -48,7 +50,7 @@ function recoverCompactions(attachment: Record<string, unknown>): ReplayEntry[] 
             errorMessage: 'Previous context compaction is no longer active.' }
     } : entry)
     for (const entry of pending) {
-        if (!entries.some(candidate => candidate.sequence === entry.sequence && (candidate.event as Event)?.type === 'compaction_start')) {
+        if (!entries.some(candidate => candidate.sequence === entry.sequence && (candidate.event as Event)?.type === (entry.event as Event)?.type)) {
             entries.push({ ...entry, recovery: true })
         }
     }

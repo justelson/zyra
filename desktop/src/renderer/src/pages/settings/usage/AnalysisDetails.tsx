@@ -8,6 +8,7 @@ import { AnalysisPlot, type Span, type Series } from './AnalysisPlot'
 import { PredictionUsageSection } from './PredictionUsageSection'
 import { UsageMeasurementCoverage } from './UsageMeasurementCoverage'
 import {
+    compact,
     format,
     groups,
     identity,
@@ -53,6 +54,22 @@ function Name({ group: g }: { group: Group }) {
         </span>
     )
 }
+function Attribution({ rows, metric, totals }: { rows: Group[]; metric: Measure; totals: UsageTotals }) {
+    const [expanded, setExpanded] = useState(false)
+    return <>
+        {(expanded ? rows : rows.slice(0, 5)).map((r) => (
+            <div key={r.id} className="attrib">
+                <Name group={r} />
+                <Share g={r} />
+                <span>{percent(value(r.totals, metric), value(totals, metric))}</span>
+                <strong title={format(r.totals, metric)}>{compact(r.totals, metric)}</strong>
+            </div>
+        ))}
+        {rows.length > 5 && <button className="showGroups" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+            {expanded ? 'Show fewer' : 'Show all ' + rows.length}
+        </button>}
+    </>
+}
 function Share({ g }: { g: Group }) {
     return (
         <span className="track">
@@ -76,7 +93,9 @@ export function Breakdown({
     open: (detail: Detail) => void
 }) {
     const [page, setPage] = useState(0),
-        rows = groups(summary, dim, metric, source),
+        [query, search] = useState(''),
+        all = groups(summary, dim, metric, source),
+        rows = all.filter(r => (r.label + ' ' + r.id).toLowerCase().includes(query.trim().toLowerCase())),
         count = Math.ceil(rows.length / 4),
         current = Math.max(0, Math.min(page, count - 1)),
         start = current * 4
@@ -85,6 +104,9 @@ export function Breakdown({
         <section className="breakdown" data-settings-search-target={createSettingsSectionTargetId('Breakdown')}>
             <div className="sub">
                 <h2>Breakdown</h2>
+                {(all.length > 8 || query) && <input className="findGroup" type="search" placeholder={'Find ' + dimensions[dim].toLowerCase()}
+                    aria-label={'Find ' + dimensions[dim].toLowerCase()} value={query}
+                    onChange={e => { search(e.target.value); setPage(0) }} />}
                 <div id="group" role="group" aria-label="Breakdown by">
                     {dims.map((d) => (
                         <button key={d} aria-pressed={dim === d} onClick={() => change(d)}>
@@ -114,7 +136,7 @@ export function Breakdown({
                             <span>{percent(value(g.totals, metric), value(summary.totals, metric))}</span>
                         </span>
                         <span>{format(g.totals, field)}</span>
-                        <span>{format(g.totals, 'cost')}</span>
+                        <span title={format(g.totals, 'cost')}>{compact(g.totals, 'cost')}</span>
                         <ChevronRight size={14} />
                     </button>
                 ))}
@@ -313,14 +335,7 @@ export function AnalysisDetails({
                                 <h3>
                                     {metrics[metric]} by {dimensions[d].toLowerCase()}
                                 </h3>
-                                {rows.map((r) => (
-                                    <div key={r.id} className="attrib">
-                                        <Name group={r} />
-                                        <Share g={r} />
-                                        <span>{percent(value(r.totals, metric), value(selected.totals, metric))}</span>
-                                        <strong>{format(r.totals, metric)}</strong>
-                                    </div>
-                                ))}
+                                <Attribution rows={rows} metric={metric} totals={selected.totals} />
                             </section>
                         )
                     )

@@ -132,6 +132,7 @@ export type CanonicalAgentChatHistory = {
 }
 
 type DesktopAgentServerConnectionOptions = {
+    onViewedPrompt?: (sessionKey: string, entry: ReplayEntry) => void
     onChatAttention?: (notice: import('./chat-notifications').ChatAttentionNotice) => void
     stateDirectory?: string
     channel?: string
@@ -790,6 +791,12 @@ export class DesktopAgentServerConnection {
         if (workers?.size) {
             for (const worker of workers) worker.receive(entry, false)
         } else {
+            if (asRecord(entry.event)?.['type'] === 'zyra_server_prompt_accepted' && this.options.onViewedPrompt) {
+                // An unattached reader has no worker to flush this queue. Its
+                // eventual attach will replay the authoritative journal.
+                this.options.onViewedPrompt(sessionKey, entry)
+                return
+            }
             const pending = this.pendingEvents.get(sessionKey) || []
             pending.push(entry)
             this.pendingEvents.set(sessionKey, pending.slice(-512))

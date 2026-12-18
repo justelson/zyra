@@ -55,8 +55,13 @@ consumes model, effort, permission mode, profile, web settings and
 `codexServiceTier` without echoing them back. Changes write only changed fields;
 late failed writes cannot roll back newer canonical or local choices.
 
-Service tier uses canonical `default`, `priority`, `flex`, or `auto`, with terminal
-aliases normalized by `src/codex-service-tier.mjs`. It persists through fresh bridge
+The terminal speed menu offers Normal and host-advertised Fast and Ultra Fast.
+For OpenCode these are discovered model routes. Codex uses `default`,
+`priority` and `ultrafast`. Older `flex` and `auto` values remain readable.
+Desktop owns the prediction opt-in. New chat defaults are scoped to the
+selected Desktop profile. Observing a visible, unfocused chat delivers
+accepted prompts without reporting a read. Service tier is normalized
+by `src/codex-service-tier-preference.mjs`. It persists through fresh bridge
 processes. Protocol-level tier propagation does not establish Desktop/browser/
 Android composer display parity; those adapters and their UX require separate
 acceptance. Do not conflate current Chat state with remembered new-Chat defaults.

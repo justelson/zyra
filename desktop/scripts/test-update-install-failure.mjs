@@ -37,6 +37,11 @@ try {
         await wait(() => document.querySelector('dialog [role="tooltip"]')?.textContent.includes('Synthetic installer failure'), 'Error details retain the exact preparation failure')
         if (fixture.actions().isModalOpen) throw Error('Failure opened a second status modal over the live confirmation')
         if (fixture.actions().pendingAction !== null || fixture.calls.filter(call => call === 'install').length !== 2) throw Error('Failure retained busy state or implicitly retried')
+        await fixture.actions().refreshInstallPlan()
+        await wait(() => fixture.actions().installPlan?.state === 'ready', 'Review returns after retry')
+        await fixture.actions().confirmInstallUpdate(false)
+        await wait(() => document.querySelector('dialog[open][data-installing] [role="status"]')?.textContent.includes('Starting installation'), 'Successful confirmation stays in handoff until quit')
+        if (document.querySelector('dialog button')) throw Error('Installation was left actionable after acceptance')
         console.log('PASS actual update provider/confirmation/modal: native and automatic failures stay visible on one surface without implicit retries')
     }
     await writeFile(join(directory, 'main.cjs'), `const{app,BrowserWindow}=require('electron');app.setPath('userData',${JSON.stringify(join(directory, 'profile'))});const timer=setTimeout(()=>app.exit(1),15000);app.whenReady().then(async()=>{const win=new BrowserWindow({show:false,width:900,height:700,webPreferences:{offscreen:true,sandbox:true,contextIsolation:true,nodeIntegration:false,backgroundThrottling:false}});await win.loadFile(${JSON.stringify(join(directory, 'index.html'))});const result=await win.webContents.executeJavaScript(${JSON.stringify(`(${check})()`)});console.log('PASS hidden install failure feedback');clearTimeout(timer);win.destroy();app.exit(0)}).catch(error=>{console.error(error);app.exit(1)});`)

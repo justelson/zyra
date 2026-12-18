@@ -18,9 +18,43 @@ function subscribe(listener: () => void) {
         void api?.getState().then(next => { if (live && !received) update(next) }).catch(() => {
             if (live && !received) update({ ...status, phase: 'failed', connection: 'disconnected' })
         })
-        // Re-evaluate freshness even when the upstream silently stops delivering.
-        const timer = window.setInterval(() => update({ ...status }), 15_000)
-        stop = () => { live = false; unsubscribe?.(); window.clearInterval(timer) }
+        // A suspended renderer may have missed pushes. Read main's latest
+        // confirmation before requesting a more expensive authenticated probe.
+        let checking = false, nextProbeAt = 0
+        const check = async () => {
+            if (!live || !api || checking || document.visibilityState === 'hidden') return
+            const before = status
+            const old = (state: RuntimeActivationStatus) => state.connection === 'connected'
+                && (!state.lastConfirmedAt || Date.now() - Date.parse(state.lastConfirmedAt) >= 25_000)
+            if (!old(before)) return
+            checking = true
+            try {
+                const current = await api.getState()
+                if (!live || before !== status) return
+                update(current)
+                if (!old(current) || !api.refresh || Date.now() < nextProbeAt || current.phase === 'restarting'
+                    || current.phase === 'failed' || current.errorCode === 'AGENT_SERVER_AUTH_FAILED') return
+                nextProbeAt = Date.now() + 30_000
+                const fresh = await api.refresh()
+                if (live && current === status) update(fresh)
+            } catch {
+                // Failed reads cannot refresh a timestamp or prove socket loss.
+                if (live && before === status) update({ ...status })
+            } finally { checking = false }
+        }
+        const timer = window.setInterval(() => {
+            if (status.connection === 'connected' && !presentRuntimeConnection(status).live && !checking) update({ ...status })
+            void check()
+        }, 10_000)
+        window.addEventListener('focus', check)
+        document.addEventListener('visibilitychange', check)
+        stop = () => {
+            live = false
+            unsubscribe?.()
+            window.clearInterval(timer)
+            window.removeEventListener('focus', check)
+            document.removeEventListener('visibilitychange', check)
+        }
     }
     return () => {
         listeners.delete(listener)

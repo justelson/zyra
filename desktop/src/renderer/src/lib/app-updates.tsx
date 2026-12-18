@@ -228,12 +228,14 @@ export function AppUpdatesProvider({ children }: { children: ReactNode }) {
         try {
             const result = await callback()
             // Live progress is newer than a delayed action response or initial read.
-            if (eventRevision.current === startingRevision) receiveState(result.state)
+            awaitingRestart = action === 'install' && result.accepted && result.completed
+            // A successful retry may still carry the previous failure in its
+            // cached state. Only a new failure event should cancel the handoff.
+            if (!awaitingRestart && eventRevision.current === startingRevision) receiveState(result.state)
             if (!result.accepted || !result.completed) {
                 setActionError(result.state.message || 'The update action could not finish. Try again.')
                 setIsModalOpen(true)
             }
-            awaitingRestart = action === 'install' && result.accepted && result.completed
             return result
         } catch {
             setActionError(action === 'install' ? 'Could not start the installation. Try again.' : action === 'download' ? 'Could not download the update. Try again.' : 'Could not check for updates. Try again.')

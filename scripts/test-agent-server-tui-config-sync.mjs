@@ -27,13 +27,14 @@ class Worker extends EventEmitter {
       if (this.holdNext) { this.holdNext = false; return new Promise((_, reject) => { this.rejectHeld = reject; }); }
       this.publish(payload); return { config: { ...this.config } };
     }
+    if (type === 'prompt' && payload.predictPrompts) return { predictionTurn: { suggestions: ['test it again', 'what changed?', '/exit'] } };
     return { ok: true };
   }
   dispose() { this.alive = false; }
   sendControlResponse() {}
 }
 const worker = new Worker();
-const server = new ZyraAgentServer({ stateDirectory: dir, root: process.cwd(), catalog, createWorker: () => worker });
+const server = new ZyraAgentServer({ stateDirectory: dir, channel: "desktop", root: process.cwd(), catalog, createWorker: () => worker });
 async function until(predicate) {
   for (let i = 0; i < 200; i++) { if (predicate()) return; await new Promise(resolve => setTimeout(resolve, 10)); }
   assert.ok(predicate(), 'Canonical configuration did not propagate');
@@ -41,11 +42,11 @@ async function until(predicate) {
 let desktop, phone, tui;
 try {
   await server.start();
-  desktop = new ZyraAgentServerClient({ stateDirectory: dir, autoStart: false, clientId: 'test:config-desktop', surface: 'desktop' });
-  phone = new ZyraAgentServerClient({ stateDirectory: dir, autoStart: false, clientId: 'test:config-phone', surface: 'mobile' });
+  desktop = new ZyraAgentServerClient({ stateDirectory: dir, channel: "desktop", autoStart: false, clientId: 'test:config-desktop', surface: 'desktop' });
+  phone = new ZyraAgentServerClient({ stateDirectory: dir, channel: "desktop", autoStart: false, clientId: 'test:config-phone', surface: 'mobile' });
   await desktop.attach({ project: dir, session: canonical });
   await phone.request('session.join', { session: canonical, lastSequence: 0 });
-  tui = await createZyraTuiClientRuntime({ project: dir, session: canonical, agentServer: { stateDirectory: dir, autoStart: false } });
+  tui = await createZyraTuiClientRuntime({ project: dir, session: canonical, agentServer: { stateDirectory: dir, channel: "desktop", autoStart: false } });
   assert.equal(tui.session.sessionManager.getSessionUsage().cost.total, .5, 'the server numeric total includes history outside the loaded TUI page');
   const desktopEvents = [], phoneEvents = [], tuiEvents = [];
   tui.session.subscribe(event => tuiEvents.push(event));
@@ -127,6 +128,47 @@ try {
   worker.rejectHeld(new Error('Older rejected tier update'));
   await new Promise(resolve => setTimeout(resolve, 30));
   assert.equal(tui.codexServiceTierState.value, 'flex');
+  const { writeComposerDefaults, readComposerDefaults } = await import('../src/agent-server/composer-defaults.mjs');
+  const { EditorComponent } = await import('../src/tui/components/editor.mjs');
+  const { stripAnsi } = await import('../src/tui/render-utils.mjs');
+  const { handleSlash } = await import('../src/slash-command-handlers.mjs');
+  tui.session.model.zyraModelInfo = { serviceTiers: ['fast', 'ultrafast'] };
+  await handleSlash(tui, { info() {} }, '/speed ultra fast');
+  await until(() => worker.config.codexServiceTier === 'ultrafast' && readComposerDefaults(dir).assistantDefaultFastMode === 'ultrafast');
+  await tui.session.prompt('first');
+  assert.equal(worker.calls.findLast(call => call.type === 'prompt').payload.predictPrompts, undefined);
+  writeComposerDefaults(dir, { assistantPromptPredictionEnabled: true, assistantBusyMessageMode: 'queue', assistantReasoningSummary: 'detailed' });
+  assert.equal(tui.interruptMode, 'queue');
+  await tui.session.prompt('second');
+  const payload = worker.calls.findLast(call => call.type === 'prompt').payload;
+  assert.equal(payload.predictPrompts, true);
+  assert.equal(payload.reasoningSummary, 'detailed');
+  const editor = new EditorComponent({ project: dir, getPromptPrediction: () => tui.getPromptPrediction(), onSubmit: () => assert.fail('prediction must not send') });
+  const render = width => editor.render(width).map(stripAnsi).join('\n');
+  assert.match(render(80), /Tab 1\/2  test it again/);
+  const key = (name, value = '') => editor.handleKeypress(value, { name });
+  await key('tab'); await key('2', '2');
+  assert.match(render(80), /what changed/);
+  assert.equal(editor.getText(), '');
+  await key('escape');
+  assert.doesNotMatch(render(80), /what changed/);
+  await key('tab');
+  assert.match(render(80), /what changed/);
+  const { createTuiPredictions } = await import('../src/agent-server/tui-predictions.mjs');
+  const reopened = createTuiPredictions(dir, canonical);
+  assert.equal(reopened.preview(tui.getPromptPrediction().turnId).index, 1);
+  assert.equal(reopened.preview('other'), null);
+  reopened.dispose();
+  await key('tab'); await until(() => editor.getText() === 'what changed?');
+  editor.setText('');
+  await key('tab'); await key('x', 'x');
+  await new Promise(resolve => setTimeout(resolve, 270));
+  assert.equal(editor.getText(), 'x');
+  editor.setText('');
+  writeComposerDefaults(dir, { assistantPromptPredictionEnabled: false });
+  await until(() => !tui.getPromptPrediction());
+  assert.doesNotMatch(render(32), /what changed/);
+  editor.dispose();
   isolation.assertOffline();
   console.log('TUI canonical permissions/model/thinking/tier propagation and stale-field isolation: passed');
 } finally {

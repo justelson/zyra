@@ -1,3 +1,6 @@
+import { documentStartup } from './editorStartup'
+import { startDocumentPreview } from './documentPreviewStartup'
+import { loadOfficeRenderer } from './officePreviewViewer'
 import { useCallback, useMemo, useRef, useState, type SetStateAction } from 'react'
 import type { PreviewFile, PreviewMediaItem, PreviewMediaSource, PreviewOpenOptions, PreviewTab } from './types'
 import { readPreviewContentCache, writePreviewContentCache, type PreviewContentSnapshot } from './preview-content-cache'
@@ -81,13 +84,14 @@ export function preloadPreviewRenderer(type: PreviewFile['type']): void {
 }
 
 async function preparePreviewRenderer(type: PreviewFile['type']): Promise<void> {
-    if (type === 'md') (await import('./FileMarkdownPreview')).warmFileMarkdownPreview()
+    if (type === 'md') documentStartup.preload()
     else if (type === 'csv') await import('./CsvPreviewTable')
+    else if (type === 'docx' || type === 'xlsx' || type === 'pptx') await loadOfficeRenderer(type)
     // SyntaxPreview already renders readable text while its editor initializes.
     // Publishing a cold file must not wait for the Monaco module to finish loading.
 }
 
-async function loadPreviewContentSnapshot(filePath: string): Promise<PreviewContentSnapshot> {
+export async function loadPreviewContentSnapshot(filePath: string): Promise<PreviewContentSnapshot> {
     const requestKey = normalizePreviewRequestKey(filePath)
     const existingRequest = previewContentRequests.get(requestKey)
     if (existingRequest) return existingRequest
@@ -260,11 +264,13 @@ export function useFilePreview(): UseFilePreviewReturn {
             void openFile(file.path)
             return
         }
-        preloadPreviewRenderer(previewTarget.type)
         const startedAt = performance.now()
+        startDocumentPreview(previewTarget.type, file.path)
+        preloadPreviewRenderer(previewTarget.type)
         const openingId = ++pendingOpenIdRef.current
         const closeGeneration = previewCloseGenerationRef.current
-        const cached = previewTarget.needsContent ? readPreviewContentCache(sharedPreviewContentCache, file.path) : null
+        // Never publish a cached selection location before rechecking the source on disk.
+        const cached = previewTarget.needsContent && !options?.focusSelection ? readPreviewContentCache(sharedPreviewContentCache, file.path) : null
         let openingSnapshot = cached
         let readError: string | undefined
         if (previewTarget.needsContent && !cached) {
@@ -272,7 +278,6 @@ export function useFilePreview(): UseFilePreviewReturn {
             // Read and prepare the renderer together, then publish a complete tab.
             // Keep the current file visible until the replacement is ready.
             try {
-                preloadPreviewRenderer(previewTarget.type)
                 const snapshot = await loadPreviewContentSnapshot(file.path)
                 openingSnapshot = snapshot
             } catch (error) {
@@ -307,12 +312,14 @@ export function useFilePreview(): UseFilePreviewReturn {
         const nextFile: PreviewFile = {
             name: file.name,
             displayName: options?.displayName,
+            gitStatus: options?.gitStatus,
             path: file.path,
             type: previewTarget.type,
             language: 'language' in previewTarget ? previewTarget.language : undefined,
             readError,
             startInEditMode: options?.startInEditMode === true,
             focusLine: requestedFocusLine,
+            focusSelection: options?.focusSelection,
             focusLineRequestId,
             htmlLocation: previewTarget.type === 'html' && options?.htmlLocation ? { ...options.htmlLocation } : undefined,
             openNavigator: options?.openNavigator === true || previewTarget.type === 'directory',

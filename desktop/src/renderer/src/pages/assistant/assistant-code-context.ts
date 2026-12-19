@@ -1,14 +1,10 @@
 import type { ComposerContextFile } from './assistant-composer-types'
+import type { PreviewFocusSelection } from '../../components/ui/file-preview/types'
 
-export type CodeSelectionSnapshot = {
+export type CodeSelectionSnapshot = PreviewFocusSelection & {
     filePath: string
     workspaceRoot?: string
-    startLine: number
-    endLine: number
     side?: 'file' | 'before' | 'after'
-    text: string
-    sourceRevision: string
-    stale?: boolean
 }
 
 export function codeRevision(content: string): string {
@@ -25,12 +21,15 @@ export function selectionContextFile(selection: CodeSelectionSnapshot): Composer
         path: selection.filePath,
         name: `${name}:${selection.startLine}${selection.endLine !== selection.startLine ? `–${selection.endLine}` : ''}`,
         kind: 'code', mimeType: 'text/plain', source: 'manual', animateIn: true,
-        content: `Selected code snapshot\nFile: ${selection.filePath}\nLines: ${selection.startLine}–${selection.endLine}\nSide: ${selection.side || 'file'}\nSource revision: ${selection.sourceRevision}\n${selection.workspaceRoot ? `Working folder: ${selection.workspaceRoot}\n` : ''}${selection.stale ? 'Source changed since selection; use this preserved snapshot.\n' : ''}\n${selection.text}`,
+        content: `Selected code snapshot\nFile: ${selection.filePath}\nLines: ${selection.startLine}–${selection.endLine}\nSide: ${selection.side || 'file'}\n${selection.startColumn && selection.endColumn ? `Columns: ${selection.startColumn}–${selection.endColumn}\n` : ''}Source revision: ${selection.sourceRevision}\n${selection.workspaceRoot ? `Working folder: ${selection.workspaceRoot}\n` : ''}${selection.stale ? 'Source changed since selection; use this preserved snapshot.\n' : ''}\n${selection.text}`,
         previewText: selection.text.slice(0, 180), selection
     }
 }
 
-type Request = { sessionId: string; file: ComposerContextFile }
+type Request = { sessionId: string; file: ComposerContextFile; draft?: string }
+export function appendContextDraft(current: string, draft: string): string {
+    return current ? `${current}\n\n${draft}` : draft
+}
 const pending = new Map<string, Request[]>()
 const listeners = new Set<(request: Request) => boolean>()
 
@@ -45,22 +44,35 @@ export async function requestCodeContext(selection: CodeSelectionSnapshot): Prom
     await requestAssistantContextFile(selectionContextFile(selection), sessionId)
 }
 
-export async function requestAssistantContextFile(file: ComposerContextFile, targetSessionId?: string): Promise<void> {
+export async function requestAssistantContextFile(file: ComposerContextFile, targetSessionId?: string, options?: {
+    draft?: string
+    validate: () => boolean
+    onAttached: (sessionId: string) => void
+}): Promise<void> {
     const { assistantStore } = await import('@/lib/assistant/assistant-store-core')
     const sessionId = targetSessionId || assistantStore.getState().snapshot.selectedSessionId
     if (!sessionId) throw new Error('Select a chat before attaching context.')
-    const request = { sessionId, file }
+    if (options && (sessionId !== assistantStore.getState().snapshot.selectedSessionId || !options.validate())) {
+        throw new Error('The file or chat changed. Select the text again.')
+    }
+    const request = { sessionId, file, draft: options?.draft }
     if (![...listeners].some(listener => listener(request))) pending.set(sessionId, [...(pending.get(sessionId) || []), request].slice(-20))
     while (pending.size > 20) pending.delete(pending.keys().next().value!)
+    options?.onAttached(sessionId)
     window.dispatchEvent(new CustomEvent('zyra:show-code-context', { detail: sessionId }))
     const { requestAssistantComposerFocus } = await import('./assistant-composer-focus')
-    requestAssistantComposerFocus(sessionId, file.id.startsWith('visualization:') ? 'end' : undefined)
+    if (options) {
+        // Let the viewer dock and React commit any appended text before focusing.
+        window.requestAnimationFrame(() => {
+            if (assistantStore.getState().snapshot.selectedSessionId === sessionId) requestAssistantComposerFocus(sessionId, options.draft ? 'end' : undefined)
+        })
+    } else requestAssistantComposerFocus(sessionId, file.id.startsWith('visualization:') ? 'end' : undefined)
 }
 
-export function subscribeCodeContext(sessionId: string, receive: (file: ComposerContextFile) => void): () => void {
+export function subscribeCodeContext(sessionId: string, receive: (file: ComposerContextFile, draft?: string) => void): () => void {
     const listener = (request: Request) => {
         if (request.sessionId !== sessionId) return false
-        receive(request.file)
+        receive(request.file, request.draft)
         return true
     }
     listeners.add(listener)

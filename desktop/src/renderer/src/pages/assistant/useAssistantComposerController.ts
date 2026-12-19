@@ -75,7 +75,6 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
         onOverflowWheel,
         onBlockedSend,
         onCancelDirty,
-        onOpenAttachmentPreview,
         onAttachmentShelfBoundsChange,
         disabled,
         disabledReason = null,
@@ -91,7 +90,6 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
         modelOptions,
         modelsLoading = false,
         modelsError = null,
-        onRefreshModels,
         activeProfile,
         zyraProfile = 'concise',
         onZyraProfileChange,
@@ -789,7 +787,6 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
         onStop,
         onReconnect,
         onOverflowWheel,
-        onOpenAttachmentPreview,
         onAttachmentShelfBoundsChange,
         handleCancelDirty,
         restoreQueuedMessageToDraft,
@@ -798,6 +795,15 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
         inlineMentionTags,
         setInlineMentionTags,
         contextFiles,
+        hasPendingAttachments: () => attachmentOwner.pending.size > 0,
+        clearSentAttachments: (sent: ComposerContextFile[]) => {
+            if (attachmentOwnerRef.current !== attachmentOwner) return
+            // Entrance animation can replace a file object during a send.
+            const submitted = (file: ComposerContextFile) => sent.some(item =>
+                item.id === file.id && item.path === file.path && item.content === file.content)
+            setContextFiles(current => current.filter(file => !submitted(file)))
+            setPreviewAttachment(current => current && submitted(current) ? null : current)
+        },
         updateAttachment: (file: ComposerContextFile) => setContextFiles(current => current.map(existing => existing.id === file.id ? file : existing)),
         promptRecall,
         showModelDropdown,
@@ -879,7 +885,6 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
         setComposerCursor,
         modelQuery,
         setModelQuery,
-        onRefreshModels,
         updateContextFileText,
         ...handlers
     })

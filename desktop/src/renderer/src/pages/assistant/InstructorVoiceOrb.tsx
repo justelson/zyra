@@ -24,19 +24,21 @@ export function InstructorVoiceOrb({
     status,
     activityLevel,
     compact = false,
+    floating = false,
     animateLayout = false
 }: {
     voice: InstructorRealtimeVoice
     status: InstructorVoiceStatus
     activityLevel: number
     compact?: boolean
+    floating?: boolean
     animateLayout?: boolean
 }) {
     const [motionSizes, setMotionSizes] = useState<OrbMotionSizes>(readOrbMotionSizes)
     const theme = getInstructorVoiceVisualTheme(voice)
     const active = status === 'active'
     const connecting = status === 'connecting' || status === 'requesting-microphone'
-    const level = Math.max(0, Math.min(1, activityLevel))
+    const level = Math.max(0, Math.min(floating ? 0.51 : 1, activityLevel))
     const energy = active ? Math.max(0.04, level) : connecting ? 0.1 : 0.018
     const volumeScale = active ? 1 + level * 0.075 : 1
 
@@ -86,14 +88,14 @@ export function InstructorVoiceOrb({
                         waviness={theme.frequency}
                         thickness={0.45 + energy * 0.34}
                         glow={2.35 + energy * 1.3}
-                        taper={3}
+                        taper={floating ? 1.85 : 3}
                         spread={2.4}
                         hueShift={theme.phase / (Math.PI * 2)}
                         intensity={(active ? 0.42 : connecting ? 0.34 : 0.2) + energy * 0.72}
                         saturation={1.45}
                         opacity={active || connecting ? 1 : 0.76}
                         scale={1.3}
-                        glass
+                        glass={!floating}
                         refraction={2.1}
                         dispersion={2.7}
                         glassSize={0.96}

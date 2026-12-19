@@ -1,7 +1,8 @@
+import { useSidebarCall } from '../../src/renderer/src/pages/assistant/SidebarVoice'
 import React, { act, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { AssistantVoiceWidget } from '../../src/renderer/src/pages/assistant/AssistantVoiceWidget'
-import { useAppVoiceSession } from '../../src/renderer/src/pages/assistant/useAppVoiceSession'
+import { AssistantVoiceProvider, useAppVoiceSession } from '../../src/renderer/src/pages/assistant/useAppVoiceSession'
 import { VoiceHandoffDialog } from '../../src/renderer/src/pages/assistant/VoiceHandoffDialog'
 import { idleVoiceWidgetState, type VoiceWidgetState, type VoiceWidgetLaunch } from '../../src/shared/assistant/voice-widget'
 
@@ -61,10 +62,14 @@ w.devscope={voiceWidget:api,assistant:{
     stopRealtimeVoice:()=>{stopCount++;return new Promise(resolve=>stops.push(()=>resolve({success:true})))},
     ingestRealtimeVoiceEvent:async(input:any)=>{ingested.push(input);return{success:true}},sendRealtimeVoiceMessage:async()=>({success:true})
 }}
-function Probe(){const[id,setId]=useState('A');select=setId;probe=useAppVoiceSession({sessionId:`session-${id}`,conversationId:`thread-${id}`},`Chat ${id}`);return <>{probe.handoff&&<VoiceHandoffDialog currentTitle={probe.handoff.previous.launch!.title} nextTitle={probe.handoff.launch.title} onReturn={probe.returnToCall} onSwitch={probe.confirmHandoff} onCancel={probe.cancelHandoff}/>}</>}
+let owner = ''
+function Probe(){
+    const a = useSidebarCall('session-A','thread-A'), b = useSidebarCall('session-B','thread-B')
+    owner = a?.active ? 'A' : b?.active ? 'B' : ''
+    const[id,setId]=useState('A');select=setId;probe=useAppVoiceSession({sessionId:`session-${id}`,conversationId:`thread-${id}`},`Chat ${id}`);return <>{probe.handoff&&<VoiceHandoffDialog currentTitle={probe.handoff.previous.launch!.title} nextTitle={probe.handoff.launch.title} onReturn={probe.returnToCall} onSwitch={probe.confirmHandoff} onCancel={probe.cancelHandoff}/>}</>}
 const root=createRoot(document.getElementById('root')!)
 w.voiceWidgetReview = (async()=>{
-    await act(async()=>root.render(<><AssistantVoiceWidget/><Probe/></>))
+    await act(async()=>root.render(<><AssistantVoiceWidget/><AssistantVoiceProvider><Probe/></AssistantVoiceProvider></>))
     await until(()=>state.status==='requesting-microphone','Widget exposes controls while microphone setup is pending')
     await act(async()=>{(document.querySelector('[aria-label="Mute microphone"]')as HTMLButtonElement).click();(document.querySelector('[aria-label="Mute speaker"]')as HTMLButtonElement).click()})
     await act(async()=>releaseMicrophone())
@@ -83,6 +88,7 @@ w.voiceWidgetReview = (async()=>{
     await until(()=>probe!.transcript.some(entry=>entry.text.includes('Remember this')),'Voice transcript reaches owning pane')
     assert(ingested.length>0,'Voice transcript also crosses canonical ingest')
     await act(async()=>select('B'))
+    assert(owner==='A','Sidebar stays with the voice owner after navigation')
     assert(probe!.status==='idle','Other chat never inherits the active Voice identity')
     assert(mic.readyState==='live'&&stopCount===0,'Navigation keeps original call alive')
     document.dispatchEvent(new Event('visibilitychange'))
@@ -109,12 +115,14 @@ w.voiceWidgetReview = (async()=>{
     assert(starts.length===1,'B cannot start before A stop settles')
     await act(async()=>stops.shift()!())
     await until(()=>starts.length===2&&state.status==='active','B starts after A is fully stopped')
+    assert(owner==='B','Sidebar moves with the live call after handoff')
     assert(starts[1].conversationId==='thread-B','New connection binds B')
     assert(stopCount===1,'Old component cleanup cannot stop the replacement call')
     await act(async()=>{(document.querySelector('[aria-label="End Voice"]')as HTMLButtonElement).click()})
     await until(()=>stopCount===2,'End control stops B')
     await act(async()=>stops.shift()!())
     await until(()=>state.status==='idle','End control settles to idle')
+    assert(!owner,'No sidebar voice indicator remains after hanging up')
     await act(async()=>root.unmount())
     assert(stopCount===2,'Idle unmount sends no stray remote hangup')
     for(const context of contexts)await context.close().catch(()=>{})

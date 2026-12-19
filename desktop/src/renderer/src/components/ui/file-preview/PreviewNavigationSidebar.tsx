@@ -38,6 +38,7 @@ import { useContext } from 'react'
 import { House } from 'lucide-react'
 import { ExplorerLocationsContext, ExplorerPlaces, GeneralFilesHome } from '@/pages/accessories/GeneralFilesHome'
 import { ArrowRight, Paperclip, Pin, PinOff } from 'lucide-react'
+import { ProjectDriveNavigation, ProjectSidebarDrives } from '../../../pages/assistant/ProjectSidebarDrives'
 import { FileScope, ProjectFileShortcuts, useProjectShortcuts } from '../../../pages/assistant/ProjectFileShortcuts'
 import { owningRoot, type Shortcut } from '../../../pages/assistant/assistant-files-priorities'
 import { requestAssistantContextFile } from '../../../pages/assistant/assistant-code-context'
@@ -53,7 +54,8 @@ import { PreviewFileDetailsTable } from './PreviewFileDetailsTable'
 import { FileSystemEntryIcon } from './FileSystemEntryIcon'
 import { subscribeAssistantFilesSearchFocus } from '@/pages/assistant/assistant-files-search-focus'
 import { usePreviewFolderTree } from './usePreviewFolderTree'
-import { prefetchPreviewFile, preloadPreviewRenderer } from './useFilePreview'
+import { prefetchPreviewFile } from './useFilePreview'
+import { warmOfficeListing } from './officeWarmup'
 import { getPathName, normalizePathKey } from './previewNavigationSidebar.tree'
 import {
     INSPECTOR_NAVIGATION_PANE_DEFAULT_WIDTH,
@@ -180,9 +182,11 @@ export function PreviewNavigationSidebar({
     const { settings, updateSettings } = useSettings()
     const scope = useContext(FileScope)
     const shortcuts = useProjectShortcuts()
+    const driveNavigation = useContext(ProjectDriveNavigation)
     const locations = useContext(ExplorerLocationsContext)
     const explorer = variant === 'workspace' && scope?.general ? locations : null
     const home = explorer?.home && scope?.visible ? explorer : null
+    const backToProject = scope?.general && driveNavigation?.drive ? () => driveNavigation.select(null) : undefined
     const readOnly = !!home || scope?.active?.access === 'read-only'
     const filesNavigationMode = variant === 'workspace' || variant === 'navigation'
     const workspacePreferenceProjectPath = home ? 'zyra:explorer-home' : String(projectPath || file.path || '').trim()
@@ -224,7 +228,14 @@ export function PreviewNavigationSidebar({
     }), [])
     const [automaticRevealRequestId, setAutomaticRevealRequestId] = useState<string | null>(null)
     const [showHiddenFiles, setShowHiddenFiles] = useState(workspacePreferenceSeed.showHiddenFiles)
-    const [workspaceView, setWorkspaceView] = useState<'list' | 'icons'>(workspacePreferenceSeed.view)
+    const [localView, setLocalView] = useState<'list' | 'icons'>(workspacePreferenceSeed.view)
+    // Hidden folder tabs stay mounted. Avoid fetching metadata for every tab on a switch.
+    const sharedView = scope?.visible ? explorer?.view : undefined
+    const workspaceView = sharedView ?? localView
+    const setWorkspaceView = explorer?.changeView ?? setLocalView
+    useEffect(() => {
+        if (sharedView) setLocalView(sharedView)
+    }, [sharedView])
     const [workspaceSelectionCount, setWorkspaceSelectionCount] = useState(0)
     const [localWidth, setLocalWidth] = useState(workspacePreferenceSeed.navigationPaneWidth)
     const navigationPaneWidth = explorer?.paneWidth ?? localWidth
@@ -263,7 +274,8 @@ export function PreviewNavigationSidebar({
         refreshToken,
         showHidden: filesNavigationMode && showHiddenFiles,
         includeFileMetadata: variant === 'workspace' && workspaceView === 'list',
-        directoryOnlyTree: filesNavigationMode,
+        // General Explorer shows places, not an expandable tree. Don't scan every child folder.
+        directoryOnlyTree: filesNavigationMode && !explorer,
         initialFolderPath: filesNavigationMode ? workspacePreferenceSeed.currentFolderPath : null
     })
 
@@ -311,30 +323,14 @@ export function PreviewNavigationSidebar({
         navigateToFolder(next)
     }
 
-    useEffect(() => {
-        if (typeof window.requestIdleCallback === 'function') {
-            const markdownIdleId = window.requestIdleCallback(() => preloadPreviewRenderer('md'), { timeout: 450 })
-            const codeIdleId = window.requestIdleCallback(() => preloadPreviewRenderer('code'), { timeout: 1_400 })
-            return () => {
-                window.cancelIdleCallback(markdownIdleId)
-                window.cancelIdleCallback(codeIdleId)
-            }
-        }
-        const markdownTimer = window.setTimeout(() => preloadPreviewRenderer('md'), 120)
-        const codeTimer = window.setTimeout(() => preloadPreviewRenderer('code'), 480)
-        return () => {
-            window.clearTimeout(markdownTimer)
-            window.clearTimeout(codeTimer)
-        }
-    }, [])
-
+    const projectView = preferenceNamespace ? undefined : localView
     useEffect(() => {
         if (variant !== 'workspace') return
         writeInspectorExplorerPreferences(workspacePreferenceProjectPath, {
-            view: workspaceView,
+            view: projectView,
             showHiddenFiles
         }, undefined, preferenceNamespace)
-    }, [showHiddenFiles, variant, workspacePreferenceProjectPath, workspaceView, preferenceNamespace])
+    }, [showHiddenFiles, variant, workspacePreferenceProjectPath, projectView, preferenceNamespace])
 
     const applyNavigationPaneWidth = useCallback((width: number, persist = false) => {
         const nextWidth = clampNavigationPaneWidth(width)
@@ -500,12 +496,13 @@ export function PreviewNavigationSidebar({
         [projectPath, treeRootPath]
     )
     const workspaceTree = tree
-    const workspaceDirectoryTree = useMemo(() => filterWorkspaceDirectoryTree(workspaceTree), [workspaceTree])
+    const workspaceDirectoryTree = useMemo(() => filesNavigationMode && !explorer ? filterWorkspaceDirectoryTree(workspaceTree) : [], [filesNavigationMode, explorer, workspaceTree])
     const workspaceFolderNodes = useMemo(
         () => findWorkspaceFolderNodes(tree, activeFolderPath, treeRootPath),
         [activeFolderPath, tree, treeRootPath]
     )
     const workspaceIconNodes = workspaceFolderNodes
+    useEffect(() => warmOfficeListing(workspaceIconNodes), [workspaceIconNodes])
     const workspaceFolderName = getPathName(activeFolderPath) || explorerRootName
     const searchQuery = deferredWorkspaceFilter.trim()
     const fileSearch = usePreviewFileSearch({
@@ -537,7 +534,7 @@ export function PreviewNavigationSidebar({
         internalSelectionPathRef.current = normalizePathKey(node.path)
         setSelectedWorkspacePath(node.path)
         preserveContextForFile(node.path)
-        await onOpenLinkedPreview({ name: node.name, path: node.path }, getFileExtension(node.name))
+        await onOpenLinkedPreview({ name: node.name, path: node.path }, getFileExtension(node.name), { gitStatus: node.gitStatus })
     }, [onOpenLinkedPreview, preserveContextForFile])
 
     const openLocation = useCallback((item:Shortcut) => {
@@ -782,7 +779,7 @@ export function PreviewNavigationSidebar({
                 icon: <ExternalLink className="size-3.5" />,
                 onSelect: () => {
                     preserveContextForFile(node.path)
-                    void onOpenLinkedPreviewInNewTab({ name: node.name, path: node.path }, extension)
+                    void onOpenLinkedPreviewInNewTab({ name: node.name, path: node.path }, extension, { gitStatus: node.gitStatus })
                 }
             } : null,
             isDirectory ? {
@@ -878,7 +875,7 @@ export function PreviewNavigationSidebar({
                     if (!onOpenLinkedPreviewInNewTab) return
                     for (const item of previewableFiles) {
                         preserveContextForFile(item.node.path)
-                        await onOpenLinkedPreviewInNewTab({ name: item.node.name, path: item.node.path }, item.extension)
+                        await onOpenLinkedPreviewInNewTab({ name: item.node.name, path: item.node.path }, item.extension, { gitStatus: item.node.gitStatus })
                     }
                 }
             } : null,
@@ -976,7 +973,6 @@ export function PreviewNavigationSidebar({
         />
     ) : (
         <PreviewFileDetailsTable
-            singleOpen={!!scope && !scope.general}
             nodes={workspaceIconNodes}
             selectedPath={selectedWorkspacePath}
             light={iconTheme === 'light'}
@@ -1034,29 +1030,29 @@ export function PreviewNavigationSidebar({
         />
     ) : folderNavigationTreeSurface
 
+    const creationPath = filesNavigationMode ? activeFolderPath : treeRootPath
+    const treeActions: FileActionsMenuItem[] = [
+        { id: 'new-file', label: 'New file', icon: <ExplorerCreateIcon kind="file"/>, disabled: !creationPath, onSelect: () => startCreate('file', creationPath) },
+        { id: 'new-folder', label: 'New folder', icon: <ExplorerCreateIcon kind="directory"/>, disabled: !creationPath, onSelect: () => startCreate('directory', creationPath) },
+        { id: 'refresh', label: 'Refresh folder tree', icon: <RefreshCw size={14}/>, onSelect: reload },
+        { id: 'collapse', label: 'Collapse folder tree', icon: <ChevronsDownUp size={14}/>, onSelect: () => setCollapseAllRequest(n => n + 1) },
+        { id: 'names', label: nameLayout === 'truncate' ? 'Scroll names horizontally' : 'Truncate long names', icon: <MoveHorizontal size={14}/>,
+            onSelect: () => updateSettings({ filePreviewExplorerNameLayout: nameLayout === 'truncate' ? 'horizontal' : 'wrap' }) }
+    ].slice(readOnly ? 2 : 0)
     const folderNavigationHeader = (
-        <div className="group/folder-pane flex h-8 shrink-0 items-center border-b border-white/[0.05] px-1.5">
-            <button
-                type="button"
-                onClick={() => navigateToFolder(treeRootPath)}
-                data-file-drop-path={treeRootPath}
-                data-file-drop-name={explorerRootName}
-                className={cn(
-                    'flex min-w-0 flex-1 items-center gap-1.5 px-0.5 text-left text-[10px] font-semibold text-sparkle-text-secondary hover:text-sparkle-text',
-                    normalizePathKey(activeFolderPath) === normalizePathKey(treeRootPath) && 'text-sparkle-text'
-                )}
-                title={treeRootPath}
-            >
-                <FileSystemEntryIcon path={treeRootPath} kind="directory" expanded light={iconTheme === 'light'} size={15} />
+        <div className="files-tree-title mx-1.5 my-1 flex h-8 shrink-0 items-center gap-0.5 text-xs text-sparkle-text">
+            <button type="button" aria-expanded={explorerOpen} aria-label={`${explorerOpen ? 'Collapse' : 'Expand'} ${explorerRootName}`}
+                onClick={() => setExplorerOpen(open => !open)} className="grid h-7 w-5 shrink-0 place-items-center rounded-md hover:bg-[var(--surface-hover)]">
+                {explorerOpen ? <ChevronDown size={14}/> : <ChevronRight size={14}/>}
+            </button>
+            <button type="button" title={treeRootPath} data-file-drop-path={treeRootPath} data-file-drop-name={explorerRootName}
+                onClick={() => { if (filesNavigationMode) navigateToFolder(treeRootPath); setExplorerOpen(open => filesNavigationMode || !open) }}
+                className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md px-1 text-left font-medium hover:bg-[var(--surface-hover)]">
+                <FileSystemEntryIcon path={treeRootPath} kind="directory" expanded={explorerOpen} light={iconTheme === 'light'} size={16}/>
                 <span className="truncate">{explorerRootName}</span>
             </button>
-            <div className="flex shrink-0 items-center text-sparkle-text-muted/55">
-                <button type="button" disabled={readOnly || !activeFolderPath} onClick={() => startCreate('file', activeFolderPath)} className="inline-flex size-6 items-center justify-center rounded text-sparkle-text-muted/55 hover:bg-white/[0.055] hover:text-sparkle-text disabled:opacity-25" title="New file" aria-label="New file"><ExplorerCreateIcon kind="file" /></button>
-                <button type="button" disabled={readOnly || !activeFolderPath} onClick={() => startCreate('directory', activeFolderPath)} className="inline-flex size-6 items-center justify-center rounded text-sparkle-text-muted/55 hover:bg-white/[0.055] hover:text-sparkle-text disabled:opacity-25" title="New folder" aria-label="New folder"><ExplorerCreateIcon kind="directory" /></button>
-                <button type="button" onClick={() => void reload()} className="inline-flex size-6 items-center justify-center rounded text-sparkle-text-muted/55 hover:bg-white/[0.055] hover:text-sparkle-text" title="Refresh folder tree" aria-label="Refresh folder tree"><RefreshCw className={cn('size-3.5', folderLoading && 'animate-spin motion-reduce:animate-none')} /></button>
-                <button type="button" onClick={() => setCollapseAllRequest((request) => request + 1)} className="inline-flex size-6 items-center justify-center rounded text-sparkle-text-muted/55 hover:bg-white/[0.055] hover:text-sparkle-text" title="Collapse folder tree" aria-label="Collapse folder tree"><ChevronsDownUp className="size-3.5" /></button>
-                <button type="button" onClick={() => updateSettings({ filePreviewExplorerNameLayout: nameLayout === 'truncate' ? 'horizontal' : 'wrap' })} className="inline-flex size-6 items-center justify-center rounded text-sparkle-text-muted/55 hover:bg-white/[0.055] hover:text-sparkle-text" title={nameLayout === 'truncate' ? 'Scroll names horizontally' : 'Truncate long names'} aria-label={nameLayout === 'truncate' ? 'Scroll names horizontally' : 'Truncate long names'}>{nameLayout === 'truncate' ? <Ellipsis className="size-3.5" /> : <MoveHorizontal className="size-3.5" />}</button>
-            </div>
+            <FileActionsMenu title="Folder actions" density="compact" items={treeActions} containEscape
+                buttonClassName="grid size-7 place-items-center rounded-md text-sparkle-text-secondary hover:bg-[var(--surface-hover)]" triggerIcon={<Ellipsis size={16}/>}/>
         </div>
     )
 
@@ -1108,13 +1104,13 @@ export function PreviewNavigationSidebar({
 
     return (
         <>
-        <div ref={searchContainerRef} {...(readOnly ? {} : fileMoveDropHandlers)} className={cn('flex min-h-0 min-w-0 flex-1 flex-col', filesNavigationMode ? 'bg-[color-mix(in_srgb,var(--color-bg)_97%,black)]' : 'bg-sparkle-card')}>
-            {variant === 'navigation' ? (
+        <div ref={searchContainerRef} {...(readOnly ? {} : fileMoveDropHandlers)} className={cn('flex min-h-0 min-w-0 flex-1 flex-col', variant === 'workspace' ? 'bg-[var(--surface-topbar)]' : 'bg-[var(--surface-sidebar)]')}>
+            {variant !== 'workspace' ? (
                 <>
                     {folderNavigationHeader}
-                    <div className="flex h-9 shrink-0 items-center border-b border-white/[0.045] px-2">
+                    {explorerOpen && <div className="mx-2 mb-1.5 flex h-7 shrink-0 items-center rounded-lg bg-[var(--surface-hover)] focus-within:ring-1 focus-within:ring-[var(--accent-primary)]">
                         <div className="relative min-w-0 flex-1">
-                            <Search className="pointer-events-none absolute left-2 top-1/2 size-3 -translate-y-1/2 text-sparkle-text-muted/35" />
+                            <Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-sparkle-text-secondary" />
                             <input
                                 value={workspaceFilter}
                                 onChange={(event) => setWorkspaceFilter(event.target.value)}
@@ -1124,19 +1120,19 @@ export function PreviewNavigationSidebar({
                                         setWorkspaceFilter('')
                                     }
                                 }}
-                                placeholder="Search project files"
-                                className="h-7 w-full rounded-md border border-white/[0.055] bg-white/[0.015] pl-7 pr-7 text-[9px] text-sparkle-text outline-none placeholder:text-sparkle-text-muted/35 focus:border-[var(--accent-primary)]/25"
-                                aria-label="Search preview files"
+                                placeholder="Search files and folders"
+                                className="h-7 w-full bg-transparent pl-7 pr-7 text-[11px] text-sparkle-text outline-none placeholder:text-sparkle-text-secondary"
+                                aria-label={variant === 'navigation' ? 'Search preview files' : 'Search project files'}
                             />
                             {workspaceFilter ? <button type="button" onClick={() => setWorkspaceFilter('')} className="absolute right-1.5 top-1/2 inline-flex size-4 -translate-y-1/2 items-center justify-center text-sparkle-text-muted/45 hover:text-sparkle-text" title="Clear file search" aria-label="Clear file search"><X className="size-3" /></button> : null}
                         </div>
-                    </div>
+                    </div>}
                 </>
-            ) : variant === 'workspace' ? (
+            ) : (
                 <>
                     <div className="files-toolbar" data-general={explorer ? true : undefined}>
                         <button type="button" className="files-folders-toggle" onClick={() => setCompactNavigationOpen(open => !open)} aria-expanded={compactNavigationOpen} title="Show folders" aria-label="Show folders"><PanelLeftOpen size={15}/></button>
-                        <button type="button" disabled={!folderBackHistory.length && !explorer?.back} onClick={folderBackHistory.length ? navigateBack : explorer?.back} className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-sparkle-text-muted/55 hover:bg-white/[0.055] hover:text-sparkle-text disabled:opacity-20" title="Back to previous folder" aria-label="Back to previous folder"><ArrowLeft className="size-3.5" /></button>
+                        <button type="button" disabled={!folderBackHistory.length && !explorer?.back && !backToProject} onClick={folderBackHistory.length ? navigateBack : explorer?.back ?? backToProject} className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-sparkle-text-muted/55 hover:bg-white/[0.055] hover:text-sparkle-text disabled:opacity-20" title="Back to previous folder" aria-label="Back to previous folder"><ArrowLeft className="size-3.5" /></button>
                         <button type="button" className="files-forward" aria-label="Forward" disabled={!folderForward.length && !explorer?.forward} onClick={folderForward.length ? navigateForward : explorer?.forward}><ArrowRight size={14}/></button>
                         <button type="button" data-file-drop-path={canNavigateWorkspaceUp ? workspaceParentPath : undefined} data-file-drop-name="parent folder" disabled={!canNavigateWorkspaceUp} onClick={() => { if (workspaceParentPath) navigateToFolder(workspaceParentPath) }} className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-sparkle-text-muted/55 hover:bg-white/[0.055] hover:text-sparkle-text disabled:opacity-20" title="Up one folder" aria-label="Up one folder"><ArrowUp className="size-3.5" /></button>
                         <div className="files-location mx-1 flex min-w-0 flex-1 items-center gap-1 overflow-hidden text-xs text-sparkle-text" title={home ? 'Home' : activeFolderPath}>
@@ -1180,114 +1176,14 @@ export function PreviewNavigationSidebar({
                         />
                     </div>
                 </>
-            ) : null}
-            <div className={cn('group/explorer flex h-8 min-h-8 items-center border-b border-white/[0.05] px-1.5', filesNavigationMode && 'hidden')}>
-                <button
-                    type="button"
-                    onClick={() => setExplorerOpen((open) => !open)}
-                    className="flex min-w-0 flex-1 items-center gap-1 px-0.5 text-left text-[11px] font-semibold uppercase tracking-[0.04em] text-sparkle-text"
-                    title={treeRootPath}
-                    aria-expanded={explorerOpen}
-                >
-                    {explorerOpen ? <ChevronDown className="size-3.5 shrink-0" /> : <ChevronRight className="size-3.5 shrink-0" />}
-                    <span className="truncate">{explorerRootName}</span>
-                </button>
-                <div className="flex shrink-0 items-center opacity-0 transition-opacity group-hover/explorer:opacity-100 group-focus-within/explorer:opacity-100">
-                    <button
-                        type="button"
-                        disabled={!treeRootPath}
-                        onClick={(event) => {
-                            event.stopPropagation()
-                            startCreate('file', treeRootPath)
-                        }}
-                        className="inline-flex size-6 items-center justify-center rounded text-sparkle-text-muted hover:bg-white/[0.06] hover:text-sparkle-text disabled:opacity-30"
-                        title="New File"
-                        aria-label="New File"
-                    >
-                        <ExplorerCreateIcon kind="file" />
-                    </button>
-                    <button
-                        type="button"
-                        disabled={!treeRootPath}
-                        onClick={(event) => {
-                            event.stopPropagation()
-                            startCreate('directory', treeRootPath)
-                        }}
-                        className="inline-flex size-6 items-center justify-center rounded text-sparkle-text-muted hover:bg-white/[0.06] hover:text-sparkle-text disabled:opacity-30"
-                        title="New Folder"
-                        aria-label="New Folder"
-                    >
-                        <ExplorerCreateIcon kind="directory" />
-                    </button>
-                    <button
-                        type="button"
-                        onClick={(event) => {
-                            event.stopPropagation()
-                            void reload()
-                        }}
-                        className="inline-flex size-6 items-center justify-center rounded text-sparkle-text-muted hover:bg-white/[0.06] hover:text-sparkle-text"
-                        title="Refresh Explorer"
-                        aria-label="Refresh Explorer"
-                    >
-                        <RefreshCw className="size-3.5" />
-                    </button>
-                    <button
-                        type="button"
-                        onClick={(event) => {
-                            event.stopPropagation()
-                            setCollapseAllRequest((request) => request + 1)
-                        }}
-                        className="inline-flex size-6 items-center justify-center rounded text-sparkle-text-muted hover:bg-white/[0.06] hover:text-sparkle-text"
-                        title="Collapse Folders in Explorer"
-                        aria-label="Collapse Folders in Explorer"
-                    >
-                        <ChevronsDownUp className="size-3.5" />
-                    </button>
-                    <button
-                        type="button"
-                        onClick={(event) => {
-                            event.stopPropagation()
-                            updateSettings({
-                                filePreviewExplorerNameLayout: nameLayout === 'truncate' ? 'horizontal' : 'wrap'
-                            })
-                        }}
-                        className="inline-flex size-6 items-center justify-center rounded text-sparkle-text-muted hover:bg-white/[0.06] hover:text-sparkle-text"
-                        title={nameLayout === 'truncate' ? 'Scroll names horizontally' : 'Truncate long names'}
-                        aria-label={nameLayout === 'truncate' ? 'Scroll names horizontally' : 'Truncate long names'}
-                        aria-pressed={nameLayout === 'horizontal'}
-                    >
-                        {nameLayout === 'truncate' ? <Ellipsis className="size-3.5" /> : <MoveHorizontal className="size-3.5" />}
-                    </button>
-                </div>
-            </div>
-            {variant === 'sidebar' && explorerOpen ? (
-                <div className="flex h-9 shrink-0 items-center gap-1.5 border-b border-white/[0.045] px-2">
-                    <div className="relative min-w-0 flex-1">
-                        <Search className="pointer-events-none absolute left-2 top-1/2 size-3 -translate-y-1/2 text-sparkle-text-muted/35" />
-                        <input
-                            value={workspaceFilter}
-                            onChange={(event) => setWorkspaceFilter(event.target.value)}
-                            onKeyDown={(event) => {
-                                if (event.key === 'Escape' && workspaceFilter) {
-                                    event.preventDefault()
-                                    setWorkspaceFilter('')
-                                }
-                            }}
-                            placeholder="Search files and folders"
-                            className="h-6 w-full bg-transparent pl-6 pr-6 text-[9px] text-sparkle-text outline-none placeholder:text-sparkle-text-muted/35"
-                            aria-label="Search project files"
-                        />
-                        {workspaceFilter ? <button type="button" onClick={() => setWorkspaceFilter('')} className="absolute right-1 top-1/2 inline-flex size-4 -translate-y-1/2 items-center justify-center text-sparkle-text-muted/45 hover:text-sparkle-text" title="Clear file search" aria-label="Clear file search"><X className="size-3" /></button> : null}
-                    </div>
-                </div>
-            ) : null}
+            )}
 
             {variant === 'workspace' ? (
                 <div className="assistant-workspace-explorer-layout relative flex min-h-0 flex-1 overflow-hidden">
                     {compactNavigationOpen ? <button type="button" onClick={() => setCompactNavigationOpen(false)} className="files-folders-dismiss absolute inset-0 z-10 bg-black/45" aria-label="Close folders" /> : null}
                     <aside
                         className={cn(
-                            'assistant-workspace-explorer-layout__tree relative min-h-0 shrink-0 flex-col overflow-hidden border-r border-white/[0.055] bg-[color-mix(in_srgb,var(--color-card)_72%,var(--color-bg))]',
+                            'assistant-workspace-explorer-layout__tree relative min-h-0 shrink-0 flex-col overflow-hidden border-r border-[var(--surface-panel-divider)] bg-[var(--surface-sidebar)]',
                             navigationPaneResizing ? 'transition-none' : 'transition-[width] duration-150 ease-out'
                         )}
                         data-open={compactNavigationOpen}
@@ -1297,7 +1193,11 @@ export function PreviewNavigationSidebar({
                         <div className="files-wide-shortcuts contents"><ProjectFileShortcuts shortcuts={shortcuts} light={iconTheme === 'light'} open={openLocation}/></div>
                         {explorer ? (
                             <ExplorerPlaces model={explorer} current={activeFolderPath} light={iconTheme === 'light'} close={() => setCompactNavigationOpen(false)} />
-                        ) : <>{folderNavigationHeader}{folderNavigationTreeSurface}</>}
+                        ) : <>
+                            {folderNavigationHeader}
+                            <div className={cn('flex min-h-0 flex-1 flex-col overflow-hidden', !explorerOpen && 'hidden')}>{folderNavigationTreeSurface}</div>
+                            {driveNavigation && scope?.visible && <ProjectSidebarDrives current={activeFolderPath} close={() => setCompactNavigationOpen(false)}/>}
+                        </>}
                         <div
                             role="separator"
                             aria-orientation="vertical"
@@ -1316,7 +1216,7 @@ export function PreviewNavigationSidebar({
                         </div>
                     </aside>
                     <main
-                        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[color-mix(in_srgb,var(--color-bg)_96%,black)]"
+                        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-sparkle-bg"
                         onContextMenu={(event) => {
                             if ((event.target as HTMLElement).closest('[data-explorer-icon-item], [data-explorer-details-row], [role="option"], button, input')) return
                             event.preventDefault()
@@ -1328,13 +1228,9 @@ export function PreviewNavigationSidebar({
                         {home ? <GeneralFilesHome model={home} query={searchQuery} icons={workspaceView === 'icons'} light={iconTheme === 'light'} /> : workspaceMainSurface}
                     </main>
                 </div>
-            ) : variant === 'navigation' ? (
-                <div className="flex min-h-0 flex-1 overflow-hidden">
-                    {navigationSearchSurface}
-                </div>
             ) : (
-                <div className={cn('flex min-h-0 flex-1 overflow-hidden px-1 pb-1', !explorerOpen && 'hidden')}>
-                    {sidebarTreeSurface}
+                <div className={cn('flex min-h-0 flex-1 overflow-hidden pb-1', !explorerOpen && 'hidden')}>
+                    {variant === 'navigation' ? navigationSearchSurface : sidebarTreeSurface}
                 </div>
             )}
                     {variant === 'workspace' && !searchQuery && workspaceSelectionCount > 1 ? (

@@ -4,7 +4,6 @@ import { memo, useCallback, useEffect, useRef, useState, type RefObject } from '
 import { useNonPassiveWheel } from '@/lib/useNonPassiveWheel'
 import type { AssistantApprovalDecision, AssistantPendingApproval, AssistantPendingUserInput, AssistantPlaygroundPendingLabRequest, AssistantReasoningEffort, AssistantRuntimeMode, AssistantThreadShell, AssistantTurnUsage, AssistantVoiceExecutionConfiguration } from '@shared/assistant/contracts'
 import type { ControlPendingActionApproval, ControlPendingGrant, ControlTarget } from '@shared/agent-control/contracts'
-import type { PreviewOpenOptions } from '@/components/ui/file-preview/types'
 import { cn } from '@/lib/utils'
 import { AssistantWorkStatus } from './AssistantWorkStatus'
 import { AssistantComposer } from './AssistantComposer'
@@ -105,11 +104,6 @@ export const AssistantConversationComposerPane = memo(function AssistantConversa
     realtimeVoiceDisabled?: boolean
     onOverflowWheel?: (deltaY: number) => void
     onBlockedSend?: (message: string) => void
-    onOpenAttachmentPreview?: (
-        file: { name: string; path: string },
-        ext: string,
-        options?: PreviewOpenOptions
-    ) => Promise<void> | void
     onAttachmentShelfBoundsChange?: (bounds: AssistantElementBounds | null) => void
     onDraftStarted?: () => void
     sendPrompt: (
@@ -117,7 +111,6 @@ export const AssistantConversationComposerPane = memo(function AssistantConversa
         contextFiles: ComposerContextFile[],
         options: AssistantComposerSendOptions
     ) => Promise<boolean>
-    refreshModels: () => void
     respondApproval: (requestId: string, decision: AssistantApprovalDecision) => Promise<void>
     respondUserInput: (requestId: string, answers: Record<string, string | string[]>, files?: ComposerContextFile[]) => Promise<void>
     setPlaygroundTerminalAccess: (enabled: boolean) => void
@@ -339,10 +332,8 @@ export const AssistantConversationComposerPane = memo(function AssistantConversa
                         realtimeVoiceDisabled={props.realtimeVoiceDisabled}
                         onOverflowWheel={props.onOverflowWheel}
                         onBlockedSend={props.onBlockedSend}
-                        onOpenAttachmentPreview={props.onOpenAttachmentPreview}
                         onAttachmentShelfBoundsChange={handleShelfBoundsChange}
                         onDraftStarted={props.onDraftStarted}
-                        onRefreshModels={props.refreshModels}
                         onStop={props.onStop}
                         isStopping={props.isStopping}
                         canContinue={props.canContinue}

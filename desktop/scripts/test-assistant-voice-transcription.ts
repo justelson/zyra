@@ -314,6 +314,6 @@ assert.match(composerSource, /showCodexRecorder[\s\S]{0,120}\? 'gap-2 px-3 py-2\
 assert.match(composerSource, /showCodexRecorder/u, 'the expanded recorder should replace compact footer actions while active')
 assert.match(composerSource, /role="alert"[\s\S]{0,500}\{speechError\}/u, 'transcription failures must remain visible after the recorder closes')
 assert.match(composerSource, /Reconnect ChatGPT[\s\S]{0,900}Use Browser dictation/u, 'ChatGPT transcription errors must expose working recovery actions')
-assert.doesNotMatch(composerSource.split('<AssistantVoiceRecorderBar')[1].split('<ComposerFooterControls')[0], /<ComposerSendButton/u, 'thread Stop stays out of the recorder')
+assert.doesNotMatch(composerSource.split('<AssistantVoiceRecorderBar')[1].split('<AgentControls')[0], /<ComposerSendButton/u, 'thread Stop stays out of the recorder')
 
 console.log('assistant voice transcription contract: ok')

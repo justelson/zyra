@@ -3,11 +3,13 @@ import { ArrowDown, ArrowUp } from 'lucide-react'
 import type { DevScopeFileTreeNode } from '@shared/contracts/devscope-project-contracts'
 import type { FileActionsMenuItem } from '@/components/ui/FileActionsMenu'
 import { cn } from '@/lib/utils'
+import { warmMarkdownOnIntent } from './editorStartup'
 import { FileSystemEntryIcon } from './FileSystemEntryIcon'
 import { applyIconGridSelection, iconGridSelectionsEqual } from './previewIconGridSelection'
 import { PreviewTreeContextMenu, type PreviewTreeMenuAnchor } from './PreviewTreeContextMenu'
 import { usePreviewVirtualWindow } from './usePreviewVirtualWindow'
 import { handleFileSelectionShortcut } from './previewFileSelectionKeyboard'
+import { useQuickLook } from './QuickLook'
 
 const DETAILS_ROW_HEIGHT = 29
 type SortColumn = 'name' | 'modified' | 'type' | 'size'
@@ -95,7 +97,9 @@ const DetailsRow = memo(function DetailsRow({
                 if (singleOpen && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.detail < 2) onOpen(node)
             }}
             onDoubleClick={() => { if (!singleOpen) onOpen(node) }}
+            onFocus={() => warmMarkdownOnIntent(node)}
             onPointerEnter={() => {
+                warmMarkdownOnIntent(node)
                 if (node.type === 'file') onPrefetch?.(node)
             }}
             onKeyDown={(event) => onKeyDown(event, node, index)}
@@ -200,6 +204,7 @@ export function PreviewFileDetailsTable({
         if (node.type === 'directory') onOpenDirectory(node)
         else onOpenFile(node)
     }, [onOpenDirectory, onOpenFile, pathIndex, replaceSelection])
+    const quickLook = useQuickLook(sortedNodes, openNode)
     const selectRow = useCallback((event: MouseEvent<HTMLDivElement>, node: DevScopeFileTreeNode, index: number) => {
         const additive = event.ctrlKey || event.metaKey
         const mode = event.shiftKey ? (additive ? 'range-add' : 'range') : additive ? 'toggle' : 'replace'
@@ -268,8 +273,8 @@ export function PreviewFileDetailsTable({
         }
     }, [sortColumn])
 
-    return (
-        <div tabIndex={0} onPointerDown={(event) => { if (!(event.target as HTMLElement).closest('[data-explorer-details-row], button, input')) event.currentTarget.focus({ preventScroll: true }) }} onKeyDownCapture={(event) => handleFileSelectionShortcut(event, sortedNodes, selectedPathsRef.current, replaceSelection, getNodeActions, getSelectionActions)} className="files-details flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden px-1" role="table" aria-label="Workspace details view" aria-colcount={4} aria-rowcount={sortedNodes.length}>
+    const table = (
+        <div tabIndex={0} onPointerDown={(event) => { if (!(event.target as HTMLElement).closest('[data-explorer-details-row], button, input')) event.currentTarget.focus({ preventScroll: true }) }} onKeyDownCapture={(event) => handleFileSelectionShortcut(event, sortedNodes, selectedPathsRef.current, replaceSelection, getNodeActions, getSelectionActions, quickLook.show)} className="files-details flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden px-1" role="table" aria-label="Workspace details view" aria-colcount={4} aria-rowcount={sortedNodes.length}>
             <div role="row" className="files-detail-line grid h-7 shrink-0 items-center border-b border-[var(--surface-divider)] px-2 text-[10px] font-medium text-sparkle-text-muted">
                 <DetailsHeader label="Name" column="name" activeColumn={sortColumn} direction={sortDirection} onSort={toggleSort} />
                 <DetailsHeader label="Date modified" column="modified" activeColumn={sortColumn} direction={sortDirection} onSort={toggleSort} />
@@ -303,6 +308,7 @@ export function PreviewFileDetailsTable({
             {menuState ? <PreviewTreeContextMenu items={menuState.items} anchor={menuState.anchor} onClose={() => setMenuState(null)} /> : null}
         </div>
     )
+    return <>{table}{quickLook.overlay}</>
 }
 
 function DetailsHeader({

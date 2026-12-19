@@ -1,5 +1,4 @@
 import type { AssistantMessage } from '@shared/assistant/contracts'
-import type { PreviewOpenOptions } from '@/components/ui/file-preview/types'
 import type { AssistantDiffTarget } from './assistant-diff-types'
 import type { AssistantToastAction } from './AssistantToast'
 
@@ -21,11 +20,6 @@ export type AssistantConversationPaneProps = {
     onToggleRightSidebar: () => void
     onTogglePlanPanel: () => void
     onStartDetachedPlaygroundChat: () => Promise<void> | void
-    onOpenAttachmentPreview?: (
-        file: { name: string; path: string },
-        ext: string,
-        options?: PreviewOpenOptions
-    ) => Promise<void> | void
     onOpenAssistantLink?: (href: string) => Promise<boolean | void> | boolean | void
     onOpenEditedFile?: (filePath: string) => Promise<void> | void
     onViewDiff?: (target: AssistantDiffTarget) => void

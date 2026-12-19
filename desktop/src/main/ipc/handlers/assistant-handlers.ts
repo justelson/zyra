@@ -553,7 +553,7 @@ export function handleAssistantSendRealtimeVoiceMessage(
         textLength: input?.text?.length || 0,
         imageCount: input?.images?.length || 0
     })
-    return withAssistantResult(() => getAssistantService().sendRealtimeVoiceMessage(input, event.sender.id))
+    return withAssistantResult(() => getAssistantService().sendRealtimeVoiceMessage(input, event.sender.id, { desktopAttachments: true }))
 }
 
 export function handleAssistantIngestRealtimeVoiceEvent(

@@ -76,14 +76,9 @@ export function useFilePreviewEditSession({
     useEffect(() => {
         if (isDirty || mode === 'edit') return
         const incomingModifiedAt = typeof modifiedAt === 'number' ? modifiedAt : null
-        const hasKnownLocalVersion = typeof fileModifiedAt === 'number'
-        const isIncomingOlderThanLocal = (
-            incomingModifiedAt !== null
-            && hasKnownLocalVersion
-            && incomingModifiedAt < (fileModifiedAt - 1)
-        )
-
-        if (isIncomingOlderThanLocal) return
+        // A successful save makes the draft clean before the parent refreshes.
+        // Replaying even a 1 ms older snapshot here resets Document's undo stack.
+        if (fileModifiedAt !== null && (incomingModifiedAt === null || incomingModifiedAt < fileModifiedAt)) return
 
         const shouldUpdateSource = content !== sourceContent
         const shouldUpdateDraft = !isDirty && draftContent !== content

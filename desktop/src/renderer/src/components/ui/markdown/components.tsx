@@ -136,11 +136,18 @@ function HeadingPermalink({ id }: { id?: string }) {
 const MARKDOWN_VIDEO_EXTENSION_PATTERN = /\.(?:mp4|webm|ogv|mov|m4v)(?:[?#].*)?$/i
 const MARKDOWN_IMAGE_EXTENSION_PATTERN = /\.(?:png|jpe?g|gif|webp|avif|svg|bmp|ico)(?:[?#].*)?$/i
 
+export function markdownInlineMediaKind(href: string) {
+    if (isMarkdownVideoHref(href)) return 'video'
+    if (isMarkdownAudioHref(href)) return 'audio'
+    if (MARKDOWN_IMAGE_EXTENSION_PATTERN.test(href)) return 'image'
+    return null
+}
+
 function isMarkdownVideoHref(value: string): boolean {
     return MARKDOWN_VIDEO_EXTENSION_PATTERN.test(value.trim())
 }
 
-function MarkdownPlayableMedia(props: {
+export function MarkdownPlayableMedia(props: {
     href: string
     label: string
     filePath?: string
@@ -156,7 +163,7 @@ function MarkdownPlayableMedia(props: {
     )
 }
 
-function MarkdownImage({
+export function MarkdownImage({
     src,
     rawSrc,
     alt,

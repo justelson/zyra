@@ -1,5 +1,5 @@
 import { memo, useState } from 'react'
-import { Check, Folder, MoreHorizontal, PanelRightClose, PanelRightOpen, Radio, Square } from 'lucide-react'
+import { AudioLines, MessageSquareText, Check, Folder, MoreHorizontal, PanelRightClose, PanelRightOpen, Radio, Square } from 'lucide-react'
 import { FileActionsMenu } from '@/components/ui/FileActionsMenu'
 import type { AssistantChatDisplayMode } from '@/lib/settings'
 import { cn } from '@/lib/utils'
@@ -13,6 +13,8 @@ import { assistantMobileDevices, assistantMobileVoiceDevice, hasAssistantTuiPres
 import { DeveloperWorkspaceMenu } from './DeveloperWorkspaceMenu'
 
 export const AssistantConversationHeader = memo(function AssistantConversationHeader(props: {
+    voiceFocused?: boolean
+    onToggleTranscript?: () => void
     displayMode?: AssistantChatDisplayMode
     rightPanelOpen: boolean
     rightPanelMode: 'none' | 'details' | 'plan' | 'review'
@@ -195,6 +197,11 @@ export const AssistantConversationHeader = memo(function AssistantConversationHe
                     </span>
                 ) : null}
             </div>
+            {props.onToggleTranscript && <button type="button" className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-sparkle-text-secondary hover:bg-[var(--surface-hover)] hover:text-sparkle-text"
+                onClick={props.onToggleTranscript}>
+                {props.voiceFocused ? <MessageSquareText size={15}/> : <AudioLines size={15}/>}
+                {props.voiceFocused ? 'Show chat' : 'Back to voice'}
+            </button>}
             {selectedProjectPath && !activeThreadIsSubagent && <DeveloperWorkspaceMenu root={selectedProjectPath} />}
             {showRightSidebarToggle ? (
                 <button

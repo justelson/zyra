@@ -5,21 +5,50 @@ import type { AssistantUtilityExplorerStateCapsule } from '@shared/assistant/uti
 import FilePreviewModal from '@/components/ui/FilePreviewModal'
 import { useFilePreview, type UseFilePreviewReturn } from '@/components/ui/file-preview/useFilePreview'
 import type { PreviewNavigationWorkspaceState } from '@/components/ui/file-preview/PreviewNavigationSidebar'
-import type { FilePreviewPresentationState } from '@/components/ui/file-preview/modalTypes'
+import type { FilePreviewModalProps, FilePreviewPresentationState } from '@/components/ui/file-preview/modalTypes'
 import { getFileExtension } from '@/lib/utils'
 import { getPathName, normalizePathKey } from '@/components/ui/file-preview/previewNavigationSidebar.tree'
 import type { AssistantDiffTarget, AssistantDiffTurn } from './assistant-diff-types'
 import { owningRoot, recentChanges, type Shortcut, type WorkingFile } from './assistant-files-priorities'
 import { FileScope } from './ProjectFileShortcuts'
+import { ProjectDriveNavigation } from './ProjectSidebarDrives'
 import { AssistantExplorerWorkspace } from './AssistantExplorerWorkspace'
+import { AssistantInspectorAttachment } from './AssistantInspectorAttachment'
+import type { InspectorAttachment } from './assistant-attachment-navigation'
 import { captureAssistantUtilityScrollAnchor, restoreAssistantUtilityScrollAnchor } from './assistant-utility-state-capsules'
 import { captureProductEvent } from '@/lib/product-analytics'
 import { assistantFilesRootContext, buildAssistantFilesRoots, filesRootPathsEqual, findAssistantFilesRoot, restoreAssistantFilesRoot } from './assistant-files-roots'
 
-export const AssistantFilesWorkspace = memo(function AssistantFilesWorkspace({
+export const AssistantFilesWorkspace = memo(function AssistantFilesWorkspace(props: FilesWorkspaceProps) {
+    const [selection, setSelection] = useState<{ project: string; drive: string } | null>(null)
+    const project = JSON.stringify([props.sessionId, props.projectPath, props.projectRoots?.map(root => root.path)])
+    const drive = selection?.project === project ? selection.drive : null
+    const navigation = useMemo(() => ({
+        drive,
+        select: (path: string | null) => setSelection(path ? { project, drive: path } : null)
+    }), [project, drive])
+    if (props.general) return <FilesWorkspace {...props}/>
+    // Keep the project tree mounted. Local drives never join the chat roots or its saved state.
+    return <ProjectDriveNavigation.Provider value={navigation}>
+        <div className={drive || props.attachment ? 'hidden' : 'contents'}>
+            <FilesWorkspace {...props} active={!drive && !props.attachment && props.active !== false}/>
+        </div>
+        {drive && <div className={props.attachment ? 'hidden' : 'contents'}>
+            <FilesWorkspace key={drive} general docked active={!props.attachment && props.active !== false} projectPath={drive}/>
+        </div>}
+        {/* Keep linked file tabs together, but never reuse snapshot or editor state across chats. */}
+        {props.attachment && props.onCloseAttachment && <AssistantInspectorAttachment
+            key={props.attachment.preview ? JSON.stringify([props.attachment.sessionId, props.attachment.threadId]) : props.attachment.id}
+            request={props.attachment} active={props.active !== false} onClose={props.onCloseAttachment}
+            registerNavigationGuard={props.registerAttachmentGuard}/>}
+    </ProjectDriveNavigation.Provider>
+})
+
+const FilesWorkspace = memo(function FilesWorkspace({
     projectPath,
     projectRoots = [],
     general = false,
+    docked = !general,
     onFolderChange,
     sessionId,
     turns,
@@ -29,20 +58,7 @@ export const AssistantFilesWorkspace = memo(function AssistantFilesWorkspace({
     onStateCapsuleChange,
     publishNavigatorToAppTitleBar = false,
     onPreviewOpenChange
-}: {
-    projectPath: string | null
-    projectRoots?: AssistantChatScopeRoot[]
-    general?: boolean
-    onFolderChange?: (path: string) => void
-    sessionId?: string
-    turns?: AssistantDiffTurn[]
-    onOpenChange?: (target: AssistantDiffTarget) => void
-    active?: boolean
-    stateCapsule?: AssistantUtilityExplorerStateCapsule
-    onStateCapsuleChange?: (capsule: AssistantUtilityExplorerStateCapsule) => void
-    publishNavigatorToAppTitleBar?: boolean
-    onPreviewOpenChange?: (open: boolean) => void
-}) {
+}: FilesWorkspaceProps) {
     const preview = useFilePreview()
     const hasPreview = Boolean(preview.previewFile)
     useEffect(() => {
@@ -243,6 +259,8 @@ export const AssistantFilesWorkspace = memo(function AssistantFilesWorkspace({
                         readOnly={activeRoot?.access === 'read-only'}
                         active={active}
                         chromeContext="workspace"
+                        workspaceAnchor={docked ? rootRef : undefined}
+                        askSessionId={!general ? sessionId : null}
                         publishNavigatorToAppTitleBar={publishNavigatorToAppTitleBar}
                         initialPresentation={stateCapsule?.activePreview ? {
                             mode: stateCapsule.activePreview.mode || 'preview',
@@ -263,6 +281,25 @@ export const AssistantFilesWorkspace = memo(function AssistantFilesWorkspace({
         </section>
     )
 })
+
+type FilesWorkspaceProps = {
+    attachment?: InspectorAttachment | null
+    onCloseAttachment?: () => void
+    registerAttachmentGuard?: FilePreviewModalProps['registerNavigationGuard']
+    projectPath: string | null
+    projectRoots?: AssistantChatScopeRoot[]
+    general?: boolean
+    docked?: boolean
+    onFolderChange?: (path: string) => void
+    sessionId?: string
+    turns?: AssistantDiffTurn[]
+    onOpenChange?: (target: AssistantDiffTarget) => void
+    active?: boolean
+    stateCapsule?: AssistantUtilityExplorerStateCapsule
+    onStateCapsuleChange?: (capsule: AssistantUtilityExplorerStateCapsule) => void
+    publishNavigatorToAppTitleBar?: boolean
+    onPreviewOpenChange?: (open: boolean) => void
+}
 
 class FilesPreviewBoundary extends Component<{
     children: ReactNode

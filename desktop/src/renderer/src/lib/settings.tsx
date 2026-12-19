@@ -612,7 +612,7 @@ export function loadSettings(source?: Record<string, unknown>): Settings {
                 browserViewMode: candidate.browserViewMode === 'finder' ? 'finder' : 'grid',
                 browserContentLayout: candidate.browserContentLayout === 'explorer' ? 'explorer' : 'grouped',
                 filePreviewOpenInFullscreen: !!candidate.filePreviewOpenInFullscreen,
-                filePreviewFullscreenShowLeftPanel: candidate.filePreviewFullscreenShowLeftPanel !== false,
+                filePreviewFullscreenShowLeftPanel: candidate.filePreviewFullscreenShowLeftPanel === true,
                 filePreviewFullscreenShowRightPanel: !!candidate.filePreviewFullscreenShowRightPanel,
                 filePreviewDefaultMode: candidate.filePreviewDefaultMode === 'edit' ? 'edit' : 'preview',
                 filePreviewPythonRunMode: candidate.filePreviewPythonRunMode === 'output' ? 'output' : 'terminal',

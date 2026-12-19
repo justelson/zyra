@@ -17,7 +17,11 @@ try {
     assert.doesNotMatch(startup, /lucide-chevron|<button|aria-expanded|aria-controls/, 'startup is not a pretend dropdown before updates exist')
     assert.doesNotMatch(startup, /h-px|border-b|data-assistant-work-summary-shell/, 'startup has no divider or expandable-work wrapper')
     assert.match(startup, /data-assistant-working-indicator="true"/)
-    assert.match(renderToStaticMarkup(<TimelineWorkingIndicator label="Connecting..." startedAt={startedAt} />), /Connecting for 9s/)
+    for (const label of ['Sending', 'Thinking', 'Working...', 'Connecting...', 'Waiting for model', 'Responding', 'Reconnecting']) {
+        const timed = renderToStaticMarkup(<TimelineWorkingIndicator label={label} startedAt={startedAt} />)
+        assert.match(timed, />Working for 9s</, `thread elapsed label stays stable during ${label}`)
+    }
+    assert.match(renderToStaticMarkup(<TimelineWorkingIndicator label="Queued" />), />Queued</, 'untimed agent states retain their labels')
     assert.match(renderToStaticMarkup(<TimelineWorkingIndicator />), /Working\.\.\./)
 
     const user: AssistantMessage = { id: 'startup-user', role: 'user', text: 'Check the file', turnId: 'startup-turn', streaming: false, createdAt: startedAt, updatedAt: startedAt }

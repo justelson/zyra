@@ -22,10 +22,10 @@ function AssistantComposerImpl(props: AssistantComposerProps) {
             effort: controller.selectedEffort,
             interactionMode: controller.selectedInteractionMode,
             profile: controller.zyraProfile,
-            fastModeEnabled: controller.fastModeEnabled
+            fastModeEnabled: controller.effectiveSpeed
         }))
     }, [
-        controller.fastModeEnabled,
+        controller.effectiveSpeed,
         controller.loadedSessionId,
         controller.selectedEffort,
         controller.selectedInteractionMode,

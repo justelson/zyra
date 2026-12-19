@@ -129,7 +129,7 @@ export default function PreviewBody({
         }
 
         return (
-            <div className="h-full max-h-full w-full max-w-none overflow-hidden bg-sparkle-card">
+            <div className="h-full max-h-full w-full max-w-none overflow-hidden bg-sparkle-bg">
                 <SyntaxPreview
                     content={editableContent}
                     language={resolveEditorLanguage(file)}

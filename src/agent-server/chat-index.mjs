@@ -2,7 +2,7 @@ import { stripSidebarBrowserContext } from "../browser-context.mjs";
 import { mobileHistoryStart } from './mobile-history-window.mjs';
 import { EventEmitter } from 'node:events';
 import { ChatModelBackfill } from './chat-model-backfill.mjs';
-import { applyEntryModel, newModelPresentation } from './chat-model.mjs';
+import { applyEntryModel, isVoiceTranscriptModel, newModelPresentation } from './chat-model.mjs';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
@@ -493,6 +493,7 @@ function cloneChat(chat) {
     modelLeaf,
     ...publicChat
   } = chat;
+  if (isVoiceTranscriptModel(publicChat.model)) publicChat.model = null;
   return structuredClone(publicChat);
 }
 

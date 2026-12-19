@@ -3,7 +3,6 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import type { LegendListRef } from '@legendapp/list/react'
 import type { AssistantActivity, AssistantMessage, AssistantPendingUserInput, AssistantProposedPlan, AssistantSessionTurnUsageEntry } from '@shared/assistant/contracts'
 import { resolveAssistantMessageReferenceId } from '@shared/assistant/message-identity'
-import type { PreviewOpenOptions } from '@/components/ui/file-preview/types'
 import type { AssistantChatDisplayMode, AssistantTextStreamingMode, AssistantToolOutputDefaultMode } from '@/lib/settings'
 import { prewarmMarkdownRenders } from '@/components/ui/MarkdownRenderer'
 import { cn } from '@/lib/utils'
@@ -114,11 +113,6 @@ type AssistantTimelineProps = {
     onRequestDeleteUserMessage?: (message: AssistantMessage) => void
     onImplementProposedPlan?: (plan: AssistantProposedPlan) => Promise<void> | void
     onShowPlanPanel?: () => void
-    onOpenAttachmentPreview?: (
-        file: { name: string; path: string },
-        ext: string,
-        options?: PreviewOpenOptions
-    ) => Promise<void> | void
     onOpenInternalLink?: (href: string) => Promise<boolean | void> | boolean | void
     onLinkNotice?: (message: string, tone: 'info' | 'error') => void
     onOpenFilePath?: (filePath: string) => Promise<void> | void
@@ -174,7 +168,6 @@ function AssistantTimelineImpl({
     onRequestDeleteUserMessage,
     onImplementProposedPlan,
     onShowPlanPanel,
-    onOpenAttachmentPreview,
     onOpenInternalLink,
     onLinkNotice,
     onOpenFilePath,
@@ -636,7 +629,6 @@ function AssistantTimelineImpl({
                 filePath={row.message.role === 'assistant' ? assistantMessageFilePath : null}
                 onInternalLinkClick={row.message.role === 'assistant' ? onOpenInternalLink : undefined}
                 onLinkNotice={row.message.role === 'assistant' ? onLinkNotice : undefined}
-                onOpenAttachmentPreview={row.message.role === 'user' ? onOpenAttachmentPreview : undefined}
             />
         )
     }

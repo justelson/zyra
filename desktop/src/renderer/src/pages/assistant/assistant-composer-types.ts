@@ -1,6 +1,5 @@
 import type { AssistantSpeedPreference } from './assistant-model-groups'
 import type { AssistantChatScopeRoot, AssistantInteractionMode, AssistantModelInfo, AssistantReasoningEffort, AssistantRuntimeMode, AssistantTurnUsage, AssistantVoiceExecutionConfiguration } from '@shared/assistant/contracts'
-import type { PreviewOpenOptions } from '@/components/ui/file-preview/types'
 import type { AssistantBusyMessageMode } from '@/lib/settings'
 import type { AssistantComposerQueueState } from './AssistantComposerQueue'
 import type { AssistantProjectChoice } from './assistant-project-choices'
@@ -85,11 +84,6 @@ export type AssistantComposerProps = {
     onOverflowWheel?: (deltaY: number) => void
     onBlockedSend?: (message: string) => void
     onCancelDirty?: () => void
-    onOpenAttachmentPreview?: (
-        file: { name: string; path: string },
-        ext: string,
-        options?: PreviewOpenOptions
-    ) => Promise<void> | void
     onAttachmentShelfBoundsChange?: (bounds: AssistantElementBounds | null) => void
     disabled: boolean
     creatingChat?: boolean
@@ -108,7 +102,6 @@ export type AssistantComposerProps = {
     modelOptions?: AssistantModelInfo[]
     modelsLoading?: boolean
     modelsError?: string | null
-    onRefreshModels?: () => void
     activeProfile?: string
     zyraProfile?: 'concise' | 'friendly' | 'direct' | 'thoughtful' | 'playful'
     onZyraProfileChange?: (profile: 'concise' | 'friendly' | 'direct' | 'thoughtful' | 'playful') => void

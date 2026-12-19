@@ -2,7 +2,7 @@ import { useCallback, useEffect, useReducer, useRef, useState, type Dispatch } f
 import { AssistantFilesWorkspace } from '../assistant/AssistantFilesWorkspace'
 import { ExplorerLocationsContext } from './GeneralFilesHome'
 import { useExplorerDrives } from './GeneralFilesDrives'
-import { readInspectorExplorerPreferences } from '@/components/ui/file-preview/inspectorExplorerPreferences'
+import { readInspectorExplorerPreferences, writeInspectorExplorerPreferences, type InspectorExplorerView } from '@/components/ui/file-preview/inspectorExplorerPreferences'
 import { GeneralFilesTabs } from './GeneralFilesTabs'
 import { checkFolder, chooseFolder, useHomeLocations, useSavedFolders } from './general-files-locations'
 import { folderKey, initialFolders, recordVisit, toggleFavorite, updateFolders, type FolderTab } from './general-files-model'
@@ -15,7 +15,13 @@ export function AccessoryFiles(props: Props) {
 
 function GeneralFiles({ rootPath, onError, onPreviewOpenChange }: Props) {
     const [{ tabs, active, previous, next }, dispatch] = useReducer(updateFolders, initialFolders)
-    const [paneWidth,setPaneWidth] = useState(() => readInspectorExplorerPreferences(rootPath, undefined, ':general').navigationPaneWidth)
+    const [preferences] = useState(() => readInspectorExplorerPreferences(rootPath, undefined, ':general'))
+    const [paneWidth,setPaneWidth] = useState(preferences.navigationPaneWidth)
+    const [view, setView] = useState(preferences.view)
+    const changeView = (next: InspectorExplorerView) => {
+        setView(next)
+        writeInspectorExplorerPreferences('zyra:explorer-home', { view: next }, undefined, ':general')
+    }
     const current = tabs.find(tab => tab.id === active)?.current
     const hasPreview = tabs.some(tab => tab.preview)
     const { locations, projects } = useHomeLocations(rootPath)
@@ -61,7 +67,7 @@ function GeneralFiles({ rootPath, onError, onPreviewOpenChange }: Props) {
         <GeneralFilesTabs tabs={tabs} active={active} busy={busy} onActivate={activate} onChoose={choose}
             onClose={id => dispatch({ type: 'close', id })} onFavorite={() => current && favorite(current)}
             pinned={!!current && favorites.some(path => folderKey(path) === folderKey(current))} />
-        <ExplorerLocationsContext.Provider value={{ locations, projects, favorites, recent, storage, busy, paneWidth, setPaneWidth,
+        <ExplorerLocationsContext.Provider value={{ locations, projects, favorites, recent, storage, busy, paneWidth, setPaneWidth, view, changeView,
             home:active === null, goHome:()=>activate(null), back:previous.length ? () => travel('back') : undefined,
             forward:next.length ? () => travel('forward') : undefined, onOpen:open, onChoose:choose, onFavorite:favorite, onClear:()=>setRecent([]) }}>
             {active === null && <AssistantFilesWorkspace general projectPath={rootPath} active />}

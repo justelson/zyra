@@ -88,7 +88,7 @@ export function readInspectorExplorerPreferences(
         ? project.expandedPathKeys.filter((path) => isInsideProject(path, projectPath)).slice(0, MAX_EXPANDED_PATHS)
         : []
     return {
-        view: (project?.view ?? stored.view) === 'icons' ? 'icons' : 'list',
+        view: (namespace === ':general' ? stored.view : project?.view ?? stored.view) === 'icons' ? 'icons' : 'list',
         showHiddenFiles: (project?.showHiddenFiles ?? stored.showHiddenFiles) === true,
         navigationPaneWidth: normalizeNavigationPaneWidth(stored.navigationPaneWidth),
         currentFolderPath,
@@ -107,7 +107,7 @@ export function writeInspectorExplorerPreferences(
     const projectKey = pathKey(projectPath)
     const previousProject = stored.projects?.[projectKey]
     const nextProject: StoredProjectPreferences = {
-        view: patch.view ?? previousProject?.view,
+        view: namespace === ':general' ? undefined : patch.view ?? previousProject?.view,
         showHiddenFiles: patch.showHiddenFiles ?? previousProject?.showHiddenFiles,
         currentFolderPath: patch.currentFolderPath && isInsideProject(patch.currentFolderPath, projectPath)
             ? normalizePath(patch.currentFolderPath)
@@ -125,7 +125,7 @@ export function writeInspectorExplorerPreferences(
     )
     const next: StoredInspectorExplorerPreferences = {
         version: 1,
-        view: stored.view,
+        view: namespace === ':general' ? patch.view ?? stored.view : stored.view,
         showHiddenFiles: stored.showHiddenFiles,
         navigationPaneWidth: patch.navigationPaneWidth === undefined
             ? stored.navigationPaneWidth

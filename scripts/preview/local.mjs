@@ -69,6 +69,10 @@ const env = process.env
 const profile = join(env.APPDATA, 'Zyra-dev-' + env.ZYRA_DEV_INSTANCE_SUFFIX)
 try {
     app.setPath('home', env.HOME)
+    // Windows cannot resolve shell folders in a fresh disposable USERPROFILE.
+    for (const name of ['documents', 'downloads', 'desktop', 'pictures', 'music', 'videos']) {
+        app.setPath(name, join(env.HOME, name))
+    }
     app.setPath('appData', env.APPDATA)
     app.setPath('userData', profile)
     app.setPath('sessionData', join(profile, 'session'))
@@ -110,7 +114,8 @@ export async function withPreview(run, inherited = process.env) {
         writeFileSync(join(directory, 'preview.active'), '')
         const profile = join(env.APPDATA, 'Zyra-dev-' + env.ZYRA_DEV_INSTANCE_SUFFIX)
         env.ZYRA_BROWSER_ASSISTANT_BRIDGE_DESCRIPTOR = join(profile, 'browser-assistant-bridge.json')
-        for (const dir of [env.TEMP, env.LOCALAPPDATA, env.ZYRA_STATE_DIR, ...['session', 'logs', 'crashes'].map(name => join(profile, name))]) {
+        for (const dir of [env.TEMP, env.LOCALAPPDATA, env.ZYRA_STATE_DIR,
+            ...['documents', 'downloads', 'desktop', 'pictures', 'music', 'videos'].map(name => join(env.HOME, name)), ...['session', 'logs', 'crashes'].map(name => join(profile, name))]) {
             mkdirSync(dir, { recursive: true })
         }
         // ESM external dependencies resolve through desktop/node_modules. Never

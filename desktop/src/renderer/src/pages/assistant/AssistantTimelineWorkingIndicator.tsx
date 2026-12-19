@@ -5,7 +5,7 @@ import { formatWorkingTimer } from './assistant-timeline-helpers'
 function formatWorkingIndicatorStatus(startedAt: string | null | undefined, label: string): string {
     if (label === 'Letting compaction finish') return label
     const elapsed = startedAt ? formatWorkingTimer(startedAt, new Date().toISOString()) : null
-    return elapsed ? `${label.replace(/(?:\.\.\.|…)$/, '')} for ${elapsed}` : label
+    return elapsed ? `Working for ${elapsed}` : label
 }
 
 export function TimelineWorkingIndicator({ startedAt, label = 'Working...' }: { startedAt?: string | null; label?: string }) {

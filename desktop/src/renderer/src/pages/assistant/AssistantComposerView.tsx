@@ -8,12 +8,14 @@ import { ASSISTANT_COMPOSER_FOCUS_CLASS_NAME } from './assistant-composer-focus'
 import { useAssistantComposerFocus } from './useAssistantComposerFocus'
 import { useNonPassiveWheel } from '@/lib/useNonPassiveWheel'
 import { AnchoredNativeOverlay } from '@/components/ui/AnchoredNativeOverlay'
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { AssistantCanonicalVoiceDock, VoiceDockContext } from './AssistantCanonicalVoiceDock'
+import { useContext, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useSettings } from '@/lib/settings'
 import { AssistantModelInactivityPanel, type AssistantModelInactivityPanelProps } from './AssistantModelInactivityPanel'
 import { readAssistantSkillSourceRevision } from '@/lib/assistant/assistant-skill-source-revision'
 import { cn } from '@/lib/utils'
+import { FileTextSpark } from '@/components/ui/FileSparkIcons'
 import { AnimatedHeight } from '@/components/ui/AnimatedHeight'
 import { FileEntryIcon } from '@/components/ui/FileEntryIcon'
 import {
@@ -126,7 +128,88 @@ type AssistantComposerViewProps = {
     onStartRealtimeVoice?: (configuration: AssistantVoiceExecutionConfiguration) => void
 }
 
+function AgentControls({ controller, locked = false }: { controller: AssistantComposerController; locked?: boolean }) {
+    return (
+        <ComposerFooterControls
+            isCompactFooter={controller.isCompactFooter}
+            placement={controller.placement}
+            controlsLocked={controller.capabilities.controlsLocked || locked}
+            configurationLoading={controller.configurationLoading}
+            modelDropdownRef={controller.modelDropdownRef}
+            showModelDropdown={controller.showModelDropdown}
+            setShowModelDropdown={controller.setShowModelDropdown}
+            modelsError={controller.modelsError}
+            modelQuery={controller.modelQuery}
+            setModelQuery={controller.setModelQuery}
+            setActiveModelIndex={controller.setActiveModelIndex}
+            modelListRef={controller.modelListRef}
+            filteredModelOptions={controller.filteredModelOptions}
+            activeModelIndex={controller.activeModelIndex}
+            selectedModel={controller.selectedModel}
+            selectedModelLabel={controller.selectedModelLabel}
+            latestModelId={controller.latestModelId}
+            setSelectedModel={controller.setSelectedModel}
+            traitsDropdownRef={controller.traitsDropdownRef}
+            showTraitsDropdown={controller.showTraitsDropdown}
+            setShowTraitsDropdown={controller.setShowTraitsDropdown}
+            EFFORT_OPTIONS={controller.EFFORT_OPTIONS}
+            selectedEffort={controller.selectedEffort}
+            setSelectedEffort={controller.setSelectedEffort}
+            EFFORT_LABELS={controller.EFFORT_LABELS}
+            openCodeSpeeds={controller.openCodeSpeeds}
+            serviceTiers={controller.selectedModelMetadata?.serviceTiers}
+            fastModeEnabled={controller.effectiveSpeed}
+            setFastModeEnabled={controller.setFastModeEnabled}
+            selectedInteractionMode={controller.selectedInteractionMode}
+            setSelectedInteractionMode={controller.setSelectedInteractionMode}
+            selectedRuntimeMode={controller.selectedRuntimeMode}
+            setSelectedRuntimeMode={controller.setSelectedRuntimeMode}
+            displayedProfile={controller.displayedProfile}
+            zyraProfile={controller.zyraProfile}
+            onZyraProfileChange={controller.onZyraProfileChange}
+            isConnected={controller.isConnected}
+            isConnecting={controller.isConnecting}
+            reconnectPending={controller.reconnectPending}
+            onReconnect={controller.onReconnect}
+        />
+    )
+}
+
+function ComposerFileInput({ controller }: { controller: AssistantComposerController }) {
+    return <input
+        ref={controller.filePickerRef}
+        type="file"
+        className="hidden"
+        multiple
+        accept={`${!controller.selectedModelInputModes || controller.selectedModelInputModes.includes('image') ? 'image/*,' : ''}audio/*,video/*,.pdf,.docx,.xlsx,.pptx,text/*,.md,.markdown,.txt,.json,.yaml,.yml,.xml,.csv,.ts,.tsx,.js,.jsx,.mjs,.cjs,.py,.go,.rs,.java,.kt,.cs,.cpp,.c,.h,.css,.scss,.sass,.html,.sql,.toml,.sh,.ps1`}
+        onChange={(event) => {
+            const files = event.target.files
+            if (files?.length) {
+                for (const file of Array.from(files)) void controller.attachFile(file, 'manual')
+            }
+            event.currentTarget.value = ''
+        }}
+    />
+}
+
+function ComposerAttachmentPreview({ controller }: { controller: AssistantComposerController }) {
+    return <AssistantAttachmentPreviewModal
+        file={controller.contextFiles.find(item => item.id === controller.previewAttachment?.id) ?? controller.previewAttachment}
+        onUpdate={controller.updateAttachment}
+        meta={controller.previewAttachment ? getContextFileMeta(controller.previewAttachment) : null}
+        contentType={controller.previewAttachment ? getContentTypeTag(controller.previewAttachment) : ''}
+        sizeLabel={controller.previewAttachment ? toKbLabel(controller.previewAttachment.sizeBytes) : ''}
+        showFormattingWarning={controller.previewAttachment ? isPastedTextAttachment(controller.previewAttachment) : false}
+        onUpdatePastedText={controller.updateContextFileText}
+        onClose={() => controller.setPreviewAttachment(null)}
+    />
+}
+
 export function AssistantComposerView(props: AssistantComposerViewProps) {
+    const voice = useContext(VoiceDockContext)
+    if (voice) return <AssistantCanonicalVoiceDock key={voice.callId || 'retry'} voice={voice} controller={props.controller}
+        fileInput={<ComposerFileInput controller={props.controller} />} preview={<ComposerAttachmentPreview controller={props.controller} />}
+        controls={<AgentControls controller={props.controller} locked={voice.status !== 'active' || props.controller.isThinking} />} />
     return props.queueState
         ? <ComposerViewWithQueue {...props} queueState={props.queueState} />
         : <LocalQueueComposerView {...props} />
@@ -644,7 +727,6 @@ function ComposerViewWithQueue({
                                 contextFiles={controller.contextFiles}
                                 compact={controller.compact}
                                 removingAttachmentIds={controller.removingAttachmentIds}
-                                onOpenAttachmentPreview={controller.onOpenAttachmentPreview}
                                 onPreview={controller.setPreviewAttachment}
                                 onRemove={controller.removeAttachment}
                                 onUpdate={controller.updateAttachment}
@@ -714,20 +796,7 @@ function ComposerViewWithQueue({
                                 />
                             </>
                         ) : null}
-                        <input
-                            ref={controller.filePickerRef}
-                            type="file"
-                            className="hidden"
-                            multiple
-                            accept={`${!controller.selectedModelInputModes || controller.selectedModelInputModes.includes('image') ? 'image/*,' : ''}audio/*,video/*,.pdf,.docx,.xlsx,.pptx,text/*,.md,.markdown,.txt,.json,.yaml,.yml,.xml,.csv,.ts,.tsx,.js,.jsx,.mjs,.cjs,.py,.go,.rs,.java,.kt,.cs,.cpp,.c,.h,.css,.scss,.sass,.html,.sql,.toml,.sh,.ps1`}
-                            onChange={(event) => {
-                                const files = event.target.files
-                                if (files?.length) {
-                                    for (const file of Array.from(files)) void controller.attachFile(file, 'manual')
-                                }
-                                event.currentTarget.value = ''
-                            }}
-                        />
+                        <ComposerFileInput controller={controller} />
                         <AnimatedHeight
                             isOpen={!hideDraft}
                             duration={composerMotionDuration}
@@ -827,7 +896,7 @@ function ComposerViewWithQueue({
                                 title={showCodexRecorder ? 'Cancel dictation (Esc)' : capabilities.attachDisabled
                                     ? capabilities.detailLabel || 'Attachments are unavailable right now' : 'Attach files'}
                             >
-                                <Plus size={16} className={cn('transition-transform duration-200 ease-out motion-reduce:transition-none', showCodexRecorder && 'rotate-45 scale-125')} />
+                                {showCodexRecorder ? <Plus size={16} className="rotate-45 scale-125" /> : <FileTextSpark size={17} />}
                             </button>
                             {showCodexRecorder ? (
                                     <AssistantVoiceRecorderBar
@@ -845,50 +914,7 @@ function ComposerViewWithQueue({
                                     />
                             ) : (
                                 <>
-                                    <ComposerFooterControls
-                                        isCompactFooter={controller.isCompactFooter}
-                                        placement={controller.placement}
-                                        controlsLocked={capabilities.controlsLocked}
-                                        configurationLoading={controller.configurationLoading}
-                                        modelDropdownRef={controller.modelDropdownRef}
-                                        showModelDropdown={controller.showModelDropdown}
-                                        setShowModelDropdown={controller.setShowModelDropdown}
-                                        modelsLoading={controller.modelsLoading}
-                                        modelsError={controller.modelsError}
-                                        modelQuery={controller.modelQuery}
-                                        setModelQuery={controller.setModelQuery}
-                                        setActiveModelIndex={controller.setActiveModelIndex}
-                                        modelListRef={controller.modelListRef}
-                                        filteredModelOptions={controller.filteredModelOptions}
-                                        activeModelIndex={controller.activeModelIndex}
-                                        selectedModel={controller.selectedModel}
-                                        selectedModelLabel={controller.selectedModelLabel}
-                                        latestModelId={controller.latestModelId}
-                                        setSelectedModel={controller.setSelectedModel}
-                                        onRefreshModels={controller.onRefreshModels}
-                                        traitsDropdownRef={controller.traitsDropdownRef}
-                                        showTraitsDropdown={controller.showTraitsDropdown}
-                                        setShowTraitsDropdown={controller.setShowTraitsDropdown}
-                                        EFFORT_OPTIONS={controller.EFFORT_OPTIONS}
-                                        selectedEffort={controller.selectedEffort}
-                                        setSelectedEffort={controller.setSelectedEffort}
-                                        EFFORT_LABELS={controller.EFFORT_LABELS}
-                                        openCodeSpeeds={controller.openCodeSpeeds}
-                                        serviceTiers={controller.selectedModelMetadata?.serviceTiers}
-                                        fastModeEnabled={controller.effectiveSpeed}
-                                        setFastModeEnabled={controller.setFastModeEnabled}
-                                        selectedInteractionMode={controller.selectedInteractionMode}
-                                        setSelectedInteractionMode={controller.setSelectedInteractionMode}
-                                        selectedRuntimeMode={controller.selectedRuntimeMode}
-                                        setSelectedRuntimeMode={controller.setSelectedRuntimeMode}
-                                        displayedProfile={controller.displayedProfile}
-                                        zyraProfile={controller.zyraProfile}
-                                        onZyraProfileChange={controller.onZyraProfileChange}
-                                        isConnected={controller.isConnected}
-                                        isConnecting={controller.isConnecting}
-                                        reconnectPending={controller.reconnectPending}
-                                        onReconnect={controller.onReconnect}
-                                    />
+                                    <AgentControls controller={controller} />
 
                             <div className="assistant-composer-footer-actions flex shrink-0 items-center gap-2 [--assistant-footer-action-gap:0.5rem]">
                                 <AssistantComposerContextIndicator
@@ -964,16 +990,7 @@ function ComposerViewWithQueue({
                     ) : null}
                 </div>
 
-                <AssistantAttachmentPreviewModal
-                    file={controller.contextFiles.find(item => item.id === controller.previewAttachment?.id) ?? controller.previewAttachment}
-                    onUpdate={controller.updateAttachment}
-                    meta={controller.previewAttachment ? getContextFileMeta(controller.previewAttachment) : null}
-                    contentType={controller.previewAttachment ? getContentTypeTag(controller.previewAttachment) : ''}
-                    sizeLabel={controller.previewAttachment ? toKbLabel(controller.previewAttachment.sizeBytes) : ''}
-                    showFormattingWarning={controller.previewAttachment ? isPastedTextAttachment(controller.previewAttachment) : false}
-                    onUpdatePastedText={controller.updateContextFileText}
-                    onClose={() => controller.setPreviewAttachment(null)}
-                />
+                <ComposerAttachmentPreview controller={controller} />
             </div></ComposerMenuContext.Provider>
 
         </>

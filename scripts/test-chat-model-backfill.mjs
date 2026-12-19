@@ -91,3 +91,29 @@ test('streamed duplicate fields obey the final JSON value without retaining a re
   writeFileSync(file, line);
   assert.equal((await scanModelPresentation(file, [[0, Buffer.byteLength(line)]])).model, null);
 });
+
+test('an old index ending on a voice reply repairs just the affected model and keeps the transcript', async t => {
+  const { root } = fixture(t), project = path.join(root, 'voice'), directory = path.join(project, '.zyra/sessions');
+  mkdirSync(directory, { recursive: true });
+  lines(path.join(directory, 'voice.jsonl'), [
+    { type: 'session', id: 'voice', cwd: project },
+    { type: 'model_change', id: 'one', parentId: null, provider: 'openai-codex', modelId: 'normal' },
+    { type: 'message', id: 'two', parentId: 'one', message: { role: 'assistant', provider: 'zyra-realtime', model: 'realtime-foreground', content: 'Audio' } }
+  ]);
+  const stateDirectory = path.join(root, 'state'), cache = path.join(stateDirectory, 'chat-index-v3.json');
+  const first = new CanonicalChatIndex({ stateDirectory });
+  await first.listProjects([project]);
+  const saved = JSON.parse(readFileSync(cache));
+  const record = saved.chats.voice;
+  record.model = 'zyra-realtime/realtime-foreground';
+  record.modelLeaf = record.modelNames.push(record.model) - 1;
+  record.modelLineage.two = record.modelLeaf;
+  writeFileSync(cache, JSON.stringify(saved));
+  const index = new CanonicalChatIndex({ stateDirectory });
+  assert.equal((await index.listProjects([project]))[0].model, null);
+  index.queueModelPresentations(['voice']);
+  await index.modelBackfill.idle();
+  assert.equal(index.get('voice').model, 'openai-codex/normal');
+  assert.deepEqual(index.snapshot().chats.voice.entryOffsets, record.entryOffsets);
+  await index.closeModelBackfill();
+});

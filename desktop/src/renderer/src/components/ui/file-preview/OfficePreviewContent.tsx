@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, ExternalLink, RotateCcw } from 'lucide-react'
 import { useThemeRevision } from '@/lib/use-theme-revision'
+import { acquireOfficeDocument } from './documentPreviewStartup'
 import { OfficePreviewToolbar } from './OfficePreviewToolbar'
 import {
     createOfficePreviewViewer,
@@ -53,6 +54,8 @@ export default function OfficePreviewContent({
         if (!container) return
         let disposed = false
         let viewer: OfficePreviewViewer | null = null
+        let lease: Awaited<ReturnType<typeof acquireOfficeDocument>> | undefined
+        let reusable = true
         setReady(false)
         setFatalError(null)
         setRenderWarning(null)
@@ -64,27 +67,25 @@ export default function OfficePreviewContent({
 
         void (async () => {
             try {
-                const [createdViewer, fileResult] = await Promise.all([
-                    createOfficePreviewViewer(type, container, {
-                        onPositionChange: (nextPosition) => { if (!disposed) setPosition(nextPosition) },
-                        onScaleChange: (nextScale) => { if (!disposed) setScale(nextScale) },
-                        onRenderError: (error) => { if (!disposed) setRenderWarning(describeOfficePreviewError(error)) }
-                    }),
-                    window.devscope.readBinaryFile(filePath)
-                ])
-                viewer = createdViewer
+                lease = await acquireOfficeDocument(type, filePath)
                 if (disposed) {
-                    viewer.destroy()
+                    lease.release(false)
                     return
                 }
+                viewer = createOfficePreviewViewer(lease.source, container, {
+                    onPositionChange: (nextPosition) => { if (!disposed) setPosition(nextPosition) },
+                    onScaleChange: (nextScale) => { if (!disposed) setScale(nextScale) },
+                    onRenderError: (error) => {
+                        reusable = false
+                        if (!disposed) setRenderWarning(describeOfficePreviewError(error))
+                    }
+                })
                 viewerRef.current = viewer
-                if (!fileResult.success) throw new Error(fileResult.error || 'The Office file could not be read.')
-                await viewer.load(fileResult.data)
-                if (disposed) return
                 setPosition(viewer.getPosition())
                 setScale(viewer.getScale())
                 setReady(true)
             } catch (error) {
+                reusable = false
                 if (!disposed) setFatalError(describeOfficePreviewError(error))
             }
         })()
@@ -94,6 +95,7 @@ export default function OfficePreviewContent({
             searchGenerationRef.current += 1
             if (viewerRef.current === viewer) viewerRef.current = null
             viewer?.destroy()
+            lease?.release(reusable)
             container.replaceChildren()
         }
     }, [filePath, reloadToken, themeRevision, type])

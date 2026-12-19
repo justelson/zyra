@@ -18,7 +18,7 @@ import {
 } from './assistant-composer-session-state'
 import type { AssistantComposerPreferenceEffort } from './assistant-composer-preferences'
 import type { ComposerContextFile } from './assistant-composer-types'
-import { subscribeCodeContext } from './assistant-code-context'
+import { appendContextDraft, subscribeCodeContext } from './assistant-code-context'
 import type { InlineMentionTag } from './assistant-composer-inline-mentions'
 
 function isLegacyFallbackModel(model: string | null | undefined): boolean {
@@ -158,8 +158,11 @@ export function useAssistantComposerControllerEffects(input: {
 
     useEffect(() => {
         if (!sessionId || loadedSessionId !== sessionId) return
-        return subscribeCodeContext(sessionId, file => setContextFiles(current => current.some(item => item.id === file.id) ? current : [...current, file]))
-    }, [sessionId, loadedSessionId, setContextFiles])
+        return subscribeCodeContext(sessionId, (file, draft) => {
+            setContextFiles(current => current.some(item => item.id === file.id) ? current : [...current, file])
+            if (draft) setText(current => appendContextDraft(current, draft))
+        })
+    }, [sessionId, loadedSessionId, setContextFiles, setText])
 
     const creatingChatRef = useRef(false)
     useLayoutEffect(() => {

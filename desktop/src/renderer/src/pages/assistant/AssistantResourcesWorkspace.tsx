@@ -1,4 +1,5 @@
-import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { AssistantAttachmentOpener } from './AssistantAttachmentOpener'
+import { memo, useCallback, useContext, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { ArrowUpRight, Box, Code2, Copy, ExternalLink, FileClock, Globe2, Image as ImageIcon, Library, LoaderCircle, Search, Workflow, X } from 'lucide-react'
 import type { VisualizationResource } from '@shared/visualization-resources'
 import { leaveVisualization } from '../../components/ui/visualization-resource/visualization-leave'
@@ -144,6 +145,7 @@ export const AssistantResourcesWorkspace = memo(function AssistantResourcesWorks
     const [error, setError] = useState<string | null>(null)
     const [pinned, setPinned] = useState<{ id: string; version: number; visit: number }>()
     const [openingResourceId, setOpeningResourceId] = useState<string | null>(null)
+    const openAttachment = useContext(AssistantAttachmentOpener)
     const [previewFile, setPreviewFile] = useState<ComposerContextFile | null>(null)
     const [visualizations, setVisualizations] = useState<VisualizationResource[]>([])
     const onRevisionSaved = (next: VisualizationResource) => setVisualizations(items => items.map(item => item.id === next.id ? next : item))
@@ -301,6 +303,11 @@ export const AssistantResourcesWorkspace = memo(function AssistantResourcesWorks
             onOpenUrl(resource.url)
             return true
         }
+        if (resource.attachment && openAttachment && !inNewTab) {
+            openAttachment({ id: resource.id, name: resource.title, kind: 'image',
+                path: resource.path || resource.attachment.path || '', previewDataUrl: inlineImageData(resource) || undefined })
+            return true
+        }
         const openPreview = inNewTab ? onOpenPreviewInNewTab : onOpenPreview
         const previewOptions = { displayName: resource.title, openNavigator: true, revealNavigatorTarget: false }
         if (resource.path) return openAssistantFileTarget({ target: resource.path, projectPath, openPreview, previewOptions })
@@ -318,7 +325,7 @@ export const AssistantResourcesWorkspace = memo(function AssistantResourcesWorks
             return true
         }
         return false
-    }, [onOpenPreview, onOpenPreviewInNewTab, onOpenUrl, projectPath])
+    }, [openAttachment, onOpenPreview, onOpenPreviewInNewTab, onOpenUrl, projectPath])
 
     const openResource = useCallback(async (resource: AssistantResource, inNewTab = false) => {
         const openingRequest = ++detailRequest.current

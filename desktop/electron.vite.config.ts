@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'path'
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 import react from '@vitejs/plugin-react'
+import { monacoEditorStylesPlugin } from './scripts/maint/monaco-editor-styles.mjs'
 import { viteStaticCopy } from 'vite-plugin-static-copy'
 import { browserAssistantBridgeProxyPlugin } from './scripts/maint/browser-assistant-bridge-proxy'
 import { createDesktopBuildMetadata } from './src/shared/distribution-identity'
@@ -73,7 +74,12 @@ export default defineConfig({
             ...buildMetadataDefine
         },
         optimizeDeps: {
-            include: ['@pierre/diffs', '@pierre/diffs/react', '@pierre/diffs/worker/worker.js'],
+            include: [
+                '@pierre/diffs', '@pierre/diffs/react', '@pierre/diffs/worker/worker.js',
+                '@milkdown/kit/core', '@milkdown/kit/preset/commonmark', '@milkdown/kit/preset/gfm',
+                '@milkdown/kit/plugin/clipboard', '@milkdown/kit/plugin/history', '@milkdown/kit/plugin/indent',
+                '@milkdown/kit/prose/commands', '@milkdown/kit/prose/model', '@milkdown/kit/prose/view', '@milkdown/kit/prose/history'
+            ],
             exclude: ['@silurus/ooxml']
         },
         worker: {
@@ -90,6 +96,7 @@ export default defineConfig({
         },
         plugins: [
             react(),
+            monacoEditorStylesPlugin(),
             visualizationFramePlugin(),
             ...(fastBuild ? [] : [viteStaticCopy({
                 targets: [{

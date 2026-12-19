@@ -13,6 +13,7 @@ import {
 import type { DevScopeFileTreeNode } from '@shared/contracts/devscope-project-contracts'
 import type { FileActionsMenuItem } from '@/components/ui/FileActionsMenu'
 import { cn } from '@/lib/utils'
+import { warmMarkdownOnIntent } from './editorStartup'
 import { FileSystemEntryIcon } from './FileSystemEntryIcon'
 import {
     applyIconGridSelection,
@@ -24,6 +25,7 @@ import { getFileThumbnailUrl } from './utils'
 import { PreviewTreeContextMenu, type PreviewTreeMenuAnchor } from './PreviewTreeContextMenu'
 import { usePreviewVirtualWindow } from './usePreviewVirtualWindow'
 import { handleFileSelectionShortcut } from './previewFileSelectionKeyboard'
+import { useQuickLook } from './QuickLook'
 import { startPreviewFileMove, endPreviewFileMove } from './previewFileMoveDrag'
 
 const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif'])
@@ -93,7 +95,9 @@ const PreviewFileIconCell = memo(function PreviewFileIconCell({
             aria-colindex={(index % columnCount) + 1}
             onClick={(event) => onSelect(event, node, index)}
             onDoubleClick={() => onOpen(node)}
+            onFocus={() => warmMarkdownOnIntent(node)}
             onPointerEnter={() => {
+                warmMarkdownOnIntent(node)
                 if (node.type === 'file') onPrefetch?.(node)
             }}
             onKeyDown={(event) => onKeyDown(event, node, index)}
@@ -107,8 +111,7 @@ const PreviewFileIconCell = memo(function PreviewFileIconCell({
         >
             {image ? (
                 <span className="relative flex h-14 w-full max-w-[76px] items-center justify-center overflow-hidden rounded-md bg-black/20 ring-1 ring-white/[0.07]">
-                    <img src={thumbnailUrl} alt="" aria-hidden="true" loading="lazy" decoding="async" fetchPriority="low" draggable={false} className="absolute inset-0 h-full w-full scale-110 object-cover opacity-30 blur-md" />
-                    <img src={thumbnailUrl} alt="" loading="lazy" decoding="async" fetchPriority="low" draggable={false} className="relative z-[1] max-h-full max-w-full object-contain" />
+                    <img src={thumbnailUrl} alt="" loading="lazy" decoding="async" fetchPriority="low" draggable={false} className="max-h-full max-w-full object-contain" />
                 </span>
             ) : (
                 <span className="flex size-14 items-center justify-center">
@@ -217,6 +220,8 @@ export function PreviewFileIconGrid({
         if (node.type === 'directory') onOpenDirectory(node)
         else onOpenFile(node)
     }, [nodePathIndex, onOpenDirectory, onOpenFile, replaceSelection])
+
+    const quickLook = useQuickLook(nodes, openNode)
 
     const selectItem = useCallback((event: MouseEvent<HTMLButtonElement>, node: DevScopeFileTreeNode, index: number) => {
         const additive = event.ctrlKey || event.metaKey
@@ -371,7 +376,7 @@ export function PreviewFileIconGrid({
                 className="project-surface-scrollbar relative min-h-0 flex-1 select-none overflow-y-auto p-3"
                 role="grid"
                 tabIndex={0}
-                onKeyDownCapture={(event) => handleFileSelectionShortcut(event, nodes, selectedNodePathsRef.current, replaceSelection, getNodeActions, getSelectionActions)}
+                onKeyDownCapture={(event) => handleFileSelectionShortcut(event, nodes, selectedNodePathsRef.current, replaceSelection, getNodeActions, getSelectionActions, quickLook.show)}
                 aria-label="Workspace icon view"
                 aria-multiselectable="true"
                 aria-colcount={columnCount}
@@ -425,6 +430,7 @@ export function PreviewFileIconGrid({
                     />
                 ) : null}
             </div>
+            {quickLook.overlay}
             {menuState ? <PreviewTreeContextMenu items={menuState.items} anchor={menuState.anchor} onClose={() => setMenuState(null)} /> : null}
         </>
     )

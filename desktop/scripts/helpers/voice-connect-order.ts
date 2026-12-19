@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { composerCodexTier } from '../../src/main/assistant/canonical-live-sync'
 
 // Exercise the actual service method without constructing the credential-backed service.
 export async function assertVoiceConnectOrder(source: string): Promise<void> {
@@ -83,6 +84,7 @@ export async function assertVoiceHistoryPreloadOrder(source: string): Promise<vo
     let finishHistory!: () => void
     let finishConnect!: () => void
     let announceConnect!: () => void
+    let appliedTier: string | undefined
     let announceConfiguration!: () => void
     const history = new Promise<void>((resolve) => { finishHistory = resolve })
     const connection = new Promise<void>((resolve) => { finishConnect = resolve })
@@ -113,18 +115,19 @@ export async function assertVoiceHistoryPreloadOrder(source: string): Promise<vo
         },
         runtime: {
             hasSession: () => false,
-            configureSession: async (id: string) => {
+            configureSession: async (id: string, patch: { codexServiceTier?: string }) => {
                 assert.equal(id, connected.thread.providerThreadId)
+                appliedTier = patch.codexServiceTier
                 calls.push('configure')
                 announceConfiguration()
             }
         }
     }
     const pending = new Function('deps', `
-        const { record, executionConfiguration, signal, throwIfVoiceStartAborted, findThreadRecord } = deps;
+        const { record, executionConfiguration, composerCodexTier, signal, throwIfVoiceStartAborted, findThreadRecord } = deps;
         ${code}
         return run.call(deps.context);
-    `)({ context, record, executionConfiguration: {}, signal: new AbortController().signal,
+    `)({ context, record, composerCodexTier, executionConfiguration: { model: 'openai-codex/gpt-6.3-astra', serviceTier: 'fast' }, signal: new AbortController().signal,
         throwIfVoiceStartAborted: (signal: AbortSignal) => { assert.equal(signal.aborted, false) },
         findThreadRecord: () => connected })
     await started
@@ -134,5 +137,6 @@ export async function assertVoiceHistoryPreloadOrder(source: string): Promise<vo
     assert.equal(historyCalls, 1, 'the current history read waits for the preload to settle')
     finishHistory()
     assert.equal(await pending, connected)
+    assert.equal(appliedTier, 'priority', 'voice-first chats must apply Fast to the canonical session')
     assert.deepEqual(calls, ['history:start', 'connect:start', 'connect:done', 'configure', 'history:current'])
 }

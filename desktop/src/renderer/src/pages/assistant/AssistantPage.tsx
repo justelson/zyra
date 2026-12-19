@@ -7,11 +7,6 @@ import { subscribeVisualizationContextRouting } from './visualization-context'
 import { useLocation } from 'react-router-dom'
 import type { AssistantActivity, AssistantChatScopeRoot, AssistantMessage, AssistantSession, AssistantTurnDetail, FleetSnapshot } from '@shared/assistant/contracts'
 import { reconcileAssistantMessageReplays } from '@shared/assistant/message-reconciliation'
-import type { PreviewOpenOptions } from '@/components/ui/file-preview/types'
-import { useFilePreview } from '@/components/ui/file-preview/useFilePreview'
-import { AssistantPreviewResourceNavigator } from './AssistantPreviewResourceNavigator'
-import { buildAssistantChatResourceTurns, buildAssistantPreviewResources } from './assistant-chat-resources'
-import { assistantResourceForPath } from './assistant-resource-labels'
 import { useAssistantStoreActions, useAssistantStoreSelector } from '@/lib/assistant/store'
 import { getActiveAssistantThread, getSelectedAssistantSession } from '@/lib/assistant/selectors'
 import { shouldHideAssistantRowsForSelection } from '@/lib/assistant/assistant-history-state'
@@ -22,7 +17,8 @@ import { useSettings } from '@/lib/settings'
 import { buildAssistantDiffTurns } from './assistant-diff-turns'
 import { resolveAssistantDiffTarget, type AssistantDiffTarget } from './assistant-diff-types'
 import { openAssistantFileTarget } from './assistant-file-navigation'
-import { isAssistantInspectorNavigationForChat, acknowledgeAssistantInspectorNavigation, subscribeAssistantInspectorNavigation } from './assistant-inspector-navigation'
+import { AssistantAttachmentOpener, AssistantPreviewSource } from './AssistantAttachmentOpener'
+import { assistantInspectorFileOpener, requestAssistantInspectorNavigation, isAssistantInspectorNavigationForChat, acknowledgeAssistantInspectorNavigation, subscribeAssistantInspectorNavigation } from './assistant-inspector-navigation'
 import { subscribeAssistantConversationFind, cancelAssistantConversationFind } from './assistant-conversation-find'
 import { matchAssistantConversationMessages } from './assistant-conversation-find-matches'
 import { AssistantConversationFindBar } from './AssistantConversationFindBar'
@@ -58,7 +54,6 @@ function areAssistantPageShellSelectionsEqual(left: AssistantPageShellSelection,
 const EMPTY_ASSISTANT_MESSAGES: AssistantMessage[] = []
 const EMPTY_ASSISTANT_ACTIVITIES: AssistantActivity[] = []
 const EMPTY_ASSISTANT_PROJECT_ROOTS: AssistantChatScopeRoot[] = []
-const FilePreviewModal = lazy(() => import('@/components/ui/FilePreviewModal'))
 const AssistantDiffPanel = lazy(async () => ({ default: (await import('./AssistantDiffPanel')).AssistantDiffPanel }))
 
 type AssistantDiffSourceSelection = {
@@ -89,7 +84,6 @@ export default function AssistantPage() {
     useEffect(() => subscribeVisualizationContextRouting(), [])
     const { settings } = useSettings()
     const actions = useAssistantStoreActions()
-    const preview = useFilePreview()
     const location = useLocation()
     const incomingFilesShellLaunchRequest = useMemo(
         () => parseAssistantFilesShellLaunchRequest(location.search),
@@ -453,16 +447,18 @@ export default function AssistantPage() {
         await actions.setPlaygroundRoot(folderResult.folderPath)
     }, [actions, setRailMode])
 
+    const openPreview = useMemo(() => assistantInspectorFileOpener(shell.selectedSessionId, diffSource.threadId), [shell.selectedSessionId, diffSource.threadId])
+    const openPreviewInNewTab = useMemo(() => assistantInspectorFileOpener(shell.selectedSessionId, diffSource.threadId, true), [shell.selectedSessionId, diffSource.threadId])
     const openAssistantTarget = useCallback(async (target: string, startInEditMode = false, notifyFailure = true) => {
         const opened = await openAssistantFileTarget({
             target,
             projectPath: diffSource.projectRootPath,
-            openPreview: preview.openPreview,
+            openPreview,
             previewOptions: startInEditMode ? { startInEditMode: true } : undefined
         })
         if (!opened && notifyFailure) showToast('Could not open that file.', 'error')
         return opened
-    }, [diffSource.projectRootPath, preview.openPreview, showToast])
+    }, [diffSource.projectRootPath, openPreview, showToast])
 
     const handleOpenAssistantInternalLink = useCallback(async (href: string) => {
         if (desktopWebLink(href)) return (await openDesktopLink(href)).success
@@ -473,13 +469,11 @@ export default function AssistantPage() {
         await openAssistantTarget(filePath, true)
     }, [openAssistantTarget])
 
-    const handleOpenAttachmentPreview = useCallback(async (
-        file: { name: string; path: string },
-        ext: string,
-        options?: PreviewOpenOptions
-    ) => {
-        await preview.openPreview(file, ext, options)
-    }, [preview.openPreview])
+    const handleOpenAttachmentPreview = useCallback<AssistantAttachmentOpener>((file, update, read) => {
+        requestAssistantInspectorNavigation({ workspace: 'explorer', attachment: {
+            id: crypto.randomUUID(), sessionId: shell.selectedSessionId, threadId: diffSource.threadId, file, update, read
+        } })
+    }, [shell.selectedSessionId, diffSource.threadId])
 
     const handleDeleteUserMessage = useCallback(async () => {
         if (!pendingMessageDelete) return
@@ -542,18 +536,13 @@ export default function AssistantPage() {
         setRightPanelMode('none')
     }), [setRightPanelMode])
     const noop = useCallback(() => undefined, [])
-    const previewResourceTurns = useMemo(() => preview.previewFile ? buildAssistantChatResourceTurns({
-        messages: reviewDiffSource.messages, activities: reviewDiffSource.activities, projectPath: diffSource.projectRootPath
-    }) : [], [reviewDiffSource.messages, reviewDiffSource.activities, diffSource.projectRootPath, Boolean(preview.previewFile)])
-    const previewResources = useMemo(() => buildAssistantPreviewResources({ turns: previewResourceTurns,
-        projectPath: diffSource.projectRootPath, activeFile: preview.previewFile
-    }), [diffSource.projectRootPath, previewResourceTurns, preview.previewFile])
-    const previewDisplayFile = preview.previewFile ? {
-        ...preview.previewFile,
-        displayName: assistantResourceForPath(previewResources, preview.previewFile.path)?.title || preview.previewFile.displayName
-    } : null
+    const previewSource = useMemo(() => ({
+        messages: reviewDiffSource.messages, activities: reviewDiffSource.activities, projectPath: diffSource.projectRootPath, showToast
+    }), [reviewDiffSource.messages, reviewDiffSource.activities, diffSource.projectRootPath, showToast])
 
     return (
+        <AssistantAttachmentOpener.Provider value={handleOpenAttachmentPreview}>
+        <AssistantPreviewSource.Provider value={previewSource}>
         <div data-assistant-page="true" className="flex h-[calc(100vh-34px)] min-h-[calc(100vh-34px)] flex-col overflow-hidden [--accent-primary:var(--color-primary)] [--accent-secondary:var(--color-secondary)]">
             <div className="min-h-0 flex-1 overflow-hidden">
                 <div className="flex h-full min-w-0 overflow-x-hidden">
@@ -578,7 +567,6 @@ export default function AssistantPage() {
                             onToggleRightSidebar={handleToggleInspector}
                             onTogglePlanPanel={noop}
                             onOpenAssistantLink={handleOpenAssistantInternalLink}
-                            onOpenAttachmentPreview={handleOpenAttachmentPreview}
                             onOpenEditedFile={handleOpenEditedFile}
                             onViewDiff={handleViewDiff}
                             onShowToast={showToast}
@@ -620,8 +608,8 @@ export default function AssistantPage() {
                                     fleetSnapshot={diffSource.fleetSnapshot}
                                     browserSurfaceRequest={browserSurfaceRequest}
                                     onBrowserSurfaceRequestHandled={handleBrowserSurfaceRequestHandled}
-                                    onOpenPreview={preview.openPreview}
-                                    onOpenPreviewInNewTab={preview.openPreviewInNewTab}
+                                    onOpenPreview={openPreview}
+                                    onOpenPreviewInNewTab={openPreviewInNewTab}
                                     onWidthChange={setRightSidebarWidth}
                                     onSelectTurn={handleSelectDiffTurn}
                                     onSelectDiff={handleSelectInspectorDiff}
@@ -641,42 +629,8 @@ export default function AssistantPage() {
                 onCancel={handleCancelPendingMessageDelete}
             />
             <AssistantTransientToast toast={toast} onDismiss={dismissToast} />
-            {preview.previewFile ? (
-                <Suspense fallback={null}>
-                    <FilePreviewModal
-                        file={previewDisplayFile!}
-                        previewTabs={preview.previewTabs.map(tab => ({ ...tab, file: { ...tab.file, displayName: assistantResourceForPath(previewResources, tab.file.path)?.title || tab.file.displayName } }))}
-                        activePreviewTabId={preview.activePreviewTabId}
-                        content={preview.previewContent}
-                        loading={preview.loadingPreview}
-                        truncated={preview.previewTruncated}
-                        size={preview.previewSize}
-                        previewBytes={preview.previewBytes}
-                        modifiedAt={preview.previewModifiedAt}
-                        projectPath={diffSource.projectRootPath || undefined}
-                        chromeContext="peek"
-                        mediaItems={preview.previewMediaItems}
-                        navigationSidebarInitiallyOpen={preview.previewFile.type === 'image' ? previewResources.length > 1 : undefined}
-                        navigationSidebar={preview.previewFile.type === 'image' ? (
-                            <AssistantPreviewResourceNavigator
-                                turns={previewResourceTurns}
-                                resources={previewResources}
-                                projectPath={diffSource.projectRootPath}
-                                activeFilePath={preview.previewFile.path}
-                                onOpenPreview={preview.openPreview}
-                                onOpenUrl={url => { void openDesktopLink(url) }}
-                            />
-                        ) : undefined}
-                        onOpenLinkedPreview={preview.openPreview}
-                        onOpenLinkedPreviewInNewTab={preview.openPreviewInNewTab}
-                        onSelectPreviewTab={preview.setActivePreviewTab}
-                        onClosePreviewTab={preview.closePreviewTab}
-                        onReorderPreviewTabs={preview.reorderPreviewTabs}
-                        onShowToast={showToast}
-                        onClose={preview.closePreview}
-                    />
-                </Suspense>
-            ) : null}
         </div>
+        </AssistantPreviewSource.Provider>
+        </AssistantAttachmentOpener.Provider>
     )
 }

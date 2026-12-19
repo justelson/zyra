@@ -1,4 +1,5 @@
 import log from 'electron-log'
+import { composerCodexTier } from './canonical-live-sync'
 import { responseTimingNow } from '../../shared/response-timing'
 import type { AssistantUserInputResponseInput } from '../../shared/assistant/contracts'
 import type {
@@ -659,10 +660,11 @@ async function executeAssistantPrompt(
         deps.runtime.disconnect(runtimeThreadId)
         hasLiveRuntimeSession = false
     }
+    const codexServiceTier = composerCodexTier(model, options?.serviceTier)
     const updatedThreadPatch: Partial<AssistantThread> & Pick<AssistantThread, 'model' | 'runtimeMode' | 'interactionMode' | 'cwd' | 'state' | 'lastError' | 'activePlan' | 'updatedAt'> = {
         model,
         thinking: options?.effort ?? thread.thinking,
-        ...(model.startsWith('openai-codex/') ? { codexServiceTier: options?.serviceTier === 'ultrafast' ? 'ultrafast' as const : options?.serviceTier === 'fast' ? 'priority' as const : 'default' as const } : {}),
+        ...(codexServiceTier ? { codexServiceTier } : {}),
         runtimeMode: options?.runtimeMode || thread.runtimeMode,
         interactionMode: 'default',
         cwd: runtimeCwd,

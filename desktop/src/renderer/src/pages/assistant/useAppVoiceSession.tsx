@@ -1,3 +1,4 @@
+import { SidebarVoiceProvider } from './SidebarVoice'
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { AssistantSendRealtimeVoiceMessageInput } from '@shared/assistant/contracts'
 import { idleVoiceWidgetState, type VoiceWidgetLaunch, type VoiceWidgetState } from '@shared/assistant/voice-widget'
@@ -7,6 +8,7 @@ import { getNativeVoiceWidgetClient } from '@/lib/native-voice-widget'
 type Voice = ReturnType<typeof useInstructorVoiceSession>
 type StartResult = { success: boolean; error?: string; disposition?: 'started' | 'existing' | 'handoff-required'; state?: VoiceWidgetState }
 type BrowserOwner = { voice: Voice; state: VoiceWidgetState; open(launch: VoiceWidgetLaunch, expectedCallId?: string): Promise<StartResult> }
+const NativeVoice = createContext<VoiceWidgetState>(idleVoiceWidgetState())
 const BrowserVoice = createContext<BrowserOwner | null>(null)
 function BrowserVoiceProvider({ children }: { children: ReactNode }) {
     const [launchState, setLaunchState] = useState<{ callId: string; launch: VoiceWidgetLaunch } | null>(null)
@@ -31,22 +33,12 @@ function BrowserVoiceProvider({ children }: { children: ReactNode }) {
         setLaunchState({ launch, callId: crypto.randomUUID() })
         return { success: true, disposition: 'started' }
     }, [])
-    return <BrowserVoice.Provider value={{ voice, state, open }}>{children}</BrowserVoice.Provider>
+    return <BrowserVoice.Provider value={{ voice, state, open }}><SidebarVoiceProvider state={state}>{children}</SidebarVoiceProvider></BrowserVoice.Provider>
 }
 /** Browser fallback owns audio at application lifetime, never at the selected conversation. */
 export function AssistantVoiceProvider({ children }: { children: ReactNode }) {
-    return getNativeVoiceWidgetClient(window.devscope.voiceWidget) ? children : <BrowserVoiceProvider>{children}</BrowserVoiceProvider>
-}
-export function useAppVoiceSession(binding?: { conversationId: string; sessionId: string }, title = 'Voice chat') {
-    const browser = useContext(BrowserVoice)
-    const [nativeState, setNativeState] = useState(idleVoiceWidgetState)
-    const [localError, setLocalError] = useState<string | null>(null)
-    const [handoff, setHandoff] = useState<{ launch: VoiceWidgetLaunch; previous: VoiceWidgetState } | null>(null)
     const api = getNativeVoiceWidgetClient(window.devscope.voiceWidget)
-    const bindingKey = `${binding?.sessionId || ''}:${binding?.conversationId || ''}`
-    const bindingKeyRef = useRef(bindingKey)
-    bindingKeyRef.current = bindingKey
-    useEffect(() => { setLocalError(null); setHandoff(null) }, [bindingKey])
+    const [nativeState, setNativeState] = useState(idleVoiceWidgetState)
     useEffect(() => {
         if (!api) return
         let mounted = true
@@ -55,6 +47,21 @@ export function useAppVoiceSession(binding?: { conversationId: string; sessionId
         void api.getState().then(apply).catch(() => undefined)
         return () => { mounted = false; off() }
     }, [api])
+    if (!api) return <BrowserVoiceProvider>{children}</BrowserVoiceProvider>
+    return <NativeVoice.Provider value={nativeState}>
+        <SidebarVoiceProvider state={nativeState}>{children}</SidebarVoiceProvider>
+    </NativeVoice.Provider>
+}
+export function useAppVoiceSession(binding?: { conversationId: string; sessionId: string }, title = 'Voice chat') {
+    const browser = useContext(BrowserVoice)
+    const nativeState = useContext(NativeVoice)
+    const [localError, setLocalError] = useState<string | null>(null)
+    const [handoff, setHandoff] = useState<{ launch: VoiceWidgetLaunch; previous: VoiceWidgetState } | null>(null)
+    const api = getNativeVoiceWidgetClient(window.devscope.voiceWidget)
+    const bindingKey = `${binding?.sessionId || ''}:${binding?.conversationId || ''}`
+    const bindingKeyRef = useRef(bindingKey)
+    bindingKeyRef.current = bindingKey
+    useEffect(() => { setLocalError(null); setHandoff(null) }, [bindingKey])
     const state = browser?.state || nativeState
     const own = Boolean(binding && state.launch?.conversationId === binding.conversationId && state.launch.sessionId === binding.sessionId)
     const requestStart = useCallback(async (launch: VoiceWidgetLaunch, expectedCallId?: string) => {
@@ -88,7 +95,12 @@ export function useAppVoiceSession(binding?: { conversationId: string; sessionId
         startedAt: own ? state.startedAt : null, error: localError || (own ? state.error : null),
         transcript: own ? state.transcript : [], realtimeVersion: own ? state.realtimeVersion : null,
         activityLevel: own ? state.activityLevel : 0, microphoneMuted: own && state.microphoneMuted, speakerMuted: own && state.speakerMuted,
-        start, stop: async () => (await command('stop')).success,
+        callId: own ? state.callId : null,
+        start, stop: async () => {
+            setLocalError(null)
+            if (!own) return true
+            return (await command('stop')).success
+        },
         toggleMicrophone: () => { void command('mute') }, toggleSpeaker: () => { void command('speaker') },
         clearTranscript: () => { void command('clear') }, sendMessage: (input: AssistantSendRealtimeVoiceMessageInput) => command('send', input),
         handoff, cancelHandoff: () => setHandoff(null),

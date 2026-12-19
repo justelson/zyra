@@ -1,5 +1,6 @@
 import { createContext, useState } from 'react'
 import { ChevronRight, FolderOpen, House, Star } from 'lucide-react'
+import type { InspectorExplorerView } from '@/components/ui/file-preview/inspectorExplorerPreferences'
 import { FileSystemEntryIcon } from '@/components/ui/file-preview/FileSystemEntryIcon'
 import { folderKey, folderLocation, type Location } from './general-files-model'
 import { GeneralFilesDrives, SidebarDrives, type useExplorerDrives } from './GeneralFilesDrives'
@@ -19,6 +20,8 @@ export type ExplorerLocations = {
     onOpen: (path: string) => void
     onFavorite: (path: string) => void
     onClear: () => void
+    view: InspectorExplorerView
+    changeView: (view: InspectorExplorerView) => void
     paneWidth: number
     setPaneWidth: (width:number) => void
 }

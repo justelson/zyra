@@ -1,0 +1,80 @@
+.viewer-frame {
+    container: viewer / inline-size;
+    --viewer-editor-background: var(--color-bg);
+}
+/* Keep the editor on the document canvas without retheming unrelated Monaco instances. */
+.viewer-frame .devscope-monaco-preview .monaco-editor {
+    --vscode-editor-background: var(--viewer-editor-background);
+    --vscode-editorGutter-background: var(--viewer-editor-background);
+}
+::highlight(zyra-attached-text) { background-color: color-mix(in srgb, var(--accent-primary) 32%, transparent); }
+.viewer-attached-text, .viewer-frame [data-attached-block] { background-color: color-mix(in srgb, var(--accent-primary) 26%, transparent); }
+[data-file-preview-status] {
+    --status-color: #4493f8;
+    color: color-mix(in srgb, var(--status-color) 68%, var(--color-text));
+    background: color-mix(in srgb, var(--status-color) 14%, transparent);
+    border-color: color-mix(in srgb, var(--status-color) 40%, transparent);
+}
+[data-file-preview-status="U"], [data-file-preview-status="A"] { --status-color: #2eb85c; }
+[data-file-preview-status="D"] { --status-color: #f85149; }
+[data-file-preview-status="R"] { --status-color: #a371f7; }
+.viewer-icon {
+    display:inline-flex; align-items:center; justify-content:center; flex-shrink:0;
+    width:28px; height:28px; border-radius:6px; color:var(--color-text-secondary);
+    transition:background-color 120ms, color 120ms;
+}
+.viewer-icon:hover, .viewer-icon:focus-visible { color:var(--color-text); background:var(--surface-hover); }
+.viewer-icon[aria-pressed=true] { color:var(--color-text); background:var(--surface-active); }
+.viewer-icon:focus-visible { outline:2px solid var(--accent-primary); }
+.viewer-docked {
+    position: fixed;
+    z-index: 25;
+    left: var(--viewer-x);
+    top: var(--viewer-y);
+    width: var(--viewer-width);
+    height: var(--viewer-height);
+    overflow: hidden;
+}
+.office-controls-slot { margin-inline: 2px 6px; }
+.office-controls .office-find { width: clamp(208px, 22cqw, 288px); }
+.viewer-header:has(.office-controls) { position: relative; z-index: 30; }
+.office-controls [data-office-toggle="find"], .office-position span:last-child, .office-zoom-steps { display: none; }
+.office-fit > button { display: block; width: 100%; text-align: left; border-radius: 4px; padding: 7px 9px; }
+.office-fit > button:is(:hover, :focus-visible) { background: var(--surface-hover); }
+.office-controls .office-position { margin-right: 4px; }
+@container viewer (max-width: 830px) {
+    .office-controls .office-find { display: none; }
+    .office-controls [data-office-toggle="find"] { display: inline-flex; }
+    .office-controls[data-open="find"] .office-find {
+        display: flex; position: absolute; top: calc(100% + 5px); right: 6px;
+        max-width: calc(100% - 12px); background: var(--surface-floating);
+        box-shadow: 0 4px 14px #0003; border: 1px solid var(--surface-divider);
+        border-radius: 7px; padding: 3px; height: 36px;
+    }
+    .office-controls[data-open="find"] .office-find { width: 280px; }
+}
+@container viewer (max-width: 690px) {
+    .office-zoom > button:not([data-office-toggle]) { display: none; }
+    .office-zoom-steps { display: flex; }
+    .office-controls-slot { margin-inline: 0; }
+    .office-controls { gap: 1px; }
+}
+@container viewer (max-width: 520px) {
+    .office-position span:first-child { display: none; }
+    .office-position span:last-child { display: inline; }
+}
+@container viewer (max-width: 720px) {
+    .viewer-navigator-dismiss { display: block; }
+    .viewer-navigator { position: absolute; inset: 0 auto 0 0; z-index: 20; max-width: 90%; box-shadow: 4px 0 24px #0003; }
+    .viewer-action-label { display: none; }
+}
+@container viewer (max-width: 520px) {
+    .viewer-history, .viewer-path-copy { display: none; }
+    .viewer-header { gap: 2px; padding-left: 3px; }
+    .viewer-controls { gap: 2px; }
+    .viewer-controls > button, .viewer-controls > div > div > button { padding-inline: 5px; }
+}
+@container viewer (max-width: 360px) {
+    .viewer-action-secondary { display: none; }
+    .viewer-icon:not(.viewer-action-secondary) { width: 24px; }
+}

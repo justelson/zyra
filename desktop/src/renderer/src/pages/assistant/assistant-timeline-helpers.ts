@@ -1,3 +1,4 @@
+import { inlineAssistantError } from './assistant-inline-error'
 import { managedCommandStart } from '@shared/assistant/activity-settlement'
 import { stripSidebarBrowserContext } from '@shared/assistant/browser-context'
 import { isSupportingAgentMessage } from '@shared/assistant/thread-message'
@@ -175,6 +176,7 @@ export function isAssistantConnectionRecoveryActivity(activity: AssistantActivit
 }
 
 export function isIssueActivity(activity: AssistantActivity): boolean {
+    if (activity.kind === 'error' && activity.tone === 'error') return true
     if (isModelNoticeActivity(activity) || isAssistantConnectionRecoveryActivity(activity)) return false
     if (activity.kind === 'process.stderr' || activity.kind === 'runtime.error') return true
     if (isToolLikeActivity(activity)) return false
@@ -604,7 +606,7 @@ function groupAdjacentTimelineActivities(entries: TimelineEntry[]): TimelineEntr
         }
 
         const groupKind = getActivityRenderGroupKind(entry.activity)
-        if (!groupKind || entry.activity.turnTerminalOutcome) {
+        if (!groupKind || entry.activity.turnTerminalOutcome || inlineAssistantError(entry.activity)) {
             flush()
             groupedEntries.push(entry)
             continue
@@ -1244,6 +1246,7 @@ export function estimateTimelineRowHeight(
         if (isCommandCheckpointActivity(row.activity)) return 34
         if (isInternalAssistantActivity(row.activity)) return 42
         if (isContextCompactionActivity(row.activity)) return 32
+        if (inlineAssistantError(row.activity)) return 76
         if (isIssueActivity(row.activity)) return 32
         return isSubagentActivity(row.activity) ? 212 : 168
     }

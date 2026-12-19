@@ -1,3 +1,4 @@
+import { isVoiceTranscriptModel } from './chat-model.mjs';
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import os from "node:os";
@@ -473,7 +474,7 @@ export function buildSessionContext(entries, leafId, byId) {
   for (const entry of branch) {
     if (entry.type === "thinking_level_change") thinkingLevel = entry.thinkingLevel;
     else if (entry.type === "model_change") model = { provider: entry.provider, modelId: entry.modelId };
-    else if (entry.type === "message" && entry.message?.role === "assistant") {
+    else if (entry.type === "message" && entry.message?.role === "assistant" && !isVoiceTranscriptModel(entry.message.model, entry.message.provider)) {
       model = { provider: entry.message.provider, modelId: entry.message.model };
     }
   }

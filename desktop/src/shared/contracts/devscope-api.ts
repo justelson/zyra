@@ -1089,7 +1089,7 @@ export interface DevScopeApi {
         input: DevScopeIndexedPathSearchInput
     ) => Promise<DevScopeResult<DevScopeIndexedPathSearchResult>>
     searchProjectContents: (input: import('./project-content-search').ProjectContentSearchInput) => Promise<DevScopeResult<import('./project-content-search').ProjectContentSearchResult>>
-    getFileSystemRoots: () => Promise<DevScopeResult<{ roots: string[]; volumes?: import('../filesystem-volumes').FileSystemVolume[] }>>
+    getFileSystemRoots: (mode?: 'names') => Promise<DevScopeResult<{ roots: string[]; volumes?: import('../filesystem-volumes').FileSystemVolume[] }>>
 
     terminal: DevScopeTerminalApi
     fonts: DevScopeFontsApi

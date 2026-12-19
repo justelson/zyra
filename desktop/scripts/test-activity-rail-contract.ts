@@ -553,9 +553,9 @@ const explicitFailedRows = groupTimelineRowsIntoWorkSummaries({
     isWorking: false
 })
 assert.equal(
-    explicitFailedRows[1]?.kind === 'turn-work-summary' ? explicitFailedRows[1].outcome : null,
+    explicitFailedRows[1]?.kind === 'activity' ? explicitFailedRows[1].activity.turnTerminalOutcome : null,
     'failed',
-    'an explicit terminal turn marker can label the whole turn failed'
+    'an explicit terminal failure without work stays directly in the conversation'
 )
 
 const networkRecoveryActivity: AssistantActivity = {
@@ -1312,10 +1312,8 @@ const commandCheckpointMarkup = renderToStaticMarkup(createElement(TimelineToolC
     onRevealActivity: () => undefined
 }))
 assert.equal(commandCheckpointMarkup.includes('Tool Calls'), false, 'command follow-ups do not add a generic tool-call wrapper')
-assert.equal(commandCheckpointMarkup.includes('npm run check'), true)
-assert.equal(commandCheckpointMarkup.includes('Follow-up'), true)
-assert.equal(commandCheckpointMarkup.includes('Done'), true)
-assert.equal(commandCheckpointMarkup.includes('Go to original command'), true, 'the follow-up card exposes its jump back to the referenced command')
+assert.match(commandCheckpointMarkup, /data-assistant-action-batch-trigger="true"/, 'a single command follow-up starts inside Actions')
+assert.doesNotMatch(commandCheckpointMarkup, /Go to original command/, 'the jump mounts only on expansion, exercised by the tool-disclosure fixture')
 assert.equal(commandCheckpointMarkup.includes('Checked on command'), false, 'the old divider copy is gone')
 
 const legacyCheckpoint: AssistantActivity = {

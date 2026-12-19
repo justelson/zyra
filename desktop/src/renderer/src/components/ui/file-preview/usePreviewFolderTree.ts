@@ -5,8 +5,7 @@ import {
     getCachedPreviewFolderTree,
     getCachedPreviewFolderTreeStatus,
     getOrCreatePreviewFolderTreeRequest,
-    invalidateCachedPreviewFolderTreeRoot,
-    setCachedPreviewFolderTree
+    invalidateCachedPreviewFolderTreeRoot
 } from '@/lib/projectViewCache'
 
 function normalizePathKey(pathValue: string): string {
@@ -67,16 +66,16 @@ function resolveTreeRootPath(projectPath: string | undefined, folderPath: string
     return folderPath
 }
 
-function sortNodes(nodes: DevScopeFileTreeNode[]): DevScopeFileTreeNode[] {
-    return [...nodes]
-        .map((node) => ({
-            ...node,
-            children: Array.isArray(node.children) ? sortNodes(node.children) : node.children
-        }))
-        .sort((left, right) => {
-            if (left.type !== right.type) return left.type === 'directory' ? -1 : 1
-            return left.name.localeCompare(right.name)
-        })
+// Details belong to one exact listing. Refreshing a directory replaces the array,
+// so a late response cannot reintroduce a deleted or renamed entry.
+const detailsForListing = new WeakMap<DevScopeFileTreeNode[], Map<string, Promise<DevScopeFileTreeNode[]>>>()
+
+function applyDetails(listing: DevScopeFileTreeNode[], details: DevScopeFileTreeNode[]) {
+    const byPath = new Map(details.map(node => [node.path, node]))
+    return listing.map(node => {
+        const detail = byPath.get(node.path)
+        return detail?.type === node.type ? detail : node
+    })
 }
 
 function applyTreeUpdate(
@@ -122,19 +121,31 @@ export function usePreviewFolderTree({
         [activeFolderPath, treeRootPath]
     )
 
-    const [tree, setTree] = useState<DevScopeFileTreeNode[]>([])
+    const cacheKeyRootPath = `${treeRootPath}::${showHidden ? 'hidden' : 'visible'}`
+    const [tree, setTree] = useState<DevScopeFileTreeNode[]>(() =>
+        enabled && treeRootPath ? getCachedPreviewFolderTree(cacheKeyRootPath, treeRootPath) ?? [] : [])
     const [loading, setLoading] = useState(false)
     const [error, setError] = useState<string | null>(null)
     const [settledNavigatorTargetKey, setSettledNavigatorTargetKey] = useState('')
     const [expandedPaths, setExpandedPaths] = useState<Set<string>>(() => new Set())
+    const lastRefresh = useRef(0)
     const requestSequenceRef = useRef(0)
     const navigatorRequestSequenceRef = useRef(0)
     const latestRequestByPathRef = useRef(new Map<string, number>())
     const internalNavigationTargetRef = useRef<string | null>(null)
     const initialFolderPathRef = useRef(String(initialFolderPath || '').trim())
     const hasAppliedInitialFileSyncRef = useRef(false)
-    const hasVisibleTreeRef = useRef(false)
-    const cacheKeyRootPath = `${treeRootPath || activeFolderPath}::${showHidden ? 'hidden' : 'visible'}::${includeFileMetadata ? 'metadata' : 'lean'}::${directoryOnlyTree ? 'directory-hints' : 'all-children'}`
+    const hasVisibleTreeRef = useRef(tree.length > 0)
+    const includeGitStatus = !directoryOnlyTree && !!projectPath && treeRootPath === projectPath
+    const generation = useRef(0)
+    useEffect(() => {
+        const pending = latestRequestByPathRef.current
+        return () => {
+            generation.current++
+            navigatorRequestSequenceRef.current++
+            pending.clear()
+        }
+    }, [cacheKeyRootPath, enabled])
 
     useEffect(() => {
         if (!hasAppliedInitialFileSyncRef.current) {
@@ -166,30 +177,52 @@ export function usePreviewFolderTree({
         return { value: cached.value as DevScopeFileTreeNode[], stale: cached.stale }
     }, [cacheKeyRootPath])
 
-    const writeCachedDirectory = useCallback((folderPath: string, nodes: DevScopeFileTreeNode[]) => {
-        if (!cacheKeyRootPath || !folderPath) return
-        setCachedPreviewFolderTree(cacheKeyRootPath, folderPath, nodes)
-    }, [cacheKeyRootPath])
-
     const readDirectory = useCallback(async (folderPath: string, preferCache = true) => {
         const cachedTree = preferCache ? readCachedDirectoryStatus(folderPath) : null
         if (cachedTree && !cachedTree.stale) return cachedTree.value
 
-        const nextTree = await getOrCreatePreviewFolderTreeRequest(cacheKeyRootPath, folderPath, async () => {
+        return getOrCreatePreviewFolderTreeRequest(cacheKeyRootPath, folderPath, async () => {
             const result = await window.devscope.getFileTree(treeRootPath, {
-                showHidden,
-                maxDepth: 0,
-                rootPath: folderPath,
-                includeGitStatus: false,
-                includeFileSize: includeFileMetadata,
-                includeDirectoryChildHint: directoryOnlyTree
+                showHidden, maxDepth: 0, rootPath: folderPath,
+                includeGitStatus: false, includeFileSize: false, includeDirectoryChildHint: false
             })
             if (!result?.success) throw new Error(result?.error || 'Failed to load folder tree.')
-            return sortNodes(result.tree || [])
+            // The filesystem handler already sorts directories first, then by name.
+            return result.tree
         })
-        writeCachedDirectory(folderPath, nextTree)
-        return nextTree
-    }, [cacheKeyRootPath, directoryOnlyTree, includeFileMetadata, readCachedDirectoryStatus, showHidden, treeRootPath, writeCachedDirectory])
+    }, [cacheKeyRootPath, readCachedDirectoryStatus, showHidden, treeRootPath])
+
+    const enrich = useCallback((folderPath: string, listing: DevScopeFileTreeNode[]) => {
+        const includeFileSize = includeFileMetadata && folderPath === activeFolderPath
+        if (!listing.length || !(includeFileSize || directoryOnlyTree || includeGitStatus)) return
+        const key = `${includeFileSize}:${directoryOnlyTree}:${includeGitStatus}`
+        const version = generation.current
+        const current = () => generation.current === version && readCachedDirectory(folderPath) === listing
+        // Defer optional disk work until the name-only result has reached React.
+        setTimeout(() => {
+            if (!current()) return
+            const requests = detailsForListing.get(listing) ?? new Map<string, Promise<DevScopeFileTreeNode[]>>()
+            detailsForListing.set(listing, requests)
+            let request = requests.get(key)
+            if (!request) {
+                request = window.devscope.getFileTree(treeRootPath, {
+                    showHidden, maxDepth: 0, rootPath: folderPath, includeGitStatus, includeFileSize,
+                    includeDirectoryChildHint: directoryOnlyTree
+                }).then(result => {
+                    if (!result.success) throw Error(result.error)
+                    return applyDetails(listing, result.tree)
+                })
+                requests.set(key, request)
+            }
+            void request.then(rows => {
+                if (!current()) return
+                applyTreeUpdate(setTree, previous => {
+                    const next = folderPath === treeRootPath ? rows : mergeDirectoryChildren(previous, folderPath, rows)
+                    return preserveLoadedDirectoryChildren(next, previous)
+                })
+            }, () => requests.delete(key))
+        }, 0)
+    }, [activeFolderPath, directoryOnlyTree, includeFileMetadata, includeGitStatus, readCachedDirectory, showHidden, treeRootPath])
 
     const combineDirectorySnapshots = useCallback((
         directoryPaths: string[],
@@ -206,16 +239,14 @@ export function usePreviewFolderTree({
         if (!enabled || !treeRootPath || !activeFolderPath) return
         const requestId = ++navigatorRequestSequenceRef.current
         const directoryPaths = [...new Set([treeRootPath, ...targetAncestorPaths])]
-        const cachedSnapshots = preferCache
-            ? directoryPaths.map((folderPath) => readCachedDirectory(folderPath))
-            : directoryPaths.map(() => null)
-        const cachedRoot = cachedSnapshots[0]
+        const cachedSnapshots = directoryPaths.map(path => preferCache ? readCachedDirectoryStatus(path) : null)
+        const cachedRoot = cachedSnapshots[0]?.value
 
         if (cachedRoot) {
             const cachedDirectoryPaths = [directoryPaths[0]]
             const availableSnapshots = [cachedRoot]
             for (let index = 1; index < cachedSnapshots.length; index += 1) {
-                const snapshot = cachedSnapshots[index]
+                const snapshot = cachedSnapshots[index]?.value
                 if (!snapshot) break
                 cachedDirectoryPaths.push(directoryPaths[index])
                 availableSnapshots.push(snapshot)
@@ -224,7 +255,12 @@ export function usePreviewFolderTree({
             hasVisibleTreeRef.current = cachedTree.length > 0
             setError(null)
             setLoading(false)
-            applyTreeUpdate(setTree, (currentTree) => preserveLoadedDirectoryChildren(cachedTree, currentTree))
+            applyTreeUpdate(setTree, currentTree => currentTree === cachedTree ? currentTree : preserveLoadedDirectoryChildren(cachedTree, currentTree))
+            if (cachedSnapshots.every(snapshot => snapshot && !snapshot.stale)) {
+                availableSnapshots.forEach((listing, index) => enrich(directoryPaths[index], listing))
+                setSettledNavigatorTargetKey(normalizePathKey(activeFolderPath))
+                return
+            }
         } else if (!hasVisibleTreeRef.current) {
             setLoading(true)
             setError(null)
@@ -234,6 +270,7 @@ export function usePreviewFolderTree({
             const snapshots = await Promise.all(directoryPaths.map((folderPath) => readDirectory(folderPath, preferCache)))
             if (navigatorRequestSequenceRef.current !== requestId) return
             const nextTree = combineDirectorySnapshots(directoryPaths, snapshots)
+            directoryPaths.forEach((path, i) => enrich(path, snapshots[i]))
             hasVisibleTreeRef.current = nextTree.length > 0
             setError(null)
             applyTreeUpdate(setTree, (currentTree) => preserveLoadedDirectoryChildren(nextTree, currentTree))
@@ -244,7 +281,7 @@ export function usePreviewFolderTree({
         } finally {
             if (navigatorRequestSequenceRef.current === requestId) setLoading(false)
         }
-    }, [activeFolderPath, combineDirectorySnapshots, enabled, readCachedDirectory, readDirectory, targetAncestorPaths, treeRootPath])
+    }, [activeFolderPath, combineDirectorySnapshots, enabled, enrich, readCachedDirectoryStatus, readDirectory, targetAncestorPaths, treeRootPath])
 
     const loadTree = useCallback(async (targetPath: string) => {
         if (!enabled || !treeRootPath || !activeFolderPath) return
@@ -255,6 +292,7 @@ export function usePreviewFolderTree({
             const nextTree = await readDirectory(targetPath)
             if (latestRequestByPathRef.current.get(requestKey) !== requestId) return
             applyTreeUpdate(setTree, (currentTree) => mergeDirectoryChildren(currentTree, targetPath, nextTree))
+            enrich(targetPath, nextTree)
         } catch {
             if (
                 latestRequestByPathRef.current.get(requestKey) === requestId
@@ -265,7 +303,7 @@ export function usePreviewFolderTree({
                 latestRequestByPathRef.current.delete(requestKey)
             }
         }
-    }, [activeFolderPath, enabled, readDirectory, treeRootPath])
+    }, [activeFolderPath, enabled, enrich, readDirectory, treeRootPath])
 
     useEffect(() => {
         if (!enabled || !activeFolderPath || !treeRootPath) {
@@ -284,7 +322,9 @@ export function usePreviewFolderTree({
     }, [activeFolderPath, enabled, loadNavigatorTree, treeRootPath])
 
     useEffect(() => {
-        if (!enabled || !activeFolderPath || !treeRootPath || refreshToken <= 0) return
+        if (!enabled || !activeFolderPath || !treeRootPath || refreshToken <= 0 || lastRefresh.current === refreshToken) return
+        lastRefresh.current = refreshToken
+        latestRequestByPathRef.current.clear()
         invalidateCachedPreviewFolderTreeRoot(cacheKeyRootPath)
         void loadNavigatorTree(false)
     }, [activeFolderPath, cacheKeyRootPath, enabled, loadNavigatorTree, refreshToken, treeRootPath])
@@ -297,6 +337,7 @@ export function usePreviewFolderTree({
     }, [loadTree])
 
     const reload = useCallback(async () => {
+        latestRequestByPathRef.current.clear()
         invalidateCachedPreviewFolderTreeRoot(cacheKeyRootPath)
         await loadNavigatorTree(false)
     }, [cacheKeyRootPath, loadNavigatorTree])

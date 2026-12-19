@@ -9,7 +9,7 @@ import {
     type ClipboardEvent as ReactClipboardEvent,
     type KeyboardEvent as ReactKeyboardEvent,
 } from 'react'
-import { Plus } from 'lucide-react'
+import { FileTextSpark } from '@/components/ui/FileSparkIcons'
 import { getAssistantClipboardFiles } from './assistant-clipboard-files'
 import AssistantAttachmentPreviewModal from './AssistantAttachmentPreviewModal'
 import {
@@ -816,7 +816,7 @@ export const AssistantPendingUserInputPanel = memo(function AssistantPendingUser
                                             : 'Attach files'
                                     }
                                 >
-                                    <Plus size={15} />
+                                    <FileTextSpark size={16} />
                                 </button>
                                 <div className="relative min-w-0 flex-1">
                                     <textarea
@@ -879,6 +879,7 @@ export const AssistantPendingUserInputPanel = memo(function AssistantPendingUser
                             compact
                             removingAttachmentIds={composerController.removingAttachmentIds}
                             onPreview={(file) => composerController.setPreviewAttachment(file)}
+                            onUpdate={composerController.updateAttachment}
                             onRemove={composerController.removeAttachment}
                         />
                     </div>

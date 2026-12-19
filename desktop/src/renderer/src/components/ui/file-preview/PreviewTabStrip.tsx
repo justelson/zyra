@@ -2,15 +2,17 @@ import { X, Plus } from 'lucide-react'
 import { SortableContext, horizontalListSortingStrategy, useSortable } from '@dnd-kit/sortable'
 import { useDroppable } from '@dnd-kit/core'
 import { CSS } from '@dnd-kit/utilities'
-import { memo, useEffect, useRef } from 'react'
+import { memo, useEffect, useRef, type ReactNode } from 'react'
 import { FileEntryIcon } from '@/components/ui/FileEntryIcon'
 import { cn } from '@/lib/utils'
 import type { PreviewTab } from './types'
+import { PreviewFileStatus } from './PreviewHeaderFileActions'
 
 type PreviewTabStripProps = {
     tabs: PreviewTab[]
     activeTabId: string | null
     activeTabDirty?: boolean
+    activeTabAction?: ReactNode
     iconTheme: 'light' | 'dark'
     canCreateSiblingFile?: boolean
     onSelectTab: (tabId: string) => void
@@ -22,6 +24,7 @@ function SortablePreviewTab({
     tab,
     active,
     activeTabDirty = false,
+    activeTabAction,
     iconTheme,
     onSelect,
     onClose,
@@ -30,6 +33,7 @@ function SortablePreviewTab({
     tab: PreviewTab
     active: boolean
     activeTabDirty?: boolean
+    activeTabAction?: ReactNode
     iconTheme: 'light' | 'dark'
     onSelect: () => void
     onClose: () => void
@@ -46,7 +50,9 @@ function SortablePreviewTab({
                 setNodeRef(node)
                 registerNode(tab.id, node)
             }}
-            onClick={onSelect}
+            onClick={(event) => {
+                if (!(event.target as Element).closest('button')) onSelect()
+            }}
             className={cn(
                 'group/tab relative inline-flex h-full min-w-0 max-w-[220px] items-center gap-1.5 border-r border-[var(--surface-divider)] px-2 text-[11px] font-normal transition-[background-color,color,opacity] duration-150',
                 active ? 'bg-[var(--surface-active)] text-sparkle-text' : 'bg-transparent text-sparkle-text-secondary hover:bg-[var(--surface-hover)] hover:text-sparkle-text',
@@ -58,7 +64,11 @@ function SortablePreviewTab({
             }}
             {...attributes}
             {...listeners}
+            onPointerDown={(event) => {
+                if (!(event.target as Element).closest('button')) listeners?.onPointerDown?.(event)
+            }}
             onKeyDown={(event) => {
+                if (event.target !== event.currentTarget) return
                 if (event.key === ' ') {
                     listeners?.onKeyDown?.(event)
                     return
@@ -79,9 +89,8 @@ function SortablePreviewTab({
                 />
             </span>
             <span className="min-w-0 flex-1 truncate text-left">{tab.file.displayName || tab.file.name}</span>
-            {active && activeTabDirty ? (
-                <span className="size-1.5 shrink-0 rounded-full bg-amber-300/85" aria-hidden="true" />
-            ) : null}
+            <PreviewFileStatus file={tab.file} dirty={active && activeTabDirty} />
+            {active && activeTabAction}
             <button
                 type="button"
                 onClick={(event) => {
@@ -104,6 +113,7 @@ export const PreviewTabStrip = memo(function PreviewTabStrip({
     tabs,
     activeTabId,
     activeTabDirty = false,
+    activeTabAction,
     iconTheme,
     canCreateSiblingFile = false,
     onSelectTab,
@@ -173,7 +183,8 @@ export const PreviewTabStrip = memo(function PreviewTabStrip({
                                 key={tab.id}
                                 tab={tab}
                                 active={tab.id === activeTabId}
-                                activeTabDirty={tab.id === activeTabId && activeTabDirty}
+                                activeTabDirty={activeTabDirty}
+                                activeTabAction={activeTabAction}
                                 iconTheme={iconTheme}
                                 onSelect={() => onSelectTab(tab.id)}
                                 onClose={() => onCloseTab(tab.id)}

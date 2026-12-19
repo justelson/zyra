@@ -156,7 +156,7 @@ export default function CsvPreviewTable({ content, language, useDistinctColumnCo
     )
 
     return (
-        <div className="w-full h-full min-h-0 bg-sparkle-card rounded-xl border border-white/5 overflow-hidden flex flex-col">
+        <div className="w-full h-full min-h-0 bg-sparkle-bg rounded-xl border border-[var(--surface-divider)] overflow-hidden flex flex-col">
             <div className="px-4 py-2.5 border-b border-white/5 text-xs text-white/50 bg-black/20">
                 {isRendering
                     ? 'Rendering file...'

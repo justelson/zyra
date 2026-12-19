@@ -160,7 +160,6 @@ export function AssistantPendingUserInputFooter(props: {
                 modelDropdownRef={composerController.modelDropdownRef}
                 showModelDropdown={composerController.showModelDropdown}
                 setShowModelDropdown={composerController.setShowModelDropdown}
-                modelsLoading={composerController.modelsLoading}
                 modelsError={composerController.modelsError}
                 modelQuery={composerController.modelQuery}
                 setModelQuery={composerController.setModelQuery}
@@ -172,7 +171,6 @@ export function AssistantPendingUserInputFooter(props: {
                 selectedModelLabel={composerController.selectedModelLabel}
                 latestModelId={composerController.latestModelId}
                 setSelectedModel={composerController.setSelectedModel}
-                onRefreshModels={composerController.onRefreshModels}
                 traitsDropdownRef={composerController.traitsDropdownRef}
                 showTraitsDropdown={composerController.showTraitsDropdown}
                 setShowTraitsDropdown={composerController.setShowTraitsDropdown}

@@ -16,7 +16,15 @@ export function AssistantReadFileIcon({ kind }: { kind: AssistantReadFileKind })
     return <File size={13} />
 }
 
-export function AssistantReadFilePreview(props: { activity: AssistantActivity; projectRootPath?: string | null; onClose: () => void }) {
+export type AssistantReadPreviewProps = {
+    activity: AssistantActivity
+    projectRootPath?: string | null
+    onClose: () => void
+    active?: boolean
+    workspaceAnchor?: React.RefObject<HTMLElement | null>
+}
+
+export function AssistantReadFilePreview(props: AssistantReadPreviewProps) {
     const evidence = getAssistantReadEvidence(props.activity)
     const filePath = resolveAssistantReadFilePath(evidence.path, props.projectRootPath)
     const [mediaFailed, setMediaFailed] = useState(false)
@@ -33,7 +41,8 @@ export function AssistantReadFilePreview(props: { activity: AssistantActivity; p
             file={{ name: fileName, path: filePath, type: evidence.kind === 'binary' || evidence.kind === 'text' ? 'text' : evidence.kind }}
             content=""
             projectPath={props.projectRootPath || undefined}
-            readOnly active chromeContext="peek" onClose={props.onClose}
+            readOnly active={props.active ?? true} chromeContext={props.workspaceAnchor ? 'workspace' : 'peek'} onClose={props.onClose}
+            workspaceAnchor={props.workspaceAnchor} initialPresentation={{ mode: 'preview', expanded: false }}
             previewBody={message ? (
                 <div className="flex h-full min-h-40 flex-col items-center justify-center gap-3 p-6 text-sm text-sparkle-text-muted" data-assistant-read-unavailable="true" role={status === 'failed' || mediaFailed ? 'alert' : 'status'}>
                     <p className="max-w-xl whitespace-pre-wrap break-words">{message}</p>

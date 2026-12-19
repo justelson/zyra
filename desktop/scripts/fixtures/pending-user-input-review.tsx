@@ -685,7 +685,7 @@ const paste = () => {
         placement="bottom" paneRef={paneRef} selectedSessionId="ordinary-async-chat" selectedSessionMode="work" pendingUserInputs={pendingUserInputs}
         pendingApprovals={[]} pendingControlActions={[]} pendingControlGrants={[]} controlTargets={[]} pendingPlaygroundLabRequest={null}
         thinking sending={false} userInputResponding={false} queuedMessages={[]} queuedMessageCount={0} commandPending={false}
-        refreshModels={() => {}} sendPrompt={async prompt => { ordinarySends.push(prompt); return true }} respondUserInput={props.onRespond}
+        sendPrompt={async prompt => { ordinarySends.push(prompt); return true }} respondUserInput={props.onRespond}
         onDismissUserInput={async id => { dismissed.push(id) }} onStop={() => {}}
     /></div></MemoryRouter>))
     pane([])

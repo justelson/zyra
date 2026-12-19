@@ -82,7 +82,7 @@ db.close()
 // Exercise the real query action, with Electron platform services kept cold.
 const noop = () => undefined
 mock.module('electron-log', () => ({ default: { info: noop, warn: noop, error: noop, debug: noop } }))
-mock.module('../src/main/agent-control', () => ({ getAgentControlBroker: () => ({ revokePrincipal: noop }) }))
+mock.module('../src/main/agent-control', () => ({ getAgentControlBroker: () => ({ revokePrincipal: noop, authorizeUserWindowsTurn: noop, materializeUserAuthorizedBrowserGrant: noop }) }))
 mock.module('electron', () => ({ app: { getPath: () => process.env.TEMP || process.cwd(), isReady: () => true, on: noop, once: noop },
     BrowserWindow: class { static getAllWindows() { return [] } static fromWebContents() { return null } },
     screen: { getAllDisplays: () => [], getPrimaryDisplay: () => ({ bounds: { x: 0, y: 0, width: 1000, height: 800 } }) },
@@ -129,9 +129,10 @@ const pendingSubmission = sendAssistantPromptAction({
             return { turnId: options.turnId, providerThreadId: 'canonical-submission' }
         }
     }
-} as any, 'Use the newly selected model', { sessionId: first.sessionId, model: next.model })
+} as any, 'Use the newly selected model', { sessionId: first.sessionId, model: next.model, serviceTier: 'fast' })
 await connectStarted
 const pendingThread = submittedSnapshot.sessions[0].threads[0]
+assert.equal(pendingThread.codexServiceTier, 'priority', 'text and voice start with the same Fast tier before dispatch')
 assert.equal(dispatchedTurnId, '', 'the connection gate still holds prompt dispatch')
 const pendingTurns = readAssistantSessionTurnUsage(submissionDb, first.sessionId)
 assert.equal(pendingTurns.length, 2, 'the submitted model is durable before connection finishes')

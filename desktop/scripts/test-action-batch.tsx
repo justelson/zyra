@@ -1,12 +1,48 @@
 import assert from 'node:assert/strict'
-import { mock } from 'bun:test'
+import type { ReactNode } from 'react'
+import { SettingsProvider } from '../src/renderer/src/lib/settings'
 import { readFileSync } from 'node:fs'
 import { ASSISTANT_ACTION_ICON_CLASS, ASSISTANT_ACTION_ROW_CLASS } from '../src/renderer/src/pages/assistant/assistant-action-row-layout'
-import { renderToStaticMarkup } from 'react-dom/server'
+import { renderToStaticMarkup as renderMarkup } from 'react-dom/server'
 import type { AssistantActivity } from '../src/shared/assistant/contracts'
 
-mock.module('../src/renderer/src/lib/settings', () => ({ useSettings: () => ({ settings: { assistantShowActionStats: false } }) }))
-const { AssistantTimelineActionBatch } = await import('../src/renderer/src/pages/assistant/AssistantTimelineActionBatch')
+import { AssistantTimelineActionBatch } from '../src/renderer/src/pages/assistant/AssistantTimelineActionBatch'
+import { TimelineToolCallList } from '../src/renderer/src/pages/assistant/AssistantTimelineToolCalls'
+import { getTimelineEntries } from '../src/renderer/src/pages/assistant/assistant-timeline-helpers'
+
+const renderToStaticMarkup = (node: ReactNode) => renderMarkup(<SettingsProvider>{node}</SettingsProvider>)
+const first: AssistantActivity = {
+    id: 'first', kind: 'command', tone: 'tool', summary: 'Running command', createdAt: '2026-09-29T12:00:00Z',
+    payload: { toolName: 'bash', command: 'echo synthetic', status: 'running' }
+}
+const chunk = { ...first, payload: { ...first.payload, output: 'STREAM BODY' } }
+const done = { ...first, payload: { ...chunk.payload, status: 'completed' } }
+const saved = { ...first, payload: { ...first.payload, status: 'completed', historyBodyRef: {
+    version: 1, canonicalChatId: 'synthetic', entryIndex: 0, entryId: 'entry-0', entrySha256: 'a'.repeat(64)
+} } }
+const next = { ...first, id: 'second', createdAt: '2026-09-29T12:00:01Z' }
+for (const displayMode of ['minimal', 'detailed'] as const) {
+    for (const frame of [[first], [chunk], [done], [next, done], [saved], [done], [next, saved]]) {
+        const entries = getTimelineEntries([], frame)
+        assert.equal(entries.length, 1)
+        const row = entries[0]!
+        assert.equal(row.type, 'activity-group')
+        assert.equal(row.id, 'tool-group-first')
+        const markup = renderToStaticMarkup(<TimelineToolCallList activities={row.activities} displayMode={displayMode} toolOutputDefaultMode="expanded" />)
+        assert.equal(markup.match(/data-assistant-action-batch-trigger=/g)?.length, 1, `${displayMode}: one batch from first tool through history hydration`)
+        assert.match(markup, /aria-expanded="false"/)
+        assert.doesNotMatch(markup, /data-assistant-(?:tool-call|typed-action|action-batch-scroll)=|STREAM BODY|Loading action details/)
+    }
+}
+const revealed = renderToStaticMarkup(<TimelineToolCallList activities={[done]} revealActivityRequest={{ activityId: first.id }} />)
+assert.match(revealed, /aria-expanded="true"/)
+assert.match(revealed, /data-assistant-tool-call="detailed"/)
+const failed = { ...first, payload: { ...first.payload, status: 'failed' } }
+assert.match(renderToStaticMarkup(<TimelineToolCallList activities={[failed]} />), /data-assistant-tool-call="detailed"/)
+for (const prompt of [{ approvalPending: true }, { toolName: 'request_user_input' }]) {
+    assert.deepEqual(getTimelineEntries([], [{ ...first, payload: prompt }]), [], 'interactive prompts stay on their dedicated surfaces')
+}
+
 const edit = (id: string, additions: number, deletions: number, status = 'completed'): AssistantActivity => ({
     id, kind: 'file-change', tone: 'tool', summary: 'Edited file', createdAt: '2026-09-29T12:00:00Z',
     payload: { additions, deletions, status, actionBatchIntent: 'Updating settings' }

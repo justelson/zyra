@@ -1,3 +1,5 @@
+import { SidebarVoiceProvider } from '../src/renderer/src/pages/assistant/SidebarVoice'
+import { idleVoiceWidgetState, type VoiceWidgetState } from '../src/shared/assistant/voice-widget'
 import assert from 'node:assert/strict'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -23,7 +25,33 @@ const thread = {
 } as AssistantThread
 const base = { id: 'work-chat', title: 'Investigate transcription', mode: 'work', projectPath: null, workingRoot: thread.cwd, projectId: null, chatScope: null, threads: [thread], threadIds: [thread.id], activeThreadId: thread.id, archived: false, playgroundLabId: null, pendingLabRequest: null, createdAt: now, updatedAt: now } as AssistantSession
 const workContext = { folderPath: 'C:/workspace/zyra', kind: 'coding' as const, shortName: 'Chat scroll', updatedAt: now }
-const render = (session: AssistantSession) => renderToStaticMarkup(createElement(SettingsProvider, null, createElement(AssistantAgentInboxSidebar, { sessions: [session], activeSessionId: session.id, activeThreadId: thread.id, commandPending: false, pendingControlThreadIds: new Set<string>(), projectIconOverrides: {}, headerActions: null, onCreateProjectChat: () => {}, onSelectSession: () => {}, onRename: () => {}, getSessionMenuItems: () => [], onOpenContextMenu: () => {} })))
+const render = (session: AssistantSession, state = idleVoiceWidgetState()) => renderToStaticMarkup(createElement(SettingsProvider, null, <SidebarVoiceProvider state={state}>{createElement(AssistantAgentInboxSidebar, { sessions: [session], activeSessionId: session.id, activeThreadId: thread.id, commandPending: false, pendingControlThreadIds: new Set<string>(), projectIconOverrides: {}, headerActions: null, onCreateProjectChat: () => {}, onSelectSession: () => {}, onRename: () => {}, getSessionMenuItems: () => [], onOpenContextMenu: () => {} })}</SidebarVoiceProvider>))
+const voice: VoiceWidgetState = {
+    ...idleVoiceWidgetState(), callId: 'call', status: 'active',
+    launch: { conversationId: thread.id, sessionId: base.id, title: base.title, options: {
+        voice: 'cove', outputModality: 'audio', instructions: '', executionConfiguration: {
+            model: 'openai-codex/gpt-test', serviceTier: 'fast', runtimeMode: 'approval-required',
+            effort: 'high', profile: 'default', interactionMode: 'default'
+        }
+    } }
+}
+for (const model of ['zyra-realtime/realtime-foreground', 'openai-codex/gpt-test']) {
+    const row = render({ ...base, threads: [{ ...thread, model }] }, voice)
+    assert.match(row, /data-agent-inbox-model="gpt-test"/)
+    assert.match(row, /data-model-speed="Fast"/)
+    assert.match(row, /In voice/)
+    assert.doesNotMatch(row, /realtime-foreground/)
+}
+const changed = render({ ...base, threads: [{ ...thread, model: 'openai-codex/gpt-other', codexServiceTier: 'default' }] }, voice)
+assert.match(changed, /data-agent-inbox-model="gpt-other"/)
+assert.match(changed, /In voice/)
+assert.doesNotMatch(changed, /data-model-speed="Fast"/)
+for (const status of ['idle', 'stopping', 'error', 'connecting', 'requesting-microphone'] as const) {
+    assert.doesNotMatch(render(base, { ...voice, status }), /In voice/)
+}
+for (const patch of [{ sessionId: 'other' }, { conversationId: 'other' }]) {
+    assert.doesNotMatch(render(base, { ...voice, launch: { ...voice.launch!, ...patch } }), /In voice|gpt-test/)
+}
 const before = JSON.stringify(base)
 assert.match(render(base), />Chat</, 'untouched chats remain neutral until substantial work is reported')
 const coding = render({ ...base, workContext })

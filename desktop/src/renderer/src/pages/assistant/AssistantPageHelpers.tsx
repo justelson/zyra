@@ -77,7 +77,8 @@ export function groupIssueActivities(activities: AssistantActivity[]): IssueActi
     const groups: IssueActivityGroup[] = []
     for (const activity of activities) {
         const lastGroup = groups[groups.length - 1]
-        if (lastGroup && lastGroup.activity.summary === activity.summary && lastGroup.activity.tone === activity.tone) {
+        if (lastGroup && lastGroup.activity.summary === activity.summary && lastGroup.activity.tone === activity.tone
+            && (activity.tone !== 'error' || (lastGroup.activity.kind === activity.kind && lastGroup.activity.detail === activity.detail))) {
             lastGroup.count += 1
             lastGroup.activities.push(activity)
             continue

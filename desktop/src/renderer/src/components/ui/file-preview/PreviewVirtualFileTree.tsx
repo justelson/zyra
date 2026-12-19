@@ -10,7 +10,6 @@ import {
 import { ChevronDown, ChevronRight, MoreHorizontal } from 'lucide-react'
 import type { DevScopeFileTreeNode } from '@shared/contracts/devscope-project-contracts'
 import type { FileActionsMenuItem } from '@/components/ui/FileActionsMenu'
-import { FileEntryIcon } from '@/components/ui/FileEntryIcon'
 import { FileSystemEntryIcon } from './FileSystemEntryIcon'
 import { cn } from '@/lib/utils'
 import {
@@ -91,7 +90,7 @@ export function PreviewVirtualFileTree({
     getNodeActions: (node: DevScopeFileTreeNode) => FileActionsMenuItem[]
     presentation?: 'tree' | 'workspace' | 'navigation'
 }) {
-    const rowHeight = presentation === 'workspace' || presentation === 'navigation' ? 32 : 24
+    const rowHeight = 32
     const directoryOnly = presentation === 'navigation'
     const directoryCanExpand = useCallback(
         (node: DevScopeFileTreeNode) => previewDirectoryCanExpand(node, directoryOnly),
@@ -184,7 +183,7 @@ export function PreviewVirtualFileTree({
         onExpandedPathKeysChange?.(new Set(expandedKeys))
     }, [expandedKeys, expansionCacheKey, onExpandedPathKeysChange])
 
-    useEffect(() => {
+    useLayoutEffect(() => {
         if (selectedPathKey) setActiveKey(selectedPathKey)
     }, [selectedPathKey])
 
@@ -203,14 +202,15 @@ export function PreviewVirtualFileTree({
         ) return
         const targetIndex = rowIndexByKey.get(selectedPathKey)
         if (targetIndex === undefined) return
-        setActiveKey(selectedPathKey)
+        const userNavigating = () => revealTargetRequestId.startsWith('preview-file-change:') && scrollElementRef.current?.matches(':focus-within')
+        if (!userNavigating()) setActiveKey(selectedPathKey)
         const frameId = window.requestAnimationFrame(() => {
-            scrollToIndex(targetIndex, 'center')
+            if (!userNavigating()) scrollToIndex(targetIndex, 'center')
             appliedRevealRequestsRef.current.add(revealTargetRequestId)
             onRevealTargetHandled?.(revealTargetRequestId)
         })
         return () => window.cancelAnimationFrame(frameId)
-    }, [onRevealTargetHandled, revealReady, revealTargetRequestId, rowIndexByKey, scrollToIndex, selectedPathKey])
+    }, [onRevealTargetHandled, revealReady, revealTargetRequestId, rowIndexByKey, scrollElementRef, scrollToIndex, selectedPathKey])
 
     useEffect(() => {
         const pendingFocusKey = pendingFocusKeyRef.current
@@ -384,7 +384,7 @@ export function PreviewVirtualFileTree({
                 role="tree"
                 aria-label={presentation === 'workspace' ? 'Workspace files' : presentation === 'navigation' ? 'Workspace folder tree' : 'Preview project files'}
                 className={cn(
-                    'min-h-0 flex-1 overscroll-contain [scrollbar-gutter:stable]',
+                    'files-tree project-surface-scrollbar min-h-0 min-w-0 flex-1 overscroll-contain [scrollbar-gutter:stable]',
                     nameLayout === 'horizontal' ? 'overflow-auto' : 'overflow-x-hidden overflow-y-auto'
                 )}
                 style={{ overflowAnchor: 'none' }}
@@ -420,17 +420,13 @@ export function PreviewVirtualFileTree({
                                 data-file-drop-path={directory ? row.node.path : undefined}
                                 data-file-drop-name={row.node.name}
                                 className={cn(
-                                    'group/tree-row absolute left-0 flex w-full cursor-default items-center pr-1 text-xs text-sparkle-text-secondary outline-none transition-colors',
-                                    presentation === 'tree' && 'rounded-[5px]',
-                                    presentation !== 'tree' && 'border-b border-white/[0.035]',
-                                    active
-                                        ? 'bg-[color-mix(in_srgb,var(--accent-primary,#38bdf8)_14%,transparent)] text-sparkle-text'
-                                        : 'hover:bg-white/[0.04] focus:bg-white/[0.04]'
+                                    'group/tree-row files-tree-row absolute flex cursor-default items-center text-xs outline-none',
+                                    active && 'is-active'
                                 )}
                                 style={{
                                     height: rowHeight,
                                     transform: `translateY(${rowIndex * rowHeight}px)`,
-                                    paddingLeft: 3 + row.depth * 12
+                                    paddingLeft: 5 + row.depth * 14
                                 }}
                                 onClick={() => {
                                     setActiveKey(row.key)
@@ -460,7 +456,7 @@ export function PreviewVirtualFileTree({
                                         type="button"
                                         tabIndex={-1}
                                         aria-label={expanded ? `Collapse ${row.node.name}` : `Expand ${row.node.name}`}
-                                        className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-sparkle-text-muted hover:text-sparkle-text"
+                                        className="grid h-6 w-5 shrink-0 place-items-center rounded-md text-sparkle-text-secondary hover:bg-[var(--surface-active)] hover:text-sparkle-text"
                                         onClick={(event) => {
                                             event.stopPropagation()
                                             setActiveKey(row.key)
@@ -469,18 +465,8 @@ export function PreviewVirtualFileTree({
                                     >
                                         {expanded ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
                                     </button>
-                                ) : <span className="size-4 shrink-0" aria-hidden="true" />}
-                                {presentation === 'workspace' || presentation === 'navigation' ? (
-                                    <FileSystemEntryIcon path={row.node.path} kind={directory ? 'directory' : 'file'} expanded={expanded} light={theme === 'light'} size={17} className="mx-0.5" />
-                                ) : (
-                                    <FileEntryIcon
-                                        pathValue={row.node.path}
-                                        kind={directory ? 'directory' : 'file'}
-                                        theme={theme}
-                                        className="mx-0.5 size-4"
-                                        loading="lazy"
-                                    />
-                                )}
+                                ) : <span className="w-5 shrink-0" aria-hidden="true" />}
+                                <FileSystemEntryIcon path={row.node.path} kind={row.node.type} expanded={expanded} light={theme === 'light'} size={16} className="ml-1 mr-1.5" />
                                 <span className={cn(
                                     'min-w-0 flex-1',
                                     nameLayout === 'horizontal' ? 'whitespace-nowrap' : 'truncate'
@@ -490,7 +476,7 @@ export function PreviewVirtualFileTree({
                                 <button
                                     type="button"
                                     tabIndex={-1}
-                                    className="ml-1 inline-flex size-5 shrink-0 items-center justify-center rounded text-sparkle-text-muted opacity-0 hover:bg-white/[0.08] hover:text-sparkle-text group-hover/tree-row:opacity-100 group-focus-within/tree-row:opacity-100"
+                                    className="ml-1 inline-flex size-6 shrink-0 items-center justify-center rounded-md text-sparkle-text-secondary opacity-0 hover:bg-[var(--surface-active)] hover:text-sparkle-text group-hover/tree-row:opacity-100 group-focus-within/tree-row:opacity-100"
                                     title={`Actions for ${row.node.name}`}
                                     aria-label={`Actions for ${row.node.name}`}
                                     onClick={(event) => {

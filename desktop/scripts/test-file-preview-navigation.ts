@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { PreviewFileStatus, PreviewMarkdownModeAction, PreviewSaveAction } from '../src/renderer/src/components/ui/file-preview/PreviewHeaderFileActions'
 import { getPreviewNavigatorFolderPath } from '../src/renderer/src/components/ui/file-preview/usePreviewFolderTree'
 import { resolveFilePreviewChromePolicy } from '../src/renderer/src/components/ui/file-preview/filePreviewChromePolicy'
 import { scanMarkdownHeadingTargets } from '../src/renderer/src/components/ui/markdown/markdownHeadingIds'
@@ -73,7 +76,10 @@ assert.equal(state.entries[1]?.file.focusLine, 42)
 
 const modalSource = readFileSync(new URL('../src/renderer/src/components/ui/FilePreviewModal.tsx', import.meta.url), 'utf8')
 const windowedHeaderSource = readFileSync(new URL('../src/renderer/src/components/ui/file-preview/PreviewModalHeader.tsx', import.meta.url), 'utf8')
-const expandedHeaderSource = readFileSync(new URL('../src/renderer/src/components/ui/file-preview/PreviewExpandedHeaderBar.tsx', import.meta.url), 'utf8')
+const viewerActionsSource = readFileSync(new URL('../src/renderer/src/components/ui/file-preview/ViewerActions.tsx', import.meta.url), 'utf8')
+const expandedHeaderSource = windowedHeaderSource
+assert.doesNotMatch(windowedHeaderSource, /PreviewExpandedHeaderBar|if \(props.isExpanded\)/, 'focus mode never replaces the header')
+assert.match(windowedHeaderSource, /data-file-preview-focus-toolbar=\{isExpanded/)
 const codePreviewPlaceholderSource = readFileSync(new URL('../src/renderer/src/components/ui/file-preview/CodePreviewPlaceholder.tsx', import.meta.url), 'utf8')
 const syntaxPreviewSource = readFileSync(new URL('../src/renderer/src/components/ui/file-preview/SyntaxPreview.tsx', import.meta.url), 'utf8')
 const monacoPreviewEditorSource = readFileSync(new URL('../src/renderer/src/components/ui/file-preview/MonacoPreviewEditor.tsx', import.meta.url), 'utf8')
@@ -105,6 +111,7 @@ const previewOutlineSource = readFileSync(new URL('../src/renderer/src/component
 const documentOutlineSource = readFileSync(new URL('../src/renderer/src/components/ui/file-preview/documentOutline.ts', import.meta.url), 'utf8')
 const editorSettingsSource = readFileSync(new URL('../src/renderer/src/components/ui/file-preview/PreviewEditorSettingsMenu.tsx', import.meta.url), 'utf8')
 const editMenuSource = readFileSync(new URL('../src/renderer/src/components/ui/file-preview/PreviewHeaderEditMenu.tsx', import.meta.url), 'utf8')
+const tabStripSource = readFileSync(new URL('../src/renderer/src/components/ui/file-preview/PreviewTabStrip.tsx', import.meta.url), 'utf8')
 const fileMarkdownSource = readFileSync(new URL('../src/renderer/src/components/ui/file-preview/FileMarkdownPreview.tsx', import.meta.url), 'utf8')
 const titleBarSource = readFileSync(new URL('../src/renderer/src/components/layout/TitleBar.tsx', import.meta.url), 'utf8')
 const utilityWindowSource = readFileSync(new URL('../src/renderer/src/pages/assistant/utility/AssistantUtilityWindow.tsx', import.meta.url), 'utf8')
@@ -126,9 +133,12 @@ for (const [context, expectedPolicy] of chromePolicyCases) {
     assert.deepEqual(resolveFilePreviewChromePolicy(context), expectedPolicy, `${context} resolves one canonical chrome policy`)
 }
 
+const inspectorSource = readFileSync(new URL('../src/renderer/src/pages/assistant/AssistantInspectorAttachment.tsx', import.meta.url), 'utf8')
+assert(assistantPageSource.includes('assistantInspectorFileOpener(') && !assistantPageSource.includes('<FilePreviewModal'), 'chat delegates file previews to the Inspector')
+assert(inspectorSource.includes('workspaceAnchor={anchor}'), 'chat documents stay docked')
 const chromeCallerCases = [
     [quickOpenSource, 'quick-view', 'dedicated shell previews'],
-    [assistantPageSource, 'peek', 'chat previews'],
+    [inspectorSource, 'workspace', 'chat previews'],
     [utilityHostSource, 'peek', 'utility Browser and Resources previews'],
     [projectDetailsTransientSource, 'detail', 'project previews'],
     [assistantFilesWorkspaceSource, 'workspace', 'Files previews']
@@ -141,7 +151,11 @@ assert.equal(modalSource.includes('useFilePreviewNavigationHistory'), true, 'the
 assert.equal(modalSource.includes("if (!active || shellMode !== 'modal') return"), true, 'hidden previews and dedicated preview-window shells do not mutate global document scrolling')
 assert.equal(windowedHeaderSource.includes('<PreviewHistoryNavigation'), true, 'windowed previews expose Back and Forward beside the file identity')
 assert.equal(windowedHeaderSource.includes('const showWindowedEditMenu = previewModeEnabled && isEditable'), true, 'the non-full-screen viewer hides a meaningless Edit-only split control')
-assert.equal(windowedHeaderSource.includes('isEditOnly && isDirty'), true, 'edit-only files retain compact Save and Discard actions only while changes exist')
+assert.match(windowedHeaderSource, /isEditable && isDirty && <PreviewSaveAction isSaving=\{isSaving\} onSave=\{onSave\}/, 'all dirty editors share compact Save')
+assert.doesNotMatch(windowedHeaderSource + editMenuSource + tabStripSource, /Discard changes|onClick=\{onRevert\}|rounded-full bg-amber/, 'no inline revert or orange dirty dots')
+const saveAction = renderToStaticMarkup(createElement(PreviewSaveAction, { isSaving: true, onSave: () => {} }))
+assert.match(saveAction, /aria-label="Save changes"/)
+assert.match(saveAction, /disabled=/)
 assert.equal(windowedHeaderSource.includes('border-y border-[var(--surface-panel-divider)]'), true, 'the docked viewer header has a clean boundary from the app header above it')
 assert.ok(windowedHeaderSource.indexOf('<PreviewHeaderHtmlControls') < windowedHeaderSource.indexOf('<PreviewHeaderEditMenu'), 'windowed HTML header places Viewport before Preview')
 const expandedViewportIndex = expandedHeaderSource.indexOf('<PreviewHeaderHtmlControls')
@@ -166,10 +180,10 @@ assert.match(indexCssSource, /data-file-preview-titlebar-navigator='true'[\s\S]*
 assert.equal(utilityWindowSource.includes('FILE_PREVIEW_FOCUS_TOOLBAR_HOST_ID'), false, 'utility-window tab chrome remains visible above focused file controls')
 assert.equal(modalSource.includes("const defaultRightPanelOpen = initialMode === 'edit'"), true, 'Preview mode starts with the contextual Inspector closed')
 assert.match(expandedWorkspaceSource, /flex h-full min-h-0 flex-col[^']*transition-/, 'the Inspector owns the full side-panel width')
-assert.match(expandedWorkspaceSource, /will-change-\[width,transform\][\s\S]*duration-\[220ms\]/, 'the file navigator uses one short compositor-conscious open and close curve')
-assert.equal(expandedWorkspaceSource.includes("style={{ width: `${leftPanelWidth}px` }}"), true, 'the tree keeps a fixed internal width while its viewport animates')
-assert.match(expandedWorkspaceSource, /h-full min-h-0 shrink-0 flex flex-col overflow-hidden/, 'the animated viewport preserves the file tree flex and scroll chain')
-assert.match(expandedWorkspaceSource, /motion-reduce:transition-none/, 'file navigator motion respects reduced-motion preferences')
+const navigatorSurface = expandedWorkspaceSource.split('viewer-navigator relative')[1].split('{leftSidebar}')[0]
+assert.doesNotMatch(navigatorSurface, /transition-|duration-|opacity-0/, 'show the navigator immediately without a width or opacity animation')
+assert.equal(navigatorSurface.includes("style={{ width: `${leftPanelWidth}px` }}"), true, 'the tree keeps a fixed internal width while closed')
+assert.match(navigatorSurface, /flex h-full min-h-0 shrink-0 flex-col overflow-hidden/, 'the viewport preserves the file tree flex and scroll chain')
 assert.doesNotMatch(expandedWorkspaceSource, /flex h-full min-h-0 flex-col[^']*\bp-3\b/, 'outer right padding cannot leave a gutter after the Inspector scrollbar')
 assert.equal(previewInspectorSource.includes('Git Snapshot'), false, 'the focused Inspector omits empty Git cards')
 assert.equal(previewInspectorSource.includes('Edit Session'), false, 'the focused Inspector omits passive edit-session cards')
@@ -182,16 +196,35 @@ assert.equal(fileMarkdownSource.includes('schedulePendingAnchorScroll()'), true,
 assert.equal(fileMarkdownSource.includes('resetScrollFilePathRef.current !== filePath'), true, 'each newly rendered Markdown file owns one fresh top position without resetting after measurements')
 assert.equal(fileMarkdownSource.includes('MARKDOWN_PREVIEW_ACTIVE_HEADING_EVENT'), true, 'Markdown scrolling keeps the active outline heading synchronized')
 assert.equal(editorSettingsSource.includes('Editor settings'), true, 'Edit mode retains Find, Replace, Wrap, Minimap, and font controls in one popover')
-assert.equal(windowedHeaderSource.indexOf('<Expand size={16}') < windowedHeaderSource.indexOf('<PreviewHeaderEditMenu'), true, 'the expand icon sits immediately before the Preview control')
-assert.equal(windowedHeaderSource.includes('group/expand ml-auto'), true, 'the expand icon starts the right-aligned file-action cluster')
-assert.doesNotMatch(windowedHeaderSource, /<div className=\{controlGroupClass\}>[\s\S]{0,220}onToggleExpanded/, 'the expand icon has no enclosing control container')
+assert.match(windowedHeaderSource, /<ChevronLeft[\s\S]*<PanelLeftClose/, 'return to Files is next to navigation')
+assert.doesNotMatch(windowedHeaderSource, /<X\b/, 'return replaces the remote close button')
+assert.match(viewerActionsSource, /<AskZyraButton[\s\S]*<ExternalLink[\s\S]*onClick=\{onToggleExpanded\}/, 'focus is anchored at the outer edge in both states')
 assert.equal(windowedHeaderSource.includes('group-hover/file:opacity-100'), true, 'copy path stays quiet until the file identity is engaged')
 assert.equal(windowedHeaderSource.includes('h-4 w-px shrink-0'), true, 'a single divider separates navigation from file identity')
 assert.match(historyNavigationSource, /expanded\s*\? 'h-full px-1'/, 'expanded history controls stay on the same clean toolbar surface')
 assert.doesNotMatch(historyNavigationSource, /expanded[\s\S]{0,80}border-r|expanded[\s\S]{0,100}bg-sparkle-bg/, 'expanded history controls do not create a false nested top bar')
 assert.equal(historyHookSource.includes('requestExternalIntent(() =>'), true, 'history traversal preserves the unsaved-edit confirmation flow')
 assert.equal(historyHookSource.includes('onBeforeNavigate'), false, 'history traversal cannot freeze the tree on an unrelated folder')
-assert.equal(layoutSource.includes('windowedNavigatorEnabled ? ('), true, 'tagged targets mount the file navigator inside the windowed preview modal')
+assert.match(layoutSource, /const navigatorEnabled = isExpanded \|\| windowedNavigatorEnabled[\s\S]*navigatorEnabled=\{navigatorEnabled\}/, 'the same workspace respects windowed navigator requests and always offers focus navigation')
+assert.equal(layoutSource.match(/<PreviewExpandedWorkspace\b/g)?.length, 1, 'focus and normal modes preserve the same mounted workspace')
+assert.equal(layoutSource.match(/<PreviewBody\b/g)?.length, 1, 'a single preview body owns editor and media state')
+assert.match(editMenuSource, /isEditMode \? documentLabel : sourceLabel/, 'mode button names the next action')
+assert.doesNotMatch(editMenuSource, /Markdown view/, 'no segmented Markdown switch')
+assert.match(windowedHeaderSource, /file\.type !== 'md' && <PreviewHeaderEditMenu/, 'Markdown does not also get the split menu')
+assert.match(windowedHeaderSource, /<h3[^>]*>\{fileName\}<\/h3>\s*<PreviewFileStatus[^>]*\/>\s*\{markdownAction\}/)
+assert.match(tabStripSource, /<PreviewFileStatus file=\{tab.file\} dirty=\{active && activeTabDirty\}[^>]*\/>\s*\{active && activeTabAction\}/)
+for (const [mode, label] of [['preview', 'Code'], ['edit', 'Document']] as const) {
+    const action = renderToStaticMarkup(createElement(PreviewMarkdownModeAction, { mode, onModeChange: () => {} }))
+    assert.equal(action.match(/<button\b/g)?.length, 1)
+    assert.ok(action.includes(`aria-label="${label}"`) && action.includes('(Ctrl+E)'))
+}
+const statusFile = { name: 'notes.md', path: '/notes.md', type: 'md' } as const
+assert.equal(renderToStaticMarkup(createElement(PreviewFileStatus, { file: statusFile, dirty: false })), '')
+assert.match(renderToStaticMarkup(createElement(PreviewFileStatus, { file: statusFile, dirty: true })), /title="Unsaved changes"[^>]*>M<\/span>/)
+for (const [gitStatus, letter] of [['modified', 'M'], ['added', 'A'], ['untracked', 'U'], ['renamed', 'R'], ['deleted', 'D']] as const) {
+    const status = renderToStaticMarkup(createElement(PreviewFileStatus, { file: { ...statusFile, gitStatus }, dirty: false }))
+    assert.ok(status.includes(`>${letter}</span>`))
+}
 assert.equal(layoutSource.includes('navigationSidebar'), true, 'windowed and expanded previews reuse the existing full navigator')
 assert.equal(layoutSource.includes('variant="sidebar"'), true, 'windowed and expanded previews use the same files-and-folders navigator')
 assert.equal(layoutSource.includes("variant={isExpanded ? 'navigation' : 'sidebar'}"), false, 'expanded previews do not fall back to the folder-only Files navigation pane')
@@ -214,8 +247,8 @@ assert.equal(sidebarSource.includes('aria-label="Search workspace files"'), true
 assert.equal(sidebarSource.includes('tracking-[0.14em]'), false, 'the redundant standalone Explorer title row is removed')
 assert.equal(sidebarSource.includes('File map'), false, 'the Explorer-only surface removes the app-style File map tab')
 assert.equal(sidebarSource.includes('ExplorerCreateIcon'), true, 'new file and folder actions use compact layered entry glyphs')
-assert.equal(sidebarSource.includes("startCreate('file', treeRootPath)"), true, 'workspace actions create from the actual Explorer root')
-assert.equal(sidebarSource.includes('Collapse Folders in Explorer'), true, 'the workspace header exposes the standard collapse-all action')
+assert.match(sidebarSource, /creationPath = filesNavigationMode \? activeFolderPath : treeRootPath[\s\S]*startCreate\('file', creationPath\)/, 'folder actions use the active workspace folder or the preview root')
+assert.equal(sidebarSource.includes('Collapse folder tree'), true, 'the workspace header exposes the standard collapse-all action')
 assert.equal(modalAnalysisSource.includes('extractOutlineItems'), false, 'removed File map parsing does not continue in hidden preview work')
 assert.equal(sidebarSource.includes('DraggablePreviewFileRow'), false, 'the custom file-row renderer is no longer in the production sidebar')
 assert.equal(sidebarSource.includes('<span>Up</span>'), false, 'the duplicate bottom Up navigation is removed')
@@ -231,7 +264,8 @@ assert.match(virtualTreeSource, /restoreKey: `\$\{rootPathKey\}:\$\{presentation
 assert.equal(virtualTreeSource.includes('buildVisiblePreviewTreeModel(nodes, expandedKeys)'), true, 'hierarchy, lookup indexes, and width are built once when tree or expansion state changes')
 assert.equal(virtualTreeSource.includes('rows.slice(range.start, range.end)'), true, 'only the virtual row window reaches React rendering')
 assert.equal(virtualTreeSource.includes('group-hover/tree-row:opacity-100'), true, 'row actions stay quiet until the row is engaged, like an editor explorer')
-assert.equal(virtualTreeSource.includes("presentation === 'workspace' || presentation === 'navigation' ? 32 : 24"), true, 'workspace, navigation and compact trees keep known fixed row heights')
+assert.match(virtualTreeSource, /const rowHeight = 32\b/, 'Explorer and preview share one fixed row height for keyboard and virtual scrolling')
+assert.match(folderTreeHookSource, /includeGitStatus: false, includeFileSize: false, includeDirectoryChildHint: false/, 'first rows never wait for optional metadata')
 assert.equal(virtualTreeSource.includes("presentation === 'navigation'"), true, 'full-screen Files can reuse the virtual tree as a folder navigation pane')
 assert.equal(virtualTreeSource.includes("nameLayout === 'horizontal' ? 'overflow-auto'"), true, 'full names can use a horizontally scrollable tree')
 const sharedDefaults = readFileSync(new URL('../src/shared/preferences/default-settings.ts', import.meta.url), 'utf8')
@@ -283,12 +317,12 @@ assert.equal(windowedHeaderSource.indexOf('PanelLeftClose size') < windowedHeade
 assert.equal(expandedHeaderSource.indexOf('PanelLeftClose size') < expandedHeaderSource.indexOf('<PreviewHistoryNavigation'), true, 'expanded previews keep the same left-side toggle order')
 assert.equal(expandedHeaderSource.includes('my-2 ml-1 w-px'), false, 'the doubled separator between history and file identity is removed')
 assert.equal(expandedHeaderSource.includes('group/file'), true, 'the focused file identity owns the same quiet hover affordance as the windowed header')
-assert.equal(expandedHeaderSource.includes("style={{ WebkitAppRegion: 'no-drag'"), true, 'the expanded preview toolbar remains a clickable control surface')
+assert.equal(expandedHeaderSource.includes("WebkitAppRegion: isQuickPreviewWindow ? 'drag' : 'no-drag'"), true, 'the expanded preview toolbar remains a clickable control surface')
 assert.match(codePreviewPlaceholderSource, /lineNumberStart \+ index/, 'the editor loading view renders the same starting line offset as Monaco')
 assert.match(syntaxPreviewSource, /fallback=\{<CodePreviewPlaceholder[^>]+lineNumberStart=\{lineNumberStart\}/, 'the lazy-loading view forwards the real line-number offset')
 assert.match(monacoPreviewEditorSource, /loading=\{<CodePreviewPlaceholder[^>]+lineNumberStart=\{lineNumberStart\}/, 'the Monaco loading view forwards the real line-number offset')
 assert.equal(expandedHeaderSource.includes('usePreviewPathCopy(file.path)'), true, 'full-screen file identity uses the confirmed clipboard bridge for copy path')
-assert.ok(expandedHeaderSource.indexOf('title="Exit file focus mode"') < expandedHeaderSource.indexOf('<PreviewHeaderHtmlControls'), 'exit full screen precedes the Viewport then Preview controls')
+assert.match(viewerActionsSource, /expanded \? 'Exit focus mode' : 'Enter focus mode'/, 'the same button toggles focus')
 assert.equal(expandedHeaderSource.match(/<PreviewHeaderEditMenu\b/g)?.length, 1, 'expanded Preview/Edit files use one shared mode control')
 assert.match(expandedHeaderSource, /<PreviewHeaderEditMenu[^>]*isEditMode=\{isEditMode\}[^>]*onModeChange=\{onModeChange\}[^>]*onSave=\{onSave\}[^>]*onRevert=\{onRevert\}/, 'the shared expanded mode control retains mode, Save and Discard callbacks')
 assert.match(expandedHeaderSource, /title=\{rightPanelOpen \? 'Hide file side panel' : 'Show file side panel'\}[\s\S]{0,120}<PanelRight size=\{14\}/, 'expanded files expose Inspector as a toolbar icon')

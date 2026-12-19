@@ -1,4 +1,5 @@
 import type { KeyboardEvent } from 'react'
+import { quickLookTarget } from './previewQuickLook'
 import type { DevScopeFileTreeNode } from '@shared/contracts/devscope-project-contracts'
 import type { FileActionsMenuItem } from '@/components/ui/FileActionsMenu'
 
@@ -8,7 +9,8 @@ export function handleFileSelectionShortcut(
     selectedPaths: ReadonlySet<string>,
     replaceSelection: (paths: Set<string>) => void,
     getNodeActions: (node: DevScopeFileTreeNode) => FileActionsMenuItem[],
-    getSelectionActions?: (nodes: DevScopeFileTreeNode[]) => FileActionsMenuItem[]
+    getSelectionActions?: (nodes: DevScopeFileTreeNode[]) => FileActionsMenuItem[],
+    onQuickLook?: (path: string) => void
 ): void {
     if (event.defaultPrevented || event.nativeEvent.isComposing) return
     if ((event.target as HTMLElement).closest('input, textarea, [contenteditable="true"], .monaco-editor')) return
@@ -24,6 +26,18 @@ export function handleFileSelectionShortcut(
         return
     }
     if (event.altKey || event.ctrlKey || event.metaKey) return
+    if (event.key === ' ' && !event.shiftKey && onQuickLook) {
+        const target = event.target as HTMLElement
+        const path = target === event.currentTarget
+            ? selectedPaths.size === 1 ? selectedPaths.values().next().value : undefined
+            : target.dataset.explorerDetailsRow ?? target.dataset.explorerPath
+        const node = path && nodes.find(item => item.path === path)
+        if (node && quickLookTarget(node)) {
+            consume()
+            if (!event.repeat) onQuickLook(node.path)
+        }
+        return
+    }
     const selected = nodes.filter((node) => selectedPaths.has(node.path))
     if (!selected.length) return
     const deleting = event.key === 'Delete' || event.key === 'Backspace'

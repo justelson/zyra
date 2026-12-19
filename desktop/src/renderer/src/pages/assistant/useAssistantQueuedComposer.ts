@@ -58,7 +58,7 @@ export function useAssistantQueuedComposer(args: {
     dispatchProfile?: string
     onSendingChange?: (sending: boolean) => void
     canDispatchPrompt?: (sessionId: string) => boolean
-    dispatchPrompt: (sessionId: string, prompt: string, contextFiles: ComposerContextFile[], options: AssistantComposerSendOptions, canSubmit?: () => boolean) => Promise<boolean>
+    dispatchPrompt: (sessionId: string, prompt: string, contextFiles: ComposerContextFile[], options: AssistantComposerSendOptions, canSubmit?: () => boolean) => Promise<boolean | 'wait-for-turn'>
     interruptTurn: (turnId?: string, sessionId?: string) => Promise<void>
     queueStorage?: AssistantComposerQueueStorage
 }) {
@@ -81,7 +81,8 @@ export function useAssistantQueuedComposer(args: {
     const snapshotRef = useRef(snapshot)
     const [queuePersistenceError, setQueuePersistenceError] = useState(startupError)
     const [sendingCount, setSendingCount] = useState(0)
-    const activeDispatchRef = useRef(new Map<string, string>())
+    // null owns the initial send; queued sends own their persisted entry id.
+    const activeDispatchRef = useRef(new Map<string, string | null>())
     const dispatchEpochRef = useRef(new Map<string, number>())
     const liveStatesRef = useRef(sessionStates)
     liveStatesRef.current = sessionStates
@@ -162,11 +163,24 @@ export function useAssistantQueuedComposer(args: {
         const epoch = dispatchEpochRef.current.get(sessionId) || 0
         const canSubmit = () => (dispatchEpochRef.current.get(sessionId) || 0) === epoch && (allowHeld || !snapshotRef.current.held[sessionId])
         if (!canSubmit()) return false
+        const direct = !options.queueEntryId
+        if (direct && activeDispatchRef.current.has(sessionId)) return false
+        const before = liveStatesRef.current.find(state => state.sessionId === sessionId)
+        const busyRevision = busyTransitionsRef.current.get(sessionId)?.revision || 0
+        if (direct) activeDispatchRef.current.set(sessionId, null)
         setSendingCount(count => count + 1)
         onSendingChange?.(true)
-        try { return await dispatchPrompt(sessionId, prompt, files, options, canSubmit) }
-        catch { return false }
+        try {
+            const accepted = await dispatchPrompt(sessionId, prompt, files, options, canSubmit)
+            // Acknowledgement can precede the running snapshot. Use the same
+            // turn barrier as queue delivery, but never hold followers on failure.
+            if (direct && accepted && before && snapshotRef.current.entries[sessionId]?.length) {
+                awaitingTurnRef.current.set(sessionId, { key: `${before.latestTurnId || ''}:${before.latestTurnState || ''}`, busyRevision })
+            }
+            return direct ? accepted === true : accepted
+        } catch { return false }
         finally {
+            if (direct) activeDispatchRef.current.delete(sessionId)
             if (mountedRef.current) setSendingCount(count => count - 1)
             onSendingChange?.(false)
         }
@@ -179,9 +193,13 @@ export function useAssistantQueuedComposer(args: {
             // durable queue rather than overwrite work accepted after that hook unmounted.
             const current = storage.read({ recover: false })
             const existing = current.entries[selectedSessionId] || []
+            // A steer precedes ordinary follow-ups, but never jumps earlier steers.
+            const insertAt = prepend ? existing.findIndex(entry => entry.options.dispatchMode !== 'steer') : -1
+            const ordered = existing.slice()
+            ordered.splice(insertAt < 0 ? ordered.length : insertAt, 0, ...messages)
             // Copy before acknowledging: edits to the cleared draft cannot mutate saved attachments/options.
             return commit({ ...current, entries: { ...current.entries,
-                [selectedSessionId]: cloneComposerQueueValue(prepend ? [...messages, ...existing] : [...existing, ...messages]) } })
+                [selectedSessionId]: cloneComposerQueueValue(ordered) } })
         } catch { return false }
     }, [commit, selectedSessionId, storage])
 
@@ -197,13 +215,13 @@ export function useAssistantQueuedComposer(args: {
         })), command.dispatchMode === 'force')
     }, [enqueue, selectedSessionId])
 
-    const handleSendPrompt = useCallback(async (prompt: string, files: ComposerContextFile[], options: AssistantComposerSendOptions) => {
+    const handleSendPrompt = useCallback(async (prompt: string, files: ComposerContextFile[], options: AssistantComposerSendOptions): Promise<boolean> => {
         if (!selectedSessionId) return false
         const profile = options.profile || dispatchProfile
         if (profile) options = { ...options, profile }
         if (activeThreadId && !options.expectedThreadId) options = { ...options, expectedThreadId: activeThreadId }
         if (parseDevContextCompactionTestCommand(prompt, { enabled: import.meta.env.DEV })) {
-            return handleDispatchPrompt(selectedSessionId, prompt, files, options)
+            return await handleDispatchPrompt(selectedSessionId, prompt, files, options) === true
         }
         const preview = parseDevAssistantQueuePreviewCommand(prompt)
         if (preview) return enqueuePreviewPrompt(preview, files, options)
@@ -219,20 +237,21 @@ export function useAssistantQueuedComposer(args: {
         // through the dispatch epoch; it never implicitly resumes the queue.
         if (current.held[selectedSessionId] && !options.answerRequestId && !compacting && !activeDispatchRef.current.has(selectedSessionId)
             && (!isAssistantBusy && options.dispatchMode !== 'queue' || isAssistantBusy && mode === 'steer')) {
-            return handleDispatchPrompt(selectedSessionId, prompt, files, { ...options,
+            return await handleDispatchPrompt(selectedSessionId, prompt, files, { ...options,
                 dispatchMode: isAssistantBusy ? 'steer' : 'immediate',
                 targetTurnId: isAssistantBusy ? options.targetTurnId || activeTurnId || undefined : undefined
-            }, true)
+            }, true) === true
         }
-        if (isAssistantBusy || compacting || current.held[selectedSessionId] || current.entries[selectedSessionId]?.length) {
+        const inFlight = activeDispatchRef.current.has(selectedSessionId)
+        if (inFlight || isAssistantBusy || compacting || current.held[selectedSessionId] || current.entries[selectedSessionId]?.length) {
             const dispatchMode = mode
             const prefix = compacting && dispatchMode === 'steer' ? 'compaction-steer' : 'queued'
             return enqueue([{
                 id: answerId || `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
                 sessionId: selectedSessionId, prompt, contextFiles: files, options: { ...options, targetTurnId: dispatchMode === 'steer' ? options.targetTurnId || activeTurnId || undefined : undefined, dispatchMode }
-            }], dispatchMode === 'steer')
+            }], dispatchMode === 'steer' && !inFlight)
         }
-        return handleDispatchPrompt(selectedSessionId, prompt, files, options)
+        return await handleDispatchPrompt(selectedSessionId, prompt, files, options) === true
     }, [selectedSessionId, activeThreadId, sessionStates, isAssistantBusy, busyMessageMode, dispatchProfile, activeTurnId, enqueue, enqueuePreviewPrompt, handleDispatchPrompt])
 
     const updateEntries = useCallback((update: (entries: PendingComposerDispatch[]) => PendingComposerDispatch[]): boolean => {
@@ -298,7 +317,14 @@ export function useAssistantQueuedComposer(args: {
                     const stoppedLocally = (dispatchEpochRef.current.get(sessionId) || 0) !== beforeDispatchEpoch && snapshotRef.current.held[sessionId]
                     const current = stoppedLocally ? { ...latest, held: { ...latest.held, [sessionId]: true } } : latest
                     snapshotRef.current = current
-                    if (success) {
+                    if (success === 'wait-for-turn' && steer) {
+                        // The owner rejected this target before accepting the prompt. Keep
+                        // its receipt ID and position, and wait for an idle snapshot.
+                        const entries = (current.entries[sessionId] || []).map(entry => entry.id === next.id
+                            ? { ...entry, options: { ...entry.options, dispatchMode: 'queue' as const, targetTurnId: undefined } }
+                            : entry)
+                        if (!commit({ ...current, entries: { ...current.entries, [sessionId]: entries } })) handleHoldQueue(sessionId)
+                    } else if (success === true) {
                         const afterState = liveStatesRef.current.find(entry => entry.sessionId === sessionId)
                         const finishedBeforeAck = afterState && !isAssistantQueuedComposerSessionBusy(afterState)
                             && (`${afterState.latestTurnId || ''}:${afterState.latestTurnState || ''}` !== beforeTurn
@@ -322,7 +348,7 @@ export function useAssistantQueuedComposer(args: {
                 }
             })()
         }
-    }, [snapshot, sessionStates, selectedSessionId, activeTurnId, commandPending, isThreadWorking, isAssistantBusy, canDispatchPrompt, handleDispatchPrompt, commit, handleHoldQueue, storage])
+    }, [snapshot, sendingCount, sessionStates, selectedSessionId, activeTurnId, commandPending, isThreadWorking, isAssistantBusy, canDispatchPrompt, handleDispatchPrompt, commit, handleHoldQueue, storage])
 
     useEffect(() => registerAppQueueOwner({
         inspect: sessionId => {

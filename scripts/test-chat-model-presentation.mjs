@@ -1,3 +1,4 @@
+import { buildSessionContext } from '../src/agent-server/zyra-session-manager.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { applyEntryModel, newModelPresentation, normalizeChatModel } from '../src/agent-server/chat-model.mjs';
@@ -80,10 +81,27 @@ test('index persists branch model lineage, appends changes and excludes internal
   assert.equal((await index.listProjects([project]))[0].model, 'replacement');
 });
 test('catalog model prefers the live session and safely falls back for detached/legacy chats', () => {
-  const server = { catalog: {}, sessions: new Map(), sessionPresence: () => ({ state: 'ready' }) };
+  const server = { catalog: {}, scheduleSettlementDeadline() {}, sessions: new Map(), sessionPresence: () => ({ state: 'ready' }) };
   const project = chat => ZyraAgentServer.prototype.projectCatalogChat.call(server, chat);
   assert.equal(project({ canonicalChatId: 'one', model: 'saved' }).model, 'saved');
   server.sessions.set('one', { connectedResult: { config: { model: { provider: 'openai', id: 'live' } } } });
   assert.equal(project({ canonicalChatId: 'one', model: 'saved' }).model, 'openai/live');
   assert.equal(project({ canonicalChatId: 'legacy' }).model, null);
+});
+
+test('voice replies keep the normal chat route in the index, session and subsequent turns', () => {
+  const state = newModelPresentation();
+  const entries = [
+    { type: 'model_change', id: 'a', parentId: null, provider: 'openai-codex', modelId: 'gpt-test' },
+    { type: 'message', id: 'b', parentId: 'a', message: { role: 'assistant', provider: 'zyra-realtime', model: 'realtime-foreground', content: 'Voice reply' } },
+    { type: 'message', id: 'c', parentId: 'b', message: { role: 'user', content: 'Next prompt' } }
+  ];
+  for (const entry of entries) applyEntryModel(state, entry);
+  assert.equal(state.model, 'openai-codex/gpt-test');
+  assert.equal(normalizeChatModel('zyra-realtime/realtime-foreground'), null);
+  const context = buildSessionContext(entries, 'c');
+  assert.deepEqual(context.model, { provider: 'openai-codex', modelId: 'gpt-test' });
+  assert.equal(context.messages[0].content, 'Voice reply');
+  applyEntryModel(state, { type: 'model_change', id: 'd', parentId: 'c', provider: 'other', modelId: 'changed' });
+  assert.equal(state.model, 'other/changed');
 });

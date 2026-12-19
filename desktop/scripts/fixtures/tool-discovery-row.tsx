@@ -19,15 +19,21 @@ const activity = (name: string, status = 'completed'): AssistantActivity => ({
     for (const mode of ['minimal', 'detailed'] as const) {
         for (const name of ['tool_search', 'zyra_tool_search', 'browser_use']) {
             for (const status of ['running', 'completed', 'failed']) {
-                root.render(<TimelineToolCallList activities={[activity(name, status)]} displayMode={mode} />)
+                root.render(<TimelineToolCallList key={`${mode}-${name}-${status}`} activities={[activity(name, status)]} displayMode={mode} />)
                 await settled()
-                const row = host.querySelector<HTMLButtonElement>('[data-assistant-action-row]')!
+                const batch = host.querySelector<HTMLButtonElement>('[data-assistant-action-batch-trigger]')
+                if (status !== 'failed') {
+                    check(batch?.getAttribute('aria-expanded') === 'false', 'Routine discovery starts inside a collapsed action batch')
+                    batch!.click()
+                    await settled()
+                }
+                const row = host.querySelector<HTMLButtonElement>('[data-assistant-action-row]:disabled')!
                 check(row?.disabled, `${name}/${mode}/${status} is a plain non-interactive row`)
                 check(row.textContent?.includes(status === 'failed' ? "Couldn't get available tools" : 'Getting available tools'), 'Plain label matches lifecycle')
-                check(!host.querySelector('[aria-expanded], pre'), 'Discovery has no details disclosure or payload')
+                check(!row.hasAttribute('aria-expanded') && !host.querySelector('pre'), 'Discovery has no details disclosure or payload')
                 row.click()
                 await settled()
-                check(!host.textContent?.includes('PRIVATE') && !host.querySelector('[aria-expanded]'), 'Clicking cannot expose definitions')
+                check(!host.textContent?.includes('PRIVATE') && !row.hasAttribute('aria-expanded'), 'Clicking cannot expose definitions')
                 check(row.getBoundingClientRect().height < 42, 'Discovery occupies one compact row')
             }
         }
@@ -71,7 +77,7 @@ const activity = (name: string, status = 'completed'): AssistantActivity => ({
         root.render(<TimelineToolCallList activities={[...controls, loader]} displayMode={mode} />)
         await settled()
         const outer = host.querySelector<HTMLButtonElement>('[data-assistant-action-batch-trigger]')!
-        check(outer.getAttribute('aria-expanded') === 'true' && host.querySelector('[data-assistant-control-run] button') === controlBatch && controlBatch.getAttribute('aria-expanded') === 'true', 'Appending a loader preserves the expanded outer shell and nested control batch')
+        check(outer === controlBatch && outer.getAttribute('aria-expanded') === 'true' && host.querySelector('[data-assistant-control-run] button'), 'Appending a loader preserves the expanded outer shell and groups the control run inside it')
         results.push(`${mode}: streamed loaders join one block and preserve nested batches, disclosure state and message boundaries`)
         results.push(`${mode}: current/legacy browser and computer discovery stays plain through running, completion and failure`)
     }
@@ -79,6 +85,8 @@ const activity = (name: string, status = 'completed'): AssistantActivity => ({
         toolName: 'browser_act', status: 'completed', args: { action: { type: 'click' } }, output: 'Actual control result'
     } }
     root.render(<TimelineToolCallList activities={[control]} />)
+    await settled()
+    host.querySelector<HTMLButtonElement>('[data-assistant-action-batch-trigger]')!.click()
     await settled()
     const action = host.querySelector<HTMLButtonElement>('[aria-expanded="false"]')!
     check(action, 'Real browser actions keep their disclosure')

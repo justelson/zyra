@@ -13,7 +13,7 @@ export const DEFAULT_DEVICE_SETTINGS = {
     accentColor: ACCENT_COLORS.find(accent => accent.name === 'Sky') || ACCENT_COLORS[0], compactMode: false,
     sidebarCollapsed: false, sidebarHoverPreviewEnabled: true, assistantAgentInboxSidebarEnabled: true, explorerTabEnabled: false, explorerHomePath: '',
     defaultShell: 'powershell', startMinimized: false, startWithWindows: false, browserViewMode: 'finder', browserContentLayout: 'explorer',
-    filePreviewOpenInFullscreen: false, filePreviewFullscreenShowLeftPanel: true, filePreviewFullscreenShowRightPanel: false,
+    filePreviewOpenInFullscreen: false, filePreviewFullscreenShowLeftPanel: false, filePreviewFullscreenShowRightPanel: false,
     filePreviewDefaultMode: 'preview', filePreviewPythonRunMode: 'terminal', filePreviewExplorerNameLayout: 'wrap', fileEditorWordWrap: 'on',
     fileEditorMinimapEnabled: true, fileEditorFontSize: 13, fileCsvDistinctColorsEnabled: true, fileDiffRenderMode: 'stacked', packageRuntimePreference: 'auto',
     filePreviewTerminalPanelHeight: 220, terminalFontSize: 12, terminalCursorBlink: true, terminalScrollback: 5000,

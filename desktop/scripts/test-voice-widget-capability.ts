@@ -39,7 +39,7 @@ function fixture(api: unknown) {
     let browserOwners = 0
     const context: Record<string, any> = {
         exports: {}, window: { devscope: { voiceWidget: api } }, ...helper,
-        idleVoiceWidgetState, crypto,
+        idleVoiceWidgetState, crypto, SidebarVoiceProvider: (props: any) => props.children,
         createContext: (initial: unknown) => {
             const box: any = { value: initial }
             box.Provider = (props: any) => { box.value = props.value; return props.children }
@@ -59,10 +59,12 @@ function fixture(api: unknown) {
     return {
         mount: () => {
             const element = context.AssistantVoiceProvider({ children: 'Chat' })
-            if (element !== 'Chat') {
+            if (element.type.name === 'BrowserVoiceProvider') {
                 assert.equal(element.type.name, 'BrowserVoiceProvider')
                 const provider = element.type(element.props)
                 provider.type(provider.props)
+            } else {
+                element.type(element.props)
             }
             const voice = context.useAppVoiceSession({ conversationId: 'chat-A', sessionId: 'session-A' })
             assert.equal(voice.status, 'idle', 'Mounting Chat never starts Voice')

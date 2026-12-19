@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import type { editor } from 'monaco-editor'
 import { codeRevision, type CodeSelectionSnapshot } from '@/pages/assistant/assistant-code-context'
 import { SelectionActionBar } from '../SelectionActionBar'
+import { usePreviewAskActions } from './PreviewAskZyra'
 import { selectionToolbarPosition } from '../selection-actions'
 
 export function PreviewCodeSelection({ editor: instance, filePath, workspaceRoot, onAttached }: { editor: editor.IStandaloneCodeEditor | null; filePath: string; workspaceRoot?: string; onAttached?: () => void }) {
@@ -46,7 +47,7 @@ export function PreviewCodeSelection({ editor: instance, filePath, workspaceRoot
             const text = model.getValueInRange(range)
             if (model.getVersionId() !== version) { version = model.getVersionId(); revision = codeRevision(model.getValue()) }
             const endLine = range.endColumn === 1 && range.endLineNumber > range.startLineNumber ? range.endLineNumber - 1 : range.endLineNumber
-            setSelection(text.trim() && text.length <= 64_000 ? { filePath, workspaceRoot, startLine: range.startLineNumber, endLine, text, side: 'file', sourceRevision: revision } : null)
+            setSelection(text.trim() && text.length <= 64_000 ? { filePath, workspaceRoot, startLine: range.startLineNumber, endLine, startColumn: range.startColumn, endColumn: range.endColumn, text, side: 'file', sourceRevision: revision } : null)
         }
         const pointerDown = (event: PointerEvent) => {
             if (!editorNode?.contains(event.target as Node)) return
@@ -97,8 +98,11 @@ export function PreviewCodeSelection({ editor: instance, filePath, workspaceRoot
             reposition.current = () => {}
         }
     }, [instance, filePath, workspaceRoot])
-    if (!selection) return null
+    const actions = usePreviewAskActions()
+    if (!selection || (actions && !actions.canAsk)) return null
     return createPortal(<div ref={toolbar} style={{ position: 'fixed', zIndex: 10000, visibility: 'hidden', width: 'max-content', maxWidth: 'calc(100vw - 16px)' }}>
-        <SelectionActionBar key={`${selection.sourceRevision}:${selection.startLine}:${selection.endLine}:${selection.text}`} selection={selection} onAttached={onAttached} onDismiss={dismiss} />
+        <SelectionActionBar key={`${selection.sourceRevision}:${selection.startLine}:${selection.endLine}:${selection.text}`} selection={selection}
+            onAsk={actions ? () => actions.askSelection(selection) : undefined}
+            onAttached={actions ? () => setSelection(null) : onAttached} onDismiss={dismiss} />
     </div>, document.body)
 }

@@ -1,5 +1,5 @@
 import { stat } from 'node:fs/promises';
-import { MODEL_PRESENTATION_VERSION } from './chat-model.mjs';
+import { needsModelBackfill } from './chat-model.mjs';
 import { scanModelPresentation } from './chat-model-scan.mjs';
 
 /** Only visible legacy chats are queued; one paced reader and no message-body copies. */
@@ -11,7 +11,7 @@ export class ChatModelBackfill {
   enqueue(ids) {
     for (const id of ids) {
       const record = this.get(id);
-      if (record && record.modelPresentationVersion !== MODEL_PRESENTATION_VERSION && id !== this.active && this.pending.size < 128) this.pending.add(id);
+      if (record && needsModelBackfill(record) && id !== this.active && this.pending.size < 128) this.pending.add(id);
     }
     if (!this.running && this.pending.size) this.running = this.drain().finally(() => { this.running = null; if (this.pending.size) this.enqueue([]); });
   }
@@ -21,7 +21,7 @@ export class ChatModelBackfill {
     while (this.pending.size && !controller.signal.aborted) {
       const id = this.pending.values().next().value; this.pending.delete(id); this.active = id;
       const record = this.get(id);
-      if (!record || record.modelPresentationVersion === MODEL_PRESENTATION_VERSION) continue;
+      if (!record || !needsModelBackfill(record)) continue;
       const expected = { path: record.sessionPath, size: record.fileSize, modified: record.fileMtimeMs };
       try {
         const before = await stat(expected.path);
@@ -30,7 +30,7 @@ export class ChatModelBackfill {
         const current = this.get(id), after = await stat(expected.path);
         if (!controller.signal.aborted && current && current.sessionPath === expected.path && current.fileSize === expected.size &&
             current.fileMtimeMs === expected.modified && after.size === expected.size && after.mtimeMs === expected.modified &&
-            current.modelPresentationVersion !== MODEL_PRESENTATION_VERSION) {
+            needsModelBackfill(current)) {
           this.commit(id, result); committed++;
           if (committed >= 16 || Date.now() - lastFlush >= 1000) { this.flush(); committed = 0; lastFlush = Date.now(); }
         }

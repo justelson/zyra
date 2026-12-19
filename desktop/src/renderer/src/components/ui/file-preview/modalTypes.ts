@@ -19,6 +19,9 @@ export interface FilePreviewModalProps extends PreviewMeta {
     projectPath?: string
     readOnly?: boolean
     shellMode?: 'modal' | 'window'
+    askSessionId?: string | null
+    registerNavigationGuard?: (guard: (intent: () => void) => void) => () => void
+    workspaceAnchor?: import('react').RefObject<HTMLElement | null>
     active?: boolean
     chromeContext: FilePreviewChromeContext
     publishNavigatorToAppTitleBar?: boolean

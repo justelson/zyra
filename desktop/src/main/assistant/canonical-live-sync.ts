@@ -12,6 +12,19 @@ export function canonicalServiceTier(value: unknown): CanonicalTier | undefined 
     }
 }
 
+// A composer launch is an explicit speed choice. Omitted speed means Standard
+// on Codex, while other providers encode speed in their model route.
+export function composerCodexTier(model: string, speed?: 'fast' | 'ultrafast'): 'default' | 'priority' | 'ultrafast' | undefined {
+    if (!model.startsWith('openai-codex/')) return undefined
+    return speed === 'fast' ? 'priority' : speed ?? 'default'
+}
+
+export function voiceSpeedFromThread(thread: Pick<AssistantThread, 'model' | 'codexServiceTier' | 'latestTurn'>): 'fast' | 'ultrafast' | undefined {
+    if (!thread.model.startsWith('openai-codex/')) return undefined
+    const tier = canonicalServiceTier(thread.codexServiceTier ?? thread.latestTurn?.serviceTier)
+    return tier === 'priority' ? 'fast' : tier === 'ultrafast' ? tier : undefined
+}
+
 export function canonicalSpeedPatch(value: unknown): { codexServiceTier?: CanonicalTier; serviceTier?: 'fast' | 'ultrafast' | 'flex' | null } {
     const codexServiceTier = canonicalServiceTier(value)
     if (!codexServiceTier) return {}

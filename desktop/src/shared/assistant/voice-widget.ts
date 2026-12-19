@@ -29,7 +29,7 @@ export interface VoiceWidgetState {
     speakerMuted: boolean
     transcript: VoiceWidgetTranscript[]
 }
-export type VoiceWidgetCommand = { callId: string; action: 'stop' | 'mute' | 'speaker' | 'clear' | 'send' | 'return'; input?: AssistantSendRealtimeVoiceMessageInput }
+export type VoiceWidgetCommand = { callId: string; action: 'stop' | 'mute' | 'speaker' | 'clear' | 'send' | 'return' | 'inline' | 'floating'; input?: AssistantSendRealtimeVoiceMessageInput }
 export type VoiceWidgetResult = { success: true } | { success: false; error: string }
 export interface VoiceWidgetApi {
     getState(): Promise<VoiceWidgetState>

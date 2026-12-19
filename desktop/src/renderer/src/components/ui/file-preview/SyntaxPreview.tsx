@@ -1,9 +1,31 @@
 import { startEditorMeasurement } from '@shared/performance-samples'
-import { Suspense, lazy, useCallback, useRef } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import { resolveMonacoLanguage } from './monacoLanguage'
 import { CodePreviewPlaceholder } from './CodePreviewPlaceholder'
+import { editorStartup } from './editorStartup'
 
-const MonacoEditorComponent = lazy(() => import('./MonacoPreviewEditor'))
+type EditorModule = typeof import('./MonacoPreviewEditor')
+
+// Render a warmed module immediately. A cold completion is an ordinary state update,
+// so React doesn't hold the real editor behind Suspense's fallback reveal delay.
+function MonacoEditorComponent({ fallback, ...props }: ComponentProps<EditorModule['default']> & { fallback: ReactNode }) {
+    const [module, setModule] = useState(editorStartup.ready)
+    const [failure, setFailure] = useState<Error | null>(null)
+    useLayoutEffect(() => {
+        if (module) return
+        let active = true
+        editorStartup.load().then(loaded => {
+            if (active) setModule(loaded)
+        }, error => {
+            if (active) setFailure(error instanceof Error ? error : new Error(String(error)))
+        })
+        return () => { active = false }
+    }, [module])
+    if (failure) throw failure
+    if (!module) return fallback
+    const Editor = module.default
+    return <Editor {...props} />
+}
 
 interface SyntaxPreviewProps {
     content: unknown
@@ -96,35 +118,32 @@ export default function SyntaxPreview({
     return (
         <div
             className="devscope-monaco-preview w-full h-full min-h-0"
-            style={{ height: height || '100%', background: 'var(--color-card)' }}
+            style={{ height: height || '100%', background: 'var(--viewer-editor-background, var(--color-card))' }}
             data-syntax-preview-line-start={lineNumberStart}
             data-syntax-preview-model-path={modelPath}
         >
-            <Suspense
+            <MonacoEditorComponent
                 fallback={<CodePreviewPlaceholder onReadable={measurement.current.readable} content={safeContent} fontSize={placeholderFontSize} wordWrap={wordWrap} lineNumberStart={lineNumberStart} lineHeight={compactLayout ? 18 : 20} paddingTop={compactLayout ? 10 : 14} paddingBottom={compactLayout ? 10 : 14} />}
-            >
-                <MonacoEditorComponent
-                    value={safeContent}
-                    language={monacoLanguage}
-                    modelPath={modelPath}
-                    isLargeFile={isLargeFile}
-                    filePath={filePath}
-                    projectPath={projectPath}
-                    gitDiffText={gitDiffText}
-                    readOnly={readOnly}
-                    onChange={onChange}
-                    onEditorMount={handleEditorMount}
-                    onReadable={measurement.current.readable}
-                    wordWrap={wordWrap}
-                    minimapEnabled={minimapEnabled}
-                    fontSize={fontSize}
-                    findRequestToken={findRequestToken}
-                    replaceRequestToken={replaceRequestToken}
-                    focusLine={focusLine}
-                    lineNumberStart={lineNumberStart}
-                    lineMarkersOverride={lineMarkersOverride}
-                />
-            </Suspense>
+                value={safeContent}
+                language={monacoLanguage}
+                modelPath={modelPath}
+                isLargeFile={isLargeFile}
+                filePath={filePath}
+                projectPath={projectPath}
+                gitDiffText={gitDiffText}
+                readOnly={readOnly}
+                onChange={onChange}
+                onEditorMount={handleEditorMount}
+                onReadable={measurement.current.readable}
+                wordWrap={wordWrap}
+                minimapEnabled={minimapEnabled}
+                fontSize={fontSize}
+                findRequestToken={findRequestToken}
+                replaceRequestToken={replaceRequestToken}
+                focusLine={focusLine}
+                lineNumberStart={lineNumberStart}
+                lineMarkersOverride={lineMarkersOverride}
+            />
         </div>
     )
 }

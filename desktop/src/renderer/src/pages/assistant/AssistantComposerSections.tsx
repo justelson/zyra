@@ -1,3 +1,4 @@
+import { AssistantAttachmentOpener } from './AssistantAttachmentOpener'
 import type { AssistantSpeedPreference, OpenCodeSpeeds } from './assistant-model-groups'
 import { useComposerDrawerMotion } from './useComposerDrawerMotion'
 import { reasoningChoiceLabel } from '@shared/assistant/reasoning-efforts'
@@ -12,7 +13,6 @@ import { cn } from '@/lib/utils'
 import { TimerReset, AudioLines, Check, ChevronDown, ChevronUp, FilePenLine, GitBranch, Loader2, Lock, LockOpen, Mic, RotateCw, ShieldCheck, Square, X } from 'lucide-react'
 import { RouteMark, SpeedBolt } from './RouteMark'
 import type { AssistantRuntimeMode } from '@shared/assistant/contracts'
-import type { PreviewOpenOptions } from '@/components/ui/file-preview/types'
 import { formatAssistantModelLabel } from './assistant-model-labels'
 import { supportsAssistantFastMode } from './assistant-model-groups'
 import { AssistantModelPicker } from './AssistantModelPicker'
@@ -55,15 +55,15 @@ export const ComposerAttachmentsShelf = memo(function ComposerAttachmentsShelf({
     compact: boolean
     removingAttachmentIds: string[]
     presentation?: 'compact' | 'cards' | 'pills' | 'compact-pills'
-    onOpenAttachmentPreview?: (
-        file: { name: string; path: string },
-        ext: string,
-        options?: PreviewOpenOptions
-    ) => Promise<void> | void
     onPreview: (file: ComposerContextFile) => void
     onRemove: (id: string) => void
     onUpdate?: (file: ComposerContextFile) => void
 }) {
+    const openAttachment = useContext(AssistantAttachmentOpener)
+    const open = (file: ComposerContextFile) => {
+        if (!openAttachment || file.citation) onPreview(file)
+        else openAttachment(file, onUpdate)
+    }
     const shelfRef = useRef<HTMLDivElement | null>(null)
     const previousRectsRef = useRef(new Map<string, DOMRect>())
     const runningAnimationsRef = useRef(new Map<string, Animation>())
@@ -155,12 +155,12 @@ export const ComposerAttachmentsShelf = memo(function ComposerAttachmentsShelf({
                         className="shrink-0 will-change-transform"
                     >
                         {!pills ? (
-                            <AssistantComposerAttachment file={file} removing={removing} onOpen={() => onPreview(file)} onRemove={() => onRemove(file.id)} />
+                            <AssistantComposerAttachment file={file} removing={removing} onOpen={() => open(file)} onRemove={() => onRemove(file.id)} />
                         ) : file.citation ? (
                             <AssistantCitationChip file={file} removing={removing} onUpdate={onUpdate} onRemove={() => onRemove(file.id)} />
                         ) : (
                             <AssistantAttachmentPill name={meta.name} category={meta.category} previewDataUrl={file.previewDataUrl}
-                                removing={removing} onOpen={() => onPreview(file)} onRemove={() => onRemove(file.id)} />
+                                removing={removing} onOpen={() => open(file)} onRemove={() => onRemove(file.id)} />
                         )}
                     </div>
                 )
@@ -295,7 +295,6 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
     lockedModelSummary,
     modelDropdownRef,
     setShowModelDropdown,
-    modelsLoading,
     modelsError,
     modelListRef,
     filteredModelOptions,
@@ -303,7 +302,6 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
     selectedModelLabel,
     latestModelId,
     setSelectedModel,
-    onRefreshModels,
     traitsDropdownRef,
     showTraitsDropdown,
     setShowTraitsDropdown,
@@ -331,7 +329,6 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
     modelDropdownRef: RefObject<HTMLDivElement | null>
     showModelDropdown: boolean
     setShowModelDropdown: Dispatch<SetStateAction<boolean>>
-    modelsLoading: boolean
     modelsError: string | null
     modelQuery: string
     setModelQuery: Dispatch<SetStateAction<string>>
@@ -343,7 +340,6 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
     selectedModelLabel: string
     latestModelId: string | null
     setSelectedModel: (value: SetStateAction<string>, preserveEffort?: boolean) => void
-    onRefreshModels?: () => void
     traitsDropdownRef: RefObject<HTMLDivElement | null>
     showTraitsDropdown: boolean
     setShowTraitsDropdown: Dispatch<SetStateAction<boolean>>
@@ -438,7 +434,6 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
         setShowModelDropdown(false)
         returnToEffort()
     }
-    const showModelRefreshState = modelsLoading
 
     const toggleTraitsDropdown = () => {
         if (controlsLocked) return
@@ -447,7 +442,6 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
         setShowModelDropdown(false)
         if (!next) return
         if (!controlsMotion.present) setActiveSubmenu(null)
-        onRefreshModels?.()
     }
 
     useEffect(() => {
@@ -587,7 +581,7 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
                             <ComposerControlsTransition sectionKey={activeSubmenu || 'effort'}>
                             <div hidden={activeSubmenu === 'model'} data-effort-card className="w-full">
                                 <div className="px-1.5 pb-1 pt-1">
-                                    <div className="flex items-start gap-1">
+                                    <div className="relative px-7">
                                         {canChooseSpeed ? <button
                                             type="button"
                                             onClick={() => {
@@ -598,19 +592,18 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
                                             aria-label={speedAction}
                                             title={speedAction}
                                             className={cn(
-                                                'inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md transition-[background-color,color,transform] duration-200 ease-out active:scale-95 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-primary)] motion-reduce:transition-none motion-reduce:transform-none',
+                                                'absolute left-0 top-0 inline-flex h-6 w-6 items-center justify-center rounded-md transition-[background-color,color,transform] duration-200 ease-out active:scale-95 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-primary)] motion-reduce:transition-none motion-reduce:transform-none',
                                                 fastModeEnabled
                                                     ? 'bg-[color-mix(in_srgb,var(--accent-primary)_12%,transparent)] text-[var(--accent-primary)] hover:bg-[color-mix(in_srgb,var(--accent-primary)_18%,transparent)]'
                                                     : 'text-sparkle-text-muted hover:bg-[var(--surface-hover)]'
                                             )}
                                         >
                                             <SpeedBolt speed={fastModeEnabled} />
-                                        </button> : <span className="w-6 shrink-0" />}
-                                        <div className="min-w-0 flex-1 text-center">
+                                        </button> : null}
+                                        <div className="min-w-0 text-center">
                                             {canChooseEffort ? <div className="text-[14px] font-semibold leading-6 text-[var(--accent-primary)]" style={persistentOn ? { color: '#a78bfa' } : undefined} aria-live="polite">{selectedEffortText}</div> : null}
                                             <button ref={modelRouteRef} type="button" onClick={() => openSubmenu()} aria-label="Choose model" aria-haspopup="dialog" className="inline-flex h-6 max-w-full items-center justify-center gap-0.5 rounded-md px-1 text-[12px] font-medium text-sparkle-text-secondary transition-colors hover:text-sparkle-text focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-primary)]"><RouteMark id={selectedModel} /><span className="truncate">{selectedModelText || 'Select model'}</span><ChevronDown size={12} className="shrink-0 -rotate-90 text-sparkle-text-muted" /></button>
                                         </div>
-                                        {onRefreshModels ? <button type="button" onClick={onRefreshModels} disabled={modelsLoading} aria-label="Refresh models" title="Refresh models" className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-sparkle-text-muted transition-colors hover:bg-[var(--surface-hover)] hover:text-sparkle-text disabled:opacity-45 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-primary)]"><RotateCw size={14} className={modelsLoading ? 'animate-spin' : ''} /></button> : <span className="w-6 shrink-0" />}
                                     </div>
                                     {effortUnavailable ? <button type="button" onClick={() => setSelectedEffort('default')} className="mt-1.5 w-full rounded px-2 py-1 text-xs text-[var(--accent-primary)] hover:bg-[var(--surface-hover)]">Use provider default</button> : canChooseEffort ? <div className="relative mt-1.5 flex items-center gap-2 py-1">
                                         <input
@@ -682,7 +675,7 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
                         controlsLocked ? 'cursor-not-allowed opacity-45' : 'hover:bg-[var(--surface-hover)] focus-visible:bg-[var(--surface-hover)] aria-expanded:bg-[var(--surface-hover)]'
                     )}
                     aria-label={controlsLocked && lockedModelSummary ? `${lockedModelSummary}: ${[selectedModelText, selectedEffortText, speedLabel(fastModeEnabled)].filter(Boolean).join(', ')}` : undefined}
-                    title={controlsLocked && lockedModelSummary || (showModelRefreshState ? 'Refreshing controls...' : `Model${canChooseEffort ? ', reasoning' : ''}${canChooseSpeed ? ', speed' : ''}`)}
+                    title={controlsLocked && lockedModelSummary || `Model${canChooseEffort ? ', reasoning' : ''}${canChooseSpeed ? ', speed' : ''}`}
                 >
                     <span className="assistant-composer-footer-model-summary inline-flex min-w-0 max-w-full items-center gap-1.5">
                         <RouteMark id={selectedModel} summary speed={canChooseSpeed && fastModeEnabled} />

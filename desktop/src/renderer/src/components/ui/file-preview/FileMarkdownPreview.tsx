@@ -1,5 +1,6 @@
 import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { DeferredMarkdownSection } from './DeferredMarkdownSection'
+import { PreviewMarkdownSelection } from './PreviewMarkdownSelection'
 import { MarkdownInteractionLayer } from '../markdown/MarkdownInteractionLayer'
 import { MARKDOWN_PREVIEW_ACTIVE_HEADING_EVENT, MARKDOWN_PREVIEW_NAVIGATE_EVENT } from '../markdown/markdownHeadingIds'
 import { isMarkdownScrollBusy, markMarkdownScrollActivity } from '../markdown/markdownScrollActivity'
@@ -73,6 +74,7 @@ export default function FileMarkdownPreview({
     scrollContainerRef?: RefObject<HTMLElement | null>
     initialSourceLine?: number | null
 }) {
+    const rootRef = useRef<HTMLDivElement | null>(null)
     const immediateSections = useMemo(() => (
         content.length < ASYNC_MARKDOWN_INDEX_THRESHOLD
             ? buildMarkdownPreviewSections(content)
@@ -107,7 +109,6 @@ export default function FileMarkdownPreview({
         () => new MarkdownPreviewHeightIndex(sections.map((section) => section.estimatedHeight)),
         [sections]
     )
-    const rootRef = useRef<HTMLDivElement | null>(null)
     const scrollParentRef = useRef<HTMLElement | null>(null)
     const pendingHeightsRef = useRef(new Map<number, number>())
     const heightFrameRef = useRef<number | null>(null)
@@ -494,6 +495,7 @@ export default function FileMarkdownPreview({
             data-zyra-diagnostic-item-count={sections.length}
             data-zyra-diagnostic-animation="idle"
         >
+            <PreviewMarkdownSelection rootRef={rootRef} key={filePath} />
             <MarkdownInteractionLayer
                 rootRef={rootRef}
                 filePath={filePath}
@@ -509,6 +511,8 @@ export default function FileMarkdownPreview({
                 return (
                     <div
                         key={section.id || `${filePath}:${section.start}:${section.end}`}
+                        data-markdown-start={section.start}
+                        data-markdown-end={section.end}
                         className={fullyResident ? 'relative w-full' : 'absolute inset-x-0 top-0 w-full'}
                         style={fullyResident
                             ? undefined

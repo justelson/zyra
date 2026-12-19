@@ -19,14 +19,15 @@ for (const name of ['tool_search', 'zyra_tool_search', 'browser_use', 'mcp__zyra
     for (const mode of ['detailed', 'minimal'] as const) {
         const html = render([activity(name)], mode)
         assert.match(html, /Getting available tools/)
-        assert.doesNotMatch(html, /aria-expanded|PRIVATE TOOL SCHEMAS|private-tool|Technical loader result|Loading action details/)
+        assert.match(html, /aria-expanded="false" data-assistant-action-batch-trigger="true"/)
+        assert.doesNotMatch(html, /PRIVATE TOOL SCHEMAS|private-tool|Technical loader result|Loading action details/)
     }
 }
 assert.match(render([activity('tool_search', 'running')]), /Getting available tools/)
-assert.match(render([activity('tool_search', 'running')]), /animate-spin/)
+assert.match(render([activity('tool_search', 'running')]), /assistant-title-shimmer/)
 assert.match(render([activity('tool_search', 'failed')]), /Couldn&#x27;t get available tools/)
 assert.match(render([activity('tool_search', 'failed')]), /aria-label="Failed"/)
-assert.doesNotMatch(render([activity('tool_search'), activity('browser_use')]), /aria-expanded/, 'Consecutive loaders cannot create an outer discovery disclosure')
+assert.equal(render([activity('tool_search'), activity('browser_use')]).match(/aria-expanded="false"/g)?.length, 1, 'Consecutive loaders share one collapsed batch')
 const browserAction = { ...activity('browser_act'), id: 'click', payload: { toolName: 'browser_act', status: 'completed', args: { action: { type: 'click' } } } }
 assert.equal(isAssistantToolDiscoveryActivity(browserAction), false)
 assert.equal(isAssistantToolDiscoveryActivity(activity('mcp__another_plugin__tool_search')), false, 'A plugin search result must keep its own details')

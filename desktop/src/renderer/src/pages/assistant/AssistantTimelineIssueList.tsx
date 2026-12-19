@@ -1,6 +1,8 @@
 import { memo, useCallback, useMemo, useState } from 'react'
 import type { AssistantActivity } from '@shared/assistant/contracts'
-import { cn } from '@/lib/utils'
+import { AlertCircle } from 'lucide-react'
+import { Link } from 'react-router-dom'
+import { inlineAssistantError } from './assistant-inline-error'
 import { areActivityListsEqual } from './assistant-timeline-helpers'
 import {
     DismissedIssueRow,
@@ -52,15 +54,28 @@ export const TimelineIssueList = memo(({
     const renderedGroups = useMemo(() => groupedActivities.map((group) => {
         const dismissKey = getIssueActivityDismissKey(group.activity)
         const dismissed = dismissedTones.includes(group.activity.tone) || dismissedIssueKeys.includes(dismissKey)
-        return { ...group, dismissKey, dismissed }
+        return { ...group, dismissed, error: inlineAssistantError(group.activity) }
     }), [dismissedIssueKeys, dismissedTones, groupedActivities])
 
     return (
         <>
             <div className="w-full max-w-4xl py-0.5">
-                <div className={cn('w-full overflow-hidden')}>
+                <div className="w-full">
                         {renderedGroups.map((group) => (
-                            group.dismissed ? (
+                            group.error ? (
+                                <div key={group.activity.id} data-assistant-inline-issue="error" className="flex flex-wrap items-center gap-x-3 gap-y-1.5 py-1.5 text-[13px] leading-5 text-sparkle-text">
+                                    <div role="status" className="flex min-w-0 flex-[1_1_220px] items-start gap-2">
+                                        <span className="grid h-5 w-4 shrink-0 place-items-center text-[var(--status-danger)]">
+                                            <AlertCircle aria-hidden size={16} strokeWidth={1.75} />
+                                        </span>
+                                        <span className="select-text [overflow-wrap:anywhere]">{group.error.message}</span>
+                                    </div>
+                                    <div className="ml-auto flex shrink-0 items-center gap-2 text-xs">
+                                        {group.error.action && <Link to={group.error.action.to} className="rounded-md border border-[var(--surface-divider)] px-2.5 py-1 font-medium hover:bg-[var(--surface-hover)]">{group.error.action.label}</Link>}
+                                        {!group.error.action && <button type="button" className="rounded px-1 py-1 text-sparkle-text-secondary hover:text-sparkle-text" onClick={() => handleShowLogDetails(group.activity, group.activities)}>Details</button>}
+                                    </div>
+                                </div>
+                            ) : group.dismissed ? (
                                 <DismissedIssueRow
                                     key={group.activity.id}
                                     activity={group.activity}

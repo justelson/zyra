@@ -15,7 +15,6 @@ export type OfficePreviewViewerCallbacks = {
 }
 
 export type OfficePreviewViewer = {
-    load: (source: string | ArrayBuffer) => Promise<void>
     destroy: () => void
     getScale: () => number
     zoomIn: () => void | Promise<void>
@@ -32,23 +31,31 @@ export type OfficePreviewViewer = {
 const DESK_BACKGROUND = 'var(--office-preview-desk)'
 const PAGE_SHADOW = '0 0 0 1px var(--office-preview-page-border), 0 12px 30px var(--office-preview-page-shadow)'
 
-export async function createOfficePreviewViewer(
-    type: OfficePreviewType,
+export function loadOfficeRenderer(type: OfficePreviewType) {
+    if (type === 'docx') return import('@silurus/ooxml/docx').then(({ DocxDocument, DocxScrollViewer }) =>
+        async (data: ArrayBuffer) => ({ type, model: await DocxDocument.load(data, { mode: 'worker', useGoogleFonts: false }), DocxScrollViewer } as const))
+    if (type === 'pptx') return import('@silurus/ooxml/pptx').then(({ PptxPresentation, PptxScrollViewer }) =>
+        async (data: ArrayBuffer) => ({ type, model: await PptxPresentation.load(data, { mode: 'worker', useGoogleFonts: false }), PptxScrollViewer } as const))
+    return import('@silurus/ooxml/xlsx').then(({ XlsxWorkbook, XlsxViewer }) =>
+        async (data: ArrayBuffer) => ({ type, model: await XlsxWorkbook.load(data, { mode: 'worker', useGoogleFonts: false }), XlsxViewer } as const))
+}
+
+export type OfficeDocument = Awaited<ReturnType<Awaited<ReturnType<typeof loadOfficeRenderer>>>>
+
+export function createOfficePreviewViewer(
+    source: OfficeDocument,
     container: HTMLElement,
     callbacks: OfficePreviewViewerCallbacks
-): Promise<OfficePreviewViewer> {
-    if (type === 'docx') {
-        const { DocxScrollViewer } = await import('@silurus/ooxml/docx')
-        const viewer = new DocxScrollViewer(container, {
-            mode: 'worker',
-            useGoogleFonts: false,
+): OfficePreviewViewer {
+    if (source.type === 'docx') {
+        const viewer = source.DocxScrollViewer.fromDocument(container, source.model, {
             background: DESK_BACKGROUND,
             gap: 20,
             paddingTop: 20,
             paddingBottom: 28,
             paddingLeft: 20,
             paddingRight: 20,
-            overscan: 1,
+            overscan: 0,
             pageShadow: PAGE_SHADOW,
             enableTextSelection: true,
             enableElementSelection: true,
@@ -58,7 +65,6 @@ export async function createOfficePreviewViewer(
             onError: callbacks.onRenderError
         })
         return {
-            load: (source) => viewer.load(source),
             destroy: () => viewer.destroy(),
             getScale: () => viewer.getScale(),
             zoomIn: () => viewer.zoomIn(),
@@ -73,18 +79,15 @@ export async function createOfficePreviewViewer(
         }
     }
 
-    if (type === 'pptx') {
-        const { PptxScrollViewer } = await import('@silurus/ooxml/pptx')
-        const viewer = new PptxScrollViewer(container, {
-            mode: 'worker',
-            useGoogleFonts: false,
+    if (source.type === 'pptx') {
+        const viewer = source.PptxScrollViewer.fromPresentation(container, source.model, {
             background: DESK_BACKGROUND,
             gap: 22,
             paddingTop: 22,
             paddingBottom: 30,
             paddingLeft: 22,
             paddingRight: 22,
-            overscan: 1,
+            overscan: 0,
             mediaOverscan: 0,
             pageShadow: PAGE_SHADOW,
             enableMediaPlayback: false,
@@ -96,7 +99,6 @@ export async function createOfficePreviewViewer(
             onError: callbacks.onRenderError
         })
         return {
-            load: (source) => viewer.load(source),
             destroy: () => viewer.destroy(),
             getScale: () => viewer.getScale(),
             zoomIn: () => viewer.zoomIn(),
@@ -111,11 +113,8 @@ export async function createOfficePreviewViewer(
         }
     }
 
-    const { XlsxViewer } = await import('@silurus/ooxml/xlsx')
     const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent-primary').trim() || '#8b5cf6'
-    const viewer = new XlsxViewer(container, {
-        mode: 'worker',
-        useGoogleFonts: false,
+    const viewer = source.XlsxViewer.fromWorkbook(container, source.model, {
         resizable: true,
         showScrollbars: true,
         showZoomSlider: false,
@@ -127,7 +126,6 @@ export async function createOfficePreviewViewer(
         onError: callbacks.onRenderError
     })
     return {
-        load: (source) => viewer.load(source),
         destroy: () => viewer.destroy(),
         getScale: () => viewer.getScale(),
         zoomIn: () => viewer.zoomIn(),

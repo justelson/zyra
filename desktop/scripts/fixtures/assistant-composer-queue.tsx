@@ -24,7 +24,7 @@ let container: HTMLDivElement | null = null
 let failWrite = false
 let interrupts = 0
 let dispatchProfile = 'fixture-original-profile'
-let dispatch: (prompt: string, opts: AssistantComposerSendOptions) => Promise<boolean>
+let dispatch: (prompt: string, opts: AssistantComposerSendOptions) => Promise<boolean | 'wait-for-turn'>
 let prepare: () => Promise<void> = async () => {}
 const sent: { prompt: string; options: AssistantComposerSendOptions; files: ComposerContextFile[] }[] = []
 const storage = createAssistantComposerQueueStorage(() => ({
@@ -162,6 +162,24 @@ Object.assign(window, { runComposerQueueChecks: async () => {
     await until(() => sent.length === 2, 'compaction completion dispatch')
     check(sent[1].prompt === 'wait for compaction', 'ordinary queue drains exactly once')
     results.push('compaction retains queued prompt without abort or premature steer')
+
+    reset(); mount(true)
+    updateState({ compacting: true, latestTurnId: 'active' }); await sleep()
+    await actions.handleSendPrompt('first waiting steer', [file], { ...options, dispatchMode:'steer' })
+    await actions.handleSendPrompt('second waiting steer', [], { ...options, dispatchMode:'steer' })
+    dispatch = async (_, opts) => opts.dispatchMode === 'steer' ? 'wait-for-turn' : true
+    updateState({ compacting:false })
+    await until(() => sent.length > 0, 'attempted delivery after compaction')
+    await sleep()
+    check(!actions.queueHeld && saved().entries.chat.length === 2 && sent[0].prompt==='first waiting steer', 'rejected steers stay queued in submission order')
+    ready()
+    await until(() => sent.some(s => s.options.dispatchMode==='immediate'), 'rejected steer automatically starts the next turn')
+    const first = sent.find(s => s.options.dispatchMode==='immediate')!
+    check(first.prompt==='first waiting steer' && first.options.queueEntryId===sent[0].options.queueEntryId && first.files.length===1 && !first.options.targetTurnId,'automatic send uses original id and attachment without stale target')
+    updateState({latestTurnId:'next', latestTurnState:'completed'})
+    await until(() => !actions.queuedComposerMessageCount, 'remaining compaction messages drain')
+    check(sent.filter(s=>s.options.dispatchMode==='immediate').map(s=>s.prompt).join(',')==='first waiting steer,second waiting steer','one acceptance each, in order')
+    results.push('post-compaction turn ending during steering never requires Resume')
 
     reset(); mount(true)
     await actions.handleSendPrompt('cancel before browser context finishes', [file], options)

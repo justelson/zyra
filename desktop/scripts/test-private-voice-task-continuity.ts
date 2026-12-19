@@ -69,8 +69,27 @@ const input = (taskId: string, localThreadId = 'chat-a') => ({ taskId, localThre
 const latestPrompt = async () => (await requests()).filter(value => value.type === 'prompt').at(-1).payload.prompt as string
 try {
     const first = runtime()
-    await first.preparePrivateVoiceTask(input('prepare'))
-    assert.equal((await first.runPrivateVoiceTask({ ...input('first'), prompt: 'INTERNAL_LONG_PREAMBLE '.repeat(1500), taskRequest: 'Actual original user goal.' })).text, 'verified-result:first')
+    const fast = { ...input('first'), model: 'openai-codex/gpt-6.3-astra', serviceTier: 'fast' as const }
+    for (const tier of ['ultrafast', undefined] as const) {
+        const task = { ...input(tier || 'standard', 'speed-fixture'), model: fast.model, serviceTier: tier }
+        await first.preparePrivateVoiceTask(task)
+        await first.runPrivateVoiceTask(task)
+        const log = await requests()
+        const connection = log.filter(row => row.type === 'connect').at(-1)
+        const prompt = log.filter(row => row.type === 'prompt').at(-1)
+        assert.equal(connection.payload.codexServiceTier, tier || 'default')
+        assert.equal(prompt.payload.codexServiceTier, tier || 'default')
+        assert.equal(prompt.pid, connection.pid)
+    }
+    await first.preparePrivateVoiceTask(fast)
+    const warm = (await requests()).filter(row => row.type === 'connect').at(-1)
+    assert.equal(warm.payload.codexServiceTier, 'priority', 'prepare the worker at the selected speed')
+    const images = [{ type: 'image' as const, mimeType: 'image/png' as const, data: 'Zml4dHVyZQ==' }]
+    assert.equal((await first.runPrivateVoiceTask({ ...fast, images, prompt: 'INTERNAL_LONG_PREAMBLE '.repeat(1500), taskRequest: 'Actual original user goal.' })).text, 'verified-result:first')
+    const delegated = (await requests()).filter(row => row.type === 'prompt').at(-1)
+    assert.equal(delegated.pid, warm.pid)
+    assert.deepEqual(delegated.payload.images, images)
+    assert.equal(delegated.payload.codexServiceTier, 'priority')
     await assert.rejects(first.runPrivateVoiceTask(input('failure')), /synthetic provider failure/)
     await first.runPrivateVoiceTask(input('replacement'))
     const restored = await latestPrompt()

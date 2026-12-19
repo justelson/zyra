@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createElement, createRef } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { AssistantModelInfo } from '../src/shared/assistant/contracts'
+import { AssistantModelPicker } from '../src/renderer/src/pages/assistant/AssistantModelPicker'
 import { ComposerFooterControls } from '../src/renderer/src/pages/assistant/AssistantComposerSections'
 import { getAssistantModelReasoningEfforts, coerceAssistantReasoningEffortForModel } from '../src/shared/assistant/reasoning-efforts'
 import {
@@ -75,8 +76,10 @@ function renderMenu(catalog: ReturnType<typeof inspectCatalog>, compact: boolean
     const noop = () => {}
     return renderToStaticMarkup(createElement(ComposerFooterControls, {
         isCompactFooter: compact, placement: compact ? 'center' : 'bottom',
-        modelDropdownRef: createRef<HTMLDivElement>(), showModelDropdown: true,
-        setShowModelDropdown: noop, modelsLoading: false, modelsError: null,
+        modelDropdownRef: createRef<HTMLDivElement>(), showModelDropdown: false,
+        setShowModelDropdown: noop, modelsError: null,
+        // Old callers supplying refresh props must not add a manual action.
+        ...{ modelsLoading: true, onRefreshModels: noop },
         modelQuery: '', setModelQuery: noop, setActiveModelIndex: noop,
         modelListRef: createRef<HTMLDivElement>(), filteredModelOptions: catalog.filteredModelOptions,
         activeModelIndex: 0, selectedModel: selected, selectedModelLabel: catalog.availableModelOptions.find(model => model.id === selected)?.label || selected,
@@ -91,19 +94,31 @@ function renderMenu(catalog: ReturnType<typeof inspectCatalog>, compact: boolean
         displayedProfile: 'Default'
     }))
 }
+// The model list mounts only after entering the submenu. Render that view directly
+// for static checks. The Electron fixture exercises the transition between views.
+function renderPicker(catalog: ReturnType<typeof inspectCatalog>, startWithSearch = false) {
+    return renderToStaticMarkup(createElement(AssistantModelPicker, {
+        models: catalog.filteredModelOptions, selectedId: oldSelection, latestModelId: catalog.latestModelId,
+        speed: false, listRef: createRef<HTMLDivElement>(), positions: { current: new Map<string, number>() },
+        startWithSearch, onBack: () => {}, onChoose: () => {}
+    }))
+}
 for (const compact of [false, true]) {
     const markup = renderMenu(released, compact)
-    assert.match(markup, /aria-label="Search models"/, 'model submenu exposes a search affordance instead of an always-visible field')
-    assert.match(markup, /placeholder="Search models"/, 'model search input is available for filtering')
-    const rows = [...markup.matchAll(/<button\b[^>]*data-model-index[^>]*>[\s\S]*?<\/button>/g)].map((match) => match[0])
-    assert.equal(rows.length, 2, 'both existing picker layouts render the catalog')
-    const latestRows = rows.filter((row) => row.includes('Latest'))
-    assert.equal(latestRows.length, 1)
-    assert.match(latestRows[0]!, /astra/i, 'the rendered Latest badge belongs to Astra')
-    const filteredMarkup = renderMenu(search, compact)
-    assert.doesNotMatch(filteredMarkup, />Latest</, 'filtered-out Astra must not transfer its badge to Sol')
-    assert.match(renderMenu(inspectCatalog([]), compact), /No models found/, 'empty catalogs render the real empty state')
+    assert.match(markup, /aria-label="Choose model"/)
+    assert.equal(/Refresh models|Refreshing controls/.test(markup), false, 'catalog refresh stays out of the picker and its trigger')
 }
+const picker = renderPicker(released)
+assert.match(picker, /aria-label="Search models"/)
+assert.doesNotMatch(picker, /placeholder="Search all models"/)
+assert.match(renderPicker(released, true), /placeholder="Search all models"/)
+const rows = [...picker.matchAll(/<button\b[^>]*data-model-index[^>]*>[\s\S]*?<\/button>/g)].map((match) => match[0])
+assert.equal(rows.length, 2)
+const latestRows = rows.filter((row) => row.includes('Latest'))
+assert.equal(latestRows.length, 1)
+assert.match(latestRows[0]!, /astra/i, 'the rendered Latest badge belongs to Astra')
+assert.doesNotMatch(renderPicker(search), />Latest</, 'filtered-out Astra must not transfer its badge to Sol')
+assert.match(renderPicker(inspectCatalog([])), /No models found/, 'empty catalogs render the real empty state')
 const harnessModel = { id: 'opencode-harness/opencode/big-pickle', label: 'Big Pickle' }
 assert.deepEqual(getAssistantModelReasoningEfforts({ ...harnessModel, supportedEfforts: [] }), [])
 assert.equal(coerceAssistantReasoningEffortForModel('high', { ...harnessModel, supportedEfforts: [] }), 'default')
@@ -112,24 +127,22 @@ assert.deepEqual(getAssistantModelReasoningEfforts({ id: 'opencode-harness/opena
 assert.ok(getAssistantModelReasoningEfforts('gpt-5.6-sol').includes('max'), 'legacy unqualified ChatGPT selections retain their reasoning choices')
 const harnessCatalog = inspectCatalog([sol, harnessModel], oldSelection)
 const harnessSearchCatalog = inspectCatalog([sol, harnessModel], oldSelection, 'pickle')
+const markup = renderPicker(harnessCatalog)
+assert.match(markup, /ChatGPT/, 'ChatGPT models have their own connection section')
+assert.match(markup, /OpenCode/, 'OpenCode models have their own connection section')
+const filteredRows = [...renderPicker(harnessSearchCatalog).matchAll(/<button\b[^>]*data-model-index[^>]*>[\s\S]*?<\/button>/g)].map((match) => match[0])
+const harnessRows = filteredRows.filter((row) => row.includes('Big Pickle'))
+assert.equal(harnessRows.length, 1, 'the harness model renders exactly one row')
+assert.match(harnessRows[0]!, /viewBox="0 0 32 40"/, 'harness rows show the OpenCode mark')
+assert.doesNotMatch(harnessRows[0]!, /opencode\/big-pickle/, 'harness rows never show address slashes')
 for (const compact of [false, true]) {
-    const markup = renderMenu(harnessCatalog, compact)
-    assert.match(markup, /ChatGPT/, 'ChatGPT models have their own connection section')
-    assert.match(markup, /OpenCode/, 'OpenCode models have their own connection section')
-    const rows = [...renderMenu(harnessSearchCatalog, compact).matchAll(/<button\b[^>]*data-model-index[^>]*>[\s\S]*?<\/button>/g)].map((match) => match[0])
-    const harnessRows = rows.filter((row) => row.includes('Big Pickle'))
-    assert.equal(harnessRows.length, 1, 'the harness model renders exactly one row')
-    assert.match(harnessRows[0]!, /viewBox="0 0 32 40"/, 'harness rows show the OpenCode mark')
-    assert.doesNotMatch(harnessRows[0]!, /opencode\/big-pickle/, 'harness rows never show address slashes')
     const harnessSelected = renderMenu(harnessCatalog, compact, harnessModel.id, [])
     assert.doesNotMatch(harnessSelected, /aria-label="Reasoning effort"/, 'models without variants have no reasoning control')
     assert.doesNotMatch(harnessSelected, />Speed</, 'models without service tiers have no speed control')
 }
 const manyHarnessModels = Array.from({ length: 12 }, (_, index) => model(`opencode-harness/opencode/model-${index}`))
 const groupedCatalog = inspectCatalog([sol, ...manyHarnessModels], oldSelection)
-for (const compact of [false, true]) {
-    const markup = renderMenu(groupedCatalog, compact)
-    assert.match(markup, /aria-expanded="true"[^>]*>ChatGPT/, 'the smaller ChatGPT group opens by default')
-    assert.match(markup, /aria-expanded="false"[^>]*>OpenCode/, 'the longer OpenCode group is collapsed by default')
-}
+const groupedPicker = renderPicker(groupedCatalog)
+assert.match(groupedPicker, /role="tab" aria-selected="true"[^>]*title="ChatGPT"/, 'the selected model’s provider opens by default')
+assert.match(groupedPicker, /role="tab" aria-selected="false"[^>]*title="OpenCode"/, 'other providers stay available in tabs')
 console.log('Assistant model catalog contracts passed')

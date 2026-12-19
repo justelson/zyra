@@ -40,6 +40,11 @@ const startVoice = async () => {
     check(/Compacting context2h 02m \d{2}s/.test(pill()?.textContent || ''), 'Long-running compaction retains hours, minutes and ticking seconds')
     const stamp = pill()?.textContent
     await wait(() => stamp !== pill()?.textContent, 'Long timers keep ticking')
+    for (const activeStatusLabel of ['Sending', 'Thinking', 'Working...', 'Responding']) {
+        fixture.render({ activeStatusLabel })
+        await sleep()
+        check(pill()?.querySelector('[role="status"]')?.textContent === activeStatusLabel.replace(/\.\.\.$/, ''), `Composer shows current phase: ${activeStatusLabel}`)
+    }
     fixture.render({ activeStatusLabel: 'Working...' })
     await typeMessage('Immediate unsaved message')
     editor()!.focus()

@@ -81,7 +81,8 @@ assert.equal(pageSource.includes("default: (await import('./AssistantDiffPanel')
 assert.match(pageSource, /const \[inspectorMounted, setInspectorMounted\] = useState\(inspectorOpen\)/, 'an unopened Inspector cannot mount its optional code')
 assert.equal(pageSource.includes('requestIdleCallback(warm'), false, 'opening Assistant cannot evaluate the Inspector chunk during startup idle time')
 assert.match(pageSource, /\{inspectorMounted \|\| inspectorOpen \? \(\s*<AssistantInspectorFrame[^>]*>\s*<Suspense/, 'optional Inspector code loads after opening while preserving its established state on close')
-assert.equal(pageSource.includes("lazy(() => import('@/components/ui/FilePreviewModal'))"), true, 'closed File Preview code stays out of the initial chat chunk')
+assert.doesNotMatch(pageSource, /from ['"][^'"]*FilePreviewModal['"]/, 'the chat shell must not import the viewer eagerly')
+assert.match(pageSource, /const openPreview = useMemo\(\(\) => assistantInspectorFileOpener/, 'file opens route to the lazy Inspector')
 assert.equal(
     pageSource.includes('overflow-hidden animate-fadeIn [--accent-primary'),
     false,

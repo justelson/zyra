@@ -1,0 +1,5 @@
+@import '../../../src/renderer/src/index.css';
+:root { color-scheme: dark; --color-bg:#101318; --color-card:#15191f; --color-text:#edf1f7; --color-text-secondary:#a8b2c2; --accent-primary:#80a4ff; --surface-active:#29313d; --surface-hover:#333b49; --surface-divider:#303746; --bg-primary:#101318; --bg-secondary:#15191f; --text-primary:#edf1f7; --text-secondary:#a8b2c2; }
+body { margin:0; background:var(--color-bg); color:var(--color-text); font:14px system-ui }
+#files { position:absolute; inset:40px 0 0 auto; width:900px; display:flex; flex-direction:column; background:var(--color-bg); }
+#draft { position:absolute; bottom:25px; left:25px; width:330px; height:100px; padding:16px; background:var(--color-card); border-radius:14px; }

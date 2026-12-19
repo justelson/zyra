@@ -1,3 +1,29 @@
+/* Chromium uses the native Windows buttons when scrollbar-width is thin. */
+.files-tree.project-surface-scrollbar { scrollbar-width: auto; scrollbar-color: auto; }
+.files-tree.project-surface-scrollbar::-webkit-scrollbar { width: 8px; height: 8px; }
+.files-tree.project-surface-scrollbar::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+.files-tree.project-surface-scrollbar::-webkit-scrollbar-track,
+.files-tree.project-surface-scrollbar::-webkit-scrollbar-corner { background: transparent; border-radius: 0; }
+.files-tree.project-surface-scrollbar::-webkit-scrollbar-thumb { border-radius: 0; }
+
+.files-tree-row {
+    left: 6px;
+    right: 3px;
+    padding-right: 4px;
+    border-radius: 8px;
+    color: color-mix(in srgb, var(--color-text) 85%, var(--color-text-secondary));
+}
+.files-tree-row:hover { background: var(--surface-hover); color: var(--color-text); }
+.files-tree-row.is-active {
+    background: color-mix(in srgb, var(--accent-primary) 16%, transparent);
+    color: var(--color-text);
+}
+.files-tree-row:focus-visible { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-primary) 65%, transparent); }
+.files-tree-row svg.lucide-folder, .files-tree-row svg.lucide-folder-open,
+.files-tree-title svg.lucide-folder-open, .files-tree-title svg.lucide-folder {
+    color: light-dark(#ae7615, #e4b65e);
+    fill: currentColor;
+}
 .files-details { container: files-list / inline-size; }
 .files-detail-line { grid-template-columns: minmax(0,1fr) 150px 112px 78px; }
 .files-detail-line:hover { background-color:var(--surface-hover); }

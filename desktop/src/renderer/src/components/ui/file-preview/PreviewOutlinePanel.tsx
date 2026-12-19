@@ -46,6 +46,7 @@ type PreviewOutlinePanelProps = {
     content: string
     mode: 'preview' | 'edit'
     editor: MonacoEditor.IStandaloneCodeEditor | null
+    renderFooter?: (summary: ReactNode) => ReactNode
 }
 
 function symbolIcon(kind: OutlineSymbolKind): ReactNode {
@@ -89,7 +90,8 @@ export function PreviewOutlinePanel({
     language,
     content,
     mode,
-    editor
+    editor,
+    renderFooter
 }: PreviewOutlinePanelProps) {
     const { settings } = useSettings()
     const [items, setItems] = useState<DocumentOutlineItem[]>([])
@@ -444,7 +446,9 @@ export function PreviewOutlinePanel({
                 )}
             </div>
 
-            <div className="flex h-7 shrink-0 items-center border-t border-white/[0.06] px-2.5 text-[9px] text-sparkle-text-muted/55">
+            {renderFooter ? renderFooter(<span className="min-w-0 flex-1 truncate px-1 text-center text-[10px] text-sparkle-text-muted" title={`${languageLabel} · ${sourceLabel}`}>
+                {symbolCount} {symbolCount === 1 ? 'entry' : 'entries'}
+            </span>) : <div className="flex h-7 shrink-0 items-center border-t border-white/[0.06] px-2.5 text-[9px] text-sparkle-text-muted/55">
                 <span className="flex min-w-0 flex-1 items-center gap-1.5">
                     <FileEntryIcon
                         pathValue={filePath}
@@ -455,7 +459,7 @@ export function PreviewOutlinePanel({
                     <span className="min-w-0 truncate">{symbolCount} {languageLabel} {symbolCount === 1 ? 'entry' : 'entries'}</span>
                 </span>
                 {sourceLabel ? <span className="ml-auto shrink-0">{sourceLabel}</span> : null}
-            </div>
+            </div>}
         </div>
     )
 }

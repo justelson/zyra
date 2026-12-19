@@ -63,7 +63,7 @@ function App() {
                 activeModel: 'fixture/model', modelsLoading: false, runtimeMode: 'full-access', interactionMode: 'default', activeProfile: 'yolo-fast', activeStatusLabel: 'Ready',
                 pendingUserInputs: [], pendingApprovals: [], pendingControlActions: [], pendingControlGrants: [], controlTargets: [], pendingPlaygroundLabRequest: null,
                 thinking: false, sending: false, userInputResponding: false, queuedMessages: [], queuedMessageCount: 0, commandPending: false,
-                refreshModels: () => {}, sendPrompt: async () => true, respondUserInput: async () => {}, onStop: () => {}
+                sendPrompt: async () => true, respondUserInput: async () => {}, onStop: () => {}
             } as any} />
         </main>
         <AssistantTransientToast toast={toast} onDismiss={dismissToast} />

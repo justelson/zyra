@@ -133,7 +133,7 @@ export function buildVisiblePreviewTreeModel(
             rows.push(row)
             horizontalContentWidth = Math.max(
                 horizontalContentWidth,
-                Math.ceil(depth * 12 + identity.nameWidth + 82)
+                Math.ceil(depth * 14 + identity.nameWidth + 98)
             )
             if (
                 node.type === 'directory'

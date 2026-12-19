@@ -1,5 +1,14 @@
 import { loader } from '@monaco-editor/react'
-import * as monaco from 'monaco-editor'
+import * as monaco from 'monaco-editor/editor.js'
+// Keep all language registrations (including embedded grammars and TS/JS services)
+// and widgets, without pulling in the separate LSP client from the package root.
+import 'monaco-editor/languages/register.all.js'
+import 'monaco-editor/features/register.all.js'
+// 0.56's feature barrel omits these side effects from the default editor entry.
+import 'monaco-editor/editor/contrib/caretOperations/browser/caretOperations.js'
+import 'monaco-editor/editor/contrib/dropOrPasteInto/browser/copyPasteContribution.js'
+import 'monaco-editor/editor/contrib/gotoError/browser/markerSelectionStatus.js'
+import 'monaco-editor/editor/contrib/semanticTokens/browser/documentSemanticTokens.js'
 import editorWorker from '../../../../../node_modules/monaco-editor/esm/vs/editor/editor.worker.js?worker'
 import jsonWorker from '../../../../../node_modules/monaco-editor/esm/vs/language/json/json.worker.js?worker'
 import cssWorker from '../../../../../node_modules/monaco-editor/esm/vs/language/css/css.worker.js?worker'

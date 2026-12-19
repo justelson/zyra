@@ -35,7 +35,8 @@ import { projectVoiceLiveTimelineMessages } from './assistant-voice-live-timelin
 import { resolveAssistantComposerLaunchConfiguration } from './assistant-new-chat-composer-config'
 import { useComposerConfigurationSequence } from './useComposerConfigurationSequence'
 import { composerServiceTier, resolveComposerSpeed } from './assistant-model-groups'
-import { AssistantCanonicalVoiceDock } from './AssistantCanonicalVoiceDock'
+import { VoiceDockContext } from './AssistantCanonicalVoiceDock'
+import { AssistantCanonicalVoiceStage } from './AssistantCanonicalVoiceStage'
 import { VoiceHandoffDialog } from './VoiceHandoffDialog'
 import { AssistantChatOnboardingOverlay } from './AssistantChatOnboardingOverlay'
 import { AssistantConnectionRecoveryBanner } from './AssistantConnectionRecoveryBanner'
@@ -61,6 +62,7 @@ import {
 } from './assistant-conversation-surface-mode'
 import { readInstructorVoicePreferences } from './instructor-voice-preferences'
 import { useAssistantConnectionRecovery } from './useAssistantConnectionRecovery'
+import { isRejectedSteerTarget } from '@shared/assistant/steer-rejection'
 import { useAssistantQueuedComposer, type AssistantQueuedComposerSessionState } from './useAssistantQueuedComposer'
 import { registerAppStopOwner } from './assistant-app-owner-state'
 import { useAssistantSessionTurnUsage } from './useAssistantSessionTurnUsage'
@@ -795,10 +797,6 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
         handleTimelineScrollEvent(element)
     }, [handleTimelineScrollEvent, timelineScrollRef])
 
-    const handleRefreshModels = useCallback(() => {
-        actions.refreshModels()
-    }, [actions])
-
     const handleRespondApproval = useCallback(async (requestId: string, decision: AssistantApprovalDecision) => {
         await actions.respondApproval(requestId, decision)
     }, [actions])
@@ -973,6 +971,8 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
                 setOptimisticPromptBoundary(current => current?.submissionId === pending.message.id ? { ...current, turnId: result.turnId } : current)
                 if (result.threadId !== target.threadId || assistantStore.getState().snapshot.selectedSessionId !== sessionId || getPendingPromptTarget(sessionId)?.threadId !== target.threadId) pendingMessages.remove(pending.message.id)
             }
+            if (!result.success && options.queueEntryId && options.dispatchMode === 'steer' && canSubmitToTarget()
+                && isRejectedSteerTarget(result.error)) return 'wait-for-turn' as const
             if (!result.success) props.onShowToast?.(result.error || 'Could not send. Your message is preserved.', 'error')
             return accepted
         } catch (reason) {
@@ -1328,8 +1328,31 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
         }
     }, [acceptNewChatDraft, handleStartCanonicalVoice, newChatHandoffActive, selectedSessionId])
 
+    const [chatCallId, setChatCallId] = useState<string | null>(null)
+    const needsResponse = hasPendingControlApproval || effectivePendingApprovals.length > 0 || effectivePendingUserInputs.length > 0
+    const canFocusVoice = Boolean(voice.callId && voiceVisible && !needsResponse)
+    const voiceFocused = canFocusVoice && chatCallId !== voice.callId
+    const toggleVoiceView = useCallback(() => {
+        setChatCallId(current => current === voice.callId ? null : voice.callId)
+    }, [voice.callId])
+    // Keep the editor mounted across navigation between the transcript and live view.
+    // Meter frames only belong to the strand, never the model picker or text editor.
+    const callRef = useRef(voice)
+    callRef.current = voice
+    const retryRef = useRef(handleStartCanonicalVoice)
+    retryRef.current = handleStartCanonicalVoice
+    const voiceDock = useMemo(() => voiceVisible ? {
+        callId: voice.callId, status: voice.status, microphoneMuted: voice.microphoneMuted, speakerMuted: voice.speakerMuted, error: voice.error,
+        stop: () => callRef.current.stop(),
+        retry: () => retryRef.current(),
+        toggleSpeaker: () => callRef.current.toggleSpeaker(),
+        toggleMicrophone: () => callRef.current.toggleMicrophone(),
+        sendMessage: (input: Parameters<typeof voice.sendMessage>[0]) => callRef.current.sendMessage(input)
+    } : null, [voiceVisible, voice.callId, voice.status, voice.microphoneMuted, voice.speakerMuted, voice.error])
     const titleBarContent = useMemo(() => !composerIsCentered ? (
         <AssistantConversationHeader
+            voiceFocused={voiceFocused}
+            onToggleTranscript={canFocusVoice ? toggleVoiceView : undefined}
             displayMode={settings.assistantChatDisplayMode}
             rightPanelOpen={props.rightPanelOpen}
             rightPanelMode={props.rightPanelMode}
@@ -1367,6 +1390,7 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
     ) : null, [
         activeThreadHasAgentOrigin,
         activeThreadLabel,
+        canFocusVoice, voiceFocused, toggleVoiceView,
         composerIsCentered,
         chatSettled,
         chatPinned,
@@ -1454,6 +1478,7 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
                             waitingForCompaction={selectedCompacting && queuedComposerMessageCount > 0}
                             activeStatusLabel={activeStatusLabel}
                             isConnecting={isThreadConnecting && !voiceVisible}
+                            behindVoice={voiceFocused}
                             suppressEmptyProjectBadge={voiceVisible}
                             activeWorkStartedAt={effectiveLatestTurnStartedAt}
                             latestAssistantMessageId={controller.activeThread?.latestTurn?.assistantMessageId || null}
@@ -1473,7 +1498,7 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
                                 effectiveComposerInsetEnd,
                                 voiceVisible ? VOICE_TIMELINE_RESERVE_PX : 0
                             )}
-                            scrollButtonBottomOverride={voiceVisible ? VOICE_SCROLL_BUTTON_BOTTOM_PX : undefined}
+                            scrollButtonBottomOverride={voiceVisible ? Math.max(VOICE_SCROLL_BUTTON_BOTTOM_PX, effectiveComposerInsetEnd) : undefined}
                             hasOlder={controller.history?.pageInfo.hasOlder || false}
                             hasNewer={controller.history?.pageInfo.hasNewer || false}
                             loadingOlder={controller.history?.loadingOlder || false}
@@ -1491,24 +1516,14 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
                             onRequestDeleteUserMessage={props.onRequestDeleteUserMessage}
                             onImplementProposedPlan={handleImplementProposedPlan}
                             onShowPlanPanel={undefined}
-                            onOpenAttachmentPreview={props.onOpenAttachmentPreview}
                             onOpenAssistantLink={props.onOpenAssistantLink}
                             onLinkNotice={props.onShowToast}
                             onOpenEditedFile={props.onOpenEditedFile}
                             onViewDiff={props.onViewDiff}
                         />
                     ) : null}
-                    {voiceVisible && !hasPendingControlApproval && !effectivePendingUserInputs.length ? (
-                        <AssistantCanonicalVoiceDock
-                            voice={voice}
-                            preferences={voicePreferences}
-                            pendingApprovals={effectivePendingApprovals}
-                            approvalResponding={controller.commandPending}
-                            onRespondApproval={handleRespondApproval}
-                            onRetry={handleStartCanonicalVoice}
-                            onStop={() => { void voice.stop() }}
-                        />
-                    ) : (
+                    {voiceFocused && <AssistantCanonicalVoiceStage voice={voice} preferences={voicePreferences} inset={effectiveComposerInsetEnd}/>}
+                    <VoiceDockContext.Provider value={voiceDock}>
                     <AssistantConversationComposerPane
                         paneRef={composerPaneRef}
                         placement={composerIsCentered ? 'center' : 'bottom'}
@@ -1537,7 +1552,7 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
                         configurationThreadId={newChatHandoffActive ? null : activeThreadId}
                         configurationLoading={configurationLoading}
                         questionThread={controller.activeThread}
-                        useSettingsDefaults={selectedSessionIsDraft || newChatHandoffActive}
+                        useSettingsDefaults={(selectedSessionIsDraft && !voiceVisible) || newChatHandoffActive}
                         resetComposerStateToken={resetComposerStateToken}
                         selectedSessionMode={selectedSessionMode}
                         assistantAvailable={controller.available}
@@ -1599,11 +1614,9 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
                             : handleStartCanonicalVoice}
                         realtimeVoiceDisabled={!newChatHandoffActive && canonicalVoiceDisabled}
                         onBlockedSend={(message) => props.onShowToast?.(message, 'info')}
-                        onOpenAttachmentPreview={props.onOpenAttachmentPreview}
                         onAttachmentShelfBoundsChange={handleAttachmentShelfBoundsChange}
                         onDraftStarted={newChatHandoffActive ? undefined : actions.warmSelectedSessionConnection}
                         sendPrompt={newChatHandoffActive ? async () => false : handleSendPrompt}
-                        refreshModels={handleRefreshModels}
                         respondApproval={handleRespondApproval}
                         respondUserInput={handleRespondUserInput}
                         onDismissUserInput={handleDismissUserInput}
@@ -1612,7 +1625,7 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
                         approvePendingPlaygroundLabRequest={handleApprovePendingPlaygroundLabRequest}
                         declinePendingPlaygroundLabRequest={handleDeclinePendingPlaygroundLabRequest}
                     />
-                    )}
+                    </VoiceDockContext.Provider>
                 </div>
             </div>
             {showPlaygroundRootOnboarding ? (

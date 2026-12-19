@@ -1,4 +1,5 @@
-import { memo, useEffect, useMemo, useState } from 'react'
+import { memo, useContext, useEffect, useMemo, useState } from 'react'
+import { AssistantAttachmentOpener } from './AssistantAttachmentOpener'
 import { getFileUrl } from '@/components/ui/file-preview/utils'
 import { AssistantFileAttachmentCard, AssistantPastedTextCard } from './AssistantAttachmentCards'
 import { AssistantAttachmentImageCard } from './AssistantAttachmentImageCard'
@@ -45,6 +46,7 @@ export const AssistantReviewPromptAttachments = memo(function AssistantReviewPro
 }: {
     attachments: ParsedUserAttachment[]
 }) {
+    const openAttachment = useContext(AssistantAttachmentOpener)
     const [resolvedClipboardPaths, setResolvedClipboardPaths] = useState<Record<string, string>>({})
     const [previewFile, setPreviewFile] = useState<ComposerContextFile | null>(null)
 
@@ -90,7 +92,7 @@ export const AssistantReviewPromptAttachments = memo(function AssistantReviewPro
                         const image = isImageAttachment(attachment)
                         const renderImage = image && canRenderAttachmentImage(resolvedPath)
                         const attachmentPreview = buildPreviewFile(attachment, resolvedPath)
-                        const openPreview = attachmentPreview ? () => setPreviewFile(attachmentPreview) : undefined
+                        const openPreview = attachmentPreview ? () => (openAttachment || setPreviewFile)(attachmentPreview) : undefined
 
                         if (renderImage) {
                             return (

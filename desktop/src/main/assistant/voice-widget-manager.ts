@@ -13,6 +13,14 @@ export class VoiceWidgetManager {
     private state = idleVoiceWidgetState()
     private readonly observers = new Map<number, WebContents>()
     private readonly pending = new Map<string, { resolve(result: VoiceWidgetResult): void; timer: ReturnType<typeof setTimeout>; command: VoiceWidgetCommand; sent: boolean }>()
+    private inlineOwner: number | null = null
+    private syncVisibility() {
+        const widget = this.window
+        if (!widget || widget.isDestroyed()) return
+        const show = this.inlineOwner === null && this.callReady && this.state.status !== 'idle'
+        if (show && !widget.isVisible()) widget.showInactive()
+        if (!show && widget.isVisible()) widget.hide()
+    }
     private callReady = false
     private transition: Promise<unknown> = Promise.resolve()
     private pointerTimer: ReturnType<typeof setInterval> | null = null
@@ -24,7 +32,11 @@ export class VoiceWidgetManager {
         ipcMain.handle(IPC.getState, event => {
             if (!this.observers.has(event.sender.id)) {
                 this.observers.set(event.sender.id, event.sender)
-                event.sender.once('destroyed', () => this.observers.delete(event.sender.id))
+                const id = event.sender.id
+                event.sender.once('destroyed', () => {
+                    this.observers.delete(id)
+                    if (this.inlineOwner === id) { this.inlineOwner = null; this.syncVisibility() }
+                })
             }
             return this.snapshot()
         })
@@ -33,7 +45,17 @@ export class VoiceWidgetManager {
             this.transition = work.catch(() => undefined)
             return work.catch(error => ({ success: false, error: error instanceof Error ? error.message : 'Voice could not start.' }))
         })
-        ipcMain.handle(IPC.command, (_event, command: VoiceWidgetCommand) => this.command(command))
+        ipcMain.handle(IPC.command, (event, command: VoiceWidgetCommand) => {
+            if (command?.action !== 'inline' && command?.action !== 'floating') return this.command(command)
+            const id = event.sender.id
+            if (!command.callId || command.callId !== this.state.callId || !this.observers.has(id) || this.ownsWebContents(id)) {
+                return { success: false, error: 'This call is no longer available.' }
+            }
+            if (command.action === 'inline') this.inlineOwner = id
+            else if (this.inlineOwner === id) this.inlineOwner = null
+            this.syncVisibility()
+            return { success: true }
+        })
         ipcMain.handle(IPC.publish, (event, callId: string, update: VoiceWidgetState) => {
             this.assertOwner(event.sender.id)
             if (callId !== this.state.callId) return
@@ -49,8 +71,8 @@ export class VoiceWidgetManager {
             this.callReady = true
             this.broadcast()
             this.dispatchPending()
-            if (update.status === 'idle') { this.window?.hide(); this.scheduleIdleClose() }
-            else if (this.window && !this.window.isVisible()) this.window.showInactive()
+            this.syncVisibility()
+            if (update.status === 'idle') this.scheduleIdleClose()
         })
         ipcMain.handle(IPC.complete, (event, commandId: string, result: VoiceWidgetResult) => {
             this.assertOwner(event.sender.id)
@@ -74,7 +96,7 @@ export class VoiceWidgetManager {
         const busy = this.state.callId !== null && this.state.status !== 'idle' && this.state.status !== 'error'
         if (busy) {
             if (this.state.launch?.conversationId === launch.conversationId) {
-                this.window?.showInactive()
+                this.syncVisibility()
                 return { success: true as const, disposition: 'existing' as const, state: this.snapshot() }
             }
             if (expectedCallId !== this.state.callId) return { success: true as const, disposition: 'handoff-required' as const, state: this.snapshot() }
@@ -89,6 +111,7 @@ export class VoiceWidgetManager {
         }
         if (this.idleCloseTimer) clearTimeout(this.idleCloseTimer)
         this.idleCloseTimer = null
+        this.inlineOwner = null
         this.callReady = false
         this.state = { ...idleVoiceWidgetState(), revision: this.state.revision, callId: randomUUID(), status: 'connecting', launch: { ...launch, title: String(launch.title || 'Voice chat').slice(0, 256) } }
         if (!this.window || this.window.isDestroyed()) this.createWindow()
@@ -99,7 +122,7 @@ export class VoiceWidgetManager {
         if (!command || command.callId !== this.state.callId || !this.state.launch) return { success: false, error: 'This Voice call is no longer active.' }
         if (command.action === 'return') {
             await this.options.returnToChat(this.state.launch)
-            this.window?.showInactive()
+            this.syncVisibility()
             return { success: true }
         }
         if (!['stop', 'mute', 'speaker', 'clear', 'send'].includes(command.action) || !this.window || this.window.isDestroyed()) return { success: false, error: 'Voice controls are unavailable.' }
@@ -139,7 +162,7 @@ export class VoiceWidgetManager {
         window.setAlwaysOnTop(true, 'floating')
         window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
         window.setMenu(null)
-        window.once('ready-to-show', () => { if (!window.isDestroyed() && this.callReady && this.state.status !== 'idle') window.showInactive() })
+        window.once('ready-to-show', () => this.syncVisibility())
         window.webContents.once('did-finish-load', () => this.broadcast())
         const ownerLost = () => {
             if (this.window !== window) return

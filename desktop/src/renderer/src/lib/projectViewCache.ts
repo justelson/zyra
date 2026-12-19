@@ -249,7 +249,11 @@ export function getOrCreatePreviewFolderTreeRequest(
     if (!key) return loader()
     const existing = previewFolderTreeInFlight.get(key)
     if (existing) return existing
-    const request = loader().finally(() => {
+    const request = loader().then(value => {
+        // An invalidated in-flight read must never overwrite a later refresh.
+        if (previewFolderTreeInFlight.get(key) === request) setCachedPreviewFolderTree(rootPath, folderPath, value)
+        return value
+    }).finally(() => {
         if (previewFolderTreeInFlight.get(key) === request) previewFolderTreeInFlight.delete(key)
     })
     previewFolderTreeInFlight.set(key, request)

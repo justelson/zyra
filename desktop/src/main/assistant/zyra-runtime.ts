@@ -1,5 +1,7 @@
 import { app } from 'electron'
-import { canonicalServiceTier, canonicalSpeedPatch, isExternalUserMessage } from './canonical-live-sync'
+import { serverRejectedSteer } from '../../shared/assistant/steer-rejection'
+import { RejectedSteerTarget } from './queued-prompt-delivery'
+import { canonicalServiceTier, canonicalSpeedPatch, composerCodexTier, isExternalUserMessage } from './canonical-live-sync'
 import { PrivateVoiceTaskContext } from './voice/private-voice-task-context'
 import { readModelRequestProgress } from '../../shared/assistant/model-progress'
 import { canonicalImageAttachmentSection } from './canonical-media-cache'
@@ -93,6 +95,7 @@ type ActiveRetryLifecycle = {
 }
 
 export type PrivateVoiceTaskInput = {
+    images?: PreparedAssistantPromptImage[]
     taskId: string
     localThreadId: string
     cwd: string
@@ -124,6 +127,7 @@ export type PrivateVoiceTaskPreparationInput = {
     runtimeMode?: AssistantRuntimeMode
     interactionMode?: AssistantInteractionMode
     profile?: string
+    serviceTier?: 'fast' | 'ultrafast'
 }
 
 type ResolvedPrivateVoiceTaskConfiguration = {
@@ -135,6 +139,7 @@ type ResolvedPrivateVoiceTaskConfiguration = {
     runtimeMode: AssistantRuntimeMode
     interactionMode: AssistantInteractionMode
     profile: string
+    codexServiceTier: ReturnType<typeof composerCodexTier>
 }
 
 type PreparedPrivateVoiceWorker = {
@@ -1169,11 +1174,13 @@ function normalizeZyraProfile(profile: unknown): string {
 function resolvePrivateVoiceTaskConfiguration(
     input: PrivateVoiceTaskPreparationInput
 ): ResolvedPrivateVoiceTaskConfiguration {
+    const model = normalizeZyraModel(input.model) || 'openai-codex/gpt-5.6-sol'
     return {
         localThreadId: input.localThreadId,
         cwd: resolve(input.cwd),
         filesystemScope: input.filesystemScope || null,
-        model: normalizeZyraModel(input.model) || 'openai-codex/gpt-5.6-sol',
+        model,
+        codexServiceTier: composerCodexTier(model, input.serviceTier),
         effort: input.effort || 'high',
         runtimeMode: input.runtimeMode || 'approval-required',
         interactionMode: 'default',
@@ -1196,7 +1203,8 @@ function getPrivateVoiceWorkerKey(
         configuration.effort,
         configuration.runtimeMode,
         configuration.interactionMode,
-        configuration.profile
+        configuration.profile,
+        configuration.codexServiceTier
     ])
 }
 
@@ -1212,6 +1220,7 @@ function getPrivateVoiceConnectPayload(
         noSession: true,
         memoryEnabled,
         model: configuration.model,
+        codexServiceTier: configuration.codexServiceTier,
         thinking: configuration.effort,
         profile: configuration.profile,
         runtimeMode: configuration.runtimeMode,
@@ -2201,6 +2210,7 @@ export class ZyraRuntime extends EventEmitter {
             ...(profile !== undefined ? { profile } : {})
         })
         const config = asRecord(result['config']) || result
+        context.codexServiceTier = canonicalServiceTier(config['codexServiceTier']) ?? configuration.codexServiceTier ?? context.codexServiceTier
         context.model = normalizeZyraModel(asString(config['model']) || undefined) || model || context.model
         context.thinking = isAssistantReasoningEffort(config['thinking']) ? config['thinking'] : configuration.effort ?? context.thinking
         context.runtimeMode = isAssistantRuntimeMode(config['runtimeMode']) ? config['runtimeMode'] : configuration.runtimeMode ?? context.runtimeMode
@@ -2332,7 +2342,14 @@ export class ZyraRuntime extends EventEmitter {
         if (context.pendingPrompt && !context.pendingPrompt.acknowledged) {
             throw new Error('The turn is still starting. Use Send next until it is ready.')
         }
-        await context.worker.request('steer', { prompt, images: options.images, targetTurnId: activeTurnId }, { beforeDispatch: options.beforeSubmit })
+        try {
+            await context.worker.request('steer', { prompt, images: options.images, targetTurnId: activeTurnId }, { beforeDispatch: options.beforeSubmit })
+        } catch (error) {
+            if (error instanceof Error && error.message === serverRejectedSteer && 'code' in error && error.code === 'AGENT_SERVER_SESSION_BUSY') {
+                throw new RejectedSteerTarget(serverRejectedSteer)
+            }
+            throw error
+        }
         return { turnId: activeTurnId }
     }
 
@@ -2573,13 +2590,14 @@ export class ZyraRuntime extends EventEmitter {
             await worker.request('prompt', {
                 prompt: recoveryContext ? `${recoveryContext}\n\nCurrent task request:\n${input.prompt}` : input.prompt,
                 turnId: input.taskId,
+                ...(input.images?.length ? { images: input.images } : {}),
                 memoryEnabled,
                 model,
                 thinking: effort,
                 profile,
                 runtimeMode,
                 interactionMode,
-                codexServiceTier: input.serviceTier ?? 'default',
+                codexServiceTier: configuration.codexServiceTier,
                 reasoningSummary: 'auto',
                 skipTitleGeneration: true
             })

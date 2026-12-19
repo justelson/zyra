@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { composerCodexTier, voiceSpeedFromThread } from '../src/main/assistant/canonical-live-sync'
 import { assertVoiceConnectOrder, assertVoiceHistoryPreloadOrder } from './helpers/voice-connect-order'
 import type { AssistantMessage } from '../src/shared/assistant/contracts'
 import { createHash } from 'node:crypto'
@@ -1191,8 +1192,8 @@ assert.match(
     /executionConfiguration\?: AssistantVoiceExecutionConfiguration/u,
     'canonical Voice start must carry a typed primary-agent execution configuration'
 )
-assert.match(conversationPaneSource, /onStartRealtimeVoice=\{handleStartCanonicalVoice\}/u)
-assert.match(conversationPaneSource, /onPrepareRealtimeVoice=\{handlePrepareCanonicalVoice\}/u)
+assert.match(conversationPaneSource, /onStartRealtimeVoice=\{newChatHandoffActive\s+\? configuration => \{ pendingVoiceStartRef\.current = configuration \}\s+: handleStartCanonicalVoice\}/u)
+assert.match(conversationPaneSource, /onPrepareRealtimeVoice=\{newChatHandoffActive \? undefined : handlePrepareCanonicalVoice\}/u)
 assert.match(conversationPaneSource, /messages=\{displayedTimelineMessages\}/u)
 assert.match(
     conversationPaneSource,
@@ -1200,9 +1201,11 @@ assert.match(
     'the regular empty-thread connecting mark must yield while the Voice orb owns the focal state'
 )
 assert.match(canonicalVoiceStageSource, /<InstructorVoiceOrb/u)
-assert.match(canonicalVoiceDockSource, /<InstructorVoiceComposer/u)
-assert.match(canonicalVoiceDockSource, /allowImages=\{false\}/u)
-assert.match(canonicalVoiceDockSource, /AssistantPendingApprovalPanel/u)
+assert.match(canonicalVoiceDockSource, /<ComposerTextInput[\s\S]*rows=\{2\}/u)
+assert.match(canonicalVoiceDockSource, /voice.sendMessage[\s\S]*buildPromptWithContextFiles[\s\S]*buildPromptImageInputs/u)
+assert.match(canonicalVoiceDockSource, /aria-label="Attach files"/u)
+assert.doesNotMatch(canonicalVoiceDockSource + canonicalVoiceStageSource, /Play sample|Play Zyra|voice-previews|<input type="file"/u)
+assert.match(conversationPaneSource, /effectivePendingApprovals.length > 0[\s\S]*!needsResponse/u)
 assert.doesNotMatch(
     voiceComposerSource,
     /onClick=\{active \|\| connecting \? onStop : onStart\}/u,
@@ -1213,11 +1216,11 @@ assert.match(
     /onClick=\{\(\) => \{[\s\S]{0,160}if \(active \|\| connecting\) onStop\(\)[\s\S]{0,100}else onStart\(\)/u,
     'Voice start and stop controls must invoke their callbacks without DOM event arguments'
 )
-assert.match(canonicalVoiceStageStyles, /bottom: 90px/u)
+assert.match(canonicalVoiceStageStyles, /voice-caption\.has-history/u)
 assert.match(conversationPaneSource, /VOICE_TIMELINE_RESERVE_PX = 150/u)
 assert.match(conversationPaneSource, /useAppVoiceSession\(canonicalVoiceBinding/u, 'the selected pane observes the app-owned call instead of owning its media')
 assert.doesNotMatch(conversationPaneSource, /previousThreadId !== nextThreadId[\s\S]{0,150}voice\.stop/u, 'navigation must not hang up an app-owned call')
-assert.doesNotMatch(conversationPaneSource, /<AssistantCanonicalVoiceStage/u, 'the orb lives in the independent widget instead of blocking the conversation')
+assert.match(conversationPaneSource, /voiceFocused && <AssistantCanonicalVoiceStage/u, 'Show chat keeps the timeline available without ending voice')
 assert.match(conversationPaneSource, /VOICE_SCROLL_BUTTON_BOTTOM_PX = 78/u)
 assert.doesNotMatch(conversationPaneSource, /voiceTimelineInsetFrameRef/u, 'Voice startup must not relayout the virtual timeline on every animation frame')
 assert.match(timelineRowsSource, /usesProviderNativeStreaming = message\.modality === 'voice'/u)
@@ -1234,7 +1237,7 @@ assert.match(
 )
 assert.match(
     assistantServiceSource,
-    /await this\.runtime\.configureSession\(connected\.thread\.providerThreadId, executionConfiguration\)/u,
+    /await this\.runtime\.configureSession\(connected\.thread\.providerThreadId, \{[\s\S]{0,120}codexServiceTier: composerCodexTier\(executionConfiguration\.model, executionConfiguration\.serviceTier\)/u,
     'Voice activation must synchronize the visible Chat configuration before handing off authority'
 )
 assert.match(
@@ -1248,6 +1251,13 @@ assert.match(
     'private Voice primary workers inherit the revisioned Chat filesystem scope'
 )
 await assertVoiceHistoryPreloadOrder(assistantServiceSource)
+const codexVoiceModel = 'openai-codex/gpt-6.3-astra'
+for (const [speed, tier] of [['fast', 'priority'], ['ultrafast', 'ultrafast'], [undefined, 'default']] as const) {
+    assert.equal(composerCodexTier(codexVoiceModel, speed), tier)
+    assert.equal(voiceSpeedFromThread({ model: codexVoiceModel, codexServiceTier: tier, latestTurn: null }), speed)
+}
+assert.equal(composerCodexTier('opencode-harness/provider/model-fast', 'fast'), undefined)
+assert.equal(voiceSpeedFromThread({ model: 'opencode-harness/provider/model', codexServiceTier: 'priority', latestTurn: null }), undefined)
 assert.match(
     realtimeForegroundAdapterSource,
     /requestSpeech\(item\.text, item\.canonicalMessageId\)/u,
@@ -1271,11 +1281,11 @@ assert.match(
     /this\.disposeRequested = true[\s\S]{0,2500}await this\.canonicalVoiceSetupPromise\?\.catch/u,
     'service disposal fences and drains asynchronous Voice capability setup before teardown'
 )
-assert.match(
-    zyraRuntimeSource,
-    /claimPreparedPrivateVoiceWorker[\s\S]{0,3500}prepared\?\.connected[\s\S]{0,500}worker\.request\('prompt'/u,
-    'delegated Voice work must claim the prepared primary-agent session before prompting'
-)
+const execution = zyraRuntimeSource.slice(zyraRuntimeSource.indexOf('private async executePrivateVoiceTask('))
+const claim = execution.indexOf('const prepared = await this.claimPreparedPrivateVoiceWorker(')
+const connect = execution.indexOf('const connected = prepared?.connected')
+const prompt = execution.indexOf("await worker.request('prompt'")
+assert.ok(claim >= 0 && claim < connect && connect < prompt, 'delegated Voice work must claim the prepared primary-agent session before prompting')
 assert.match(
     zyraRuntimeSource,
     /configuration\.localThreadId,[\s\S]{0,350}configuration\.cwd,[\s\S]{0,350}configuration\.model/u,
@@ -1300,7 +1310,7 @@ assert.match(
 )
 assert.match(
     assistantServiceSource,
-    /if \(shouldDelegateVoiceInspection\(text\)\)[\s\S]{0,1200}routeVoiceStrongRequest\(\{[\s\S]{0,500}providerItemId: `typed:\$\{clientMessageId\}`[\s\S]{0,300}mode: 'strong-task'/u,
+    /if \(attachmentContext \|\| shouldDelegateVoiceInspection\(text\)\)[\s\S]{0,1200}routeVoiceStrongRequest\(\{[\s\S]{0,500}providerItemId: `typed:\$\{clientMessageId\}`[\s\S]{0,300}mode: 'strong-task'/u,
     'actionable typed Voice input must use the same primary-agent route as spoken work'
 )
 assert.match(

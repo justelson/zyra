@@ -4,13 +4,21 @@ const own = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
 function clean(value) {
   return typeof value === 'string' && value.length <= 512 && !/[\u0000-\u001f\u007f]/.test(value) ? value.trim() : '';
 }
+// Canonical audio replies carry a transport tag for provenance, never a chat model choice.
+export function isVoiceTranscriptModel(id, provider) {
+  return id === 'zyra-realtime/realtime-foreground' || (provider === 'zyra-realtime' && id === 'realtime-foreground');
+}
+export function needsModelBackfill(record) {
+  return record.modelPresentationVersion !== MODEL_PRESENTATION_VERSION ||
+    isVoiceTranscriptModel(record.model) || (Array.isArray(record.modelNames) && record.modelNames.includes('zyra-realtime/realtime-foreground'));
+}
 export function normalizeChatModel(value, provider = '') {
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     provider = value.provider || provider;
     value = value.id || value.modelId;
   }
   const id = clean(value), prefix = clean(provider);
-  if (!id) return null;
+  if (!id || isVoiceTranscriptModel(id, prefix)) return null;
   return prefix && !id.startsWith(prefix + '/') ? prefix + '/' + id : id;
 }
 export function entryChatModel(entry) {

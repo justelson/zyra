@@ -15,7 +15,7 @@ export function CodePreviewPlaceholder({ content, onReadable, fontSize = 13, wor
     return <div className="h-full w-full overflow-auto" aria-busy="true" aria-label="Preparing code editor">
         <div className={wrapped ? 'w-full min-w-0' : 'w-max min-w-full'} style={{ fontFamily: codeFont, fontSize, paddingTop, paddingBottom, paddingRight: 16 }}>
             {lines.map((line, index) => <div key={index} className={wrapped ? 'flex w-full min-w-0' : 'flex w-max min-w-full'} style={{ minHeight: lineHeight }}>
-                <span aria-hidden="true" className="sticky left-0 z-[1] flex shrink-0 select-none items-start justify-end bg-[var(--color-card)] pr-2 text-sparkle-text-muted" style={{ flex: `0 0 calc(${lineNumberDigits}ch + 8px)`, lineHeight: `${lineHeight}px` }}>{lineNumberStart + index}</span>
+                <span aria-hidden="true" className="sticky left-0 z-[1] flex shrink-0 select-none items-start justify-end bg-[var(--viewer-editor-background,var(--color-card))] pr-2 text-sparkle-text-muted" style={{ flex: `0 0 calc(${lineNumberDigits}ch + 8px)`, lineHeight: `${lineHeight}px` }}>{lineNumberStart + index}</span>
                 <span className={wrapped ? 'min-w-0 flex-1 text-sparkle-text' : 'min-w-max text-sparkle-text'} style={{ lineHeight: `${lineHeight}px`, whiteSpace: wrapped ? 'pre-wrap' : 'pre', overflowWrap: wrapped ? 'anywhere' : 'normal' }}>{line || '\u00a0'}</span>
             </div>)}
         </div>

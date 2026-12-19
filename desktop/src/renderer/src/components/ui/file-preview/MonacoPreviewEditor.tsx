@@ -10,6 +10,7 @@ import { useThemeRevision } from '@/lib/use-theme-revision'
 import { parseUnifiedDiffMarkers, type GitLineMarker } from './gitDiff'
 import { shouldApplyMonacoExternalValue } from './monacoExternalValueSync'
 import { attachPreviewEditorLifecycle } from './monacoPreviewEditorLifecycle'
+import { registerEditorHistory } from './previewEditorHistory'
 
 const MONACO_THEME_ID = 'devscope-preview'
 
@@ -359,7 +360,9 @@ export default function MonacoPreviewEditor({
         const model = editor?.getModel()
         if (!editor || !model) return
 
-        const currentValue = model.getValue(monaco.editor.EndOfLinePreference.LF, false)
+        // Match @monaco-editor/react's onChange. Forcing LF here turns every
+        // CRLF draft acknowledgement into a full-file edit on the undo stack.
+        const currentValue = editor.getValue()
         const modelPathChanged = lastModelPathRef.current !== modelPath
         lastModelPathRef.current = modelPath
         const lastLocallyEmittedValue = lastLocallyEmittedValueRef.current
@@ -379,10 +382,10 @@ export default function MonacoPreviewEditor({
 
         externalSyncInFlightRef.current = true
         try {
-            editor.executeEdits('devscope-external-sync', [{
-                range: model.getFullModelRange(),
-                text: value
-            }])
+            // A disk reload, discard or history handoff starts a new native
+            // stack. Don't let Undo reapply the outgoing draft as a fresh edit.
+            if (filePath) model.setValue(value)
+            else editor.executeEdits('devscope-external-sync', [{ range: model.getFullModelRange(), text: value }])
             if (selections?.length) editor.setSelections(selections)
             editor.setScrollTop(scrollTop)
             editor.setScrollLeft(scrollLeft)
@@ -390,7 +393,7 @@ export default function MonacoPreviewEditor({
             externalSyncInFlightRef.current = false
         }
         lastLocallyEmittedValueRef.current = null
-    }, [modelPath, readOnly, value])
+    }, [filePath, modelPath, readOnly, value])
 
     const editorOptions = useMemo<MonacoEditor.IStandaloneEditorConstructionOptions>(() => {
         const base = isLargeFile ? largeFileOptions : baseOptions
@@ -482,10 +485,17 @@ export default function MonacoPreviewEditor({
                 decorationIdsRef.current = editor.deltaDecorations([], [])
                 focusPreviewEditorLine(editor, focusLine)
                 if (!readOnly && !focusLine) editor.focus()
-                editorLifecycleCleanupRef.current = attachPreviewEditorLifecycle(
-                    editor,
-                    (nextEditor) => onEditorMountRef.current?.(nextEditor)
-                )
+                const node = editor.getDomNode()
+                const unregister = node && registerEditorHistory(node, action => {
+                    const model = editor.getModel()
+                    if (!model || !editor.hasTextFocus()) return null
+                    return action === 'undo' ? model.canUndo() : model.canRedo()
+                })
+                const detach = attachPreviewEditorLifecycle(editor, next => onEditorMountRef.current?.(next))
+                editorLifecycleCleanupRef.current = () => {
+                    unregister?.()
+                    detach()
+                }
             }}
         />
     )

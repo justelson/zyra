@@ -1,32 +1,15 @@
 import {
     ChevronDown,
     ChevronUp,
-    Maximize2,
-    Search,
-    ZoomIn,
-    ZoomOut
+    Minus,
+    Plus,
+    Search
 } from 'lucide-react'
-import { FileEntryIcon } from '@/components/ui/FileEntryIcon'
-import { useThemeRevision } from '@/lib/use-theme-revision'
+import { useContext, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { OfficeToolbarSlot } from './officeToolbarSlot'
 import { cn } from '@/lib/utils'
 import type { OfficePreviewPosition, OfficePreviewType } from './officePreviewViewer'
-
-function OfficeTypeMark({ type }: { type: OfficePreviewType }) {
-    useThemeRevision()
-    const iconTheme = typeof document !== 'undefined' && document.body.classList.contains('light') ? 'light' : 'dark'
-    return (
-        <span className={cn(
-            'inline-flex size-5 items-center justify-center rounded-[4px]',
-            type === 'docx'
-                ? 'bg-[color-mix(in_srgb,var(--status-info)_14%,transparent)] text-[color-mix(in_srgb,var(--status-info)_72%,var(--color-text))]'
-                : type === 'xlsx'
-                    ? 'bg-[color-mix(in_srgb,var(--status-success)_14%,transparent)] text-[color-mix(in_srgb,var(--status-success)_72%,var(--color-text))]'
-                    : 'bg-[color-mix(in_srgb,var(--status-warning)_14%,transparent)] text-[color-mix(in_srgb,var(--status-warning)_72%,var(--color-text))]'
-        )}>
-            <FileEntryIcon pathValue={`preview.${type}`} kind="file" theme={iconTheme} size={13} />
-        </span>
-    )
-}
 
 const controlClass = 'inline-flex size-7 shrink-0 items-center justify-center rounded-md text-sparkle-text-muted outline-none hover:bg-[var(--surface-hover)] hover:text-sparkle-text focus-visible:ring-1 focus-visible:ring-[var(--accent-primary)]/55 disabled:pointer-events-none disabled:opacity-30'
 
@@ -65,6 +48,27 @@ export function OfficePreviewToolbar({
     onFitWidth: () => void
     onFitPage: () => void
 }) {
+    const slot = useContext(OfficeToolbarSlot)
+    const [open, setOpen] = useState<'find' | 'zoom' | null>(null)
+    const input = useRef<HTMLInputElement>(null)
+    const zoom = useRef<HTMLDivElement>(null)
+    const trigger = useRef<HTMLButtonElement>(null)
+    useEffect(() => {
+        if (!open || !slot) return
+        if (open === 'find') input.current?.focus()
+        const outside = (event: Event) => {
+            const region = open === 'zoom' ? zoom.current : slot
+            if (!region?.contains(event.target as Node)) setOpen(null)
+        }
+        const doc = slot.ownerDocument
+        doc.addEventListener('pointerdown', outside)
+        doc.addEventListener('focusin', outside)
+        return () => {
+            doc.removeEventListener('pointerdown', outside)
+            doc.removeEventListener('focusin', outside)
+        }
+    }, [open, slot])
+    if (!slot) return null
     const positionText = position && position.total > 0
         ? `${position.unit[0].toUpperCase()}${position.unit.slice(1)} ${position.index + 1} of ${position.total}`
         : type.toUpperCase()
@@ -72,13 +76,27 @@ export function OfficePreviewToolbar({
         ? ''
         : resultCount === 0 ? 'No results' : `${activeResult} of ${resultCount}`
 
-    return (
-        <div className="flex h-10 shrink-0 items-center gap-1.5 border-b border-[var(--surface-divider)] bg-[var(--surface-chrome)] px-2.5">
-            <OfficeTypeMark type={type} />
-            <span className="mr-1 min-w-[88px] text-[10px] tabular-nums text-sparkle-text-secondary">{positionText}</span>
-            <div className="h-4 w-px bg-[var(--surface-divider)]" />
+    const percentage = `${Math.round(scale * 100)}%`
+    const zoomOut = <button type="button" className={controlClass} disabled={!ready} onClick={onZoomOut} title="Zoom out"><Minus size={14}/></button>
+    const zoomIn = <button type="button" className={controlClass} disabled={!ready} onClick={onZoomIn} title="Zoom in"><Plus size={14}/></button>
+    const fit = (apply: () => void) => {
+        setOpen(null)
+        trigger.current?.focus()
+        apply()
+    }
+    return createPortal(
+        <div className="office-controls flex items-center gap-1" data-open={open} onKeyDown={event => {
+            if (event.key !== 'Escape') return
+            event.stopPropagation()
+            if (open) slot.querySelector<HTMLButtonElement>(`[data-office-toggle="${open}"]`)?.focus()
+            setOpen(null)
+        }}>
+            <span className="office-position whitespace-nowrap text-[11px] tabular-nums text-sparkle-text-secondary" title={positionText}>
+                <span>{positionText}</span><span>{position ? `${position.index+1}/${position.total}` : type.toUpperCase()}</span>
+            </span>
+            <button type="button" data-office-toggle="find" className="viewer-icon" title="Find in document" aria-expanded={open === 'find'} onClick={() => setOpen(open === 'find' ? null : 'find')}><Search size={14}/></button>
             <form
-                className="ml-1 flex h-7 min-w-0 max-w-[300px] flex-1 items-center rounded-md border border-[var(--surface-divider)] bg-[color-mix(in_srgb,var(--color-bg)_72%,var(--color-card))] focus-within:border-[var(--accent-primary)]/45"
+                className="office-find flex h-7 min-w-0 items-center rounded-md border border-[var(--surface-divider)] bg-[var(--surface-chrome)] focus-within:border-[var(--accent-primary)]/45"
                 onSubmit={(event) => {
                     event.preventDefault()
                     onSearch()
@@ -86,27 +104,35 @@ export function OfficePreviewToolbar({
             >
                 <Search className="ml-2 size-3 shrink-0 text-sparkle-text-muted" />
                 <input
+                    ref={input}
                     value={query}
                     onChange={(event) => onQueryChange(event.target.value)}
                     onKeyDown={(event) => {
                         if (event.key === 'Escape') onQueryChange('')
                     }}
-                    placeholder="Find in document"
+                    placeholder="Find"
                     aria-label="Find in Office document"
-                    className="h-full min-w-0 flex-1 bg-transparent px-1.5 text-[10px] text-sparkle-text outline-none placeholder:text-sparkle-text-muted/55"
+                    className="h-full min-w-0 flex-1 bg-transparent px-1.5 text-[11px] text-sparkle-text outline-none placeholder:text-sparkle-text-muted"
                 />
                 {searching ? <span className="mr-2 text-[9px] text-sparkle-text-muted">Searching…</span> : null}
                 {!searching && resultText ? <span className="mr-1 whitespace-nowrap text-[9px] tabular-nums text-sparkle-text-muted">{resultText}</span> : null}
                 <button type="button" className={cn(controlClass, 'size-6 rounded')} disabled={!ready || !resultCount} onClick={onPreviousResult} title="Previous match"><ChevronUp className="size-3" /></button>
                 <button type="button" className={cn(controlClass, 'mr-0.5 size-6 rounded')} disabled={!ready || !resultCount} onClick={onNextResult} title="Next match"><ChevronDown className="size-3" /></button>
             </form>
-            <div className="ml-auto flex items-center gap-0.5">
-                <button type="button" className={controlClass} disabled={!ready} onClick={onZoomOut} title="Zoom out"><ZoomOut className="size-3.5" /></button>
-                <span className="w-9 text-center text-[9px] tabular-nums text-sparkle-text-muted">{Math.round(scale * 100)}%</span>
-                <button type="button" className={controlClass} disabled={!ready} onClick={onZoomIn} title="Zoom in"><ZoomIn className="size-3.5" /></button>
-                <button type="button" className={controlClass} disabled={!ready} onClick={onFitWidth} title="Fit width"><span className="text-[12px] leading-none">↔</span></button>
-                <button type="button" className={controlClass} disabled={!ready} onClick={onFitPage} title="Fit page"><Maximize2 className="size-3.5" /></button>
+            <div ref={zoom} className="office-zoom relative flex items-center tabular-nums">
+                {zoomOut}
+                <button type="button" ref={trigger} data-office-toggle="zoom" title="Zoom and fit" aria-label={`Zoom and fit, ${percentage}`}
+                    className="inline-flex h-7 items-center gap-1 rounded-md px-1 text-[11px] text-sparkle-text-secondary hover:bg-[var(--surface-hover)] aria-expanded:bg-[var(--surface-active)]"
+                    disabled={!ready} aria-expanded={open === 'zoom'} onClick={() => setOpen(open === 'zoom' ? null : 'zoom')}>
+                    {percentage}<ChevronDown size={12}/>
+                </button>
+                {open === 'zoom' && <div className="office-fit absolute right-0 top-full mt-1.5 w-36 rounded-lg border border-[var(--surface-divider)] bg-[var(--surface-floating)] p-1 text-xs text-sparkle-text shadow-lg">
+                    <div className="office-zoom-steps items-center justify-between border-b border-[var(--surface-divider)] pb-1 mb-1">{zoomOut}{percentage}{zoomIn}</div>
+                    <button type="button" onClick={() => fit(onFitWidth)}>Fit width</button>
+                    <button type="button" onClick={() => fit(onFitPage)}>Fit page</button>
+                </div>}
+                {zoomIn}
             </div>
-        </div>
+        </div>, slot
     )
 }

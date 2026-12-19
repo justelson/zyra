@@ -264,11 +264,11 @@ export function deriveAssistantComposerCapabilities(
             voiceDisabled: false,
             canSend,
             canStop: false,
-            sendDisabled: true,
+            sendDisabled: !hasContent,
             showBusySendActions: false,
             placeholder: DEFAULT_ASSISTANT_COMPOSER_PLACEHOLDER,
             statusLabel: 'Sending message',
-            detailLabel: 'You can keep editing the draft while the current send completes.',
+            detailLabel: 'You can queue another message while this one sends.',
             tone: 'info'
         }
     }

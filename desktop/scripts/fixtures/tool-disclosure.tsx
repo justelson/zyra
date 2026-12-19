@@ -1,4 +1,6 @@
 import { createRoot } from 'react-dom/client'
+import { MemoryRouter, useLocation } from 'react-router-dom'
+import { TimelineIssueList } from '../../src/renderer/src/pages/assistant/AssistantTimelineIssueList'
 import { checkToolStreamingState } from './tool-streaming-state'
 import { flushSync } from 'react-dom'
 import { useRef } from 'react'
@@ -61,8 +63,19 @@ function checkCenteredSummary(row: HTMLElement, label: string) {
     check(Math.abs((summary.left + summary.right) / 2 - (bounds.left + bounds.right) / 2) < 1, `${label}: summary is horizontally centered`)
     check(summary.left >= bounds.left && summary.right <= bounds.right, `${label}: summary fits the row`)
 }
+function IssueDestination() { return <output id="destination">{useLocation().pathname}</output> }
 async function run() {
     for (const width of [760, 320]) {
+        const issue: AssistantActivity = {id:'unavailable', kind:'error', tone:'error', summary:'Assistant error', createdAt:at, detail:'No ChatGPT account is available for this model. Check accounts and usage rules in Providers > Limits.'}
+        flushSync(() => root.render(<MemoryRouter key={width}><div style={{width}}><TimelineIssueList activities={[issue]} /></div><IssueDestination /></MemoryRouter>))
+        const row = document.querySelector<HTMLElement>('[data-assistant-inline-issue="error"]')!
+        const button = row.querySelector<HTMLAnchorElement>('a')!
+        const icon = row.querySelector('svg')!.getBoundingClientRect()
+        const line = row.querySelector<HTMLElement>('[role=status]')!.getBoundingClientRect()
+        check(Math.abs(icon.top + icon.height/2 - line.top - 10) < 1, `Error icon centered on first line at ${width}px`)
+        check(row.scrollWidth <= width && Math.abs(row.getBoundingClientRect().right - button.getBoundingClientRect().right) < 1, `Check limits right-aligned at ${width}px`)
+        await click(button)
+        check(document.querySelector('#destination')!.textContent === '/settings/providers/limits', 'Check limits opens Limits')
         for (const status of ['running', 'completed', 'failed', 'cancelled']) {
             flushSync(() => root.render(<div style={{ width }}><TimelineContextCompactionMarker activity={{
                 id: 'compaction-layout', kind: 'context.compaction', tone: 'info', summary: 'Context compaction', createdAt: at, payload: { status }
@@ -114,6 +127,9 @@ async function run() {
     check(workTriggers.length === 2, 'The real virtual timeline contains both completed work summaries')
     check(!document.getElementById(getTimelineActivityDomId('original-command')), 'Original command starts unmounted inside closed work')
     await click(workTriggers[1]!)
+    const followUpBatch = document.querySelector<HTMLButtonElement>('[data-assistant-action-batch-trigger]')
+    check(followUpBatch?.getAttribute('aria-expanded') === 'false', 'A single follow-up also starts in collapsed Actions')
+    await click(followUpBatch!)
     const checkpoint = document.getElementById(getTimelineActivityDomId('status-checkpoint'))?.querySelector<HTMLButtonElement>('button')
     check(checkpoint, 'Opening the later work exposes its command follow-up')
     check(checkpoint.title === 'Go to original command', 'The follow-up links to the original canonical command')

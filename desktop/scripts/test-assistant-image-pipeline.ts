@@ -254,9 +254,10 @@ export async function warmupZyraRuntime() { return { models: [] } }
     assert.deepEqual(promptRequests[0]?.['images'], prepared, 'the desktop runtime must send prepared images to the Pi bridge')
 
     const bridgeSource = await readFile(new URL('../../src/zyra-ui-bridge.mjs', import.meta.url), 'utf8')
+    assert.match(bridgeSource, /const images = normalizePromptImages\(payload\.images\)/)
     assert.match(
         bridgeSource,
-        /runZyraPrompt\(runtime, payload\.prompt, \{\s*images,/,
+        /runZyraPrompt\(runtime, payload\.prompt, \{[^}]*?^\s*images,/m,
         'the Pi bridge must forward native image content to the SDK'
     )
 

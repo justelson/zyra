@@ -4,6 +4,7 @@ import { cn } from '@/lib/utils'
 import PreviewBody from './PreviewBody'
 import PreviewErrorBoundary from './PreviewErrorBoundary'
 import PreviewModalHeader from './PreviewModalHeader'
+import { OfficeToolbarSlot } from './officeToolbarSlot'
 import { PreviewModalDialogs } from './PreviewModalDialogs'
 import { PreviewExpandedWorkspace } from './PreviewExpandedWorkspace'
 import { PreviewExpandedPreviewArea } from './PreviewExpandedPreviewArea'
@@ -11,6 +12,12 @@ import type { PreviewModalLayoutProps } from './previewModalLayout.types'
 import { PreviewTreeSkeleton } from './PreviewLoadingSkeleton'
 import { resolveMarkdownSourceLineAtViewport } from './markdownPreviewModeLocation'
 import { PreviewCodeSelection } from './PreviewCodeSelection'
+import { useViewerDock } from './useViewerDock'
+import { MarkdownEditingProvider } from './MarkdownEditing'
+import { AttachedSelection } from './AttachedSelection'
+import './viewer-workspace.css'
+
+const ViewerNavigator = lazy(async () => ({ default: (await import('./ViewerNavigator')).ViewerNavigator }))
 
 const PreviewNavigationSidebar = lazy(async () => ({
     default: (await import('./PreviewNavigationSidebar')).PreviewNavigationSidebar
@@ -138,8 +145,6 @@ export function PreviewModalLayout(props: PreviewModalLayoutProps) {
         activePreviewTabId,
         onSelectPreviewTab,
         onClosePreviewTab,
-        canCreateSiblingFile = false,
-        onCreateSiblingFile,
         longLineCount,
         trailingWhitespaceCount,
         jsonDiagnostic,
@@ -171,7 +176,7 @@ export function PreviewModalLayout(props: PreviewModalLayoutProps) {
                 if (scrollContainer && markdownRoot) {
                     const viewportTop = scrollContainer.getBoundingClientRect().top
                     const sourceLine = resolveMarkdownSourceLineAtViewport({
-                        content: sourceContent,
+                        content: draftContent,
                         viewportTop,
                         documentTop: markdownRoot.getBoundingClientRect().top,
                         documentBottom: markdownRoot.getBoundingClientRect().bottom,
@@ -190,12 +195,12 @@ export function PreviewModalLayout(props: PreviewModalLayoutProps) {
             }
         }
         await commitModeChange(nextMode)
-    }, [commitModeChange, file.path, file.type, mode, previewEditor, sourceContent])
+    }, [commitModeChange, draftContent, file.path, file.type, mode, previewEditor])
 
     const markdownInitialSourceLine = pendingMarkdownModeLocationRef.current?.filePath === file.path
         && pendingMarkdownModeLocationRef.current.targetMode === 'preview'
         ? pendingMarkdownModeLocationRef.current.sourceLine
-        : null
+        : file.focusSelection?.renderedMarkdown ? file.focusSelection.startLine : null
 
     const handleToggleExpanded = useCallback(() => {
         if (!allowExpanded) return
@@ -203,11 +208,9 @@ export function PreviewModalLayout(props: PreviewModalLayoutProps) {
     }, [allowExpanded, setIsExpanded])
 
     const isDirectory = file.type === 'directory'
+    const [officeSlot, setOfficeSlot] = useState<HTMLDivElement | null>(null)
     const isOfficeFile = file.type === 'docx' || file.type === 'xlsx' || file.type === 'pptx'
     const isMediaFile = file.type === 'image' || file.type === 'video' || file.type === 'audio' || file.type === 'pdf' || isOfficeFile
-    const previewSurfaceBackgroundClass = file.type === 'md' && mode === 'preview'
-        ? 'bg-sparkle-card'
-        : 'bg-sparkle-bg'
     const lockPreviewBodyHeight = Boolean(previewBody)
         || mode === 'edit'
         || isCsv
@@ -215,7 +218,38 @@ export function PreviewModalLayout(props: PreviewModalLayoutProps) {
     const shouldStretchPreviewBody = lockPreviewBodyHeight || isMediaFile || isDirectory
 
     const isWindowShell = shellMode === 'window'
+    const docked = !!props.workspaceAnchor && !isExpanded
+    const frame = useViewerDock(props.workspaceAnchor, isExpanded)
+    const navigatorEnabled = isExpanded || windowedNavigatorEnabled
+    // Focus gets a navigator of its own. Restore the dock's choice even when
+    // leaving focus through Escape rather than the header button.
+    const dockNavigator = useRef<boolean | null>(null)
+    useLayoutEffect(() => {
+        if (!props.workspaceAnchor) return
+        if (isExpanded && dockNavigator.current === null) {
+            dockNavigator.current = leftPanelOpen
+            if (window.innerWidth > 720) setLeftPanelOpen(true)
+        } else if (!isExpanded && dockNavigator.current !== null) {
+            setLeftPanelOpen(dockNavigator.current && (props.workspaceAnchor.current?.clientWidth ?? 0) > 720)
+            dockNavigator.current = null
+        }
+    }, [isExpanded, leftPanelOpen, props.workspaceAnchor, setLeftPanelOpen])
+    const [navigatorVisited, setNavigatorVisited] = useState(leftPanelOpen)
+    useEffect(() => { if (leftPanelOpen) setNavigatorVisited(true) }, [leftPanelOpen])
+    useLayoutEffect(() => {
+        const node = frame.current
+        if (!node || !navigatorEnabled) return
+        let compact = false
+        const resize = new ResizeObserver(([entry]) => {
+            const narrow = (isExpanded ? window.innerWidth : entry.contentRect.width) <= 720
+            if (narrow && !compact) setLeftPanelOpen(false)
+            compact = narrow
+        })
+        resize.observe(node)
+        return () => resize.disconnect()
+    }, [frame, isExpanded, navigatorEnabled, setLeftPanelOpen])
 
+    const editableMarkdown = file.type === 'md' && mode === 'preview' && canEdit && !truncated && !loading && !loadingEditableContent
     function renderPreviewBody(fillEditorHeight: boolean) {
         if (previewBody) {
             return (
@@ -225,11 +259,12 @@ export function PreviewModalLayout(props: PreviewModalLayoutProps) {
             )
         }
         return (
+            <MarkdownEditingProvider value={editableMarkdown ? { draft: draftContent, onChange: onDraftContentChange } : null}>
             <PreviewErrorBoundary resetKey={previewResetKey}>
-                <PreviewCodeSelection editor={previewEditorPath === file.path ? previewEditor : null} filePath={file.path} workspaceRoot={projectPath} onAttached={props.handleCloseRequest} />
+                <PreviewCodeSelection editor={previewEditorPath === file.path ? previewEditor : null} filePath={file.path} workspaceRoot={projectPath} />
                 <PreviewBody
                     file={file}
-                    content={sourceContent}
+                    content={editableMarkdown ? draftContent : sourceContent}
                     loading={loading}
                     meta={{ truncated, size, previewBytes }}
                     projectPath={projectPath}
@@ -261,13 +296,17 @@ export function PreviewModalLayout(props: PreviewModalLayoutProps) {
                     markdownInitialSourceLine={markdownInitialSourceLine}
                 />
             </PreviewErrorBoundary>
+            </MarkdownEditingProvider>
         )
     }
 
     const previewHeaderNode = (
+        <>
         <PreviewModalHeader
+            officeSlotRef={isOfficeFile ? setOfficeSlot : undefined}
             file={file}
             showCloseButton={!isWindowShell}
+            backLabel={props.workspaceAnchor ? 'Back to files' : 'Back'}
             previewModeEnabled={previewModeEnabled}
             mode={mode}
             canNavigateBack={canNavigateBack}
@@ -302,8 +341,6 @@ export function PreviewModalLayout(props: PreviewModalLayoutProps) {
             activePreviewTabId={activePreviewTabId}
             onSelectPreviewTab={onSelectPreviewTab}
             onClosePreviewTab={onClosePreviewTab}
-            canCreateSiblingFile={canCreateSiblingFile}
-            onCreateSiblingFile={onCreateSiblingFile}
             setFindRequestToken={setFindRequestToken}
             setReplaceRequestToken={setReplaceRequestToken}
             isEditorToolsEnabled={isEditorToolsEnabled}
@@ -314,6 +351,9 @@ export function PreviewModalLayout(props: PreviewModalLayoutProps) {
             editorFontSize={editorFontSize}
             setEditorFontSize={setEditorFontSize}
         />
+        {file.focusSelection && !loading && <AttachedSelection key={`${file.path}:${file.focusLineRequestId}`} selection={file.focusSelection}
+            source={sourceContent} instance={previewEditorPath === file.path ? previewEditor : null} markdownRef={markdownScrollContainerRef} dirty={isDirty} />}
+        </>
     )
 
     const expandedPreviewArea = (
@@ -321,21 +361,22 @@ export function PreviewModalLayout(props: PreviewModalLayoutProps) {
             previewSurfaceRef={previewSurfaceRef}
             centerHtmlRenderedPreview={centerHtmlRenderedPreview}
             isCompactHtmlViewport={isCompactHtmlViewport}
-            overflowLocked={Boolean(previewBody) || mode === 'edit' || isCsv || isHtml}
-            surfaceBackgroundClass={previewSurfaceBackgroundClass}
+            overflowLocked={lockPreviewBodyHeight || isMediaFile || isDirectory}
+            padded={!isExpanded && !isMediaFile && !isDirectory && mode !== 'edit' && !flushResponsiveHtmlPreview}
+            surfaceBackgroundClass="bg-sparkle-bg"
             shouldStretchPreviewBody={shouldStretchPreviewBody}
             previewContent={renderPreviewBody(true)}
             scrollContainerRef={markdownScrollContainerRef}
         />
     )
 
-    const expandedRightInspector = rightPanelOpen ? (
+    const expandedRightInspector = isExpanded && rightPanelOpen ? (
         <Suspense fallback={<PreviewSidebarFallback label="Loading inspector…" />}>
             <PreviewContextSidebar
                 filePath={file.path}
                 fileType={file.type}
                 language={file.language}
-                content={mode === 'edit' ? draftContent : sourceContent}
+                content={mode === 'edit' || editableMarkdown ? draftContent : sourceContent}
                 gitDiffSummary={gitDiffSummary}
                 mode={mode}
                 isDirty={isDirty}
@@ -349,6 +390,7 @@ export function PreviewModalLayout(props: PreviewModalLayoutProps) {
 
     const fileNavigationSidebar = (
         <Suspense fallback={<PreviewSidebarFallback label="Loading navigator…" />}>
+            <ViewerNavigator layout={props} editor={previewEditorPath === file.path ? previewEditor : null}>
             <PreviewNavigationSidebar
                 file={file}
                 projectPath={projectPath}
@@ -359,32 +401,37 @@ export function PreviewModalLayout(props: PreviewModalLayoutProps) {
                 onRevealTargetHandled={onNavigatorRevealHandled}
                 variant="sidebar"
             />
+            </ViewerNavigator>
         </Suspense>
     )
-    const navigationSidebar = navigationSidebarOverride ?? fileNavigationSidebar
+    const navigationSidebar = (leftPanelOpen || navigatorVisited) && (navigationSidebarOverride ?? fileNavigationSidebar)
 
     const modalContent = (
         <div
+            ref={frame}
+            tabIndex={-1}
+            aria-label={file.displayName || file.name}
+            data-viewer-docked={docked || undefined}
             className={cn(
-                'flex transition-[background-color,padding,backdrop-filter] duration-320 ease-[cubic-bezier(0.16,1,0.3,1)]',
-                isWindowShell
+                'viewer-frame flex outline-none',
+                docked ? 'viewer-docked bg-sparkle-bg' : isWindowShell
                     ? 'min-h-0 flex-1 items-stretch justify-stretch bg-sparkle-bg'
                     : isExpanded
                         ? 'fixed left-0 right-0 bottom-0 top-[34px] z-[45] items-stretch justify-stretch bg-sparkle-bg'
                         : 'fixed inset-0 z-[80] items-center justify-center bg-black/70 backdrop-blur-md'
             )}
             data-preview-expanded={isExpanded ? 'true' : 'false'}
-            onClick={!isWindowShell && !isExpanded ? handleCloseRequest : undefined}
-            style={!isWindowShell && !isExpanded ? { animation: 'fadeIn 0.18s ease-out' } : undefined}
+            onClick={!docked && !isWindowShell && !isExpanded ? handleCloseRequest : undefined}
+            style={!docked && !isWindowShell && !isExpanded ? { animation: 'fadeIn 0.12s ease-out' } : undefined}
             onWheel={(event) => event.stopPropagation()}
         >
             <div
                 className={cn(
                     'flex flex-col overflow-hidden',
-                    isWindowShell
-                        ? 'min-h-0 w-full flex-1 bg-sparkle-card'
+                    isWindowShell || docked
+                        ? 'min-h-0 w-full flex-1 bg-sparkle-bg'
                         : 'will-change-[opacity,width,height,max-width,max-height,border-radius,margin,box-shadow,border-color] transition-[width,max-width,height,max-height,border-radius,margin,box-shadow,border-color,opacity] duration-320 ease-[cubic-bezier(0.16,1,0.3,1)]',
-                    !isWindowShell && (
+                    !isWindowShell && !docked && (
                         isExpanded
                             ? 'bg-sparkle-card h-full w-full max-h-none max-w-none opacity-100 m-0 rounded-none border-0 shadow-none'
                             : isMediaFile
@@ -393,87 +440,22 @@ export function PreviewModalLayout(props: PreviewModalLayoutProps) {
                     )
                 )}
                 onClick={!isWindowShell && !isExpanded ? (event => event.stopPropagation()) : undefined}
-                style={isWindowShell ? undefined : modalStyle}
+                style={isWindowShell || docked ? undefined : modalStyle}
             >
-                {!isExpanded ? previewHeaderNode : null}
-                {!isExpanded && saveError ? <div className="border-b border-red-500/20 bg-red-500/10 px-4 py-2 text-xs text-red-200">{saveError}</div> : null}
-
-                {isExpanded ? (
-                    <PreviewExpandedWorkspace
-                        header={previewHeaderNode}
-                        saveError={saveError}
-                        leftPanelOpen={leftPanelOpen}
-                        leftPanelWidth={leftPanelWidth}
-                        rightPanelOpen={rightPanelOpen}
-                        rightPanelWidth={rightPanelWidth}
-                        isResizingPanels={isResizingPanels}
-                        leftSidebar={navigationSidebar}
-                        previewArea={expandedPreviewArea}
-                        rightInspector={expandedRightInspector}
-                    />
-                ) : (
-                    <div className="relative flex min-h-0 min-w-0 flex-1">
-                        {windowedNavigatorEnabled && leftPanelOpen ? <button type="button" onClick={() => setLeftPanelOpen(false)} className="absolute inset-0 z-10 hidden bg-black/45 max-[720px]:block" aria-label="Close file navigator" /> : null}
-                        {windowedNavigatorEnabled ? (
-                            <aside
-                                className={cn(
-                                    'relative flex shrink-0 flex-col overflow-hidden border-r transition-[width,opacity,transform,border-color] ease-out',
-                                    'max-[720px]:absolute max-[720px]:inset-y-0 max-[720px]:left-0 max-[720px]:z-20 max-[720px]:shadow-2xl',
-                                    isResizingPanels ? 'duration-0' : 'duration-200',
-                                    leftPanelOpen
-                                        ? 'translate-x-0 border-white/[0.06] bg-sparkle-card opacity-100'
-                                        : 'pointer-events-none -translate-x-2 border-transparent opacity-0'
-                                )}
-                                style={{ width: leftPanelOpen ? `${leftPanelWidth}px` : '0px' }}
-                            >
-                                {navigationSidebar}
-                                <div
-                                    data-preview-resize-side="left"
-                                    role="separator"
-                                    aria-orientation="vertical"
-                                    aria-label="Resize file navigator"
-                                    tabIndex={0}
-                                    className={cn(
-                                        'group absolute -right-1 top-0 z-30 h-full w-3 cursor-col-resize bg-transparent transition-colors',
-                                        leftPanelOpen ? 'hover:bg-white/[0.03]' : 'pointer-events-none'
-                                    )}
-                                    title="Resize file navigator"
-                                >
-                                    <div
-                                        data-preview-resize-side="left"
-                                        className="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-transparent transition-colors duration-150 group-hover:bg-[var(--accent-primary)]/45"
-                                    />
-                                </div>
-                            </aside>
-                        ) : null}
-                        <div ref={previewSurfaceRef} className="group/preview relative min-h-0 min-w-0 flex-1">
-                            <div
-                                ref={markdownScrollContainerRef}
-                                className={cn(
-                                    'h-full w-full custom-scrollbar flex items-stretch justify-center',
-                                    previewSurfaceBackgroundClass,
-                                    isMediaFile || isDirectory || mode === 'edit'
-                                        ? 'p-0'
-                                        : flushResponsiveHtmlPreview
-                                            ? 'p-0'
-                                            : (isCompactHtmlViewport ? 'p-2 sm:p-3' : 'p-4'),
-                                    mode === 'edit' || isCsv || isHtml || isMediaFile || isDirectory
-                                        ? 'overflow-hidden'
-                                        : 'overflow-auto'
-                                )}
-                                style={{ overscrollBehavior: 'contain' }}
-                            >
-                                <div
-                                    className={cn('w-full flex flex-col', shouldStretchPreviewBody ? 'h-full min-h-0' : 'min-h-full')}
-                                >
-                                    <div className={cn(shouldStretchPreviewBody && 'min-h-0', shouldStretchPreviewBody ? 'h-full' : '', centerHtmlRenderedPreview ? 'flex items-center justify-center' : '')}>
-                                        {renderPreviewBody(false)}
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                )}
+                <PreviewExpandedWorkspace
+                    header={previewHeaderNode}
+                    saveError={saveError}
+                    navigatorEnabled={navigatorEnabled}
+                    closeNavigator={() => setLeftPanelOpen(false)}
+                    leftPanelOpen={leftPanelOpen}
+                    leftPanelWidth={leftPanelWidth}
+                    rightPanelOpen={isExpanded && rightPanelOpen}
+                    rightPanelWidth={rightPanelWidth}
+                    isResizingPanels={isResizingPanels}
+                    leftSidebar={navigationSidebar}
+                    previewArea={<OfficeToolbarSlot.Provider value={officeSlot}>{expandedPreviewArea}</OfficeToolbarSlot.Provider>}
+                    rightInspector={expandedRightInspector}
+                />
             </div>
             <PreviewModalDialogs
                 fileName={file.name}

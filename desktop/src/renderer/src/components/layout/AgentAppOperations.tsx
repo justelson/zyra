@@ -23,7 +23,7 @@ function validateConfiguration(patch: Record<string, unknown>, current: ChatComp
     if (patch.model === undefined && patch.effort === undefined) return state
     const models = assistantStore.getState().snapshot.knownModels
     const model = models.find(model => model.id === state.model)
-    if (!model) throw new Error('The selected model is unavailable. Refresh models; no replacement was selected.')
+    if (!model) throw new Error('The selected model is unavailable. The list updates automatically. No replacement was selected.')
     const supported = getAssistantModelReasoningChoices(model)
     if (state.effort && !(supported.length ? supported : ['off']).includes(state.effort as AssistantReasoningEffort)) throw new Error('That effort is unsupported by the selected model. No value was coerced.')
     return state

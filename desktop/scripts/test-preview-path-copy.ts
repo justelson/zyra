@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 const root = '../src/renderer/src/components/ui/file-preview/'
-for (const file of ['PreviewModalHeader.tsx', 'PreviewExpandedHeaderBar.tsx']) {
+for (const file of ['PreviewModalHeader.tsx', 'AttachedSelection.tsx']) {
     const source = readFileSync(new URL(root + file, import.meta.url), 'utf8')
     assert.doesNotMatch(source, /navigator\.clipboard/, `${file} must not copy through the unfocused opener document`)
-    assert.match(source, /usePreviewPathCopy\(file\.path\)/)
+    assert.match(source, file === 'AttachedSelection.tsx' ? /usePreviewPathCopy\(selection\.text\)/ : /usePreviewPathCopy\(file\.path\)/)
 }
 const { copyPreviewPath } = await import('../src/renderer/src/components/ui/file-preview/copy-preview-path')
 const calls: string[] = []

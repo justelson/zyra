@@ -80,7 +80,7 @@ const markdownComponentSets = new Map<string, ReturnType<typeof createMarkdownCo
 const pendingPreparation = new Map<string, MarkdownRendererProps>()
 let preparationIdleId: number | null = null
 
-function markdownUrlTransform(href: string): string {
+export function markdownUrlTransform(href: string): string {
     const rewrittenHref = rewriteMarkdownFileUriHref(href) ?? href
     const normalizedHref = normalizeMarkdownHref(rewrittenHref)
     return isWindowsPathHref(normalizedHref) ? normalizedHref : defaultUrlTransform(normalizedHref)
@@ -142,7 +142,7 @@ function readElementText(node: Element): string {
 const AUTO_PATH_BLOCKED_TAGS = new Set(['a', 'code', 'pre', 'script', 'style'])
 const AUTO_PATH_TOKEN_REGEX = /[^\s<>"'`]+/g
 
-function splitAutoPathText(value: string): Array<{ type: 'text'; value: string } | Element> {
+export function splitAutoPathText(value: string): Array<{ type: 'text'; value: string } | Element> {
     const children: Array<{ type: 'text'; value: string } | Element> = []
     let cursor = 0
     for (const match of value.matchAll(AUTO_PATH_TOKEN_REGEX)) {

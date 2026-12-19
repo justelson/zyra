@@ -6,6 +6,7 @@ type PreviewExpandedPreviewAreaProps = {
     centerHtmlRenderedPreview: boolean
     isCompactHtmlViewport: boolean
     overflowLocked: boolean
+    padded: boolean
     surfaceBackgroundClass: string
     shouldStretchPreviewBody: boolean
     previewContent: ReactNode
@@ -17,6 +18,7 @@ export function PreviewExpandedPreviewArea({
     centerHtmlRenderedPreview,
     isCompactHtmlViewport,
     overflowLocked,
+    padded,
     surfaceBackgroundClass,
     shouldStretchPreviewBody,
     previewContent,
@@ -36,7 +38,7 @@ export function PreviewExpandedPreviewArea({
                     'h-full w-full custom-scrollbar flex',
                 surfaceBackgroundClass,
                     centerHtmlRenderedPreview ? 'items-center justify-center' : 'items-stretch justify-start',
-                    isCompactHtmlViewport ? 'p-2 sm:p-3' : 'p-0',
+                    isCompactHtmlViewport ? 'p-2 sm:p-3' : padded ? 'p-4' : 'p-0',
                     overflowLocked ? 'overflow-hidden' : 'overflow-auto'
                 )}
                 style={{ overscrollBehavior: 'contain' }}

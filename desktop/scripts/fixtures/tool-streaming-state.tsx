@@ -56,16 +56,28 @@ export async function checkToolStreamingState(root: Root): Promise<string[]> {
     await render([])
     flushSync(() => root.render(<TimelineToolCallList activities={[a]} toolOutputDefaultMode="expanded" />))
     await wait()
-    check(outputOpen(), 'An untouched live command still follows the expanded output setting')
+    check(batch()?.getAttribute('aria-expanded') === 'false' && !tool(), 'The first live command cannot expose its auto-expanded output')
+    await click(batch())
+    check(outputOpen(), 'An untouched live command still follows the expanded output setting inside the opened batch')
     flushSync(() => root.render(<TimelineToolCallList activities={[command(a.id)]} toolOutputDefaultMode="expanded" />))
     await wait(650)
     check(!outputOpen(), 'An untouched auto-expanded command retains normal completion collapse')
 
-    await render([]); await render([a]); await render([command(a.id)])
+    await render([]); await render([a]); await click(batch()); await render([command(a.id)])
     await click(tool()); await wait(600)
     check(outputOpen(), 'Opening output during the completion delay cancels its pending automatic collapse')
 
-    await render([]); await render([a]); await click(tool())
+    await render([]); await render([a])
+    const firstBatch = batch()!
+    await click(firstBatch); await click(firstBatch)
+    const saved = { ...command(a.id), payload: { ...command(a.id).payload, output: undefined, historyBodyRef: {
+        version: 1, canonicalChatId: 'synthetic', entryIndex: 0, entryId: 'entry-0', entrySha256: 'a'.repeat(64)
+    } } }
+    for (const frame of [[a], [saved], [command(a.id)], [command(a.id), b]]) {
+        await render(frame)
+        check(batch() === firstBatch && firstBatch.getAttribute('aria-expanded') === 'false' && !tool(), 'Manual collapse survives hydration and additional tools')
+    }
+    await render([]); await render([a]); await click(batch()); await click(tool())
     const single = tool()!; single.focus()
     await render([a, b])
     check(tool() === single && document.activeElement === single && outputOpen(), 'A second ordinary action preserves the tool DOM, open state and focus')
@@ -79,7 +91,7 @@ export async function checkToolStreamingState(root: Root): Promise<string[]> {
     check(oldBatch.isConnected && oldBatch.getAttribute('aria-expanded') === 'true' && document.activeElement === oldBatch, 'A new outer group preserves an expanded control group and focus')
     check(batch()?.getAttribute('aria-expanded') === 'true', 'A new outer group keeps an actively read control group visible')
 
-    await render([]); await render([control('single-control')])
+    await render([]); await render([control('single-control')]); await click(batch())
     const singleControl = document.querySelector<HTMLButtonElement>('[data-assistant-typed-action] button')!
     await click(singleControl); singleControl.focus()
     await render([control('single-control'), control('next-control')])
@@ -91,7 +103,7 @@ export async function checkToolStreamingState(root: Root): Promise<string[]> {
         flushSync(() => root.render(<div style={{ height: 720, width: 900 }}><textarea id="stream-draft" defaultValue="Keep this draft" /><iframe id="stream-page" title="Synthetic browser page" /><AssistantTimeline threadId="stream-fixture" windowKey="stream-fixture" isWorking messages={timelineMessages} activities={activities} assistantToolOutputDefaultMode="collapsed" scrollContainerRef={scrollContainerRef} /></div>))
         await wait(500)
     }
-    await renderTimeline([a]); await click(tool())
+    await renderTimeline([a]); await click(batch()); await click(tool())
     const fullSingle = tool()!; fullSingle.focus()
     const fullText = document.querySelector('[data-assistant-tool-call] pre > span > span')!.firstChild!
     const fullRange = document.createRange(); fullRange.setStart(fullText, 10); fullRange.setEnd(fullText, 35)

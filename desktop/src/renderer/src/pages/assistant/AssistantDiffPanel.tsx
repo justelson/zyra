@@ -70,6 +70,8 @@ import {
     toAssistantUtilityDiffSelection
 } from './assistant-utility-state-capsules'
 
+import { attachmentBelongsToChat, type InspectorAttachment } from './assistant-attachment-navigation'
+
 const AssistantTurnReview = lazy(async () => ({
     default: (await import('./AssistantTurnReview')).AssistantTurnReview
 }))
@@ -225,6 +227,14 @@ export const AssistantDiffPanel = memo(function AssistantDiffPanel(props: {
     const [visualizationTarget, setVisualizationTarget] = useState<{ id: string; version: number; threadId?: string }>()
     const [resourceDrillDownTurnId, setResourceDrillDownTurnId] = useState<string | null>(null)
     const [resourceDrillDownDiff, setResourceDrillDownDiff] = useState<AssistantDiffTarget | null>(null)
+    const [attachment, setAttachment] = useState<InspectorAttachment | null>(null)
+    const attachmentGuard = useRef<((intent: () => void) => void) | null>(null)
+    const registerAttachmentGuard = useCallback((guard: (intent: () => void) => void) => {
+        attachmentGuard.current = guard
+        return () => { if (attachmentGuard.current === guard) attachmentGuard.current = null }
+    }, [])
+    const closeAttachment = useCallback(() => setAttachment(null), [])
+    const visibleAttachment = attachment && attachmentBelongsToChat(attachment, sessionId, threadId) ? attachment : null
     const [explorerViewCapsule, setExplorerViewCapsule] = useState<AssistantUtilityExplorerStateCapsule | null>(null)
     const [filesShellLaunchRoot, setFilesShellLaunchRoot] = useState<{ workspaceKey: string; folderPath: string } | null>(null)
     const [controlState, setControlState] = useState<ControlStateSnapshot | null>(null)
@@ -352,6 +362,7 @@ export const AssistantDiffPanel = memo(function AssistantDiffPanel(props: {
         setHydrationCapsules({})
         setResourceDrillDownTurnId(null)
         setResourceDrillDownDiff(null)
+        setAttachment(null)
         setExplorerViewCapsule(null)
         utilityTabIdByWorkspaceIdRef.current.clear()
         capsuleByUtilityTabIdRef.current.clear()
@@ -379,6 +390,7 @@ export const AssistantDiffPanel = memo(function AssistantDiffPanel(props: {
         processedFilesShellLaunchRequestRef.current = filesShellLaunchRequest.id
         setFilesShellLaunchRoot({ workspaceKey: browserWorkspaceKey, folderPath: filesShellLaunchRequest.folderPath })
         setHydrationCapsules((current) => ({ ...current, [EXPLORER_TAB.id]: capsule }))
+        setAttachment(null)
         setExplorerViewCapsule(capsule)
         setWorkspaceTabs((current) => current.some((tab) => tab.id === EXPLORER_TAB.id)
             ? current
@@ -839,7 +851,7 @@ export const AssistantDiffPanel = memo(function AssistantDiffPanel(props: {
         setWorkspaceTabs((current) => reorderAssistantInspectorWorkspaceTabs(current, fromTabId, toTabId))
     }, [])
 
-    const handleCloseTab = useCallback((tabId: string, options?: { transferred?: boolean }) => {
+    const commitCloseTab = useCallback((tabId: string, options?: { transferred?: boolean }) => {
         const currentWorkspaceTabs = workspaceTabsRef.current
         const closingIndex = currentWorkspaceTabs.findIndex((tab) => tab.id === tabId)
         const closingTab = currentWorkspaceTabs[closingIndex]
@@ -861,7 +873,7 @@ export const AssistantDiffPanel = memo(function AssistantDiffPanel(props: {
             setReviewTurnId(null)
             setFocusedDiffRequestId(null)
         }
-        if (closingTab.kind === 'explorer') setExplorerViewCapsule(null)
+        if (closingTab.kind === 'explorer') { setAttachment(null); setExplorerViewCapsule(null) }
         if (closingTab.kind === 'browser') setBrowserNavigationRequest(null)
         if (next.length === 0) {
             persistAssistantInspectorWorkspaceState(browserWorkspaceKey, { version: 1, activeTabId: '', tabs: [] })
@@ -877,6 +889,13 @@ export const AssistantDiffPanel = memo(function AssistantDiffPanel(props: {
             if (fallback.kind === 'review' && reviewTurnId) selectTurn(reviewTurnId)
         }
     }, [browserWorkspaceKey, onClose, reviewTurnId, selectTurn])
+
+    const handleCloseTab = useCallback((tabId: string, options?: { transferred?: boolean }) => {
+        if (tabId !== EXPLORER_TAB.id || !attachmentGuard.current) return commitCloseTab(tabId, options)
+        attachmentGuard.current(() => commitCloseTab(tabId, options))
+        // If confirmation is pending, bring its editor into view.
+        if (workspaceTabsRef.current.some(tab => tab.id === tabId)) setActiveTabId(tabId)
+    }, [commitCloseTab])
 
     useEffect(() => subscribeAssistantInspectorNavigation(request => {
         if (!isAssistantInspectorNavigationForChat(request, sessionId, threadId)) return
@@ -903,6 +922,11 @@ export const AssistantDiffPanel = memo(function AssistantDiffPanel(props: {
             if (request.toggle && existing && open && activeTabIdRef.current === existing.id) {
                 handleCloseTab(existing.id)
                 return
+            }
+            if (request.workspace === 'explorer' && request.attachment) {
+                const next = request.attachment
+                if (attachmentGuard.current) attachmentGuard.current(() => setAttachment(next))
+                else setAttachment(next)
             }
             // A deep link must update the selection even if the tab is already active.
             if (request.workspace === 'resources' && request.visualization) {
@@ -1347,6 +1371,9 @@ export const AssistantDiffPanel = memo(function AssistantDiffPanel(props: {
 
                 <InspectorWorkspaceSurface kind="explorer" mounted={filesOpen} open={open} active={activeWorkspaceTab?.kind === 'explorer'} fallback={<PreviewTreeSkeleton />}>
                     <AssistantFilesWorkspace
+                                attachment={visibleAttachment}
+                                onCloseAttachment={closeAttachment}
+                                registerAttachmentGuard={registerAttachmentGuard}
                                 sessionId={sessionId || undefined}
                                 turns={turns}
                                 onOpenChange={handleOpenResourceDiff}

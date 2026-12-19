@@ -1,0 +1,30 @@
+.voice-editor {
+    position: relative;
+    border: 1px solid var(--surface-divider);
+    border-radius: 18px;
+    background: color-mix(in srgb, var(--color-card) 97%, transparent);
+    box-shadow: 0 18px 54px #0004, inset 0 1px 0 #ffffff0b;
+    backdrop-filter: blur(12px);
+    transition: border-color .18s;
+}
+.voice-editor:has([data-composer-text-input]:focus) { border-color: color-mix(in srgb, var(--accent-primary) 58%, transparent); }
+.voice-action {
+    display: inline-grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    background: var(--surface-active);
+    color: var(--color-text-secondary);
+}
+.voice-action[aria-pressed=true] { color: var(--accent-primary); background: color-mix(in srgb, var(--accent-primary) 18%, transparent); }
+.voice-action.end-voice { background: rgb(239 68 68 / 16%); color: color-mix(in srgb, #ef4444 68%, var(--color-text)); }
+.voice-action.send-voice { background: var(--accent-primary); color: var(--accent-contrast); }
+.voice-action:hover { filter: brightness(1.2); }
+.voice-action:disabled { opacity: .45; }
+.voice-action:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
+@container (max-width: 390px) {
+    .voice-controls .assistant-composer-footer-model-label { display: none; }
+    .voice-controls .assistant-composer-footer-actions { gap: 4px; }
+    .voice-action { width: 32px; height: 32px; }
+}

@@ -1,12 +1,12 @@
 // @refresh reset
+import { AssistantAttachmentOpener } from './AssistantAttachmentOpener'
 import { useAssistantClipboardAttachmentResolution } from './useAssistantClipboardAttachmentResolution'
 import { readSentAttachmentPreview } from './assistant-sent-attachment-previews'
 import { isPendingAssistantUserMessage } from './useAssistantPendingMessages'
-import { memo, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { memo, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Check, ChevronDown, ChevronRight, Copy, Gauge, Loader2, RotateCcw, Trash2 } from 'lucide-react'
 import type { AssistantActivity, AssistantMessage, AssistantPendingUserInput, AssistantProposedPlan, AssistantSessionTurnUsageEntry } from '@shared/assistant/contracts'
 import type { ComposerContextFile } from './assistant-composer-types'
-import type { PreviewOpenOptions } from '@/components/ui/file-preview/types'
 import { useSettings, type AssistantChatDisplayMode, type AssistantTextStreamingMode } from '@/lib/settings'
 import MarkdownRenderer from '@/components/ui/MarkdownRenderer'
 import { AnimatedHeight } from '@/components/ui/AnimatedHeight'
@@ -471,28 +471,6 @@ export const TimelineModelNotice = memo(({ activity }: { activity: AssistantActi
     )
 })
 
-function getAttachmentPreviewTarget(attachmentName: string, attachmentPath: string): { name: string; ext: string } {
-    const sourceName = String(attachmentName || '').trim() || String(attachmentPath || '').split(/[\\/]/).pop() || 'attachment'
-    const pathName = String(attachmentPath || '').split(/[\\/]/).pop() || ''
-    const sourceDotIndex = sourceName.lastIndexOf('.')
-    if (sourceDotIndex > 0 && sourceDotIndex < sourceName.length - 1) {
-        return {
-            name: sourceName,
-            ext: sourceName.slice(sourceDotIndex + 1).toLowerCase()
-        }
-    }
-
-    const pathDotIndex = pathName.lastIndexOf('.')
-    if (pathDotIndex > 0 && pathDotIndex < pathName.length - 1) {
-        return {
-            name: sourceName,
-            ext: pathName.slice(pathDotIndex + 1).toLowerCase()
-        }
-    }
-
-    return { name: sourceName, ext: '' }
-}
-
 type CompactLiveNarrationSnapshot = {
     key: string
     text: string
@@ -532,7 +510,6 @@ export const TimelineMessage = memo(({
     peerReply,
     onRequestDelete,
     onOpenFilePath = undefined,
-    onOpenAttachmentPreview = undefined,
     filePath = null,
     onInternalLinkClick,
     onLinkNotice
@@ -551,11 +528,6 @@ export const TimelineMessage = memo(({
     peerReply?: AssistantPeerReply
     onRequestDelete?: (message: AssistantMessage) => void
     onOpenFilePath?: (filePath: string) => Promise<void> | void
-    onOpenAttachmentPreview?: (
-        file: { name: string; path: string },
-        ext: string,
-        options?: PreviewOpenOptions
-    ) => Promise<void> | void
     filePath?: string | null
     onInternalLinkClick?: (href: string) => Promise<boolean | void> | boolean | void
     onLinkNotice?: (message: string, tone: 'info' | 'error') => void
@@ -573,6 +545,7 @@ export const TimelineMessage = memo(({
     const clipboardAttachmentRecovery = clipboardResolution.recovery
     const [copied, setCopied] = useState(false)
     const [nowIso, setNowIso] = useState(() => new Date().toISOString())
+    const openAttachment = useContext(AssistantAttachmentOpener)
     const [previewAttachment, setPreviewAttachment] = useState<ComposerContextFile | null>(null)
     const usesProviderNativeStreaming = message.modality === 'voice'
     const assistantTextPresentation = useAssistantVisibleText({
@@ -810,33 +783,22 @@ export const TimelineMessage = memo(({
                                     && isClipboardAttachmentReference(attachment.path)
                                     && !resolvedAttachmentPath
                                 const attachmentRecoveryState = clipboardAttachmentRecovery[attachment.id]
-                                const previewTarget = resolvedAttachmentPath ? getAttachmentPreviewTarget(attachment.name, resolvedAttachmentPath) : null
-                                const canPreviewInlineText = Boolean(
-                                    attachment.content
-                                    && !isImage && !isVideo
-                                )
                                 const audio = attachment.type === 'AUDIO' || attachment.mime?.startsWith('audio/')
-                                const office = attachment.type === 'FILE' && isOfficeAttachment({ path: resolvedAttachmentPath || '' })
-                                const binaryPreview = isVideo || audio || office
-                                const previewAttachmentFile: ComposerContextFile | null = binaryPreview && resolvedAttachmentPath ? {
-                                    id: attachment.id, path: resolvedAttachmentPath, name: attachment.displayName,
-                                    kind: isVideo ? 'video' : 'file',
-                                    mimeType: audio && !attachment.mime?.startsWith('audio/') ? 'audio/*' : attachment.mime || (isVideo ? 'video/mp4' : undefined),
+                                const binaryPreview = isVideo || audio || isOfficeAttachment({ path: previewPath || '' })
+                                const previewFile: ComposerContextFile = {
+                                    id: attachment.id, path: previewPath || attachment.path || '', name: attachment.displayName,
+                                    kind: isImage ? 'image' : isVideo ? 'video' : binaryPreview ? 'file' : attachment.type === 'CODE' ? 'code' : 'doc',
+                                    mimeType: audio && !attachment.mime?.startsWith('audio/') ? 'audio/*' : attachment.mime || undefined,
                                     sizeBytes: attachment.size ? Number.parseInt(attachment.size, 10) : undefined,
-                                    source: attachment.isClipboard ? 'paste' : 'manual'
-                                } : canPreviewInlineText
-                                    ? {
-                                        id: attachment.id,
-                                        path: attachment.path || attachment.displayName,
-                                        name: attachment.displayName,
-                                        mimeType: attachment.mime || 'text/plain',
-                                        kind: attachment.type === 'CODE' ? 'code' : 'doc',
-                                        content: attachment.content || '',
-                                        previewText: attachment.preview || undefined,
-                                        sizeBytes: attachment.size ? Number.parseInt(attachment.size, 10) : undefined,
-                                        source: 'paste' as const
-                                    }
-                                    : null
+                                    source: attachment.isClipboard ? 'paste' : 'manual',
+                                    previewDataUrl: sentPreview?.previewDataUrl,
+                                    content: attachment.content || undefined, previewText: attachment.preview || undefined
+                                }
+                                const open = () => {
+                                    if (openAttachment) openAttachment(previewFile)
+                                    else if (previewPath && !binaryPreview && onOpenFilePath) void onOpenFilePath(previewPath)
+                                    else setPreviewAttachment(previewFile)
+                                }
                                 const recoveryButton = unresolvedClipboardMedia && attachmentRecoveryState === 'error' ? (
                                     <button type="button" onClick={async () => {
                                         const result = await clipboardResolution.retry(attachment.id, attachment.path || '')
@@ -853,17 +815,14 @@ export const TimelineMessage = memo(({
                                             name={attachment.displayName} src={imageSrc} previewSrc={sentPreview?.previewDataUrl}
                                             pending={unresolvedClipboardMedia || isPendingAssistantUserMessage(message)}
                                             widthClassName="w-[116px]" heightClassName="h-[84px]"
-                                            onClick={(onOpenAttachmentPreview || onOpenFilePath) && previewPath ? () => {
-                                                if (onOpenAttachmentPreview && previewTarget) { void onOpenAttachmentPreview({ name: previewTarget.name, path: previewPath }, previewTarget.ext); return }
-                                                void onOpenFilePath?.(previewPath)
-                                            } : undefined}
+                                            onClick={open}
                                         />
                                         {recoveryButton}
                                         </div>
                                     ) : unresolvedClipboardMedia ? (
                                         <div key={attachment.id} className="flex w-[116px] flex-col gap-1.5" aria-busy={attachmentRecoveryState !== 'error'}>
                                             <AssistantFileAttachmentCard pending={isPendingAssistantUserMessage(message) || attachmentRecoveryState !== 'error'} widthClassName="w-[116px]" name={attachment.displayName} contentType={attachment.type}
-                                                category={isVideo ? 'video' : 'image'} pathLabel={attachmentRecoveryState === 'error' ? 'Cached attachment unavailable' : 'Loading attachment'} />
+                                                category={isVideo ? 'video' : 'image'} onClick={open} pathLabel={attachmentRecoveryState === 'error' ? 'Cached attachment unavailable' : 'Loading attachment'} />
                                             {recoveryButton}
                                         </div>
                                     ) : attachment.isClipboard && !isImage && !binaryPreview ? (
@@ -871,7 +830,7 @@ export const TimelineMessage = memo(({
                                             pending={isPendingAssistantUserMessage(message)}
                                             key={attachment.id}
                                             widthClassName="w-[108px]"
-                                            onClick={previewAttachmentFile ? () => setPreviewAttachment(previewAttachmentFile) : undefined}
+                                            onClick={open}
                                             previewText={attachment.content || attachment.preview}
                                         />
                                     ) : (
@@ -884,20 +843,7 @@ export const TimelineMessage = memo(({
                                             category={isVideo ? 'video' : attachment.type === 'CODE' ? 'code' : 'doc'}
                                             pathLabel={attachment.isClipboard ? null : attachment.path}
                                             previewText={attachment.preview}
-                                            onClick={
-                                                binaryPreview && previewAttachmentFile ? () => setPreviewAttachment(previewAttachmentFile)
-                                                    : resolvedAttachmentPath && (onOpenAttachmentPreview || onOpenFilePath)
-                                                    ? () => {
-                                                        if (onOpenAttachmentPreview && previewTarget) {
-                                                            void onOpenAttachmentPreview({ name: previewTarget.name, path: resolvedAttachmentPath }, previewTarget.ext)
-                                                            return
-                                                        }
-                                                        void onOpenFilePath?.(resolvedAttachmentPath)
-                                                    }
-                                                    : previewAttachmentFile
-                                                        ? () => setPreviewAttachment(previewAttachmentFile)
-                                                        : undefined
-                                            }
+                                            onClick={open}
                                         />
                                     )
                                 )
@@ -948,7 +894,6 @@ export const TimelineMessage = memo(({
         && areAssistantPeerRepliesEqual(prev.peerReply, next.peerReply)
         && prev.onRequestDelete === next.onRequestDelete
         && prev.onOpenFilePath === next.onOpenFilePath
-        && prev.onOpenAttachmentPreview === next.onOpenAttachmentPreview
         && prev.filePath === next.filePath
         && prev.onInternalLinkClick === next.onInternalLinkClick
         && prev.onLinkNotice === next.onLinkNotice

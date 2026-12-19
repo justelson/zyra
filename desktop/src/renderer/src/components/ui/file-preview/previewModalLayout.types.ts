@@ -6,6 +6,7 @@ import { VIEWPORT_PRESETS, type ViewportPreset } from './viewport'
 export type PreviewModalLayoutProps = {
     file: PreviewFile
     shellMode?: 'modal' | 'window'
+    workspaceAnchor?: RefObject<HTMLElement | null>
     loading?: boolean
     truncated?: boolean
     size?: number

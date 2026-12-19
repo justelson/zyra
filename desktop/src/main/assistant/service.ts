@@ -1,6 +1,6 @@
 import { noPreview } from './prediction-previews'
 import { PromptPredictions } from './prompt-prediction'
-import { canonicalCatalogConfigPatch, canonicalServiceTier } from './canonical-live-sync'
+import { canonicalCatalogConfigPatch, canonicalServiceTier, composerCodexTier, voiceSpeedFromThread } from './canonical-live-sync'
 import { findSupersededRuntimeCompactionIds } from './compaction-reconciliation'
 import { readUserTurnRootMessageId } from '../../../../src/user-turn-continuity.mjs'
 import { findCanonicalChatRecords, isImportedChat } from '../../shared/assistant/chat-identity'
@@ -127,6 +127,7 @@ import { isAssistantTitleGenerationPrompt } from '../../shared/assistant/title-g
 import { AssistantTextDeltaBuffer } from './assistant-text-delta-buffer'
 import { AssistantActivityDeltaBuffer } from './assistant-activity-delta-buffer'
 import { ChatGptRealtimeVoiceRuntime } from './codex-realtime-voice'
+import { prepareAssistantPromptImages, type PreparedAssistantPromptImage } from './prompt-images'
 import { normalizeInstructorRealtimeMessage } from './codex-realtime-voice-contract'
 import { ConversationGateway } from './foreground/conversation-gateway'
 import { ForegroundControllerPersistence } from './foreground/foreground-controller-persistence'
@@ -267,7 +268,7 @@ type ActiveCanonicalVoice = {
 type VoiceStrongRequest = Pick<
     Extract<RealtimeDomainEvent, { type: 'realtime.delegation.requested' }>,
     'adapterSessionId' | 'conversationId' | 'providerItemId' | 'text'
->
+> & { attachmentContext?: string; images?: PreparedAssistantPromptImage[] }
 
 type AcceptedVoiceStrongRequest = VoiceStrongRequest & {
     sessionId: string
@@ -850,7 +851,8 @@ export class AssistantService {
                 executionConfiguration: {
                     model: record.thread.model, effort: record.thread.thinking || 'low',
                     runtimeMode: record.thread.runtimeMode, interactionMode: record.thread.interactionMode,
-                    profile: record.thread.profile || 'default'
+                    profile: record.thread.profile || 'default',
+                    serviceTier: voiceSpeedFromThread(record.thread)
                 }
             }, owner)
             if ('adapterSessionId' in started && typeof started.adapterSessionId === 'string') this.mobileVoicePresence.activate({ owner, adapterSessionId: started.adapterSessionId,
@@ -1874,7 +1876,21 @@ export class AssistantService {
             await this.connectSessionRuntime(record.session, record.thread)
         }
         const { sessionId: _sessionId, threadId: _threadId, ...patch } = input
+        const call = this.activeCanonicalVoice
         await this.runtime.configureSession(runtimeId, patch)
+        // Only a confirmed change on the same call applies to future delegations.
+        // Already accepted requests own their configuration snapshots.
+        if (call && call === this.activeCanonicalVoice && call.sessionId === input.sessionId && call.localThreadId === input.threadId) {
+            const next = { ...call.executionConfiguration }
+            if (patch.model !== undefined) next.model = patch.model
+            if (patch.effort !== undefined) next.effort = patch.effort
+            if (patch.runtimeMode !== undefined) next.runtimeMode = patch.runtimeMode
+            if (patch.codexServiceTier !== undefined) {
+                next.serviceTier = patch.codexServiceTier === 'priority' ? 'fast' : patch.codexServiceTier === 'ultrafast' ? 'ultrafast' : undefined
+            }
+            if (!next.model.startsWith('openai-codex/')) delete next.serviceTier
+            call.executionConfiguration = next
+        }
         return { success: true as const }
     }
 
@@ -2168,7 +2184,7 @@ export class AssistantService {
         }
     }
 
-    async sendRealtimeVoiceMessage(input: AssistantSendRealtimeVoiceMessageInput, senderId: number) {
+    async sendRealtimeVoiceMessage(input: AssistantSendRealtimeVoiceMessageInput, senderId: number, options?: { desktopAttachments: true }) {
         if (!Number.isSafeInteger(senderId)) throw new Error('Voice owner identity is invalid.')
         if (this.realtimeVoiceOwnerId !== senderId) {
             throw new Error('Only the Zyra window running Voice can send to this session.')
@@ -2180,6 +2196,20 @@ export class AssistantService {
         const text = message.text
         if (!text) throw new Error('Type a message for the active Voice conversation.')
         const active = this.activeCanonicalVoice
+        const attachments = input.attachments
+        let attachmentContext: string | undefined
+        let images: PreparedAssistantPromptImage[] | undefined
+        if (attachments) {
+            if (!options?.desktopAttachments || !active) throw new Error('Attach files in a desktop Voice chat.')
+            attachmentContext = normalizeInstructorRealtimeMessage({ text: attachments.contextText }).text
+            if (!attachmentContext?.startsWith(text + '\n\nAttached files (') || !Array.isArray(attachments.images)) {
+                throw new Error('These attachments could not be read. Attach them again.')
+            }
+            images = await prepareAssistantPromptImages(attachments.images)
+            if (this.activeCanonicalVoice !== active || this.realtimeVoiceOwnerId !== senderId) {
+                throw new Error('The voice session changed. Your files have not been sent.')
+            }
+        }
         const clientMessageId = active
             ? normalizeClientVoiceMessageId(input.clientMessageId)
             : normalizeClientVoiceMessageId(input.clientMessageId || `voice-typed-${randomUUID()}`)
@@ -2213,14 +2243,17 @@ export class AssistantService {
             role: 'user',
             producer: 'user',
             modality: 'text',
-            text,
+            text: attachmentContext || text,
             attachmentIds: [],
             providerItemId: `typed:${clientMessageId}`,
             providerCompletedAt: occurredAt,
             routeClaim: foregroundRouteClaim(route),
             idempotencyKey: `voice-typed:${active.conversationId}:${clientMessageId}`
         })
-        if (shouldDelegateVoiceInspection(text)) {
+        if (attachmentContext || shouldDelegateVoiceInspection(text)) {
+            if (this.activeCanonicalVoice !== active || this.realtimeVoiceOwnerId !== senderId) {
+                throw new Error('Voice ended before the agent could start. Your draft is still here.')
+            }
             void this.realtimeVoiceRuntime.appendContext([{ role: 'user', text }]).catch((error) => {
                 log.warn('[AssistantVoice] Typed primary task context append failed', error)
             })
@@ -2234,7 +2267,7 @@ export class AssistantService {
                 adapterSessionId: active.adapterSessionId,
                 conversationId: active.conversationId,
                 providerItemId: `typed:${clientMessageId}`,
-                text
+                text, attachmentContext, images
             })
             return { success: true as const, mode: 'strong-task' as const }
         }
@@ -2684,7 +2717,10 @@ export class AssistantService {
         if (!connected?.thread.providerThreadId) {
             throw new Error('Zyra could not bind this thread to its canonical Pi conversation.')
         }
-        await this.runtime.configureSession(connected.thread.providerThreadId, executionConfiguration)
+        await this.runtime.configureSession(connected.thread.providerThreadId, {
+            ...executionConfiguration,
+            codexServiceTier: composerCodexTier(executionConfiguration.model, executionConfiguration.serviceTier)
+        })
         throwIfVoiceStartAborted(signal)
         if (connected.thread.latestTurn?.state === 'running'
             || connected.thread.state === 'running'
@@ -2911,7 +2947,8 @@ export class AssistantService {
                 localThreadId: record.thread.id,
                 cwd: event.cwd,
                 filesystemScope: event.filesystemScope,
-                prompt: buildVoiceStrongInspectionPrompt(event.text, historicalContext, event.conversationId),
+                prompt: buildVoiceStrongInspectionPrompt(event.attachmentContext || event.text, historicalContext, event.conversationId),
+                ...(event.images?.length ? { images: event.images } : {}),
                 taskRequest: event.text,
                 model: event.executionConfiguration.model,
                 effort: event.executionConfiguration.effort,
@@ -2986,7 +3023,8 @@ export class AssistantService {
             effort: executionConfiguration.effort,
             runtimeMode: executionConfiguration.runtimeMode,
             interactionMode: executionConfiguration.interactionMode,
-            profile: executionConfiguration.profile
+            profile: executionConfiguration.profile,
+            serviceTier: executionConfiguration.serviceTier
         }).catch((error) => {
             log.warn('[AssistantVoice] Primary agent preparation failed', error)
         })

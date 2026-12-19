@@ -3,6 +3,10 @@ import { open, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { writeJsonAtomically } from '../setup/atomic-json'
 
+// The server can reject a stale turn after the transport's beforeDispatch
+// callback but before forwarding the steer to the runtime.
+export class RejectedSteerTarget extends Error {}
+
 export type QueuedPromptDeliveryResult = {
     success: true
     sessionId: string
@@ -170,8 +174,8 @@ export class QueuedPromptDeliveryOwner {
             }
             return result
         } catch (error) {
-            if (created && !submitted) {
-                // Only this invocation's successfully-created, undispatched receipt.
+            if (created && (!submitted || error instanceof RejectedSteerTarget)) {
+                // Only this invocation's receipt, with positive evidence of non-delivery.
                 // Cleanup failure leaves the durable claim fail-closed.
                 await rm(file)
             }

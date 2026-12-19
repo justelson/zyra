@@ -1,4 +1,4 @@
-import { Check, Copy, Edit3, Globe2, Minimize2, Palette, PanelLeftClose, PanelLeftOpen, PanelRight, Save, Undo2, X } from 'lucide-react'
+import { Check, Copy, Globe2, Minimize2, Palette, PanelLeftClose, PanelLeftOpen, PanelRight, X } from 'lucide-react'
 import { type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import { FileEntryIcon } from '@/components/ui/FileEntryIcon'
 import { cn } from '@/lib/utils'
@@ -8,8 +8,10 @@ import type { ViewportPreset } from './viewport'
 import { PreviewEditorSettingsMenu } from './PreviewEditorSettingsMenu'
 import { PreviewHeaderEditMenu, type PreviewHeaderEditMenuAction } from './PreviewHeaderEditMenu'
 import { PreviewHeaderHtmlControls } from './PreviewHeaderHtmlControls'
+import { ViewerActions } from './ViewerActions'
 import { PreviewHistoryNavigation } from './PreviewHistoryNavigation'
 import { PreviewTabStrip } from './PreviewTabStrip'
+import { PreviewFileStatus, PreviewMarkdownModeAction, PreviewSaveAction } from './PreviewHeaderFileActions'
 import { usePreviewPathCopy } from './usePreviewPathCopy'
 
 type PreviewExpandedHeaderBarProps = {
@@ -135,6 +137,9 @@ export function PreviewExpandedHeaderBar({
     const isCsv = file.type === 'csv'
     const isEditMode = mode === 'edit'
     const showFileTabs = showPreviewTabs && previewTabs.length > 1
+    const markdownAction = previewModeEnabled && isEditable && file.type === 'md' && (
+        <PreviewMarkdownModeAction mode={mode} loading={loadingEditableContent} onModeChange={onModeChange}/>
+    )
     const { copied: copiedPath, copyFailed, copyPath } = usePreviewPathCopy(file.path)
 
     const contextualActions: PreviewHeaderEditMenuAction[] = [
@@ -190,6 +195,7 @@ export function PreviewExpandedHeaderBar({
                             tabs={previewTabs}
                             activeTabId={activePreviewTabId}
                             activeTabDirty={isDirty}
+                            activeTabAction={markdownAction}
                             iconTheme={iconTheme}
                             canCreateSiblingFile={false}
                             onSelectTab={onSelectPreviewTab}
@@ -205,7 +211,8 @@ export function PreviewExpandedHeaderBar({
                             className="size-3.5 shrink-0"
                         />
                         <span className="truncate text-[11px] font-semibold text-sparkle-text/92">{file.displayName || file.name}</span>
-                        {isDirty ? <span className="size-1.5 shrink-0 rounded-full bg-amber-300/85" aria-label="Unsaved changes" /> : null}
+                        <PreviewFileStatus file={file} dirty={isDirty}/>
+                        {markdownAction}
                         <button
                             type="button"
                             onClick={() => void copyPath()}
@@ -263,7 +270,9 @@ export function PreviewExpandedHeaderBar({
                         onViewportChange={onViewportChange}
                     />
                 ) : null}
-                {previewModeEnabled && isEditable ? <PreviewHeaderEditMenu previewModeEnabled={previewModeEnabled} isEditable={isEditable} isEditMode={isEditMode} isDirty={isDirty} isSaving={isSaving} loadingEditableContent={loadingEditableContent} contextualActions={contextualActions} onModeChange={onModeChange} onSave={onSave} onRevert={onRevert} /> : null}
+                {isEditable && isDirty && <PreviewSaveAction isSaving={isSaving} onSave={onSave}/>}
+                {previewModeEnabled && isEditable && file.type !== 'md' ? <PreviewHeaderEditMenu previewModeEnabled={previewModeEnabled} isEditable={isEditable} isEditMode={isEditMode} isDirty={isDirty} isSaving={isSaving} loadingEditableContent={loadingEditableContent} contextualActions={contextualActions} onModeChange={onModeChange} onSave={onSave} onRevert={onRevert} /> : null}
+                <ViewerActions key={file.path} file={file} dirty={isDirty} expanded/>
                 {showCloseButton ? (
                     <HeaderIconButton title="Close preview" onClick={onClose}>
                         <X size={14} />

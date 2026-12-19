@@ -47,6 +47,14 @@ try {
     const callA = state().callId
     assert.equal(window.above && window.allWorkspaces, true)
     await publish('active')
+    assert.equal(window.visible, true)
+    await handlers.get(IPC.command)!(observer, { callId: callA, action: 'inline' })
+    await publish('active')
+    assert.equal(window.visible, false, 'Inline controls hide the widget across repeated audio updates')
+    await handlers.get(IPC.command)!(observer, { callId: 'old', action: 'floating' })
+    assert.equal(window.visible, false, 'Old call cannot reshow the widget')
+    await handlers.get(IPC.command)!(observer, { callId: callA, action: 'floating' })
+    assert.equal(window.visible, true, 'Leaving the chat restores floating controls')
     const before = window.webContents.sent.length
     const second = await handlers.get(IPC.open)!(observer, launch('B'))
     assert.equal(second.disposition, 'handoff-required')

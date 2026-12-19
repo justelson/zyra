@@ -1,8 +1,9 @@
-import { useEffect, useMemo } from 'react'
+import { useContext, useEffect, useMemo } from 'react'
+import { AssistantAttachmentOpener } from './AssistantAttachmentOpener'
 import { addOverlayEventListener } from '@/components/ui/native-overlay-events'
 import { useAssistantReadPreviewSelection } from './AssistantReadPreviewScope'
 import { Loader2 } from 'lucide-react'
-import { AssistantReadFileIcon, AssistantReadFilePreview } from './AssistantReadFilePreview'
+import { AssistantReadFileIcon, AssistantReadFilePreview, type AssistantReadPreviewProps } from './AssistantReadFilePreview'
 import type { AssistantActivity } from '@shared/assistant/contracts'
 import FilePreviewModal from '@/components/ui/FilePreviewModal'
 import SyntaxPreview from '@/components/ui/file-preview/SyntaxPreview'
@@ -24,11 +25,7 @@ function readLanguage(path: string): string {
     return detectCodeLanguage(extension, name) || extension || 'text'
 }
 
-export function AssistantCapturedReadPreview(props: {
-    activity: AssistantActivity
-    projectRootPath?: string | null
-    onClose: () => void
-}) {
+export function AssistantCapturedReadPreview(props: AssistantReadPreviewProps) {
     const captured = getAssistantCapturedRead(props.activity)
     if (!captured) return <AssistantReadFilePreview {...props} />
     const language = readLanguage(captured.path)
@@ -45,8 +42,10 @@ export function AssistantCapturedReadPreview(props: {
             content={captured.content}
             projectPath={props.projectRootPath || undefined}
             readOnly
-            active
-            chromeContext="peek"
+            active={props.active ?? true}
+            chromeContext={props.workspaceAnchor ? 'workspace' : 'peek'}
+            workspaceAnchor={props.workspaceAnchor}
+            initialPresentation={{ mode: 'preview', expanded: false }}
             previewBytes={new TextEncoder().encode(captured.content).byteLength}
             onClose={props.onClose}
             previewBody={(
@@ -82,7 +81,15 @@ export function AssistantTimelineReadAction(props: {
     const { activityId: previewFor, select: setPreviewFor } = useAssistantReadPreviewSelection()
     const evidence = useMemo(() => getAssistantReadEvidence(hydrated.activity), [hydrated.activity])
     const captured = useMemo(() => getAssistantCapturedRead(hydrated.activity, evidence), [hydrated.activity, evidence])
+    const openAttachment = useContext(AssistantAttachmentOpener)
     const open = () => { setPreviewFor(props.activity.id); void hydrated.hydrate() }
+    useEffect(() => {
+        if (!openAttachment || previewFor !== props.activity.id || !hydrated.loaded) return
+        setPreviewFor(null)
+        openAttachment({ id: props.activity.id, path: evidence.path }, undefined, {
+            activity: hydrated.activity, projectRootPath: props.projectRootPath
+        })
+    }, [openAttachment, previewFor, props.activity.id, props.projectRootPath, hydrated.loaded, hydrated.activity, evidence.path, setPreviewFor])
     useEffect(() => {
         if (previewFor !== props.activity.id || hydrated.loaded) return
         return addOverlayEventListener('keydown', (event) => { if (event.key === 'Escape') setPreviewFor(null) })
@@ -103,7 +110,7 @@ export function AssistantTimelineReadAction(props: {
                 onToggle={evidence.path ? open : undefined}
             />
             {hydrated.error ? <p role="alert" data-assistant-read-load-error={props.activity.id} className="pl-6 text-[10px] text-[color-mix(in_srgb,var(--status-danger)_68%,var(--color-text))]">{hydrated.error}</p> : null}
-            {previewFor === props.activity.id && hydrated.loaded ? <AssistantCapturedReadPreview key={props.activity.id} activity={hydrated.activity} projectRootPath={props.projectRootPath} onClose={() => setPreviewFor(null)} /> : null}
+            {!openAttachment && previewFor === props.activity.id && hydrated.loaded ? <AssistantCapturedReadPreview key={props.activity.id} activity={hydrated.activity} projectRootPath={props.projectRootPath} onClose={() => setPreviewFor(null)} /> : null}
         </>
     )
 }

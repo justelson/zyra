@@ -6,9 +6,30 @@ import { formatPreviewBytes } from './utils'
 import { schedulePreviewWork } from './schedule-preview-work'
 import SyntaxPreview from './SyntaxPreview'
 import type { editor as MonacoEditor } from 'monaco-editor'
+import { useMarkdownEditing } from './MarkdownEditing'
+import { documentStartup } from './editorStartup'
+import type { ComponentProps } from 'react'
 
 const FileMarkdownPreview = lazy(() => import('./FileMarkdownPreview'))
 const CsvPreviewTable = lazy(() => import('./CsvPreviewTable'))
+
+function MarkdownSurface(props: ComponentProps<typeof FileMarkdownPreview>) {
+    const editing = useMarkdownEditing()
+    const [editor, setEditor] = useState(documentStartup.ready)
+    const [failed, setFailed] = useState(false)
+    const editable = !!editing
+    useEffect(() => {
+        if (!editable || editor) return
+        let current = true
+        documentStartup.load().then(module => { if (current) setEditor(module) }, () => { if (current) setFailed(true) })
+        return () => { current = false }
+    }, [editor, editable])
+    if (!editing) return <FileMarkdownPreview {...props}/>
+    if (failed) return <p role="alert">Could not load Document. Use Code to edit.</p>
+    if (!editor) return null
+    const Document = editor.default
+    return <Document {...props} editing={editing}/>
+}
 
 interface TextPreviewContentProps {
     file: PreviewFile
@@ -56,7 +77,6 @@ function TextPreviewContent({
     scrollContainerRef,
     markdownInitialSourceLine
 }: TextPreviewContentProps) {
-    const isMarkdown = file.type === 'md'
     const isLargeTextPreview = useMemo(() => {
         return content.length > HIGHLIGHT_MAX_CHARS || exceedsLineLimit(content, HIGHLIGHT_MAX_LINES)
     }, [content])
@@ -126,17 +146,13 @@ function TextPreviewContent({
 
     const previewSize = formatPreviewBytes(meta.previewBytes)
     const totalSize = formatPreviewBytes(meta.size)
-    const markdownContainerClassName = isExpanded
-        ? 'w-full min-h-full bg-sparkle-card p-6'
-        : 'w-full max-w-4xl min-h-full bg-sparkle-card p-6'
+    const markdownContainerClassName = 'mx-auto w-full max-w-4xl min-h-full p-6'
+    const editorContainerClassName = cn('w-full h-full min-h-0 overflow-hidden', !isExpanded && 'max-w-[96%] border border-[var(--surface-divider)]')
 
     return (
-        <div className={cn(
-            isExpanded
-                ? 'w-full flex flex-col items-stretch gap-0'
-                : 'w-full h-full min-h-0 flex flex-col items-center gap-3',
-            isMarkdown && isExpanded && 'bg-sparkle-card'
-        )}>
+        <div className={isExpanded
+            ? 'w-full flex flex-col items-stretch gap-0'
+            : 'w-full h-full min-h-0 flex flex-col items-center gap-3'}>
             {meta.truncated && (
                 <div className={isExpanded ? 'w-full px-3 py-2 text-xs text-amber-200 bg-amber-500/10 border-y border-amber-500/20' : 'w-full max-w-5xl px-3 py-2 text-xs text-amber-200 bg-amber-500/10 border border-amber-500/20 rounded-lg'}>
                     Preview truncated for stability.
@@ -148,7 +164,7 @@ function TextPreviewContent({
             {file.type === 'md' && (
                 <div className={markdownContainerClassName}>
                     <Suspense fallback={null}>
-                        <FileMarkdownPreview
+                        <MarkdownSurface
                             key={file.path}
                             content={content}
                             filePath={file.path}
@@ -163,7 +179,7 @@ function TextPreviewContent({
             )}
 
             {file.type === 'json' && (
-                <div className={isExpanded ? 'w-full h-full min-h-0 bg-sparkle-card overflow-hidden' : 'w-full h-full min-h-0 max-w-[96%] bg-sparkle-card border border-white/5 overflow-hidden'}>
+                <div className={editorContainerClassName}>
                     {jsonState.formatted ? (
                         <SyntaxPreview content={jsonState.formatted} language="json" filePath={file.path} focusLine={focusLine} onEditorMount={onEditorMount} height={isExpanded ? '100%' : undefined} />
                     ) : (
@@ -195,13 +211,13 @@ function TextPreviewContent({
             )}
 
             {file.type === 'code' && (
-                <div className={isExpanded ? 'w-full h-full min-h-0 bg-sparkle-card overflow-hidden' : 'w-full h-full min-h-0 max-w-[96%] bg-sparkle-card border border-white/5 overflow-hidden'}>
+                <div className={editorContainerClassName}>
                     <SyntaxPreview content={content} language={file.language || 'text'} filePath={file.path} projectPath={projectPath} gitDiffText={gitDiffText} focusLine={focusLine} onEditorMount={onEditorMount} height={isExpanded ? '100%' : undefined} />
                 </div>
             )}
 
             {file.type === 'text' && (
-                <div className={isExpanded ? 'w-full h-full min-h-0 bg-sparkle-card overflow-hidden' : 'w-full h-full min-h-0 max-w-[96%] bg-sparkle-card border border-white/5 overflow-hidden'}>
+                <div className={editorContainerClassName}>
                     <SyntaxPreview content={content} language="text" filePath={file.path} projectPath={projectPath} gitDiffText={gitDiffText} focusLine={focusLine} onEditorMount={onEditorMount} height={isExpanded ? '100%' : undefined} />
                 </div>
             )}

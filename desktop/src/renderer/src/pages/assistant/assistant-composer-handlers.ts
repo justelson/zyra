@@ -90,7 +90,7 @@ export function createAssistantComposerHandlers(args: AssistantComposerHandlersA
         if (disabledReason === 'project-required') return 'Choose a project before sending in a work chat.'
         if (disabled) return 'Assistant is unavailable right now.'
         if (!isConnected) return 'Assistant is disconnected. Reconnect before sending.'
-        if (isSending) return 'Message is already sending.'
+        if (allowEmptySubmit && isSending) return 'Answer is already sending.'
         return 'Cannot send this message right now.'
     }
 
@@ -331,7 +331,11 @@ export function createAssistantComposerHandlers(args: AssistantComposerHandlersA
         try { await attachFileContents(file, source) } finally { pendingAttachments.delete(operation) }
     }
 
+    // Enter and a click can arrive before React commits the clear. A new
+    // draft gets its own handlers and does not wait for this one to settle.
+    let submitting = false
     const submitPrompt = async (dispatchMode: 'immediate' | 'queue' | 'steer' | 'force', draftText = text) => {
+        if (submitting) return
         if (pendingAttachments.size) { onBlockedSend?.('Wait for attachments to finish before sending.'); return }
         if (args.sendBlockedReason) { onBlockedSend?.(args.sendBlockedReason); return }
         let prompt = replaceInlineMentionTokensWithLabels(draftText, inlineMentionTags).trim()
@@ -388,7 +392,7 @@ export function createAssistantComposerHandlers(args: AssistantComposerHandlersA
             return
         }
         const hasContent = Boolean(prompt || contextFilesForSend.length > 0)
-        if ((!allowEmptySubmit && !hasContent) || disabled || isSending || !isConnected) {
+        if ((allowEmptySubmit ? isSending : !hasContent) || disabled || !isConnected) {
             onBlockedSend?.(resolveBlockedSendReason(hasContent))
             return
         }
@@ -402,7 +406,8 @@ export function createAssistantComposerHandlers(args: AssistantComposerHandlersA
             promptRecall?.cancel()
             onOptimisticSendClear?.()
         }
-        const awaitAcceptance = dispatchMode !== 'immediate'
+        submitting = true
+        const awaitAcceptance = dispatchMode !== 'immediate' || isSending
         if (!awaitAcceptance) clearSubmittedDraft()
         restoreComposerFocus()
         let success = false
@@ -415,6 +420,8 @@ export function createAssistantComposerHandlers(args: AssistantComposerHandlersA
             serviceTier: supportsAssistantFastMode(selectedModel) ? composerServiceTier(fastModeEnabled) : undefined,
             dispatchMode
         }) } catch (error) { onBlockedSend?.(error instanceof Error ? error.message : 'Could not send. Your draft is preserved.') }
+        finally { submitting = false }
+        if (args.isAttachmentOwnerCurrent?.() === false) return
         if (!success) {
             const shouldRestore = !awaitAcceptance && (shouldRestoreAfterFailedSend?.() ?? true)
             if (shouldRestore) {

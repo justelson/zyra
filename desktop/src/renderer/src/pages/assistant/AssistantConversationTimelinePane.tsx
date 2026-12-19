@@ -1,6 +1,5 @@
 import { lazy, memo, Suspense, useLayoutEffect, useRef, type RefObject } from 'react'
 import type { AssistantActivity, AssistantMessage, AssistantPendingUserInput, AssistantProposedPlan, AssistantSessionTurnUsageEntry } from '@shared/assistant/contracts'
-import type { PreviewOpenOptions } from '@/components/ui/file-preview/types'
 import type { AssistantChatDisplayMode, AssistantTextStreamingMode, AssistantToolOutputDefaultMode } from '@/lib/settings'
 import { LoadingSpinner } from '@/components/ui/LoadingState'
 import type { AssistantDiffTarget } from './assistant-diff-types'
@@ -32,6 +31,7 @@ export const AssistantConversationTimelinePane = memo(function AssistantConversa
     waitingForCompaction?: boolean
     activeStatusLabel: string
     isConnecting: boolean
+    behindVoice?: boolean
     suppressEmptyProjectBadge?: boolean
     activeWorkStartedAt: string | null
     latestAssistantMessageId: string | null
@@ -67,11 +67,6 @@ export const AssistantConversationTimelinePane = memo(function AssistantConversa
     onRequestDeleteUserMessage: (message: AssistantMessage) => void
     onImplementProposedPlan?: (plan: AssistantProposedPlan) => Promise<void> | void
     onShowPlanPanel?: () => void
-    onOpenAttachmentPreview?: (
-        file: { name: string; path: string },
-        ext: string,
-        options?: PreviewOpenOptions
-    ) => Promise<void> | void
     onOpenAssistantLink?: (href: string) => Promise<boolean | void> | boolean | void
     onLinkNotice?: (message: string, tone: 'info' | 'error') => void
     onOpenEditedFile?: (filePath: string) => Promise<void> | void
@@ -114,7 +109,7 @@ export const AssistantConversationTimelinePane = memo(function AssistantConversa
     }, [props.elevateScrollToBottom, props.onScrollButtonBoundsChange, props.showScrollToBottom])
 
     return (
-        <div className="relative isolate min-h-0 min-w-0 flex-1 overflow-clip bg-sparkle-bg" data-assistant-conversation-timeline-pane="true" data-zyra-part="chat.timeline" data-chat-wallpaper={wallpaper ? '' : undefined}>
+        <div inert={props.behindVoice || undefined} style={props.behindVoice ? { visibility: 'hidden' } : undefined} className="relative isolate min-h-0 min-w-0 flex-1 overflow-clip bg-sparkle-bg" data-assistant-conversation-timeline-pane="true" data-zyra-part="chat.timeline" data-chat-wallpaper={wallpaper ? '' : undefined}>
             {wallpaper && <div aria-hidden="true" data-wallpaper-image className="pointer-events-none absolute inset-0 -z-10" style={wallpaper} />}
             {wallpaper && <style>{'[data-chat-wallpaper] [data-zyra-part="chat.assistantMessage"], [data-chat-wallpaper] [data-zyra-part="chat.userMessage"] { background-color:var(--surface-floating); border-radius:.5rem; }'}</style>}
             {props.loading ? (
@@ -171,7 +166,6 @@ export const AssistantConversationTimelinePane = memo(function AssistantConversa
                         onRequestDeleteUserMessage={props.onRequestDeleteUserMessage}
                         onImplementProposedPlan={props.onImplementProposedPlan}
                         onShowPlanPanel={props.onShowPlanPanel}
-                        onOpenAttachmentPreview={props.onOpenAttachmentPreview}
                         onOpenInternalLink={props.onOpenAssistantLink}
                         onLinkNotice={props.onLinkNotice}
                         onOpenFilePath={props.onOpenEditedFile}

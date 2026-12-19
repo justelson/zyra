@@ -55,6 +55,8 @@ export interface AssistantSendRealtimeVoiceMessageInput {
     clientMessageCreatedAt?: string
     text?: string
     images?: AssistantRealtimeVoiceImageInput[]
+    /** Desktop composer files for the primary agent, separate from the realtime transcript. */
+    attachments?: { contextText: string; images: import('./ipc').AssistantPromptImageInput[] }
 }
 
 export interface AssistantIngestRealtimeVoiceEventInput {

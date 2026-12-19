@@ -3,7 +3,8 @@ import { createHash } from 'node:crypto'
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { QueuedPromptDeliveryOwner, type QueuedPromptDeliveryResult } from '../src/main/assistant/queued-prompt-delivery'
+import { isRejectedSteerTarget, serverRejectedSteer } from '../src/shared/assistant/steer-rejection'
+import { RejectedSteerTarget, QueuedPromptDeliveryOwner, type QueuedPromptDeliveryResult } from '../src/main/assistant/queued-prompt-delivery'
 
 const root = await mkdtemp(join(tmpdir(), 'zyra-queued-delivery-'))
 let passed = 0
@@ -45,6 +46,13 @@ try {
         assert.equal(raw.includes(input.payload.prompt), false)
         assert.equal(raw.includes(input.payload.images[0]), false)
         assert.match(JSON.parse(raw).payloadHash, /^[a-f0-9]{64}$/)
+    })
+    await test('an exact server turn rejection allows the same queue id to start a new turn', async directory => {
+        const owner = new QueuedPromptDeliveryOwner(directory)
+        assert(isRejectedSteerTarget(serverRejectedSteer))
+        assert(!isRejectedSteerTarget('Uncertain queued prompt delivery'))
+        await assert.rejects(owner.run(input, async mark => { mark(); throw new RejectedSteerTarget(serverRejectedSteer) }), RejectedSteerTarget)
+        assert.deepEqual(await owner.run(input, async mark => { mark(); return result }), result)
     })
     await test('Chat-scoped Stop preserves another Chat delivery', async directory => {
         const owner = new QueuedPromptDeliveryOwner(directory)

@@ -14,6 +14,7 @@ import { FileEntryIcon } from '@/components/ui/FileEntryIcon'
 import { detectCodeLanguage, getFileUrl } from '@/components/ui/file-preview/utils'
 import { useSettings } from '@/lib/settings'
 import type { ComposerContextFile } from './assistant-composer-types'
+import { OfficeToolbarSlot } from '@/components/ui/file-preview/officeToolbarSlot'
 
 const OfficePreviewContent = lazy(() => import('@/components/ui/file-preview/OfficePreviewContent'))
 
@@ -94,6 +95,7 @@ export default function AssistantAttachmentPreviewModal({
 }: AssistantAttachmentPreviewModalProps) {
     const { settings } = useSettings()
     const iconTheme = settings.appearanceResolvedMode
+    const [officeSlot, setOfficeSlot] = useState<HTMLDivElement | null>(null)
     const [copied, setCopied] = useState(false)
     const [videoError, setVideoError] = useState(false)
     const audio = file && isAudioAttachment(file)
@@ -127,6 +129,7 @@ export default function AssistantAttachmentPreviewModal({
     const isPastedTextPreview = !binary && file.source === 'paste' && Boolean(file.content)
     const isImagePreview = meta.category === 'image'
     const isVideoPreview = meta.category === 'video'
+    const officeType = meta.ext === 'docx' || meta.ext === 'xlsx' || meta.ext === 'pptx' ? meta.ext : null
     const shouldShowFormattingWarning = showFormattingWarning && !isPastedTextPreview
     const copyValue = citation ? citation.text : isPastedTextPreview ? previewText : (file.path || previewText || meta.name)
     const copyTitle = citation ? 'Copy cited text' : isPastedTextPreview ? 'Copy pasted text' : `Copy path: ${file.path || meta.name}`
@@ -158,9 +161,9 @@ export default function AssistantAttachmentPreviewModal({
                 }
                 onClick={(event) => event.stopPropagation()}
                 onWheel={(event) => event.stopPropagation()}
-                style={{ animation: 'scaleIn 0.15s ease-out' }}
+                style={{ animation: 'scaleIn 0.15s ease-out', container: officeType ? 'viewer / inline-size' : undefined }}
             >
-                <div className="flex shrink-0 items-stretch justify-between gap-2 border-b border-white/5 bg-white/[0.02] py-1 pl-3.5 pr-0">
+                <div className="relative z-10 flex shrink-0 items-stretch justify-between gap-2 border-b border-white/5 bg-white/[0.02] py-1 pl-3.5 pr-0">
                     <div className="flex min-w-0 items-center gap-2">
                         <FileEntryIcon
                             pathValue={file.path || meta.name}
@@ -190,6 +193,7 @@ export default function AssistantAttachmentPreviewModal({
                             </button>
                         </div>
                     </div>
+                    {officeType && <div ref={setOfficeSlot} className="office-controls-slot ml-auto shrink-0 self-center" />}
                     <button
                         type="button"
                         onClick={onClose}
@@ -216,8 +220,10 @@ export default function AssistantAttachmentPreviewModal({
                         videoError ? <p role="alert">Audio unavailable. The original file is still attached.</p> : <audio controls preload="metadata" aria-label={meta.name} className="w-full" src={getFileUrl(originalPath!)} onError={() => setVideoError(true)} />
                     ) : meta.ext === 'pdf' ? (
                         <PdfPreviewContent filePath={originalPath!} fileName={meta.name} />
-                    ) : meta.ext === 'docx' || meta.ext === 'xlsx' || meta.ext === 'pptx' ? (
-                        <Suspense fallback="Loading document…"><OfficePreviewContent filePath={originalPath!} fileName={meta.name} type={meta.ext} /></Suspense>
+                    ) : officeType ? (
+                        <OfficeToolbarSlot.Provider value={officeSlot}>
+                            <Suspense fallback="Loading document…"><OfficePreviewContent filePath={originalPath!} fileName={meta.name} type={officeType} /></Suspense>
+                        </OfficeToolbarSlot.Provider>
                     ) : isImagePreview ? (
                         <div className="flex h-full flex-col">
                             <div className="min-h-0 flex-1"><ImagePreviewContent filePath={(file.path.startsWith('clipboard://') && originalPath) || file.previewDataUrl || originalPath || ''} fileName={meta.name} isExpanded /></div>

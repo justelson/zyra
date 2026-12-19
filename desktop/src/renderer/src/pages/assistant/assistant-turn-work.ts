@@ -3,6 +3,7 @@ import { getAssistantInterruptionLabel } from '@shared/assistant/interruption'
 import { addPartialAssistantWorkBoundary, prepareAssistantWorkRowBoundaries } from './assistant-work-row-boundaries'
 import { prepareAssistantPeerReplyEndings } from './assistant-peer-replies'
 import { getAssistantUserTurnBoundaryIds, isVoiceConversationMessage } from './assistant-user-turn-boundaries'
+import { inlineAssistantError } from './assistant-inline-error'
 import type { AssistantActivity, AssistantMessage, AssistantSessionTurnUsageEntry } from '@shared/assistant/contracts'
 import { normalizeAssistantMessageReferenceId } from '@shared/assistant/message-identity'
 import {
@@ -124,7 +125,7 @@ function buildProjectedTerminalOutcomeByTurn(rows: TimelineRenderRow[]): Map<str
 function rowMustStayVisible(row: TimelineRenderRow): boolean {
     if (row.kind === 'activity' && row.activity.kind === 'thread-message') return true
     if (row.kind === 'working' || row.kind === 'user-input') return true
-    if (row.kind === 'activity') return isModelNoticeActivity(row.activity)
+    if (row.kind === 'activity') return isModelNoticeActivity(row.activity) || Boolean(inlineAssistantError(row.activity))
     if (row.kind === 'activity-group') {
         return row.activities.some(isModelNoticeActivity)
     }

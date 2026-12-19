@@ -117,7 +117,12 @@ const webSearch = activity({
 })
 assert.equal(getAssistantActionFamily(webSearch), 'web-search')
 assert.equal(getAssistantWebEvidence(webSearch).length, 2)
-const webMarkup = renderToStaticMarkup(createElement(TimelineToolCallList, { activities: [webSearch] }))
+function renderRevealedAction(action: AssistantActivity, projectRootPath?: string) {
+    return renderToStaticMarkup(createElement(TimelineToolCallList, {
+        activities: [action], projectRootPath, revealActivityRequest: { activityId: action.id }
+    }))
+}
+const webMarkup = renderRevealedAction(webSearch)
 assert.doesNotMatch(webMarkup, /data-assistant-web-results="structured"/, 'closed web actions defer their captured result list')
 assert.match(webMarkup, /Pi SDK/)
 assert.match(webMarkup, /example\.com\/favicon\.ico/, 'the collapsed preview retains its site icon')
@@ -151,7 +156,7 @@ assert.equal(getAssistantCapturedRead(activity({
         readTotalLines: 80
     }
 }))?.content, '\nconst middle = true\n', 'captured reads preserve leading and trailing blank source lines')
-const readMarkup = renderToStaticMarkup(createElement(TimelineToolCallList, { activities: [read], projectRootPath: 'C:/workspace' }))
+const readMarkup = renderRevealedAction(read, 'C:/workspace')
 assert.match(readMarkup, /data-assistant-typed-action="action:read"/)
 assert.match(readMarkup, /Reading app\.ts/, 'file Actions use a short actual -ing title')
 assert.match(readMarkup, /src\/app\.ts · L20–21/, 'the exact path and captured range stay available as secondary evidence')
@@ -192,7 +197,7 @@ assert.deepEqual(parseAssistantSkillSnapshot(String(skill.payload?.output)), {
     ],
     body: '# Diagnose\n\nTrace the failure.'
 })
-const skillMarkup = renderToStaticMarkup(createElement(TimelineToolCallList, { activities: [skill] }))
+const skillMarkup = renderRevealedAction(skill)
 assert.match(skillMarkup, /Loading diagnose/)
 assert.doesNotMatch(skillMarkup, /Trace the failure/, 'skill instructions open in their captured snapshot viewer')
 const skillPreviewMarkup = renderToStaticMarkup(createElement(SettingsProvider, null, createElement(AssistantSkillSnapshotPreview, {
@@ -216,7 +221,7 @@ const agent = activity({
         agentRunId: 'agent:run:42', run: { agentRunId: 'agent:run:42', definitionName: 'code-reviewer', label: 'audit', goal: 'Audit replay identity', status: 'completed' }
     }
 })
-const agentMarkup = renderToStaticMarkup(createElement(TimelineToolCallList, { activities: [agent] }))
+const agentMarkup = renderRevealedAction(agent)
 assert.match(agentMarkup, /data-dicebear-style="bottts-neutral"/, 'agent actions use the assigned internal neutral identity avatar')
 assert.doesNotMatch(agentMarkup, />code-reviewer</, 'generic definition labels are not the visible agent identity')
 assert.match(agentMarkup, /Starting audit/, 'agent Actions use the short running intent')
@@ -235,9 +240,9 @@ assert.deepEqual(inspectorRequests, ['agent:run:42'], 'opening an agent run is r
 
 const browser = activity({ id: 'action:browser', kind: 'browser-control', payload: { toolName: 'browser_observe', operation: 'observe', url: 'https://example.com/page', status: 'completed' } })
 const computer = activity({ id: 'action:computer', kind: 'computer-control', payload: { toolName: 'computer_control', operation: 'click', targetId: 'save-button', status: 'completed' } })
-const controlMarkup = renderToStaticMarkup(createElement(TimelineToolCallList, { activities: [browser] }))
+const controlMarkup = renderRevealedAction(browser)
 assert.match(controlMarkup, /example\.com\/favicon\.ico/)
-assert.match(renderToStaticMarkup(createElement(TimelineToolCallList, { activities: [computer] })), /save-button/)
+assert.match(renderRevealedAction(computer), /save-button/)
 
 assert.equal(areActivitiesEquivalent(command, {
     ...command,

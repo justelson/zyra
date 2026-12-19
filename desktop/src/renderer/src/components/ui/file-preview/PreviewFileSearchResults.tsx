@@ -164,9 +164,9 @@ export function PreviewFileSearchResults({
                                 aria-selected={selected}
                                 tabIndex={active ? 0 : -1}
                                 className={cn(
-                                    'absolute left-0 flex w-full items-center gap-2 border-b border-white/[0.035] px-2.5 text-left outline-none transition-colors',
-                                    active ? 'bg-white/[0.045]' : 'hover:bg-white/[0.03]',
-                                    selected && 'text-sparkle-text'
+                                    'files-tree-row absolute flex items-center gap-2 pl-2 text-left outline-none',
+                                    active && 'is-active',
+                                    selected && 'font-medium'
                                 )}
                                 style={{ height: SEARCH_RESULT_ROW_HEIGHT, transform: `translateY(${rowIndex * SEARCH_RESULT_ROW_HEIGHT}px)` }}
                                 onFocus={() => setActiveIndex(rowIndex)}
@@ -187,10 +187,10 @@ export function PreviewFileSearchResults({
                             >
                                 <FileSystemEntryIcon path={node.path} kind={node.type} light={light} size={17} />
                                 <span className="min-w-0 flex-1">
-                                    <span className="block truncate text-[10px] font-medium text-sparkle-text-secondary">
+                                    <span className="block truncate text-xs">
                                         <HighlightedMatch value={node.name} query={query} />
                                     </span>
-                                    <span className="block truncate text-[8px] text-sparkle-text-muted/45">
+                                    <span className="block truncate text-[10px] text-sparkle-text-secondary">
                                         {entry?.searchRootLabel && <span className="font-medium text-sparkle-text-muted">{entry.searchRootLabel} · </span>}
                                         <HighlightedMatch value={entry?.relativePath || node.path} query={query} />
                                     </span>

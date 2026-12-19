@@ -8,6 +8,7 @@ import {
     areActivityListsEqual,
     countRunningCommandActivities,
     getActivityPaths,
+    getActivityStatus,
     getCreatedFilePaths,
     isIssueActivity,
     isAssistantConnectionRecoveryActivity
@@ -167,14 +168,20 @@ export const TimelineToolCallList = memo(({
     }
     const renderActionGroup = (group: AssistantActivity[]) => {
         if (isStandaloneActivity(group[0]!)) return <Fragment key={group[0]!.id}>{renderActivity(group[0]!)}</Fragment>
+        // Mount the disclosure before any routine tool can mount its own live output.
+        // A lone failure or recovery notice still needs its dedicated status surface.
+        const first = group[0]!
+        const standaloneStatus = group.length === 1 && (
+            isIssueActivity(first) || isAssistantConnectionRecoveryActivity(first) || getActivityStatus(first) === 'failed'
+        )
         const actionRuns = groupAssistantControlActionRuns(group)
         const renderActionRows = () => actionRuns.map((run) => ['browser', 'computer'].includes(getAssistantActionFamily(run[0]!)) ? (
-            <AssistantTimelineActionBatch key={run[0]!.id} grouped={run.length > 1} activities={run} projectRootPath={projectRootPath} controlRun revealActivityRequest={revealActivityRequest}>
+            <AssistantTimelineActionBatch key={run[0]!.id} grouped={actionRuns.length > 1 && run.length > 1} activities={run} projectRootPath={projectRootPath} controlRun revealActivityRequest={revealActivityRequest}>
                 {() => run.map(renderActivity)}
             </AssistantTimelineActionBatch>
         ) : renderActivity(run[0]!))
         return (
-            <AssistantTimelineActionBatch key={group[0]!.id} grouped={actionRuns.length > 1 && group.some(activity => !isAssistantToolDiscoveryActivity(activity))} activities={group} projectRootPath={projectRootPath} revealActivityRequest={revealActivityRequest}>
+            <AssistantTimelineActionBatch key={first.id} grouped={!standaloneStatus} activities={group} projectRootPath={projectRootPath} revealActivityRequest={revealActivityRequest}>
                 {renderActionRows}
             </AssistantTimelineActionBatch>
         )

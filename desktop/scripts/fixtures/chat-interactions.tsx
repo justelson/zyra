@@ -44,7 +44,7 @@ export function createPaneFixture() {
         selectedSessionId: 'attention-chat', useSettingsDefaults: false, selectedSessionMode: 'work', assistantAvailable: true, assistantConnected: true, selectedProjectPath: null,
         availableModels: [{ id: 'fixture/model', label: 'Model', supportedEfforts: ['low', 'medium', 'high'] }], activeModel: 'fixture/model', activeFastModeEnabled: false, modelsLoading: false,
         runtimeMode: 'full-access', interactionMode: 'default', activeProfile: 'yolo-fast', zyraProfile: 'concise', onZyraProfileChange() {}, activeStatusLabel: 'Working',
-        sendPrompt: async prompt => { sends.push(prompt); return true }, refreshModels() {},
+        sendPrompt: async prompt => { sends.push(prompt); return true },
         onBlockedSend: message => { blockedSends.push(message) },
         onHoldQueue: () => { props.queueHeld = true; render() },
         onUpdateQueuedMessage: async (id, prompt) => { props.queuedMessages = props.queuedMessages.map(message => message.id === id ? { ...message, prompt } : message); render(); return true },

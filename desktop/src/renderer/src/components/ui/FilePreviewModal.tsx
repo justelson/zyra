@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
     DndContext,
     DragOverlay,
@@ -6,18 +6,22 @@ import {
     pointerWithin,
 } from '@dnd-kit/core'
 import { addOverlayEventListener, createOverlayPortal as createPortal } from './native-overlay-portal'
+import { createPortal as createWorkspacePortal } from 'react-dom'
 import { getParentFolderPath } from '@/lib/filesystem/fileSystemPaths'
 import { useSettings } from '@/lib/settings'
 import { isEditableFileType } from './file-preview/modalShared'
 import type { FilePreviewModalProps } from './file-preview/modalTypes'
 import type { PreviewMediaItem } from './file-preview/types'
 import { PreviewModalLayout } from './file-preview/PreviewModalLayout'
+import { PreviewAskZyraProvider } from './file-preview/PreviewAskZyra'
+import { preloadMonacoPreviewEditor } from './file-preview/editorStartup'
 import { useFilePreviewModalAnalysis } from './file-preview/useFilePreviewModalAnalysis'
 import { useFilePreviewModalInteractions } from './file-preview/useFilePreviewModalInteractions'
 import { useFilePreviewNavigationHistory } from './file-preview/useFilePreviewNavigationHistory'
 import { useFilePreview } from './file-preview/useFilePreview'
 import { useFilePreviewChrome } from './file-preview/useFilePreviewChrome'
 import { useFilePreviewEditSession } from './file-preview/useFilePreviewEditSession'
+import { PreviewEditorHistory, previewShortcut } from './file-preview/previewEditorHistory'
 import { usePreviewSiblingMediaItems } from './file-preview/usePreviewSiblingMediaItems'
 import { readFilePreviewPanelPreferences, writeFilePreviewPanelPreferences } from './file-preview/filePreviewPanelPreferences'
 import { resolveFilePreviewChromePolicy } from './file-preview/filePreviewChromePolicy'
@@ -43,6 +47,9 @@ export function FilePreviewModal({
     projectPath,
     readOnly = false,
     shellMode = 'modal',
+    askSessionId,
+    registerNavigationGuard,
+    workspaceAnchor,
     active = true,
     chromeContext,
     publishNavigatorToAppTitleBar = false,
@@ -72,16 +79,16 @@ export function FilePreviewModal({
     const defaultMode: 'preview' | 'edit' = !previewModeEnabled && canEdit
         ? 'edit'
         : canEdit ? settings.filePreviewDefaultMode : 'preview'
-    const requestedInitialMode = initialPresentation?.mode
+    const requestedInitialMode = file.focusSelection ? (file.focusSelection.renderedMarkdown ? 'preview' : 'edit') : initialPresentation?.mode
     const initialMode: 'preview' | 'edit' = requestedInitialMode === 'edit' && canEdit
         ? 'edit'
         : requestedInitialMode === 'preview' && previewModeEnabled
             ? 'preview'
             : (file.startInEditMode && canEdit) || (!previewModeEnabled && canEdit) ? 'edit' : defaultMode
     const defaultStartExpanded = chromePolicy.allowFullscreen
-        ? initialPresentation?.expanded ?? settings.filePreviewOpenInFullscreen
+        ? initialPresentation?.expanded ?? (workspaceAnchor ? false : chromeContext === 'workspace' || settings.filePreviewOpenInFullscreen)
         : false
-    const navigatorRequested = file.openNavigator === true || isDirectory
+    const navigatorRequested = isDirectory || (!workspaceAnchor && file.openNavigator === true)
     const hasNavigationSidebarOverride = navigationSidebar != null
     const navigatorInitiallyAvailable = hasNavigationSidebarOverride
         || chromePolicy.navigator === 'always'
@@ -105,7 +112,7 @@ export function FilePreviewModal({
         })
     }, [])
     const defaultLeftPanelOpen = navigatorInitiallyAvailable
-        && (navigationSidebarInitiallyOpen ?? (hasNavigationSidebarOverride || navigatorRequested || settings.filePreviewFullscreenShowLeftPanel))
+        && (navigationSidebarInitiallyOpen ?? (hasNavigationSidebarOverride || navigatorRequested || (defaultStartExpanded && settings.filePreviewFullscreenShowLeftPanel)))
     const defaultRightPanelOpen = initialMode === 'edit' && settings.filePreviewFullscreenShowRightPanel
     const resolvedPreviewTabs = useMemo(
         () => (previewTabs && previewTabs.length > 0 ? previewTabs : [{ id: file.path || file.name, file }]),
@@ -211,7 +218,15 @@ export function FilePreviewModal({
         active
     })
     const effectiveIsExpanded = chromePolicy.allowFullscreen ? isExpanded : false
-    const ownsAppTitleBarNavigator = publishNavigatorToAppTitleBar && active && effectiveIsExpanded
+    useLayoutEffect(() => registerNavigationGuard?.(requestExternalIntent), [registerNavigationGuard, requestExternalIntent])
+    const ownsAppTitleBarNavigator = !workspaceAnchor && publishNavigatorToAppTitleBar && active && effectiveIsExpanded
+    const docked = !!workspaceAnchor && !effectiveIsExpanded
+    const [viewerNotice, setViewerNotice] = useState('')
+    useEffect(() => {
+        if (!viewerNotice) return
+        const timer = window.setTimeout(() => setViewerNotice(''), 3500)
+        return () => window.clearTimeout(timer)
+    }, [viewerNotice])
 
     useEffect(() => {
         if (!ownsAppTitleBarNavigator) return
@@ -293,12 +308,13 @@ export function FilePreviewModal({
 
     useEffect(() => {
         if (!active || shellMode !== 'modal') return
+        if (docked) return
         const originalOverflow = document.body.style.overflow
         document.body.style.overflow = 'hidden'
         return () => {
             document.body.style.overflow = originalOverflow
         }
-    }, [active, shellMode])
+    }, [active, docked, shellMode])
 
     useEffect(() => {
         const fileName = String(file.name || '')
@@ -316,43 +332,77 @@ export function FilePreviewModal({
         if (nextMode === mode) return
         if (!previewModeEnabled && nextMode === 'preview') return
         if (nextMode === 'preview') {
-            requestIntent('preview')
+            // Both Markdown surfaces edit the same buffer; switching never discards it.
+            if (file.type === 'md' && !truncated) setMode('preview')
+            else requestIntent('preview')
             return
         }
         if (!canEdit) return
+        preloadMonacoPreviewEditor()
         const loaded = await ensureEditableContentLoaded()
         if (!loaded) return
         setMode('edit')
-    }, [canEdit, ensureEditableContentLoaded, mode, previewModeEnabled, requestIntent, setMode])
+    }, [canEdit, ensureEditableContentLoaded, file.type, mode, previewModeEnabled, requestIntent, setMode, truncated])
+
+    const canSave = canEdit && (mode === 'edit' || file.type === 'md')
+    const history = useMemo(() => file.type === 'md' && !truncated ? new PreviewEditorHistory() : null, [file.path, file.type, truncated])
+    const previousMode = useRef(mode)
+    useLayoutEffect(() => {
+        history?.sync(draftContent, mode !== previousMode.current)
+        previousMode.current = mode
+    }, [draftContent, history, mode])
+
+    useEffect(() => {
+        if (!active || !canEdit || showUnsavedModal || conflictModifiedAt != null || loadingEditableContent) return
+        // Both editors consume Mod+E. Only claim that exact chord and history
+        // requests that the focused editor can't satisfy from its own stack.
+        return addOverlayEventListener('keydown', event => {
+            const action = previewShortcut(event)
+            if (!action) return
+            const path = event.composedPath()
+            if (docked && !path.some(target => (target as Element).hasAttribute?.('data-viewer-docked'))) return
+            if (action === 'mode') {
+                if (!previewModeEnabled) return
+                event.preventDefault()
+                event.stopPropagation()
+                void handleModeChange(mode === 'edit' ? 'preview' : 'edit')
+                return
+            }
+            if (!history || !previewSurfaceRef.current || !path.includes(previewSurfaceRef.current)) return
+            const value = history.fallback(event, action)
+            if (value === null) return
+            event.preventDefault()
+            event.stopPropagation()
+            setDraftContent(value)
+            setSaveError(null)
+        }, true)
+    }, [active, canEdit, conflictModifiedAt, docked, handleModeChange, history, loadingEditableContent, mode, previewModeEnabled, previewSurfaceRef, setDraftContent, setSaveError, showUnsavedModal])
 
     useEffect(() => subscribeAssistantFileSave(() => {
         if (!active) return false
-        if (canEdit && mode === 'edit') void handleSave()
+        if (canSave) void handleSave()
         return true
-    }), [active, canEdit, handleSave, mode])
+    }), [active, canSave, handleSave])
 
     useEffect(() => {
         if (!active) return
         const handleKeyDown = (event: KeyboardEvent) => {
-            if (event.defaultPrevented) return
-            if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'e' && canEdit && previewModeEnabled) {
-                event.preventDefault()
-                void handleModeChange(mode === 'edit' ? 'preview' : 'edit')
-                return
-            }
-            if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's' && mode === 'edit') {
+            if (event.defaultPrevented || event.isComposing || showUnsavedModal || conflictModifiedAt != null) return
+            if (docked && event.target instanceof Element && !event.target.closest('[data-viewer-docked]')) return
+            if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 's' && canSave) {
                 event.preventDefault()
                 void handleSave()
                 return
             }
             if (event.key === 'Escape') {
                 event.preventDefault()
-                handleCloseRequest()
+                if (effectiveIsExpanded) setIsExpanded(false)
+                else handleCloseRequest()
             }
         }
 
         return addOverlayEventListener('keydown', handleKeyDown)
-    }, [active, canEdit, handleCloseRequest, handleModeChange, handleSave, mode, previewModeEnabled])
+    }, [active, canSave, conflictModifiedAt, docked, effectiveIsExpanded, handleCloseRequest, handleSave, setIsExpanded, showUnsavedModal])
 
 
     const {
@@ -383,6 +433,7 @@ export function FilePreviewModal({
         <PreviewModalLayout
             file={file}
             shellMode={shellMode}
+            workspaceAnchor={workspaceAnchor}
             loading={loading}
             truncated={truncated}
             size={size ?? undefined}
@@ -427,6 +478,7 @@ export function FilePreviewModal({
             sourceContent={sourceContent}
             draftContent={draftContent}
             onDraftContentChange={(nextValue) => {
+                history?.edit(nextValue)
                 setDraftContent(nextValue)
                 if (saveError) setSaveError(null)
             }}
@@ -497,7 +549,18 @@ export function FilePreviewModal({
             onDragCancel={handlePreviewDragCancel}
             onDragEnd={handlePreviewDragEnd}
         >
-            {modalContent}
+            <PreviewAskZyraProvider
+                file={file} content={sourceContent} projectPath={projectPath} sessionId={askSessionId}
+                active={active && !loading && !previewBody && shellMode !== 'window' && chromeContext !== 'quick-view'}
+                canEdit={canEdit} isDirty={isDirty} onShowToast={onShowToast ?? setViewerNotice}
+                onAttached={() => {
+                    if (!workspaceAnchor) handleCloseRequest()
+                    else if (effectiveIsExpanded) setIsExpanded(false)
+                }}
+            >
+                {modalContent}
+            </PreviewAskZyraProvider>
+            {viewerNotice && <div role="status" className="fixed bottom-6 left-1/2 z-[250] -translate-x-1/2 rounded-md bg-[var(--surface-floating)] px-3 py-2 text-xs text-sparkle-text shadow-lg">{viewerNotice}</div>}
             <DragOverlay zIndex={240}>
                 {dragOverlay}
             </DragOverlay>
@@ -515,7 +578,10 @@ export function FilePreviewModal({
         )
     }
 
-    return createPortal(
+    // A native full-window overlay intercepts clicks meant for the adjacent chat.
+    // Keep both workspace sizes in one DOM portal so expanding doesn't remount Monaco.
+    const portal = workspaceAnchor ? createWorkspacePortal : createPortal
+    return portal(
         <>
             {modalWithDnd}
             {createFileModal}

@@ -5,6 +5,7 @@ import { Check, ChevronDown, Edit3, FileText, PanelRight, Save, Undo2 } from 'lu
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { AnimatedHeight } from '@/components/ui/AnimatedHeight'
 import { cn } from '@/lib/utils'
+import { preloadMonacoPreviewEditor } from './editorStartup'
 
 const MENU_ANIMATION_MS = 180
 
@@ -55,8 +56,11 @@ export function PreviewHeaderEditMenu({
     const canSwitchToEdit = isEditable && !loadingEditableContent
     const canToggleMode = previewModeEnabled && (isEditMode || canSwitchToEdit)
     const canOpenMenuFromPrimary = !previewModeEnabled
-    const ActiveModeIcon = isEditMode ? Edit3 : FileText
-    const activeModeLabel = isEditMode ? 'Edit' : 'Preview'
+    const SourceIcon = Edit3
+    const ActiveModeIcon = isEditMode ? FileText : SourceIcon
+    const documentLabel = 'Preview'
+    const sourceLabel = 'Edit'
+    const activeModeLabel = loadingEditableContent ? 'Opening…' : isEditMode ? documentLabel : sourceLabel
 
     const openMenu = () => {
         if (closeTimerRef.current !== null) {
@@ -83,11 +87,14 @@ export function PreviewHeaderEditMenu({
             closeMenu()
         }
         const handleEscape = (event: KeyboardEvent) => {
-            if (event.key === 'Escape') closeMenu()
+            if (event.key === 'Escape') {
+                event.preventDefault()
+                closeMenu()
+            }
         }
         const handleBlur = () => closeMenu()
         const removeOverlayListener1 = addOverlayEventListener('pointerdown', handlePointerDown, true)
-        const removeOverlayListener2 = addOverlayEventListener('keydown', handleEscape)
+        const removeOverlayListener2 = addOverlayEventListener('keydown', handleEscape, true)
         const removeOverlayBlurListener3 = addOverlayWindowBlurListener(handleBlur)
         return () => {
             removeOverlayListener1()
@@ -132,18 +139,21 @@ export function PreviewHeaderEditMenu({
                 <button
                     type="button"
                     onClick={handlePrimaryAction}
+                    onPointerEnter={!isEditMode && canSwitchToEdit ? preloadMonacoPreviewEditor : undefined}
+                    onFocus={!isEditMode && canSwitchToEdit ? preloadMonacoPreviewEditor : undefined}
                     disabled={!canToggleMode && !canOpenMenuFromPrimary}
                     className={cn(
-                        'inline-flex h-full min-w-[112px] items-center gap-1.5 px-2.5 text-[11px] transition-colors',
+                        'inline-flex h-full items-center gap-1.5 px-2.5 text-[11px] font-medium transition-colors',
                         canToggleMode || canOpenMenuFromPrimary
                             ? 'text-sparkle-text hover:bg-[var(--surface-hover)]'
                             : 'cursor-not-allowed text-sparkle-text-muted/45'
                     )}
-                    title={previewModeEnabled ? `Switch to ${isEditMode ? 'preview' : 'edit'} mode` : 'File view actions'}
+                    aria-label={activeModeLabel}
+                    aria-keyshortcuts="Control+E Meta+E"
+                    title={previewModeEnabled ? `Switch to ${activeModeLabel.toLowerCase()} (Ctrl+E)` : 'File view actions'}
                 >
                     {ActiveModeIcon ? <ActiveModeIcon size={12} className="shrink-0" /> : null}
-                    <span className="min-w-0 flex-1 truncate text-left">{activeModeLabel}</span>
-                    {isDirty ? <span className="size-1.5 shrink-0 rounded-full bg-amber-300/85" aria-label="Unsaved changes" /> : null}
+                    <span className="viewer-action-label min-w-0 truncate">{activeModeLabel}</span>
                 </button>
                 <button
                     type="button"
@@ -161,7 +171,7 @@ export function PreviewHeaderEditMenu({
             {menuVisible ? (
                 <AnchoredNativeOverlay><div
                     ref={menuRef}
-                    className="absolute left-0 top-full z-[160] -mt-px w-full overflow-hidden rounded-b-[7px]"
+                    className="absolute left-0 top-full z-[160] -mt-px w-full min-w-[172px] overflow-hidden rounded-b-[7px]" style={{ left: 'auto', right: 0 }}
                 >
                     <AnimatedHeight isOpen={menuOpen} duration={MENU_ANIMATION_MS}>
                         <div className="rounded-b-[7px] border border-[var(--surface-divider)] border-t-transparent bg-[var(--surface-floating)] p-1 shadow-[0_14px_34px_rgba(0,0,0,0.32)]">
@@ -176,7 +186,7 @@ export function PreviewHeaderEditMenu({
                                         className={cn(rowClassName, !isEditMode ? activeRowClassName : normalRowClassName)}
                                     >
                                         <FileText size={12} className={!isEditMode ? 'text-[var(--accent-primary)]' : undefined} />
-                                        <span className="min-w-0 flex-1 truncate">Preview</span>
+                                        <span className="min-w-0 flex-1 truncate">{documentLabel}</span>
                                         {!isEditMode ? <Check size={12} className="shrink-0 text-[var(--accent-primary)]" /> : null}
                                     </button>
                                     <button
@@ -193,8 +203,8 @@ export function PreviewHeaderEditMenu({
                                             !canSwitchToEdit ? disabledRowClassName : isEditMode ? activeRowClassName : normalRowClassName
                                         )}
                                     >
-                                        <Edit3 size={12} className={isEditMode ? 'text-[var(--accent-primary)]' : undefined} />
-                                        <span className="min-w-0 flex-1 truncate">Edit</span>
+                                        <SourceIcon size={12} className={isEditMode ? 'text-[var(--accent-primary)]' : undefined} />
+                                        <span className="min-w-0 flex-1 truncate">{sourceLabel}</span>
                                         {isEditMode ? <Check size={12} className="shrink-0 text-[var(--accent-primary)]" /> : null}
                                     </button>
                                 </>

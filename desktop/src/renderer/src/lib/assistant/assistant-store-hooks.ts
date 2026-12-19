@@ -79,7 +79,6 @@ export function useAssistantStoreLifecycle() {
 const assistantStoreActions = {
     refresh: () => assistantStore.refresh(),
     refreshStatus: () => assistantStore.refreshStatus().then(() => undefined),
-    refreshModels: () => assistantStore.refreshModels(true),
     createSession: (input?: AssistantCreateSessionInput) => assistantStore.createSession(input).then(() => undefined),
     createSessionResult: (input?: AssistantCreateSessionInput) => assistantStore.createSession(input),
     createPluginChatResult: (input: import('@shared/assistant/contracts').AssistantCreatePluginChatInput) => assistantStore.createPluginChat(input),

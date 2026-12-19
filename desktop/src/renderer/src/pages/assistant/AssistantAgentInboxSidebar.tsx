@@ -12,8 +12,7 @@ import type { AssistantProject, AssistantSession, AssistantThread } from '@share
 import { FileActionsMenu, type FileActionsMenuItem } from '@/components/ui/FileActionsMenu'
 import { cn } from '@/lib/utils'
 import { isAssistantUserFacingSession } from '@/lib/assistant/selectors'
-import { RouteMark } from './RouteMark'
-import { threadModelSpeed } from './assistant-model-groups'
+import { inboxModel, InboxModelLabel, useSidebarCall } from './SidebarVoice'
 import { AssistantProjectIcon } from './AssistantProjectIcon'
 import { AssistantWorkContextIcon } from './AssistantWorkContextIcon'
 import { resolveSidebarWorkContext } from './assistant-work-context'
@@ -26,7 +25,6 @@ import { availableChatActionMenuItems, createChatSettlementMenuItem } from './as
 import { AssistantTuiPresenceIndicator } from './AssistantTuiPresenceIndicator'
 import { AssistantAgentPresenceIndicator } from './AssistantAgentPresenceIndicator'
 import { assistantSessionMobileDevices, isAssistantSessionOpenInTui } from './assistant-tui-presence'
-import { resolveAssistantInboxModelPresentation } from './assistant-model-labels'
 import { resolveAssistantAgentInboxSettledInitialCount } from './assistant-agent-inbox-settled-window'
 import { resolveAssistantWorkingStartedAt } from './assistant-conversation-surface-mode'
 import {
@@ -215,7 +213,8 @@ function InboxRowActions({ item, action, onAction, props, showLabel = false }: {
 function AgentInboxCard({ item, onSettle, props }: { item: SidebarItem; onSettle: (item: SidebarItem) => void; props: SidebarRowProps }) {
     const title = getSessionDisplayTitle(item.session)
     const work = resolveSidebarWorkContext(item.session, item.thread)
-    const model = resolveAssistantInboxModelPresentation(item.thread?.model)
+    const call = useSidebarCall(item.session.id, item.thread?.id)
+    const model = inboxModel(item.thread, call)
     const hasStatus = item.status !== 'ready'
     const receded = (item.status === 'ready' || item.status === 'working' || item.status === 'approval' || item.status === 'input') && !item.active
     const activate = () => void props.onSelectSession(item.session.id)
@@ -226,7 +225,7 @@ function AgentInboxCard({ item, onSettle, props }: { item: SidebarItem; onSettle
                 <div className="relative z-10 grid min-h-20 grid-cols-1 content-start gap-y-1 px-2.5 py-2">
                     <div className="col-start-1 row-start-1 flex h-5 min-w-0 items-center gap-1.5" data-agent-inbox-heading>
                         {work ? <AssistantWorkContextIcon work={work} /> : <ProjectMark group={item.project} />}
-                        <span data-zyra-part="sidebar.chatRow.context" data-work-label={work ? true : undefined} title={[work?.folderPath, model.modelName ? `Model: ${item.thread?.model}` : null].filter(Boolean).join('\n') || undefined} className="min-w-0 flex-1 truncate text-xs font-normal text-sparkle-text-muted/85">{work?.label || (item.project.path ? item.project.label : 'Chat')}</span>
+                        <span data-zyra-part="sidebar.chatRow.context" data-work-label={work ? true : undefined} title={[work?.folderPath, model.modelName ? `Model: ${model.model}` : null].filter(Boolean).join('\n') || undefined} className="min-w-0 flex-1 truncate text-xs font-normal text-sparkle-text-muted/85">{work?.label || (item.project.path ? item.project.label : 'Chat')}</span>
                         <div className="relative ml-auto flex h-5 min-w-[max(3.25rem,52px)] shrink-0 items-center justify-end text-xs">
                             <span data-agent-inbox-status className={cn('shrink-0', !hasStatus && 'group-hover/agent-inbox-row:invisible group-focus-visible/agent-inbox-row:invisible group-has-[:focus-visible]/agent-inbox-row:invisible group-has-[[aria-haspopup=menu][aria-expanded=true]]/agent-inbox-row:invisible')}>
                                 <span data-zyra-part="sidebar.chatRow.activityIndicator" className="whitespace-nowrap tabular-nums text-sparkle-text-muted/65">{topStatus(item)}</span>
@@ -237,8 +236,7 @@ function AgentInboxCard({ item, onSettle, props }: { item: SidebarItem; onSettle
                         <AssistantSessionTitleText sidebar title={title} generating={item.session.titleGenerating === true} className="min-w-0 flex-1 text-sm font-normal text-sparkle-text" />
                     </div>
                     <div className={cn('col-start-1 row-start-3 flex h-4 min-w-0 items-center gap-1.5 text-[11px] leading-4 text-sparkle-text-muted/75', hasStatus && 'pr-[max(3.25rem,52px)]')} data-agent-inbox-metadata data-zyra-part="sidebar.chatRow.model" data-agent-inbox-model={model.modelName || undefined}>
-                        {item.thread?.model ? <RouteMark id={item.thread.model} speed={threadModelSpeed(item.thread)} /> : null}
-                        <span className="min-w-0 flex-1 truncate">{model.modelName || 'Assistant'}</span>
+                        <InboxModelLabel info={model} />
                         {item.pinned ? <span aria-label="Pinned chat" title="Pinned chat" className="inline-flex shrink-0"><Pin size={12} /></span> : null}
                         {item.thread?.agentNickname || item.thread?.source === 'subagent' || item.tuiOpen || item.mobileDevices.length > 0 ? <span className={cn('inline-flex shrink-0 items-center', hasStatus && 'translate-x-[max(3.25rem,52px)] transition-transform duration-150 ease-out group-hover/agent-inbox-row:translate-x-0 group-focus-visible/agent-inbox-row:translate-x-0 group-has-[:focus-visible]/agent-inbox-row:translate-x-0 group-has-[[aria-haspopup=menu][aria-expanded=true]]/agent-inbox-row:translate-x-0 motion-reduce:transition-none')} data-assistant-presence-group data-presence-action-slot={hasStatus || undefined}>
                             <AssistantAgentPresenceIndicator thread={item.thread} />

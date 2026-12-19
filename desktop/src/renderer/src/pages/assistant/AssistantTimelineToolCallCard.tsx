@@ -1,4 +1,5 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { AssistantAttachmentOpener } from './AssistantAttachmentOpener'
 import { ChevronDown, ChevronRight, FilePenLine, MessageSquareQuote, Puzzle, Search, Settings, SquareTerminal, Wrench } from 'lucide-react'
 import { isZyraAppToolActivity } from './assistant-app-tool'
 import { bundledPluginLogo } from '../plugins/bundled-plugin-logos'
@@ -244,6 +245,7 @@ export const TimelineToolCallCard = memo(({
     onViewDiff?: (target: AssistantDiffTarget) => void
     onRevealActivity?: (activityId: string) => void
 }) => {
+    const openAttachment = useContext(AssistantAttachmentOpener)
     const historyBodyRef = useMemo(() => parseAssistantHistoryBodyRef(sourceActivity.payload?.historyBodyRef), [sourceActivity])
     const [hydratedBody, setHydratedBody] = useState<AssistantHistoryBody | null>(null)
     const [historyBodyLoading, setHistoryBodyLoading] = useState(false)
@@ -911,7 +913,8 @@ export const TimelineToolCallCard = memo(({
                                     src={getFileUrl(imagePath)}
                                     widthClassName="w-[180px]"
                                     heightClassName="h-[132px]"
-                                    onClick={onOpenFilePath ? () => { void onOpenFilePath(imagePath) } : undefined}
+                                    onClick={openAttachment ? () => openAttachment({ id: `${activity.id}-image-${index}`, path: imagePath, kind: 'image' })
+                                        : onOpenFilePath ? () => { void onOpenFilePath(imagePath) } : undefined}
                                 />
                             ))}
                         </div>

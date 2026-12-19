@@ -421,6 +421,6 @@ export function createProjectsAdapter() {
             showHidden?: boolean
         }) => ipcRenderer.invoke('devscope:searchIndexedPaths', input),
         searchProjectContents: (input: import('../../shared/contracts/project-content-search').ProjectContentSearchInput) => ipcRenderer.invoke('devscope:searchProjectContents', input),
-        getFileSystemRoots: () => ipcRenderer.invoke('devscope:getFileSystemRoots')
+        getFileSystemRoots: (mode?: 'names') => ipcRenderer.invoke('devscope:getFileSystemRoots', mode)
     }
 }

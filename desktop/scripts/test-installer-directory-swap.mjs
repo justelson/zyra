@@ -46,16 +46,34 @@ async function seed() {
 // the real fallback; adding a nested locked file exercises partial-move recovery.
 async function holdLocks(nested = false) {
     const script = `import ctypes,sys\nk=ctypes.WinDLL('kernel32',use_last_error=True)\nk.CreateFileW.restype=ctypes.c_void_p\nk.CreateFileW.argtypes=[ctypes.c_wchar_p,ctypes.c_uint32,ctypes.c_uint32,ctypes.c_void_p,ctypes.c_uint32,ctypes.c_uint32,ctypes.c_void_p]\nk.CloseHandle.argtypes=[ctypes.c_void_p]\nhandles=[]\nfor p,flags in [(sys.argv[1],0x02000000)]+([(sys.argv[2],0)] if len(sys.argv)>2 else []):\n h=k.CreateFileW(p,0x80000000,3,None,3,flags,None)\n assert h not in (None,ctypes.c_void_p(-1).value),ctypes.get_last_error()\n handles.append(h)\nprint('READY',flush=True)\nsys.stdin.readline()\nfor h in handles:k.CloseHandle(h)`
-    const child = spawn('python', ['-c', script, installed, ...(nested ? [path.join(installed, 'resources/nested/z-locked.txt')] : [])],
+    // Cold Windows runners may still be scanning the interpreter while other
+    // checks start. Only stdlib ctypes is needed. Wait for proof of both locks.
+    const child = spawn('python', ['-I', '-S', '-c', script, installed, ...(nested ? [path.join(installed, 'resources/nested/z-locked.txt')] : [])],
         { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
-    const exited = new Promise(resolve => child.once('exit', resolve))
-    await new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('Fixture Windows locks unavailable')), 5_000)
-        child.once('error', reject)
-        child.once('exit', code => { clearTimeout(timer); reject(new Error(`Lock helper exited ${code}`)) })
-        child.stdout.once('data', data => { clearTimeout(timer); assert.match(String(data), /READY/); resolve() })
-    })
-    return async () => { child.stdin.end('\n'); await exited }
+    const closed = new Promise(resolve => child.once('close', resolve))
+    const release = async () => { child.stdin.end(); await closed }
+    let timer
+    try {
+        await new Promise((resolve, reject) => {
+            timer = setTimeout(() => reject(new Error('Windows lock helper did not report READY within 30s')), 30_000)
+            child.once('error', reject)
+            child.once('exit', code => reject(new Error(`Lock helper exited ${code}`)))
+            let output = ''
+            child.stdout.on('data', chunk => {
+                output += chunk
+                if (output.includes('\n')) {
+                    if (output.trim() === 'READY') resolve()
+                    else reject(new Error('Unexpected response from Windows lock helper'))
+                }
+            })
+        })
+    } catch (error) {
+        // Only the fixture's own child. Never leave a handle behind on failure.
+        child.kill()
+        await closed
+        throw error
+    } finally { clearTimeout(timer) }
+    return release
 }
 try {
     const source = `Unicode true

@@ -333,9 +333,9 @@ assert.match(transcriptMarkup, /Root instruction for the child/)
 assert.match(transcriptMarkup, /data-agent-transcript-role="assistant"/)
 assert.match(transcriptMarkup, /Agent <strong[^>]*>answer<\/strong>/)
 assert.doesNotMatch(transcriptMarkup, /Tool Calls/, 'agent transcripts use the same label-free typed Action rows as the root timeline')
-assert.match(transcriptMarkup, /data-assistant-typed-action="agent-tool:read-auth"/)
+assert.match(transcriptMarkup, /data-current-action-intent="Reading auth\.ts"[\s\S]*aria-expanded="false" data-assistant-action-batch-trigger="true"/, 'child work starts with a collapsed read disclosure')
 assert.match(transcriptMarkup, /Reading auth\.ts/)
-assert.match(transcriptMarkup, /src\/auth\.ts/)
+assert.doesNotMatch(transcriptMarkup, /data-assistant-typed-action=|src\/auth\.ts/, 'file path and tool details mount only on expansion')
 assert.doesNotMatch(transcriptMarkup, /private reasoning/)
 assert.doesNotMatch(transcriptMarkup, /tool output should stay hidden/, 'captured evidence stays out of collapsed transcript markup')
 assert.doesNotMatch(transcriptMarkup, /No final response was written/)
@@ -435,9 +435,9 @@ const liveActivityMarkup = renderToStaticMarkup(
     />
 )
 assert.doesNotMatch(liveActivityMarkup, /Tool Calls/)
-assert.match(liveActivityMarkup, /data-assistant-typed-action="agent-tool:live-read-auth"/)
+assert.match(liveActivityMarkup, /data-current-action-intent="Reading auth\.ts"[\s\S]*aria-expanded="false" data-assistant-action-batch-trigger="true"/, 'child work starts with a collapsed read disclosure')
 assert.match(liveActivityMarkup, /assistant-title-shimmer[^>]*>Reading auth\.ts/)
-assert.match(liveActivityMarkup, /src\/auth\.ts/)
+assert.doesNotMatch(liveActivityMarkup, /data-assistant-typed-action=|src\/auth\.ts/, 'file path and tool details mount only on expansion')
 
 const root = path.resolve(import.meta.dirname, '..', '..')
 const [bridge, adapter, inspector, runDetailsModal, fleetWorkspaceSource, agentDirectorySource, agentTranscriptHookSource, desktopPackageSource] = await Promise.all([

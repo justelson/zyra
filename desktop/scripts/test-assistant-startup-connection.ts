@@ -42,7 +42,7 @@ const conversationPaneSource = readFileSync(new URL('../src/renderer/src/pages/a
 assert.match(storeSource, /void this\.refreshModels\(false\)/, 'startup requests current provider models even when the saved catalog is empty')
 assert.doesNotMatch(composerEffectsSource, /didAutoRefreshModelsRef/, 'the composer does not duplicate the store-owned startup catalog refresh')
 assert.match(composerEffectsSource, /areAssistantComposerConfigurationsEqual[\s\S]{0,300}writeAssistantComposerSessionState\(sessionId, currentComposerState\)/u, 'thread configuration choices persist immediately instead of being lost to the draft debounce')
-assert.match(conversationPaneSource, /useSettingsDefaults=\{selectedSessionIsDraft \|\| newChatHandoffActive\}/u, 'only a New Chat inherits global composer defaults')
+assert.match(conversationPaneSource, /useSettingsDefaults=\{\(selectedSessionIsDraft && !voiceVisible\) \|\| newChatHandoffActive\}/u, 'starting voice retains its selected configuration when the draft becomes a chat')
 assert.match(composerControllerSource, /resolveRetainedAssistantComposerModel/u, 'model catalog refreshes preserve an explicit thread model')
 const reconnectingMarkup = renderToStaticMarkup(createElement(AssistantConnectionRecoveryBanner, {
     issue: { key: 'connection-lost', title: 'Connection lost', brief: 'fetch failed', recoverable: true, raw: 'fetch failed' },

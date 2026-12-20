@@ -72,4 +72,5 @@ module.exports = async function office({page, scratch, capture, run}) {
         }
         await run('closeOffice')
     }
+    for (const ext of formats) await js(`window.viewerTest.peekOffice('${ext}')`)
 }

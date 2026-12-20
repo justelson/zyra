@@ -7,6 +7,9 @@ import {subscribeAssistantComposerFocus} from '@/pages/assistant/assistant-compo
 import './workflow.css'
 
 const entries = ['Readme.md','Notes.md'].map(name=>({name,path:`/sample/${name}`,type:'file' as const,isHidden:false}))
+if (new URLSearchParams(location.search).has('office')) {
+    for (const ext of ['docx','xlsx','pptx']) entries.push({name:'sample.'+ext,path:'/sample/sample.'+ext,type:'file',isHidden:false})
+}
 const read = async (path:string) => {
     if(!entries.some(n=>n.path===path)) throw Error('Unexpected read')
     const content=`# ${path.endsWith('Notes.md')?'Field notes':'Project overview'}\n\nKeep the **original** photographs in the assets folder.\n\n## Delivery\n\nCheck the mobile layout before publishing.\n\n## References\n\nUse the full resolution files for print.\n\n[Field notes](./Notes.md#L3) and [Documentation](https://example.org/docs)\n\n\`./Notes.md\` · \`@milkdown/kit\` · src/main.ts\n\n[Sample frame](./frame.png)\n\n[Audio sample](./take.wav)\n\n[Movie](./take.mp4)\n\n- Distinguish:\n  1. Implemented and verified.\n  2. Technically supported but unfinished.\n  3. Blocked by a demonstrated external limitation.\n  Never describe category 2 as category 3.`
@@ -71,6 +74,14 @@ Object.assign(window,{viewerTest:{
             const data = Uint8Array.from(atob(samples[path.split('.').pop()!]!), c=>c.charCodeAt(0)).buffer
             return {success:true, data, size:data.byteLength, modifiedAt:1}
         }})
+    },
+    async peekOffice(ext:string) {
+        const card = q('[data-explorer-path="/sample/sample.'+ext+'"]')!
+        card.focus();card.click();key(' ')
+        await until(()=>q('dialog canvas') && !q('dialog [role="status"]'), 'Quick Look '+ext)
+        check(!q('.viewer-frame') && !q('dialog .office-controls'),'Quick Look is read-only and separate from the full viewer')
+        key('Escape')
+        await until(()=>!q('dialog'), 'close Quick Look '+ext)
     },
     async warmOffice(ext:'docx'|'xlsx'|'pptx') {
         await (await import('@/components/ui/file-preview/officeWarmup')).warmOfficeRenderer(ext)

@@ -23,7 +23,7 @@ app.whenReady().then(async()=>{
         if(text.startsWith('VIEWER ') || text.startsWith('Markdown editor could not initialize'))console.log(text)
         else if(event.level==='error') { errors.push(text.slice(0,350));console.error(errors.at(-1)) }
     })
-    await win.loadURL(url)
+    await win.loadURL(process.env.ZYRA_OFFICE_ONLY ? url + '?office=1' : url)
     const run = name => page.executeJavaScript(`window.viewerTest.${name}()`)
     const capture = async name => {
         if(!screenshots)return

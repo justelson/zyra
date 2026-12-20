@@ -4,6 +4,7 @@ import type { DevScopeFileTreeNode } from '@shared/contracts/devscope-project-co
 import { handleQuickLookKey, quickLookPosition, type QuickLookPosition as Position } from './previewQuickLook'
 import { loadPreviewContentSnapshot } from './useFilePreview'
 import { getFileUrl } from './utils'
+import { acquireOfficeDocument } from './documentPreviewStartup'
 import { createOfficePreviewViewer, type OfficePreviewViewer, type OfficePreviewType } from './officePreviewViewer'
 
 export function useQuickLook(nodes: DevScopeFileTreeNode[], onOpen: (node: DevScopeFileTreeNode) => void) {
@@ -119,26 +120,33 @@ function OfficeQuickLook({ path, type }: { path: string; type: OfficePreviewType
     const container = useRef<HTMLDivElement>(null)
     const [status, setStatus] = useState('Loading…')
     useEffect(() => {
+        const element = container.current
+        if (!element) return
         let disposed = false
+        let reusable = true
         let viewer: OfficePreviewViewer | undefined
-        const fail = () => { if (!disposed) setStatus('Could not preview this file.') }
+        let lease: Awaited<ReturnType<typeof acquireOfficeDocument>> | undefined
+        const fail = () => {
+            reusable = false
+            if (!disposed) setStatus('Could not preview this file.')
+        }
+        setStatus('Loading…')
         const timer = window.setTimeout(async () => {
             try {
-                const result = await window.devscope.readBinaryFile(path)
-                if (disposed) return
-                if (!result.success) return fail()
-                viewer = await createOfficePreviewViewer(type, container.current!, {
+                lease = await acquireOfficeDocument(type, path)
+                if (disposed) return lease.release(false)
+                viewer = createOfficePreviewViewer(lease.source, element, {
                     onPositionChange: () => {}, onScaleChange: () => {}, onRenderError: fail
                 })
-                if (disposed) return viewer.destroy()
-                await viewer.load(result.data)
-                if (!disposed) setStatus('')
+                if (reusable) setStatus('')
             } catch { fail() }
         }, 250)
         return () => {
             disposed = true
             window.clearTimeout(timer)
             viewer?.destroy()
+            lease?.release(reusable)
+            element.replaceChildren()
         }
     }, [path, type])
     return (

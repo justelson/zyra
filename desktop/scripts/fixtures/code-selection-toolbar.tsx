@@ -56,7 +56,7 @@ w.__selectionUICheck = (async () => {
             check(rect.height <= 48 && rect.width > 130 && rect.width < 310, `${width} ${corner}: compact real toolbar ${rect.width}x${rect.height}`)
             check(rect.left >= 7.5 && rect.top >= 7.5 && rect.right <= innerWidth - 7.5 && rect.bottom <= innerHeight - 7.5, `${width} ${corner}: measured portal stays clamped to viewport ${JSON.stringify(rect.toJSON())}`)
             const label = toolbar.querySelector('span')!.getBoundingClientRect()
-            const button = toolbar.querySelector('button')!.getBoundingClientRect()
+            const button = toolbar.querySelector('button[aria-label="Ask Zyra"]')!.getBoundingClientRect()
             check(button.left >= label.right && Math.abs(button.top + button.height / 2 - label.top - label.height / 2) <= 1, `${width} ${corner}: labels remain on one row`)
             check(toolbar.parentElement && getComputedStyle(toolbar.parentElement).visibility === 'visible', 'Real Monaco visible position reveals toolbar')
             results.push(`real Monaco ${width}px ${corner}: compact no-wrap portal and viewport clamping`)
@@ -71,7 +71,9 @@ w.__selectionUICheck = (async () => {
             textAtRead = model.getValueInRange(editor.getSelection()!)
             return new Promise(resolve => { releaseRead = resolve })
         } }
-        await click(document.querySelector<HTMLButtonElement>('[data-code-selection] button')!)
+        const ask = document.querySelector<HTMLButtonElement>('[data-code-selection] button[aria-label="Ask Zyra"]')
+        check(ask && !ask.disabled, 'Ask Zyra action is available alongside Copy')
+        await click(ask)
         await waitFor(() => releaseRead, 'Action began async revision check')
         check(textAtRead === selected && model.getValueInRange(editor.getSelection()!) === selected, 'Native pointer action preserves Monaco selected text')
         w.__fixtureSnapshot.selectedSessionId = 'other-chat'

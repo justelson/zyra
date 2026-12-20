@@ -12,7 +12,8 @@ if (process.env.CI || process.env.ZYRA_TEST_SOFTWARE_RENDERING === '1') {
     app.commandLine.appendSwitch('ignore-gpu-blocklist')
 }
 if (process.env.ZYRA_RESOURCE_HOST_REDUCED_MOTION === '1') app.commandLine.appendSwitch('force-prefers-reduced-motion')
-const timer = setTimeout(() => { console.error('Visualization resource fixture timeout'); app.exit(1) }, 45000)
+// Bound the whole 18-capture suite separately from each unchanged DOM wait.
+const timer = setTimeout(() => { console.error('Visualization resource fixture timeout'); app.exit(1) }, 120000)
 app.whenReady().then(async () => {
     const hostWidth = Number(process.env.ZYRA_RESOURCE_HOST_WIDTH || 1100)
     assert(Number.isInteger(hostWidth) && hostWidth >= 320 && hostWidth <= 3840)
@@ -35,6 +36,8 @@ app.whenReady().then(async () => {
         for (let attempt = 0; attempt < 160; attempt++) { if (await evaluate(expression)) return; await new Promise(resolve => setTimeout(resolve, 50)) }
         throw new Error(`Timed out: ${expression}\nViewport: ${await evaluate('JSON.stringify({width:innerWidth,workspace:document.querySelector(".assistant-resources-workspace")?.clientWidth})')}\nBody: ${await evaluate('document.body.textContent')}\n${messages.join('\n')}`)
     }
+    // Monaco renders spaces as NBSP after the plain source fallback unmounts.
+    const panelIncludes = text => `document.querySelector('[role="tabpanel"]').textContent.replaceAll(String.fromCharCode(160), ' ').includes(${JSON.stringify(text)})`
     const mode = name => evaluate(`document.querySelector('[data-fixture-mode="${name}"]').click()`)
     const clickLabel = label => evaluate(`(()=>{const button=[...document.querySelectorAll('button')].find(button=>button.textContent.trim().startsWith(${JSON.stringify(label)}) || button.getAttribute('aria-label')===${JSON.stringify(label)} || button.getAttribute('aria-label')===${JSON.stringify(label)}+' visualization');if(!button)throw new Error('Missing button '+${JSON.stringify(label)});button.click()})()`)
     const capture = async name => {
@@ -116,11 +119,11 @@ app.whenReady().then(async () => {
     const baseline = await geometry()
     assert(baseline[1][0] - baseline[0][2] <= 6, 'version selector follows the title')
     await clickLabel('Code')
-    await wait(`document.querySelector('[role="tabpanel"]').textContent.includes('Week two')`)
+    await wait(panelIncludes('Week two'))
     assert.deepEqual(await geometry(), baseline, 'Code tools do not move the title, version, or tabs')
     await evaluate(`(()=>{const select=document.querySelector('select[aria-label="Visualization version"]');select.value='1';select.dispatchEvent(new Event('change',{bubbles:true}))})()`)
-    await wait(`document.querySelector('[role="tabpanel"]').textContent.includes('Original snapshot')`)
-    assert.equal(await evaluate(`document.querySelector('[role="tabpanel"]').textContent.includes('Week two')`), false, 'switching version updates source, not just badge')
+    await wait(panelIncludes('Original snapshot'))
+    assert.equal(await evaluate(panelIncludes('Week two')), false, 'switching version updates source, not just badge')
     await wait(`document.querySelector('.monaco-editor')`)
     assert(await evaluate(`!document.querySelector('.visualization-heading [aria-label="Copy code"]') && document.querySelector('.visualization-heading').getBoundingClientRect().right - document.querySelector('[role="tablist"]').getBoundingClientRect().right < 42`))
     assert.equal(await evaluate(`document.querySelector('.visualization-detail footer').textContent.match(/Read-only|Ln |Col |HTML|JSON|Mermaid/)`), null)
@@ -269,7 +272,7 @@ app.whenReady().then(async () => {
     await wait(`document.querySelector('[data-fixture-narrow="true"]') !== null`)
     const narrowHeader = await geometry()
     await clickLabel('Code')
-    await wait(`document.querySelector('[role="tabpanel"]').textContent.includes('Week two')`)
+    await wait(panelIncludes('Week two'))
     await wait(`document.querySelector('.monaco-editor.focused')`)
     assert(await evaluate(`!document.querySelector('[aria-label="Visualization details info"]') && ![...document.querySelectorAll('button')].some(button=>button.textContent==='Edit')`))
     assert(await evaluate(`['.monaco-editor','.margin','.monaco-editor-background'].every(s=>getComputedStyle(document.querySelector('.visualization-code '+s)).backgroundColor==='rgba(0, 0, 0, 0)')`))

@@ -65,7 +65,7 @@ test('native process generation is stable and predates this check', async () => 
 test('Desktop prepares native Windows identity without blocking the event loop', { skip: process.platform !== 'win32' }, async () => {
   const moduleUrl = new URL('../src/process-identity.mjs', import.meta.url).href;
   const script = `import assert from 'node:assert/strict'; import {prepareHostProcessIdentity,readProcessIdentity} from ${JSON.stringify(moduleUrl)}; let responsive=false; const ready=prepareHostProcessIdentity(); setImmediate(()=>responsive=true); await ready; assert.ok(responsive,'OS query must yield to the event loop'); const value=readProcessIdentity(process.pid); assert.ok(value?.id.startsWith('windows:')); assert.ok(value.startedAtMs<=Date.now());`;
-  await promisify(execFile)(process.execPath, ['--input-type=module', '-e', script], { timeout: 25000, windowsHide: true });
+  await promisify(execFile)(process.execPath, ['--input-type=module', '-e', script], { timeout: 45000, windowsHide: true });
 });
 test('a failed native probe remains fail-closed but explicit async preparation can recover', { skip: process.platform !== 'win32' }, async () => {
   const moduleUrl = new URL('../src/process-identity.mjs', import.meta.url).href;
@@ -76,7 +76,7 @@ test('a failed native probe remains fail-closed but explicit async preparation c
     await Promise.all([prepareHostProcessIdentity(),prepareHostProcessIdentity()]);
     const value=readProcessIdentity(process.pid); assert.ok(value?.id.startsWith('windows:'));
     assert.deepEqual(readProcessIdentity(process.pid),value);`;
-  await promisify(execFile)(process.execPath, ['--input-type=module', '-e', script], { timeout: 25000, windowsHide: true });
+  await promisify(execFile)(process.execPath, ['--input-type=module', '-e', script], { timeout: 45000, windowsHide: true });
 });
 
 test('releasing an earlier owner preserves a replacement lock', t => {

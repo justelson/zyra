@@ -24,7 +24,9 @@ export async function prepareHostProcessIdentity() {
     if (process.platform !== 'win32') { const value = readNativeIdentity(process.pid); ownIdentity = value ? Object.freeze(value) : null; return; }
     try {
       const { shell, script } = windowsQuery(process.pid);
-      const { stdout } = await execFileAsync(shell, ['-NoProfile', '-NonInteractive', '-Command', script], { ...commandOptions, timeout: 15000 });
+      // Cold Windows PowerShell startup can exceed 15s under load. Only the
+      // asynchronous self probe gets this budget. Unknown owners stay protected.
+      const { stdout } = await execFileAsync(shell, ['-NoProfile', '-NonInteractive', '-Command', script], { ...commandOptions, timeout: 30000 });
       const value = parseWindowsIdentity(stdout);
       ownIdentity = value ? Object.freeze(value) : null;
     } catch { ownIdentity = null; }

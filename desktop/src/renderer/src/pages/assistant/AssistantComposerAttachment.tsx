@@ -43,8 +43,8 @@ function Thumbnail({ file, video }: { file: ComposerContextFile; video: boolean 
     </> : <img src={file.previewDataUrl || url} alt="" className="size-full object-cover" onError={() => setFailed(true)} />
 }
 
-export const AssistantComposerAttachment = memo(function AssistantComposerAttachment({ file, removing, onOpen, onRemove }: {
-    file: ComposerContextFile; removing?: boolean; onOpen?: () => void; onRemove?: () => void
+export const AssistantComposerAttachment = memo(function AssistantComposerAttachment({ file, pending, removing, onOpen, onRemove }: {
+    file: ComposerContextFile; pending?: boolean; removing?: boolean; onOpen?: () => void; onRemove?: () => void
 }) {
     const { name, category, ext } = getContextFileMeta(file)
     const annotation = parseAssistantBrowserAnnotation(file.content)
@@ -55,7 +55,9 @@ export const AssistantComposerAttachment = memo(function AssistantComposerAttach
     const size = file.sizeBytes && file.sizeBytes >= 1048576 ? `${(file.sizeBytes / 1048576).toFixed(1)} MB` : toKbLabel(file.sizeBytes)
     const label = citation ? 'Citation' : annotation ? 'Annotation' : name
     const Doc = category === 'code' ? FileCode2 : FileText
-    return <article data-composer-attachment-item={onRemove ? 'true' : undefined} data-message-attachment={!onRemove ? 'true' : undefined} className={cn(
+    return <article data-composer-attachment-item={onRemove ? 'true' : undefined} data-message-attachment={!onRemove ? 'true' : undefined}
+        data-attachment-pending={pending || undefined} aria-busy={pending}
+        style={pending && !removing ? { opacity: 0.55 } : undefined} className={cn(
         'group relative h-24 shrink-0 overflow-hidden rounded-xl border border-[var(--surface-divider)] bg-[var(--color-card)] text-sparkle-text transition-[opacity,transform] duration-200 motion-reduce:transition-none',
         media ? 'w-24' : audio ? 'w-40' : citation || annotation ? 'w-32' : 'w-[116px]', removing && 'pointer-events-none scale-95 opacity-0'
     )}>

@@ -797,9 +797,9 @@ export const TimelineMessage = memo(({
                                         <RotateCcw size={10} />Retry attachment
                                     </button>
                                 ) : null
-                                return <div key={attachment.id} className="flex shrink-0 flex-col gap-1.5"
-                                    aria-busy={isPendingAssistantUserMessage(message) || (unresolvedClipboardMedia && !attachmentRecoveryState)}>
-                                    <AssistantComposerAttachment file={previewFile} onOpen={open} />
+                                const pending = isPendingAssistantUserMessage(message) || (unresolvedClipboardMedia && !attachmentRecoveryState)
+                                return <div key={attachment.id} className="flex shrink-0 flex-col gap-1.5">
+                                    <AssistantComposerAttachment file={previewFile} pending={pending} onOpen={open} />
                                     {recoveryButton}
                                 </div>
                             })}

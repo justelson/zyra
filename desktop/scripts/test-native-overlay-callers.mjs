@@ -12,7 +12,10 @@ const workspace = await readFile(join(desktop, 'src/renderer/src/pages/assistant
 assert.doesNotMatch(workspace, /shellOverlayOpen|preparePresentation|usePreparedBrowserOverlay|usePreparedBrowserOmnibox/)
 assert.match(workspace, /const pageReplaced = \(!tab.url && tab.status === 'idle'\) \|\| tab.status === 'error'/)
 assert.match(workspace, /visible=\{visible && !pageReplaced\}/)
-assert.match(workspace, /anchorRef=\{addressContainerRef\} autoFocus=\{false\}/)
+const addressOverlay = workspace.match(/<AnchoredNativeOverlay\b[^>]*\banchorRef=\{addressContainerRef\}[^>]*>/)?.[0]
+assert.ok(addressOverlay, 'address suggestions stay anchored to the address bar')
+assert.match(addressOverlay, /\binputRegionRef=\{omniboxMenuRef\}/)
+assert.match(addressOverlay, /\bautoFocus=\{false\}/)
 assert.match(workspace, /isOverlayEventInside\(event, addressContainerRef.current, omniboxMenuRef.current\)/)
 const directory = await mkdtemp(join(tmpdir(), 'zyra-native-overlay-callers-'))
 try {

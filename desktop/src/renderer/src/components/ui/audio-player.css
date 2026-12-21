@@ -1,4 +1,6 @@
 .audio-player {
+  --seek-color: var(--accent-primary, #539cff);
+  --seek-track: color-mix(in srgb, var(--color-text) 22%, transparent);
   box-sizing: border-box;
   display: grid;
   grid-template-columns: 32px minmax(0, 1fr) 32px 28px;
@@ -8,9 +10,9 @@
   min-width: 0;
   padding: 12px;
   border: 1px solid var(--color-border-secondary);
-  border-radius: 8px;
+  border-radius: 14px;
   color: var(--color-text);
-  background: var(--color-card);
+  background: color-mix(in srgb, var(--color-card) 96%, var(--seek-color));
   font-size: 12px;
   line-height: 1.4;
 }
@@ -31,7 +33,15 @@
 }
 .audio-player .audio-player-toggle {
   width: 32px;
-  background: color-mix(in srgb, var(--color-text), transparent 92%);
+  background: var(--seek-color);
+  color: var(--accent-contrast, white);
+  border-radius: 50%;
+  transition: filter 160ms, scale 160ms;
+}
+.audio-player .audio-player-toggle:hover {
+  background: var(--seek-color);
+  filter: brightness(1.12);
+  scale: 1.05;
 }
 .audio-player button:hover { background: color-mix(in srgb, var(--color-text), transparent 86%); }
 .audio-player button:focus-visible,
@@ -49,7 +59,16 @@
 .audio-player-time > span { color: color-mix(in srgb, var(--color-text) 60%, transparent); }
 .audio-player .audio-player-tool { color: color-mix(in srgb, var(--color-text) 70%, transparent); }
 .audio-player .audio-player-speed { font-size: 11px; font-variant-numeric: tabular-nums; }
+.media-seek-area { position: relative; display: block; min-width: 0; }
+.media-seek-hint {
+  position: absolute; bottom: 100%; transform: translateX(-50%); z-index: 2;
+  background: #090a0de6; color: #fff; padding: 3px 6px; border-radius: 4px;
+  font-size: 11px; line-height: 1.35; font-variant-numeric: tabular-nums; pointer-events: none;
+  opacity: 0; transition: opacity 100ms;
+}
+.media-seek-area:is(:hover,:has(:active)) .media-seek-hint:not(:empty) { opacity: 1; }
 .audio-player-seek {
+  --rail: 3px;
   display: block;
   width: 100%;
   height: 20px;
@@ -62,21 +81,28 @@
   accent-color: var(--color-text);
 }
 .audio-player-seek::-webkit-slider-runnable-track {
-  height: 3px;
-  border-radius: 2px;
-  background: linear-gradient(to right, color-mix(in srgb, var(--color-text) 75%, transparent) var(--audio-progress), color-mix(in srgb, var(--color-text), transparent 85%) var(--audio-progress));
+  height: var(--rail);
+  border-radius: 4px;
+  background: linear-gradient(to right, var(--seek-color) var(--audio-progress), var(--seek-track) var(--audio-progress));
+  transition: height 130ms ease;
 }
 .audio-player-seek::-webkit-slider-thumb {
-  width: 9px;
-  height: 9px;
-  margin-top: -3px;
+  width: 11px;
+  height: 11px;
+  margin-top: calc((var(--rail) - 11px) / 2);
   border-radius: 50%;
   appearance: none;
-  background: var(--color-text);
+  background: var(--seek-color);
+  border: 0;
+  scale: 0;
+  transition: scale 130ms ease, margin-top 130ms ease;
 }
-.audio-player-seek::-moz-range-track { height: 3px; border-radius: 2px; background: color-mix(in srgb, var(--color-text), transparent 85%); }
-.audio-player-seek::-moz-range-progress { height: 3px; border-radius: 2px; background: color-mix(in srgb, var(--color-text) 75%, transparent); }
-.audio-player-seek::-moz-range-thumb { width: 9px; height: 9px; border: 0; border-radius: 50%; background: var(--color-text); }
+.audio-player-seek:is(:hover,:focus-visible,:active) { --rail: 5px; }
+.audio-player-seek:is(:hover,:focus-visible,:active)::-webkit-slider-thumb { scale: 1; }
+.audio-player-seek::-moz-range-track { height: var(--rail); border-radius: 5px; background: var(--seek-track); }
+.audio-player-seek::-moz-range-progress { height: var(--rail); border-radius: 5px; background: var(--seek-color); }
+.audio-player-seek::-moz-range-thumb { width: 11px; height: 11px; border: none; border-radius: 50%; background: var(--seek-color); scale: 0; }
+.audio-player-seek:is(:hover,:focus-visible,:active)::-moz-range-thumb { scale: 1; }
 .audio-player-seek:disabled { opacity: 0.45; cursor: default; }
 .audio-player-seek:disabled::-webkit-slider-thumb { visibility: hidden; }
 .audio-player-seek:disabled::-moz-range-thumb { visibility: hidden; }

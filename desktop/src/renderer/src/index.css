@@ -2092,7 +2092,7 @@ html[data-file-preview-titlebar-navigator='true'] [data-file-preview-local-navig
   overflow: hidden;
 }
 
-.markdown-video-frame video {
+.markdown-video-frame video:not([data-custom-video]) {
   display: block;
   width: 100%;
   max-height: min(34rem, 70vh);

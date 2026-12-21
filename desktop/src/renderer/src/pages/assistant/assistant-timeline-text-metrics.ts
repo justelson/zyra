@@ -61,7 +61,7 @@ export function measureTimelinePlainTextHeight(
 export function estimateAttachmentGridHeight(attachmentCount: number, _bodyWidth: number): number {
     if (attachmentCount <= 0) return 0
 
-    const attachmentRowHeight = 84
+    const attachmentRowHeight = 96
     const rowGap = 4
     const rowCount = attachmentCount
 

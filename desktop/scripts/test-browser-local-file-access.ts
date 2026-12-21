@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { mock } from 'bun:test'
 
 let dialogSelection: string[] = []
@@ -31,6 +31,7 @@ mock.module('electron', () => ({
 mock.module('electron-log', () => ({ default: { error: () => undefined } }))
 
 const {
+    authorizeBrowserLocalAddress,
     authorizeBrowserLocalFile,
     chooseBrowserLocalFile,
     ensureBrowserLocalFileProtocol,
@@ -51,6 +52,22 @@ const browserSession = {
         }
     }
 } as Electron.Session
+
+const { parseBrowserLocalAddress } = await import('../src/main/browser-local-address')
+const windowsPath = 'C:\\example folder\\a #1.HTM'
+for (const address of [windowsPath, ` "${windowsPath}" `, `'${windowsPath}'`, 'C:/example folder/a #1.HTM',
+    'file:///C:/example%20folder/a%20%231.HTM']) {
+    assert.equal(parseBrowserLocalAddress(address), windowsPath)
+}
+for (const address of [
+    null, 123, '', 'relative.html', 'C:relative.html', '/page.html', 'C:/folder', 'C:/page.txt', 'C:/page.html.exe',
+    '//host/share/a.html', '\\\\?\\C:\\a.html', '\\\\.\\pipe\\a.html', 'file://host/share/a.html', 'file:////host/a.html',
+    'file://localhost/C:/a.html', 'file:///C:/a.html?x', 'file:///C:/a.html#x', 'file:///C:/bad%a.html',
+    'file:///C:/a%2fb.html', 'file:///C:/a%5cb.html', 'file:///C:/%2e%2e/a.html', 'file:///C:/a%00.html',
+    'C:/a.txt:stream.html', 'C:/NUL.html', 'C:/COM1/a.html', 'C:/con .html', 'C:/dir./a.html', 'C:/../private.html',
+    'C:/.ssh/a.html', 'C:/secrets/a.html', 'C:/.env.local.html', 'file:///C:/.%61ws/a.html', 'C:/a\nb.html',
+    '"C:/page.html', 'zyra-local://file/key/a.html', 'https://host/a.html'
+]) assert.equal(parseBrowserLocalAddress(address), null)
 
 const tempRoot = await mkdtemp(join(tmpdir(), 'zyra-browser-local-file-'))
 try {
@@ -114,10 +131,44 @@ try {
         /Choose a file, not a folder/
     )
 
+    if (process.platform === 'win32') {
+        const tabId = 'browser:address'
+        const open = (address: string) => authorizeBrowserLocalAddress(browserSession, tabId, address, () => true)
+        const submitted = await open(htmlPath)
+        for (const address of [`"${htmlPath}"`, `'${htmlPath}'`, htmlPath.replaceAll('\\', '/'), pathToFileURL(htmlPath).href]) {
+            assert.deepEqual(await open(address), submitted, 'all address variants reuse one grant in this tab')
+        }
+        assert.equal(dialogCalls, 0)
+        assert.notEqual(submitted.url, selection.url)
+        assert.equal(submitted.displayAddress, selection.displayAddress)
+        assert.equal(isAuthorizedBrowserLocalFileUrl(browserSession, 'browser:one', submitted.url), false)
+        const served = await handler!(new Request(submitted.url))
+        assert.equal(await served.text(), html)
+        assert.equal(served.headers.get('content-security-policy'), policy)
+        await assert.rejects(() => authorizeBrowserLocalAddress(browserSession, tabId, htmlPath, () => false), /no longer/)
+        const folder = join(tempRoot, 'folder.html')
+        await mkdir(folder)
+        for (const invalid of [executablePath, folder, join(tempRoot, 'missing.html')]) {
+            await assert.rejects(() => open(invalid), (error: Error) => !error.message.includes(tempRoot) && /HTML/.test(error.message))
+        }
+
+        const original = join(tempRoot, 'original')
+        await mkdir(original)
+        await writeFile(join(original, 'index.html'), html)
+        const beforeSwap = await open(join(original, 'index.html'))
+        const moved = join(tempRoot, 'moved')
+        await rename(original, moved)
+        await symlink(moved, original, 'junction')
+        await assert.rejects(() => open(join(original, 'index.html')), /HTML/)
+        assert.equal((await handler!(new Request(beforeSwap.url))).status, 404, 'reload must not follow a replacement junction')
+        revokeBrowserLocalFilesForTab(browserSession, tabId)
+        assert.equal((await handler!(new Request(submitted.url))).status, 404)
+    }
+
     dialogSelection = [htmlPath]
     const picked = await chooseBrowserLocalFile({} as Electron.BrowserWindow, browserSession, 'browser:picker')
     assert.equal(dialogCalls, 1)
-    assert.equal(picked?.fileName, 'safe page.html', 'the native picker is the only path-bearing input')
+    assert.equal(picked?.fileName, 'safe page.html', 'the native picker remains available')
 
     revokeBrowserLocalFilesForTab(browserSession, 'browser:one')
     assert.equal(isAuthorizedBrowserLocalFileUrl(browserSession, 'browser:one', selection.url), false)

@@ -13,7 +13,7 @@ import { observeAssistantBrowserSlotGeometry } from './assistant-browser-slot-ge
 
 export type AssistantBrowserWebviewHandle = {
     navigate: (url: string) => Promise<void>
-    openLocalFile: () => Promise<boolean>
+    openLocalFile: (address?: string) => Promise<boolean>
     showNewTab: () => Promise<Pick<BrowserViewState, 'canGoBack' | 'canGoForward'>>
     goBack: () => void
     goForward: () => void
@@ -125,13 +125,18 @@ export const AssistantBrowserWebview = memo(forwardRef<AssistantBrowserWebviewHa
         if (previous && previous.guestWebContentsId === state.guestWebContentsId && state.revision < previous.revision) return
         stateRef.current = state
         callbacksRef.current.onStateChange(tab.id, browserViewStatePatch(state), { suppressHistory })
-        callbacksRef.current.onFullscreenChange(tab.id, state.fullscreen)
+        // Fullscreen is a transition. Audio/title updates must never override a
+        // shell exit or the user's independent F11 choice.
+        if (previous?.fullscreen !== state.fullscreen || previous.guestWebContentsId !== state.guestWebContentsId) {
+            callbacksRef.current.onFullscreenChange(tab.id, state.fullscreen)
+        }
         bindControlTarget()
     }, [bindControlTarget, tab.id])
 
     useLayoutEffect(() => {
         disposedRef.current = false
         const unsubscribe = window.devscope.browserView.onEvent((event: BrowserViewEvent) => {
+            if (event.type === 'find-result') return
             if (event.type === 'link-hover') {
                 if (event.tabId === tab.id) setHoveredLink(activeRef.current ? event.url : '')
                 return
@@ -247,8 +252,10 @@ export const AssistantBrowserWebview = memo(forwardRef<AssistantBrowserWebviewHa
 
     useImperativeHandle(forwardedRef, () => ({
         navigate,
-        openLocalFile: async () => {
-            const result = await runCommand({ tabId: tab.id, type: 'open-local-file' })
+        openLocalFile: async (address?: string) => {
+            const result = await runCommand(address === undefined
+                ? { tabId: tab.id, type: 'open-local-file' }
+                : { tabId: tab.id, type: 'open-local-address', address })
             return result.accepted
         },
         showNewTab: async () => {

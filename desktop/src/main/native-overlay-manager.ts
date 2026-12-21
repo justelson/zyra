@@ -245,6 +245,10 @@ export class NativeOverlayManager {
                     const frame = slot.previewFrame
                     if (!frame || frame.isDestroyed() || mouse.button !== 'left') return
                     if (mouse.type === 'mouseDown') {
+                        // Give the clicked native surface keyboard ownership before
+                        // Chromium focuses its child frame. Never focus on hover/load.
+                        if (slot.kind === 'interactive' && slot.visible && !contents.isFocused()
+                            && owner.window.isFocused() && owner.window.isVisible() && !owner.window.isMinimized()) contents.focus()
                         const activation: LinkActivation = {
                             expiresAt: Date.now() + LINK_ACTIVATION_WINDOW_MS,
                             frame,
@@ -271,9 +275,14 @@ export class NativeOverlayManager {
                     if (isDeliverablePreviewLink(activation.resolvedTarget)) this.emitActivatedLink(owner, slot, contents, activation, activation.resolvedTarget)
                 })
                 contents.on('before-input-event', (event, input) => {
-                    prepareAppShortcutInput(contents, input, owner.contents)
                     const frame = slot.previewFrame
-                    if (!frame || frame.isDestroyed() || input.key !== 'Enter' || !sameFrame(contents.focusedFrame, frame)) return
+                    if (!frame || frame.isDestroyed() || !sameFrame(contents.focusedFrame, frame)) {
+                        prepareAppShortcutInput(contents, input, owner.contents)
+                        return
+                    }
+                    // Let the focused preview receive game keys instead of menu accelerators.
+                    contents.setIgnoreMenuShortcuts(true)
+                    if (input.key !== 'Enter') return
                     if ((input.type === 'keyDown' || input.type === 'rawKeyDown') && !input.isAutoRepeat) {
                         const activation: LinkActivation = {
                             expiresAt: Date.now() + LINK_ACTIVATION_WINDOW_MS,

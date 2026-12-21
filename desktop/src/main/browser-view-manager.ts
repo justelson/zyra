@@ -14,7 +14,7 @@ import {
     type Session,
     type WebContents
 } from 'electron'
-import { ipcMain } from './ipc/trusted-ipc'
+import { assertTrustedIpcEvent, ipcMain } from './ipc/trusted-ipc'
 import log from 'electron-log'
 import {
     BROWSER_LOCAL_FILE_SCHEME,
@@ -34,6 +34,7 @@ import {
     type DevScopeBrowserShortcutEvent
 } from '../shared/contracts/devscope-api'
 import { resolveBrowserShortcut } from '../shared/browser-shortcuts'
+import { resolveShortcut } from '../shared/keybindings'
 import { isTrustedBrowserTabId, trustedBrowserGuests } from './agent-control/trusted-guest-registry'
 import { bindTrustedBrowserTarget, transferTrustedBrowserTargetOwner } from './agent-control'
 import type { BrowserSurfaceOpenRequest } from '../shared/agent-control/protocol'
@@ -57,6 +58,7 @@ import { assertBrowserPreviewDeveloperTransferable, transferBrowserPreviewDevelo
 import { registerManagedBrowserPresentation, setManagedBrowserPresentationScale, setManagedBrowserControlViewport, isManagedBrowserRetainedForAgent } from './browser-view-presentation'
 import { classifyAnalyticsErrorCode as browserAnalyticsErrorCode } from '../shared/analytics/error-code'
 import {
+    authorizeBrowserLocalAddress,
     chooseBrowserLocalFile,
     getBrowserLocalFilePresentation,
     isAuthorizedBrowserLocalFileUrl,
@@ -68,6 +70,7 @@ const RELEASE_GRACE_MS = 750
 const MAX_BROWSER_VIEW_BOUNDS = 32_768
 
 type BrowserViewRecord = {
+    find?: { requestId: number; token: string }
     tabId: string
     threadId: string
     sessionMode: BrowserSessionMode
@@ -80,6 +83,8 @@ type BrowserViewRecord = {
     error: string | null
     faviconUrl: string | null
     enteredWindowFullscreen?: boolean
+    fullscreenCheck?: ReturnType<typeof setTimeout>
+    fullscreenEpoch?: number
     fullscreen: boolean
     mainFrameFailed: boolean
     navigationGeneration: number
@@ -589,10 +594,18 @@ export class BrowserViewManager implements BrowserViewTransferHost {
             guestWebContentsId: page.id
         }))
         page.on('before-mouse-event', (_event, mouse) => {
+            if (mouse.type === 'mouseUp' && record.fullscreen) this.checkPlayerExit(record)
             if (mouse.type !== 'mouseDown' || !acceptsShellInput()) return
             this.publishEvent(record, { type: 'focus', tabId: record.tabId, guestWebContentsId: page.id })
         })
+        page.on('found-in-page', (_event, result) => {
+            if (!record.find || record.find.requestId !== result.requestId || !result.finalUpdate) return
+            this.publishEvent(record, {type:'find-result', tabId:record.tabId, token:record.find.token,
+                current:result.activeMatchOrdinal, total:result.matches})
+        })
         page.on('did-start-navigation', (_event, url, isInPlace, isMainFrame) => {
+            if (isMainFrame && !isInPlace) record.find = undefined
+            if (isMainFrame && !isInPlace && record.fullscreen) this.exitPlayer(record, 'page')
             if (isMainFrame) this.publishEvent(record, { type: 'link-hover', tabId: record.tabId, url: '' })
             // Install requests are intercepted in will-navigate, not document changes.
             if (!isMainFrame || url.startsWith('zyra-extension:') || url.startsWith('chrome-error:')) return
@@ -667,27 +680,29 @@ export class BrowserViewManager implements BrowserViewTransferHost {
                 void page.executeJavaScript('if (document.fullscreenElement) void document.exitFullscreen()').catch(() => undefined)
                 return
             }
+            if (record.fullscreen) return
             record.fullscreen = true
+            record.fullscreenEpoch = (record.fullscreenEpoch ?? 0) + 1
             record.enteredWindowFullscreen = !record.ownerWindow.isDestroyed() && !record.ownerWindow.isFullScreen()
             if (record.enteredWindowFullscreen) record.ownerWindow.setFullScreen(true)
             this.publishState(record, 'fullscreen')
         })
-        page.on('leave-html-full-screen', () => {
-            record.fullscreen = false
-            if (record.enteredWindowFullscreen && !record.ownerWindow.isDestroyed()) record.ownerWindow.setFullScreen(false)
-            record.enteredWindowFullscreen = false
-            this.publishState(record, 'fullscreen')
-        })
+        page.on('leave-html-full-screen', () => this.exitPlayer(record, 'page'))
         page.on('before-input-event', (event, input) => {
             if (!acceptsShellInput()) return
             if (isRecordingShortcut(record.ownerWindow.webContents)) return
-            if (handleGuestAppShortcut(input, record.ownerWindow.webContents)) { event.preventDefault(); return }
-            if (input.type === 'keyDown' && input.key === 'Escape' && record.enteredWindowFullscreen && record.ownerWindow.isFullScreen()) {
+            const find = resolveShortcut(input, browserShortcutPlatform(), 'app') === 'app.findInChat'
+            if (!find && handleGuestAppShortcut(input, record.ownerWindow.webContents)) { event.preventDefault(); return }
+            if (record.fullscreen && input.type === 'keyDown' && input.key === 'Escape') {
                 event.preventDefault()
-                record.ownerWindow.setFullScreen(false)
+                this.exitPlayer(record, 'escape')
                 return
             }
-            const action = resolveBrowserShortcut(input, browserShortcutPlatform())
+            if (record.fullscreen && input.type === 'keyUp' && input.key.toLowerCase() === 'f') {
+                this.checkPlayerExit(record)
+                return
+            }
+            const action = find ? { type: 'find-page' as const } : resolveBrowserShortcut(input, browserShortcutPlatform())
             if (!action) {
                 if (resolveBrowserShortcut(input, browserShortcutPlatform(), {})) event.preventDefault()
                 return
@@ -698,7 +713,7 @@ export class BrowserViewManager implements BrowserViewTransferHost {
                 const owner = record.ownerWindow.webContents
                 if (owner.isDestroyed()) return
                 // DOM focus cannot transfer native keyboard ownership out of a guest.
-                if (action.type === 'new-tab' || action.type === 'focus-address') owner.focus()
+                if (action.type === 'new-tab' || action.type === 'focus-address' || action.type === 'find-page') owner.focus()
                 owner.send(BROWSER_PREVIEW_SHORTCUT_CHANNEL, payload)
             }
         })
@@ -759,11 +774,21 @@ export class BrowserViewManager implements BrowserViewTransferHost {
         const tabId = String(command?.tabId || '')
         const record = this.requireOwnedRecord(tabId, window)
         const page = record.view.webContents
-        if (command.type !== 'blur') await wakeBrowserPage(page)
+        if (command.type !== 'blur' && command.type !== 'set-muted' && command.type !== 'find-page' && command.type !== 'stop-find') await wakeBrowserPage(page)
         let accepted = true
         let snapshotDataUrl: string | undefined
         if (command.type === 'navigate') {
             accepted = await this.navigate(record, String(command.url || ''))
+        } else if (command.type === 'open-local-address') {
+            const generation = ++record.navigationGeneration
+            await record.ready
+            const selection = await authorizeBrowserLocalAddress(page.session, tabId, command.address, () => {
+                // Filesystem checks may outlive the submitting frame, tab or window ownership.
+                assertTrustedIpcEvent(event)
+                return this.resolveSender(event).window === window && this.requireOwnedRecord(tabId, window) === record
+                    && !page.isDestroyed() && generation === record.navigationGeneration
+            })
+            accepted = await this.loadPage(record, selection.url)
         } else if (command.type === 'open-local-file') {
             const selection = await chooseBrowserLocalFile(record.ownerWindow, page.session, record.tabId)
             accepted = Boolean(selection)
@@ -772,6 +797,17 @@ export class BrowserViewManager implements BrowserViewTransferHost {
             if (page.navigationHistory.canGoBack()) page.navigationHistory.goBack()
         } else if (command.type === 'forward') {
             if (page.navigationHistory.canGoForward()) page.navigationHistory.goForward()
+        } else if (command.type === 'find-page') {
+            if (typeof command.query !== 'string' || !command.query || command.query.length > 4096 || typeof command.token !== 'string' || command.token.length > 80) throw new Error('Invalid page search.')
+            const requestId = page.findInPage(command.query, { findNext: !command.direction || !record.find, forward: command.direction !== 'previous' })
+            record.find = { requestId, token: command.token }
+        } else if (command.type === 'stop-find') {
+            record.find = undefined
+            page.stopFindInPage('clearSelection')
+        } else if (command.type === 'set-muted') {
+            if (typeof command.muted !== 'boolean') throw new Error('Invalid tab audio setting.')
+            page.setAudioMuted(command.muted)
+            this.publishState(record, 'audio')
         } else if (command.type === 'reload') {
             record.navigationGeneration += 1
             if (record.status === 'error' && record.url) {
@@ -1200,8 +1236,39 @@ export class BrowserViewManager implements BrowserViewTransferHost {
             canGoForward: !page.isDestroyed() && page.navigationHistory.canGoForward(),
             faviconUrl: record.faviconUrl,
             audible: !page.isDestroyed() && page.isCurrentlyAudible(),
+            muted: !page.isDestroyed() && page.isAudioMuted(),
             fullscreen: record.fullscreen
         }
+    }
+
+    // Leave F and the player's controls to the page. Only reconcile a missed
+    // leave event if Chromium confirms the fullscreen element has gone away.
+    private checkPlayerExit(record: BrowserViewRecord): void {
+        clearTimeout(record.fullscreenCheck)
+        const epoch = record.fullscreenEpoch
+        record.fullscreenCheck = setTimeout(() => {
+            const page = record.view.webContents
+            if (record.disposed || !record.fullscreen || page.isDestroyed()) return
+            void page.executeJavaScript('Boolean(document.fullscreenElement)').then(active => {
+                if (active === false && !record.disposed && record.fullscreenEpoch === epoch) this.exitPlayer(record, 'page')
+            }).catch(() => undefined)
+        }, 150)
+    }
+
+    private exitPlayer(record: BrowserViewRecord, source: 'page' | 'window' | 'escape'): void {
+        if (!record.fullscreen || record.disposed) return
+        clearTimeout(record.fullscreenCheck)
+        const restoreWindow = record.enteredWindowFullscreen && source !== 'window'
+        // Clear both flags before notifying either side: on Windows setFullScreen
+        // can synchronously emit leave-full-screen with the old getter value.
+        record.fullscreen = false
+        record.enteredWindowFullscreen = false
+        const page = record.view.webContents
+        if (source !== 'page' && !page.isDestroyed()) {
+            void page.executeJavaScript('if (document.fullscreenElement) void document.exitFullscreen()').catch(() => undefined)
+        }
+        this.publishState(record, 'fullscreen')
+        if (restoreWindow && !record.ownerWindow.isDestroyed()) record.ownerWindow.setFullScreen(false)
     }
 
     private publishState(record: BrowserViewRecord, cause: BrowserViewStateCause): void {
@@ -1269,8 +1336,7 @@ export class BrowserViewManager implements BrowserViewTransferHost {
         })
         window.on('leave-full-screen', () => {
             for (const record of this.records.values()) {
-                if (record.ownerWindow !== window || !record.fullscreen || record.view.webContents.isDestroyed()) continue
-                void record.view.webContents.executeJavaScript('if (document.fullscreenElement) void document.exitFullscreen()').catch(() => undefined)
+                if (record.ownerWindow === window) this.exitPlayer(record, 'window')
             }
         })
         window.once('closed', () => {

@@ -11,14 +11,14 @@ import { subscribeAssistantComposerFocus } from '../src/renderer/src/pages/assis
 const noop = () => {}
 mock.module('electron', () => ({ BaseWindow: class {}, BrowserWindow: class {}, WebContentsView: class {}, dialog: {}, nativeImage: {} }))
 mock.module('electron-log', () => ({ default: { info: noop, debug: noop, warn: noop, error: noop } }))
-mock.module('../src/main/ipc/trusted-ipc', () => ({ ipcMain: { handle: noop, on: noop } }))
+mock.module('../src/main/ipc/trusted-ipc', () => ({ assertTrustedIpcEvent: noop, ipcMain: { handle: noop, on: noop } }))
 mock.module('../src/main/agent-control', () => ({ bindTrustedBrowserTarget: noop, transferTrustedBrowserTargetOwner: noop }))
 mock.module('../src/main/browser-threat-protection-service', () => ({ getBrowserThreatProtectionService: () => null }))
 mock.module('../src/main/browser-extension-manager', () => ({ getBrowserExtensionManager: () => null }))
 mock.module('../src/main/browser-web-store-install', () => ({ BrowserWebStoreInstall: class {} }))
 mock.module('../src/main/ipc/handlers/browser-preview-handlers', () => ({ createIncognitoBrowserSession: noop, disposeIncognitoBrowserSession: noop, getGlobalBrowserSession: noop, isSafeBrowserNavigationUrl: () => true, registerBrowserPermissionTarget: noop, scheduleGlobalBrowserProfileFlush: noop, transferBrowserPermissionTargetOwner: noop }))
 mock.module('../src/main/ipc/handlers/browser-preview-developer-handlers', () => ({ assertBrowserPreviewDeveloperTransferable: noop, transferBrowserPreviewDeveloperOwner: noop }))
-mock.module('../src/main/browser-local-file-service', () => ({ chooseBrowserLocalFile: noop, getBrowserLocalFilePresentation: noop, isAuthorizedBrowserLocalFileUrl: () => false, revokeBrowserLocalFilesForTab: noop }))
+mock.module('../src/main/browser-local-file-service', () => ({ authorizeBrowserLocalAddress: noop, chooseBrowserLocalFile: noop, getBrowserLocalFilePresentation: noop, isAuthorizedBrowserLocalFileUrl: () => false, revokeBrowserLocalFilesForTab: noop }))
 const { BrowserViewManager } = await import('../src/main/browser-view-manager')
 const { registerKeybindingRecording } = await import('../src/main/keybindings')
 configureShortcutOverrides(() => ({}))
@@ -43,10 +43,71 @@ const press = (key: string, extra = {}) => {
     page.emit('before-input-event', { preventDefault: () => { prevented = true } }, { type: 'keyDown', key, control: process.platform !== 'darwin', meta: process.platform === 'darwin', ...extra })
     return prevented
 }
+// A native window can leave before the page acknowledges exit (or without
+// a second event). A later audio update must not cover the toolbar again.
+{
+    let full = false
+    let html = false
+    const shell = Object.assign(new EventEmitter(), owner, {
+        webContents: Object.assign(new EventEmitter(), owner.webContents),
+        isFullScreen: () => full,
+        setFullScreen(value: boolean) { full = value; if (!value) shell.emit('leave-full-screen') }
+    })
+    let muted = false
+    let requestId = 0
+    let cleared = false
+    const video = Object.assign(new EventEmitter(), {
+        id: 103, session: {}, isDestroyed: () => false, getURL: () => 'about:blank', isCurrentlyAudible: () => true, isAudioMuted: () => muted, setAudioMuted: (value: boolean) => { muted = value },
+        navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+        findInPage: () => ++requestId,
+        stopFindInPage: (action: string) => { cleared = action === 'clearSelection' },
+        executeJavaScript: async (code: string) => { if (code.includes('exitFullscreen')) html = false; return html }
+    })
+    const record = { tabId: 'browser:video-test', revision: 1, fullscreen: false, ownerWindow: shell, sessionMode: 'normal', view: { webContents: video, getVisible: () => true } }
+    const lifecycle = manager as any
+    lifecycle.records.set(record.tabId,record)
+    lifecycle.observeWindow(shell)
+    lifecycle.installPageLifecycle(record)
+    const enter = () => { html = true; video.emit('enter-html-full-screen'); assert.ok(record.fullscreen && full) }
+    const exited = () => {
+        video.emit('audio-state-changed')
+        assert.equal((deliveries.at(-1) as any).state.fullscreen, false, 'late media updates must not restore site-only mode')
+    }
+    enter(); shell.setFullScreen(false); exited()
+    enter(); video.emit('enter-html-full-screen'); html = false; video.emit('leave-html-full-screen'); exited()
+    assert.equal(full,false,'duplicate player events preserve window ownership')
+    enter(); video.emit('before-input-event',{preventDefault:noop},{type:'keyDown',key:'Escape'}); exited()
+    assert.ok(!html && !full)
+    full = true; enter(); video.emit('before-input-event',{preventDefault:noop},{type:'keyDown',key:'Escape'}); exited()
+    assert.ok(!html && full, 'leaving media preserves pre-existing native fullscreen')
+    full = false; enter(); html = false
+    video.emit('before-input-event',{preventDefault:()=>assert.fail('player owns F')},{type:'keyUp',key:'f'})
+    await new Promise(resolve => setTimeout(resolve,300)); exited()
+    assert.equal(full,false)
+    const resolve = lifecycle.resolveSender
+    lifecycle.resolveSender = () => ({window:shell})
+    for (const value of [true,false]) {
+        const result = await lifecycle.command({}, {type:'set-muted',tabId:record.tabId,muted:value})
+        assert.equal(result.state.muted,value)
+        assert.equal((deliveries.at(-1) as any).state.muted,value)
+    }
+    for (const token of ['first','second']) await lifecycle.command({}, {type:'find-page', tabId:record.tabId, query:'camp', token})
+    const previousCount = deliveries.length
+    for (const id of [1,2]) video.emit('found-in-page', {}, {requestId:id,activeMatchOrdinal:1,matches:3,finalUpdate:true})
+    assert.equal(deliveries.length,previousCount+1, 'discard stale find results')
+    assert.deepEqual(deliveries.at(-1), { type:'find-result',tabId:record.tabId,token:'second',current:1,total:3 })
+    await lifecycle.command({}, {type:'stop-find', tabId:record.tabId})
+    assert.equal(cleared,true)
+    lifecycle.resolveSender = resolve
+    lifecycle.records.delete(record.tabId)
+}
 assert.equal(press('t'), true)
 assert.equal(keyboardOwner, 'host', 'Ctrl/Cmd+T from a focused guest must hand native keyboard ownership back to app chrome')
 assert.deepEqual(sequence, ['focus', 'send'], 'host is focused before the new-tab request can mount/focus its input')
 assert.deepEqual(deliveries, [{ sourceGuestWebContentsId: 101, action: { type: 'new-tab' } }])
+assert.equal(press('f'), true)
+assert.deepEqual(deliveries, [{ sourceGuestWebContentsId: 101, action: { type: 'find-page' } }], 'Ctrl+F searches the focused website, never chat')
+assert.deepEqual(sequence, ['focus', 'send'])
 assert.equal(press('l'), true)
 assert.deepEqual(sequence, ['focus', 'send'], 'address shortcut also needs the native host, not only DOM input focus')
 assert.equal(press('r'), true)

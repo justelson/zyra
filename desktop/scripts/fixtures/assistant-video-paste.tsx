@@ -66,7 +66,7 @@ async function click(element: HTMLElement) {
     const request = { x, y, click: true, done: false }; (window as any).sidebarPointerRequest = request
     await wait(() => request.done, 'Hidden pointer delivered')
 }
-const video = () => document.querySelector<HTMLVideoElement>('video')
+const video = () => document.querySelector<HTMLVideoElement>('video:not([aria-hidden=true])')
 function settleMotion() { for (const animation of document.getAnimations()) { if (animation.effect?.getTiming().iterations !== Infinity) animation.finish() } }
 async function close() { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await wait(() => !video(), 'Escape closes the video preview') }
 async function run() {
@@ -93,7 +93,8 @@ async function run() {
     await wait(() => Math.abs(video()!.currentTime - .5) < .1, 'Video seeking works')
     await close()
     await click(document.querySelector('[data-video-send]')!)
-    await wait(() => document.querySelector('[data-video-history] .lucide-film'), 'Sent history retains the VIDEO attachment and icon')
+    await wait(() => document.querySelector<HTMLVideoElement>('[data-video-history] [data-message-attachment] video')?.videoWidth, 'Sent history decodes the same thumbnail as the composer')
+    check(!document.querySelector('[data-video-history] [aria-label^="Remove "]'), 'Sent attachment has no draft removal button')
     check(imageInputs === 0 && liveFiles.length === 0, 'Send clears the attachment after acceptance and never submits it as an image')
     const history = document.querySelector('[data-video-history]')!
     check(!history.textContent?.includes('content:\\n') && !history.querySelector('[data-pasted-text]'), 'Sent videos never become pasted-text cards')

@@ -86,6 +86,8 @@ import { AssistantBrowserViewportFrame } from './AssistantBrowserViewportFrame'
 import { AssistantBrowserWebview, type AssistantBrowserWebviewHandle } from './AssistantBrowserWebview'
 import { browserTabsToMount } from './assistant-browser-lazy-restore'
 import { useBackgroundBrowserState } from './useBackgroundBrowserState'
+import { BrowserPageFind } from './BrowserPageFind'
+import { BrowserAddressMenu, isLocalAddress } from './BrowserAddressMenu'
 import { useAssistantBrowserOmniboxSuggestions } from './useAssistantBrowserOmniboxSuggestions'
 import {
     filterAssistantBrowserHistory,
@@ -209,6 +211,7 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
     onNavigationRequestHandled,
     onSurfaceRequestHandled,
     onWorkspaceStateChange,
+    onHistoryChange,
     onLocalControlTargetChange,
     onTabsChange,
     onRequestTabSelection,
@@ -232,6 +235,7 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
     onNavigationRequestHandled: (requestId: string | number) => void
     onSurfaceRequestHandled: (requestId: string) => void
     onWorkspaceStateChange: (state: ControlWorkspaceSnapshot['browser']) => void
+    onHistoryChange?: (entries: DevScopeBrowserHistoryEntry[]) => void
     onLocalControlTargetChange?: (tabId: string, targetId: string) => void
     onTabsChange: (state: AssistantBrowserWorkspaceState) => void
     onRequestTabSelection: (tabId: string) => void
@@ -310,6 +314,7 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
     const recordingTabId = ['starting', 'recording', 'paused', 'stopping'].includes(recordingState.status) ? recordingState.tabId : null
     const [localServers, setLocalServers] = useState<DevScopeLocalServer[]>([])
     const [browserHistory, setBrowserHistory] = useState<DevScopeBrowserHistoryEntry[]>([])
+    useEffect(() => { onHistoryChange?.(browserHistory) }, [browserHistory, onHistoryChange])
     const [browserBookmarks, setBrowserBookmarks] = useState<DevScopeBrowserBookmark[]>([])
     const [bookmarksPanelOpen, setBookmarksPanelOpen] = useState(false)
     const [historyPanelOpen, setHistoryPanelOpen] = useState(false)
@@ -380,7 +385,10 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
     )
     const projectServers = useMemo(() => localServers.filter((server) => server.attachedToProject), [localServers])
     const otherLocalServers = useMemo(() => localServers.filter((server) => !server.attachedToProject), [localServers])
-    const historyQuery = addressFocused && addressValue !== activeAddress ? addressValue.trim() : ''
+    // Never send drive paths, UNC names or file URLs to remote suggestions.
+    const localAddress = isLocalAddress(addressValue)
+    const [addressMenu, setAddressMenu] = useState<HTMLInputElement | null>(null)
+    const historyQuery = addressFocused && !localAddress && addressValue !== activeAddress ? addressValue.trim() : ''
     const { suggestions: omniboxSuggestions, loading: omniboxLoading, clear: clearOmniboxSuggestions } = useAssistantBrowserOmniboxSuggestions(
         historyQuery, browserHistory, settings.assistantBrowserGoogleSuggestions
     )
@@ -393,7 +401,8 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
     const activeControlTargetId = activeTab ? controlTargetsByTab[activeTab.id] : undefined
     const activePendingGrant = controlState?.pendingGrants.find((grant) => grant.targetId === activeControlTargetId) || null
     const browserOverlayScope = JSON.stringify([workspaceKey, activeTab?.id, activeTab?.url])
-    const omniboxOpen = active && addressFocused && Boolean(historyQuery)
+    const omniboxOpen = active && !addressMenu && addressFocused && Boolean(historyQuery)
+    useEffect(() => { setAddressMenu(null) }, [active, activeTab?.id])
     useEffect(() => {
         if (!addressFocused) return
         return addOverlayEventListener('pointerdown', event => {
@@ -995,7 +1004,7 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
         }
     }, [cancelAnnotation, mutateWorkspaceState, onDeveloperToast])
 
-    const openLocalFileInTab = useCallback(async (tabId: string) => {
+    const openLocalFileInTab = useCallback(async (tabId: string, address?: string) => {
         const handle = webviewRefs.current.get(tabId)
         if (!handle) {
             onDeveloperToast({ tone: 'error', message: 'The Browser tab is still starting. Try opening the file again.' })
@@ -1004,7 +1013,7 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
         try {
             if (annotationTabIdRef.current === tabId) cancelAnnotation()
             setAddressError(null)
-            await handle.openLocalFile()
+            await handle.openLocalFile(address)
             setProfileMenuOpen(false)
         } catch (error) {
             onDeveloperToast({ tone: 'error', message: error instanceof Error ? error.message : 'The local file could not be opened.' })
@@ -1209,11 +1218,20 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
         }
     }, [mutateWorkspaceState, threatActionBusy, threatWarning])
 
+    const [findRequest, setFindRequest] = useState<{ tabId: string; url: string } | null>(null)
+    useEffect(() => { setFindRequest(null) }, [active, activeTab?.id, activeTab?.url])
     const executeBrowserShortcut = useCallback((action: BrowserShortcutAction, sourceTabId: string) => {
         const state = workspaceStateRef.current
         const sourceIndex = state.tabs.findIndex((tab) => tab.id === sourceTabId)
         if (sourceIndex < 0) return
         const sourceHandle = webviewRefs.current.get(sourceTabId)
+        if (action.type === 'find-page') {
+            setProfileMenuOpen(false)
+            const tab = state.tabs[sourceIndex]
+            if (tab.url && sourceTabId === state.activeTabId) setFindRequest({ tabId: sourceTabId, url: tab.url })
+            else if (!tab.url) addressContainerRef.current?.querySelector('input')?.focus()
+            return
+        }
         if (action.type === 'new-tab') {
             createTab('', { sessionMode: state.tabs[sourceIndex].sessionMode })
             return
@@ -1233,7 +1251,9 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
         if (action.type === 'focus-address') {
             selectBrowserTab(sourceTabId)
             window.requestAnimationFrame(() => {
-                addressContainerRef.current?.querySelector<HTMLInputElement>('input')?.focus()
+                const input = addressContainerRef.current?.querySelector<HTMLInputElement>('input')
+                input?.focus()
+                input?.select()
             })
             return
         }
@@ -1390,6 +1410,12 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
         if (!active) return
         const handleBrowserShortcut = (event: KeyboardEvent) => {
             if (event.defaultPrevented || isShortcutRecording() || isProtectedShortcutTarget(event) || !isBrowserShortcutContext(event)) return
+            if (resolveShortcut(keyboardInput(event), rendererBrowserShortcutPlatform(), 'app') === 'app.findInChat') {
+                if (!event.composedPath().some(target => (target as HTMLElement)?.dataset?.shortcutScope === 'browser')) return
+                event.preventDefault(); event.stopPropagation()
+                executeBrowserShortcut({ type: 'find-page' }, workspaceStateRef.current.activeTabId)
+                return
+            }
             const localCommand = resolveShortcut(keyboardInput(event), rendererBrowserShortcutPlatform(), 'browser')
             if (localCommand === 'browser.history' || localCommand === 'browser.downloads' || localCommand === 'browser.screenshot') {
                 event.preventDefault()
@@ -1901,6 +1927,10 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
                     addressContainerRef.current?.querySelector<HTMLInputElement>('input')?.blur()
                     addressFocusedRef.current = false
                     setAddressFocused(false)
+                    if (localAddress && activeTab) {
+                        void openLocalFileInTab(activeTab.id, addressValue.trim())
+                        return
+                    }
                     const selectedSuggestion = historyActiveIndex >= 0 ? omniboxSuggestions[historyActiveIndex] : null
                     void navigateActiveTab(selectedSuggestion?.value || addressValue)
                 }}
@@ -1926,7 +1956,8 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
                     ref={addressContainerRef}
                     onBlurCapture={() => {
                         window.setTimeout(() => {
-                            if (addressContainerRef.current?.contains(getOverlayActiveElement()) || omniboxMenuRef.current?.contains(getOverlayActiveElement())) return
+                            const container = addressContainerRef.current
+                            if (!container || container.contains(container.ownerDocument.activeElement) || omniboxMenuRef.current?.contains(getOverlayActiveElement())) return
                             addressFocusedRef.current = false
                             setAddressFocused(false)
                             if (!addressError) {
@@ -1955,19 +1986,23 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
                                     : <Search size={12} className="shrink-0 text-sparkle-text-muted/45" />}
                             <input
                                 value={addressValue}
+                                onContextMenu={event => {
+                                    event.preventDefault()
+                                    setAddressMenu(event.currentTarget)
+                                }}
                                 onChange={(event) => {
                                     setAddressValue(event.target.value)
                                     setHistoryActiveIndex(-1)
                                     setAddressError(null)
                                 }}
-                                onFocus={(event) => {
+                                onFocus={() => {
                                     addressFocusedRef.current = true
                                     setAddressFocused(true)
-                                    event.currentTarget.select()
                                 }}
+                                onPointerDown={() => setHistoryActiveIndex(-1)}
                                 onKeyDown={(event) => {
                                     const historyAction = resolveAssistantBrowserOmniboxKeyboardAction(historyActiveIndex, event.key, omniboxSuggestions)
-                                    if (historyAction.handled) {
+                                    if (omniboxOpen && historyAction.handled) {
                                         event.preventDefault()
                                         setHistoryActiveIndex(historyAction.activeIndex)
                                         if (historyAction.navigateValue) navigateHistorySuggestion(historyAction.navigateValue)
@@ -1993,8 +2028,14 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
                             <button type="button" onClick={() => void toggleActiveBookmark()} disabled={!bookmarkableUrl} className={cn(BROWSER_CHROME_BUTTON_CLASS, activeBookmarked && 'text-[var(--accent-primary)]')} title={activeBookmarked ? 'Remove bookmark' : 'Bookmark this page'} aria-label={activeBookmarked ? 'Remove bookmark' : 'Bookmark this page'} aria-pressed={activeBookmarked}><Star size={13} fill={activeBookmarked ? 'currentColor' : 'none'} /></button>
                             {activeTab?.url && !isBrowserLocalFileUrl(activeTab.url) ? <button type="button" onClick={() => void openExternal()} className={cn(BROWSER_CHROME_BUTTON_CLASS, "!rounded-full")} title="Open in default browser" aria-label="Open in default browser"><ArrowUpRight size={14} /></button> : null}
                         </div>
+                        {addressMenu && activeTab && <BrowserAddressMenu field={addressMenu} menu={omniboxMenuRef} close={() => setAddressMenu(null)} error={setAddressError}
+                            navigate={value => {
+                                addressMenu.blur()
+                                if (isLocalAddress(value)) void openLocalFileInTab(activeTab.id,value)
+                                else navigateHistorySuggestion(value)
+                            }}/>}
                         {omniboxOpen ? (
-                            <AnchoredNativeOverlay anchorRef={addressContainerRef} autoFocus={false}><div ref={omniboxMenuRef} id={BROWSER_HISTORY_LISTBOX_ID} role="listbox" className="absolute inset-x-0 top-7 max-h-72 overflow-y-auto rounded-b-[13px] border border-[color-mix(in_srgb,var(--color-text)_12%,transparent)] bg-[color-mix(in_srgb,var(--color-card)_96%,var(--color-bg))] p-1 shadow-[0_18px_38px_rgba(0,0,0,0.34)]" aria-label="Address and search suggestions" aria-busy={omniboxLoading}>
+                            <AnchoredNativeOverlay anchorRef={addressContainerRef} inputRegionRef={omniboxMenuRef} autoFocus={false}><div ref={omniboxMenuRef} id={BROWSER_HISTORY_LISTBOX_ID} role="listbox" className="absolute inset-x-0 top-7 max-h-72 overflow-y-auto rounded-b-[13px] border border-[color-mix(in_srgb,var(--color-text)_12%,transparent)] bg-[color-mix(in_srgb,var(--color-card)_96%,var(--color-bg))] p-1 shadow-[0_18px_38px_rgba(0,0,0,0.34)]" aria-label="Address and search suggestions" aria-busy={omniboxLoading}>
                                 {omniboxSuggestions.length > 0 ? omniboxSuggestions.map((suggestion, index) => (
                                     <button
                                         key={suggestion.id}
@@ -2101,6 +2142,9 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
                             }} className={BROWSER_MENU_ROW_CLASS}><MonitorSmartphone size={12} /><span>{activeTab.viewport.mode === 'fill' ? 'Show device toolbar' : 'Hide device toolbar'}</span></button> : null}
                             {activeTab?.url ? <>
                             <div className="my-1 h-px bg-[var(--surface-divider)]" />
+                            {activeTab?.url && <button type="button" className={BROWSER_MENU_ROW_CLASS} onClick={() => executeBrowserShortcut({type:'find-page'},activeTab.id)}>
+                                <Search size={12}/><span>Find in page</span><span className="ml-auto text-sparkle-text-muted">{shortcut('app.findInChat')}</span>
+                            </button>}
                             <div className="flex h-8 items-center gap-2 px-2">
                                 <span className={cn(BROWSER_MENU_SECTION_CLASS, 'mr-auto')}>Page appearance</span>
                                 <div role="group" aria-label="Page appearance" className="flex items-center gap-0.5 rounded-[5px] bg-[color-mix(in_srgb,var(--color-text)_5%,transparent)] p-0.5">
@@ -2187,6 +2231,8 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
                     ) : null}
                 </div>
             </form>
+            {active && findRequest && findRequest.tabId === activeTab?.id && findRequest.url === activeTab.url &&
+                <BrowserPageFind key={findRequest.tabId} request={findRequest} close={() => setFindRequest(null)} />}
 
             {!browserFullscreen && addressError ? <div className="shrink-0 border-b border-red-500/15 bg-red-500/[0.06] px-2 py-1 text-[9px] text-red-300">{addressError}</div> : null}
             {!browserFullscreen && config.protectedMedia?.message ? <div className="shrink-0 border-b border-amber-400/15 bg-amber-400/[0.06] px-2 py-1 text-[9px] text-amber-200">{config.protectedMedia.message}</div> : null}

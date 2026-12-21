@@ -50,11 +50,18 @@
     padding: 0 9px; white-space: nowrap; color: var(--color-text-secondary);
 }
 .browser-rail-action { width: 100%; min-width: 0; }
-.browser-rail-tools { grid-template-columns: minmax(0,1fr); }
+.browser-rail:not([data-rail=compact]) .browser-rail-tools { grid-template-columns: 1.14fr 1fr; gap: 5px; }
+.browser-rail:not([data-rail=compact]) .browser-rail-tools .browser-rail-action {
+    justify-content: center; gap: 5px; padding: 0 3px; font-size: 11px;
+    background: color-mix(in srgb,var(--color-text) 4%,transparent);
+    transition: background 160ms, color 160ms, transform 150ms;
+}
+.browser-rail:not([data-rail=compact]) .browser-rail-tools .browser-rail-action:is(:hover,[aria-expanded=true]) { background: var(--surface-active); }
+.browser-rail-tools .browser-rail-action:active { transform: scale(.96); }
 .browser-rail[data-rail=compact] .browser-rail-action { justify-content: center; padding: 0; }
 .browser-rail-head .browser-rail-action { width: 33px; padding: 0; justify-content: center; flex: none; }
 .browser-rail-action:hover, .browser-rail-action[aria-expanded=true] { color: var(--color-text); background: var(--surface-hover); }
-.browser-rail [data-accessory-browser-tab-id] { padding: 0 8px; height: 32px; }
+.browser-rail [data-accessory-browser-tab-id] { position: relative; padding: 0 8px; height: 32px; }
 .browser-rail [role=tab] { font-size: 12px; gap: 8px; }
 .browser-rail [role=tab] > :first-child { flex-shrink: 0; }
 .browser-rail [role=tab][aria-selected=true] { color: var(--color-text); }

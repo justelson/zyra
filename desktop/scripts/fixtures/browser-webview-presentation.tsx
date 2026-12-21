@@ -51,9 +51,10 @@ const handle = createRef<AssistantBrowserWebviewHandle>()
 const noop = () => {}
 const guestFocuses: string[] = []
 let tabId = 'native-tab:a'
+const mediaChanges: boolean[] = []
 function render(active: boolean, visible = true, url = 'https://fixture.invalid/') {
     const tab = { id: tabId, url, sessionMode: 'normal', status: 'ready', title: 'Fixture' } as AssistantBrowserTabState
-    flushSync(() => root.render(<StrictMode><AssistantBrowserWebview key={tabId} ref={handle} tab={tab} threadId="fixture-thread" config={{} as any} active={active} visible={visible} placement="full" controlled={false} cursor={null} onStateChange={noop} onControlTargetChange={noop} onFullscreenChange={noop} onViewportRectChange={noop} onGuestFocus={(id) => guestFocuses.push(id)}/></StrictMode>))
+    flushSync(() => root.render(<StrictMode><AssistantBrowserWebview key={tabId} ref={handle} tab={tab} threadId="fixture-thread" config={{} as any} active={active} visible={visible} placement="full" controlled={false} cursor={null} onStateChange={noop} onControlTargetChange={noop} onFullscreenChange={(_, value) => mediaChanges.push(value)} onViewportRectChange={noop} onGuestFocus={(id) => guestFocuses.push(id)}/></StrictMode>))
 }
 const lastSlot = () => slots.filter(slot => slot.tabId === tabId).at(-1)
 ;(window as any).browserWebviewPresentationCheck = (async () => {
@@ -66,6 +67,13 @@ const lastSlot = () => slots.filter(slot => slot.tabId === tabId).at(-1)
     for (const listener of subscriptions) listener({ type: 'focus', tabId, guestWebContentsId: stateFor(tabId).guestWebContentsId })
     check(guestFocuses.length === 1 && guestFocuses[0] === tabId, 'native page focus reaches the address blur callback')
     results.push('native guest focus reaches only the active tab callback')
+    mediaChanges.length = 0
+    const original = stateFor(tabId)
+    for (const [cause,fullscreen,revision] of [['fullscreen',true,2],['audio',true,3],['fullscreen',false,4],['audio',true,3],['metadata',false,5]] as const) {
+        for (const listener of subscriptions) listener({ type:'state', cause, state:{...original, revision, fullscreen} })
+    }
+    check(mediaChanges.join(',') === 'true,false','late audio and metadata cannot re-enter fullscreen')
+    results.push('one fullscreen enter and exit despite late media and metadata updates')
     const ensureCount = ensured.length
     const baseline = slots.length
     for (let cycle = 0; cycle < 8; cycle++) {

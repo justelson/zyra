@@ -14,7 +14,9 @@ async function until(code, label) {
 }
 async function click(selector, fraction = 0.5) {
     const point = await run(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});e.scrollIntoView({block:'nearest'});const r=e.getBoundingClientRect();return{x:r.left+r.width*${fraction},y:r.top+r.height/2}})()`)
-    for (const type of ['mouseMove', 'mouseDown', 'mouseUp']) win.webContents.sendInputEvent({ type, x: Math.round(point.x), y: Math.round(point.y), button: 'left', clickCount: 1 })
+    win.webContents.sendInputEvent({ type: 'mouseMove', x: Math.round(point.x), y: Math.round(point.y) })
+    await new Promise(done => setTimeout(done, 200))
+    for (const type of ['mouseDown', 'mouseUp']) win.webContents.sendInputEvent({ type, x: Math.round(point.x), y: Math.round(point.y), button: 'left', clickCount: 1 })
 }
 async function screenshot(name) {
     await run("document.querySelector('main').scrollTop=0")
@@ -27,14 +29,29 @@ async function screenshot(name) {
 app.whenReady().then(async () => {
     try {
         win = new BrowserWindow({ show: false, focusable: false, skipTaskbar: true, width: 1000, height: 820,
-            webPreferences: { offscreen: true, backgroundThrottling: false, sandbox: true, contextIsolation: true, nodeIntegration: false } })
+            webPreferences: { offscreen: true, disableHtmlFullscreenWindowResize: true, backgroundThrottling: false, sandbox: true, contextIsolation: true, nodeIntegration: false } })
         win.webContents.setAudioMuted(true)
         await win.loadURL(process.env.ZYRA_MEDIA_PREVIEW_URL)
         await until("document.querySelector('video')?.readyState>=2&&document.querySelector('audio')?.readyState>=1", 'real video/audio metadata')
         assert.equal(await run("[...document.querySelectorAll('video,audio')].every(m=>!m.controls&&!m.autoplay&&m.paused)"), true)
-        assert.equal(await run("!document.querySelector('.video-player-controls [data-video-action=fullscreen]')&&!!document.querySelector('.video-player-stage [data-video-action=fullscreen]')"), true, 'fullscreen belongs on the footage')
+        assert.equal(await run("!!document.querySelector('.video-player-stage .video-player-controls [data-video-action=fullscreen]')"), true, 'fullscreen belongs on the footage with the other controls')
+        const opacity = "getComputedStyle(document.querySelector('.video-player-controls')).opacity"
+        win.webContents.sendInputEvent({type:'mouseMove',x:3,y:3})
+        await until(`${opacity}==='0'`, 'no controls before hover')
+        await screenshot('hover')
+        await until(`${opacity}==='1'`, 'pointer reveals controls')
+        win.webContents.sendInputEvent({type:'mouseMove',x:3,y:3})
+        await until(`${opacity}==='0'`, 'controls fade on pointer leave even while paused')
         const checkWidth = "(()=>{const body=document.querySelector('.markdown-body').getBoundingClientRect();return [...document.querySelectorAll('.markdown-audio-frame,.markdown-video-frame')].every(e=>Math.abs(e.getBoundingClientRect().width-body.width)<2)&&document.documentElement.scrollWidth<=innerWidth})()"
         assert.equal(await run(checkWidth), true, 'both players fill the chat width')
+        await click('[data-video-action="fullscreen"]')
+        await until('document.fullscreenElement?.matches("[data-video-player]")','fullscreen entry')
+        await screenshot('fullscreen')
+        const bounds = await run(`(()=>{const v=document.querySelector('video').getBoundingClientRect(), c=document.querySelector('.video-player-controls').getBoundingClientRect(); return [v.x,v.y,v.width,v.height,innerWidth,innerHeight,c.bottom]})()`)
+        assert.deepEqual(bounds.slice(0,4),[0,0,bounds[4],bounds[5]],'fullscreen footage fills the viewport behind controls')
+        assert.ok(bounds[6] <= bounds[5], 'fullscreen controls fit on screen')
+        await click('[data-video-action="fullscreen"]')
+        await until('!document.fullscreenElement','fullscreen exit')
         await click('[data-video-action="play"]')
         await until("document.querySelector('video').currentTime>0.15", 'custom video Play')
         await click('[data-video-action="play"]')

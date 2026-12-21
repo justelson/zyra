@@ -16,6 +16,7 @@ import {
 import { ipcMain } from './ipc/trusted-ipc'
 import log from 'electron-log'
 import { resolveBrowserWindowOpenIntent } from './browser-window-open-policy'
+import { registerBrowserGuestContextMenu } from './browser-guest-context-menu'
 import {
     getGlobalBrowserSession,
     isSafeBrowserNavigationUrl,
@@ -184,7 +185,7 @@ export class BrowserPopupManager {
 
     registerGuest(ownerWindow: BrowserWindow, sourceContents: WebContents, sourceGuestWebContentsId: number): void {
         this.registerWindowOpenHandler(ownerWindow, sourceContents, sourceGuestWebContentsId)
-        this.registerContextMenu(ownerWindow, sourceContents, sourceGuestWebContentsId, ownerWindow)
+        registerBrowserGuestContextMenu(sourceContents, () => this.resolveGuestOwner(sourceGuestWebContentsId, ownerWindow), this.options.requestTab)
     }
 
     transferGuestOwner(sourceGuestWebContentsId: number, previousOwner: BrowserWindow, owner: BrowserWindow): void {

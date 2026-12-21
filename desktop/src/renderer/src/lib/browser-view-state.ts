@@ -40,7 +40,7 @@ export function browserViewStatePatch(state: BrowserViewState) {
         sessionMode: state.sessionMode, url: state.url, displayAddress: state.displayAddress,
         title: state.title, status: state.status, error: state.error,
         canGoBack: state.canGoBack, canGoForward: state.canGoForward,
-        faviconUrl: state.faviconUrl, audible: state.audible
+        faviconUrl: state.faviconUrl, audible: state.audible, muted: Boolean(state.muted)
     }
 }
 

@@ -10,19 +10,16 @@ import type { ComposerContextFile } from './assistant-composer-types'
 import { useSettings, type AssistantChatDisplayMode, type AssistantTextStreamingMode } from '@/lib/settings'
 import MarkdownRenderer from '@/components/ui/MarkdownRenderer'
 import { AnimatedHeight } from '@/components/ui/AnimatedHeight'
-import { getFileUrl } from '@/components/ui/file-preview/utils'
 import { ZyraLogoASCII } from '@/components/ui/ZyraLogo'
 import { cn } from '@/lib/utils'
 import { formatAssistantDateTime } from '@/lib/assistant/selectors'
 import { AssistantPeerReplyReceipt } from './AssistantPeerReplyReceipt'
 import { AssistantCitationSelection } from './AssistantCitationSelection'
-import { AssistantCitationChip } from './AssistantCitationChip'
 import { citationContextFile } from './assistant-citations'
 import { areAssistantPeerRepliesEqual, type AssistantPeerReply } from './assistant-peer-replies'
 import AssistantAttachmentPreviewModal from './AssistantAttachmentPreviewModal'
-import { AssistantFileAttachmentCard, AssistantPastedTextCard } from './AssistantAttachmentCards'
+import { AssistantComposerAttachment } from './AssistantComposerAttachment'
 import { AssistantQuestionResponse } from './AssistantQuestionResponse'
-import { AssistantAttachmentImageCard } from './AssistantAttachmentImageCard'
 import {
     CollapsibleUserMessageBody,
     AssistantMessageMarkdown,
@@ -33,7 +30,6 @@ import {
 import { getContentTypeTag, getContextFileMeta, isOfficeAttachment, toKbLabel } from './assistant-composer-utils'
 import {
     areMessagesEqual,
-    canRenderAttachmentImage,
     copyTextToClipboard,
     formatWorkingTimer,
     getActivityOutput,
@@ -762,30 +758,23 @@ export const TimelineMessage = memo(({
                     sentDuringCompaction && 'ring-1 ring-inset ring-[var(--accent-primary)]/30'
                 )}>
                     {parsedUserMessage.attachments.length > 0 ? (
-                        <div
-                            className={cn(
-                                'mb-1.5 max-w-full overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
-                                parsedUserMessage.attachments.length > 3 ? 'w-full max-w-[372px]' : 'max-w-[372px]'
-                            )}
-                        >
-                            <div className="flex w-max min-w-full gap-2">
+                        <div className="mb-1.5 min-w-0 max-w-full overflow-x-auto overscroll-x-contain pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                            <div className="flex w-max gap-2">
                             {parsedUserMessage.attachments.map((attachment) => {
-                                if (attachment.citation) return <AssistantCitationChip key={attachment.id} file={citationContextFile(attachment.citation, attachment.id)} />
-                                const isImage = attachment.type === 'IMAGE'
+                                const isImage = attachment.type === 'IMAGE' || !!attachment.mime?.startsWith('image/')
                                 const isVideo = attachment.type === 'VIDEO' || Boolean(attachment.mime?.toLowerCase().startsWith('video/'))
                                 const sentPreview = readSentAttachmentPreview(message.id, attachment.path)
                                 const resolvedAttachmentPath = attachment.path && isClipboardAttachmentReference(attachment.path)
                                     ? (resolvedClipboardAttachmentPaths[attachment.id] || null)
                                     : attachment.path
                                 const previewPath = resolvedAttachmentPath || sentPreview?.path || null
-                                const imageSrc = isImage && canRenderAttachmentImage(previewPath) ? getFileUrl(String(previewPath)) : isImage ? sentPreview?.previewDataUrl : undefined
                                 const unresolvedClipboardMedia = (isImage || isVideo)
                                     && isClipboardAttachmentReference(attachment.path)
                                     && !resolvedAttachmentPath
                                 const attachmentRecoveryState = clipboardAttachmentRecovery[attachment.id]
                                 const audio = attachment.type === 'AUDIO' || attachment.mime?.startsWith('audio/')
                                 const binaryPreview = isVideo || audio || isOfficeAttachment({ path: previewPath || '' })
-                                const previewFile: ComposerContextFile = {
+                                const previewFile: ComposerContextFile = attachment.citation ? citationContextFile(attachment.citation, attachment.id) : {
                                     id: attachment.id, path: previewPath || attachment.path || '', name: attachment.displayName,
                                     kind: isImage ? 'image' : isVideo ? 'video' : binaryPreview ? 'file' : attachment.type === 'CODE' ? 'code' : 'doc',
                                     mimeType: audio && !attachment.mime?.startsWith('audio/') ? 'audio/*' : attachment.mime || undefined,
@@ -796,7 +785,7 @@ export const TimelineMessage = memo(({
                                 }
                                 const open = () => {
                                     if (openAttachment) openAttachment(previewFile)
-                                    else if (previewPath && !binaryPreview && onOpenFilePath) void onOpenFilePath(previewPath)
+                                    else if (previewPath && !attachment.citation && !binaryPreview && onOpenFilePath) void onOpenFilePath(previewPath)
                                     else setPreviewAttachment(previewFile)
                                 }
                                 const recoveryButton = unresolvedClipboardMedia && attachmentRecoveryState === 'error' ? (
@@ -808,45 +797,11 @@ export const TimelineMessage = memo(({
                                         <RotateCcw size={10} />Retry attachment
                                     </button>
                                 ) : null
-                                return (
-                                    imageSrc ? (
-                                        <div key={attachment.id} className="flex w-[116px] flex-col gap-1.5">
-                                        <AssistantAttachmentImageCard
-                                            name={attachment.displayName} src={imageSrc} previewSrc={sentPreview?.previewDataUrl}
-                                            pending={unresolvedClipboardMedia || isPendingAssistantUserMessage(message)}
-                                            widthClassName="w-[116px]" heightClassName="h-[84px]"
-                                            onClick={open}
-                                        />
-                                        {recoveryButton}
-                                        </div>
-                                    ) : unresolvedClipboardMedia ? (
-                                        <div key={attachment.id} className="flex w-[116px] flex-col gap-1.5" aria-busy={attachmentRecoveryState !== 'error'}>
-                                            <AssistantFileAttachmentCard pending={isPendingAssistantUserMessage(message) || attachmentRecoveryState !== 'error'} widthClassName="w-[116px]" name={attachment.displayName} contentType={attachment.type}
-                                                category={isVideo ? 'video' : 'image'} onClick={open} pathLabel={attachmentRecoveryState === 'error' ? 'Cached attachment unavailable' : 'Loading attachment'} />
-                                            {recoveryButton}
-                                        </div>
-                                    ) : attachment.isClipboard && !isImage && !binaryPreview ? (
-                                        <AssistantPastedTextCard
-                                            pending={isPendingAssistantUserMessage(message)}
-                                            key={attachment.id}
-                                            widthClassName="w-[108px]"
-                                            onClick={open}
-                                            previewText={attachment.content || attachment.preview}
-                                        />
-                                    ) : (
-                                        <AssistantFileAttachmentCard
-                                            pending={isPendingAssistantUserMessage(message)}
-                                            key={attachment.id}
-                                            widthClassName="w-[116px]"
-                                            name={attachment.displayName}
-                                            contentType={attachment.type}
-                                            category={isVideo ? 'video' : attachment.type === 'CODE' ? 'code' : 'doc'}
-                                            pathLabel={attachment.isClipboard ? null : attachment.path}
-                                            previewText={attachment.preview}
-                                            onClick={open}
-                                        />
-                                    )
-                                )
+                                return <div key={attachment.id} className="flex shrink-0 flex-col gap-1.5"
+                                    aria-busy={isPendingAssistantUserMessage(message) || (unresolvedClipboardMedia && !attachmentRecoveryState)}>
+                                    <AssistantComposerAttachment file={previewFile} onOpen={open} />
+                                    {recoveryButton}
+                                </div>
                             })}
                             </div>
                         </div>

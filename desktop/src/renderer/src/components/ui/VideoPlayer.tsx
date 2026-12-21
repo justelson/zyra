@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Expand, LoaderCircle, Minimize, Play, RotateCcw, VideoOff } from 'lucide-react'
+import { LoaderCircle, Maximize, Minimize, Play, RotateCcw, VideoOff } from 'lucide-react'
 import { useMediaPlayback } from './useMediaPlayback'
 import MediaPlaybackControls from './MediaPlaybackControls'
 import { readMarkdownMediaGeometry, rememberMarkdownMediaGeometry } from './markdown/markdown-media-geometry'
@@ -13,6 +13,18 @@ function VideoPlayerInstance({ src, label, markdownTarget, sourceControl }: Vide
     const rootRef = useRef<HTMLSpanElement>(null)
     const [geometry, setGeometry] = useState(() => readMarkdownMediaGeometry(src))
     const [fullscreen, setFullscreen] = useState(false)
+    const [controlsVisible, setControlsVisible] = useState(false)
+    const timer = useRef<number | undefined>(undefined)
+    function hide() {
+        window.clearTimeout(timer.current)
+        setControlsVisible(false)
+    }
+    function reveal() {
+        window.clearTimeout(timer.current)
+        setControlsVisible(true)
+        timer.current = window.setTimeout(() => setControlsVisible(false), 2200)
+    }
+    useEffect(() => () => window.clearTimeout(timer.current), [])
     const [fullscreenError, setFullscreenError] = useState<string | null>(null)
     useEffect(() => {
         const document = rootRef.current?.ownerDocument
@@ -31,7 +43,18 @@ function VideoPlayerInstance({ src, label, markdownTarget, sourceControl }: Vide
         } catch { setFullscreenError("Couldn't change fullscreen. Try again.") }
     }
     const state = player.error ? 'error' : player.loading ? 'loading' : player.waiting ? 'buffering' : player.playing ? 'playing' : 'paused'
-    return <span ref={rootRef} className="video-player" data-video-player="" data-media-state={state} role="group" aria-label={label}>
+    return <span ref={rootRef} className="video-player" data-video-player="" data-media-state={state} role="group" aria-label={label}
+        data-controls={controlsVisible} tabIndex={0} onPointerEnter={reveal} onPointerMove={reveal} onPointerDown={reveal}
+        onPointerLeave={event => { if (event.pointerType !== 'touch') hide() }}
+        onKeyDown={event => {
+            if (event.altKey || event.metaKey || event.ctrlKey || event.repeat) return
+            reveal()
+            if (event.key.toLowerCase() === 'f' || (fullscreen && event.key === 'Escape')) {
+                event.preventDefault(); event.stopPropagation(); void toggleFullscreen()
+            } else if (event.target === event.currentTarget && event.key === ' ') {
+                event.preventDefault(); void player.togglePlayback()
+            }
+        }}>
         <span className="video-player-stage" style={{ aspectRatio: geometry ? `${geometry.width} / ${geometry.height}` : '16 / 9' }}>
             <video ref={player.mediaRef} src={src} width={geometry?.width} height={geometry?.height} preload="metadata" playsInline data-custom-video="" data-markdown-video-target={markdownTarget}
                 aria-label={label} {...player.events} onLoadedMetadata={event => {
@@ -39,11 +62,7 @@ function VideoPlayerInstance({ src, label, markdownTarget, sourceControl }: Vide
                     const { videoWidth: width, videoHeight: height } = event.currentTarget
                     rememberMarkdownMediaGeometry(src, width, height)
                     if (width > 0 && height > 0) setGeometry({ width, height })
-                }} onClick={() => { if (!player.error) void player.togglePlayback() }} />
-            {!player.error && !player.loading ? <button type="button" className="video-player-fullscreen" data-video-action="fullscreen"
-                aria-label={`${fullscreen ? 'Exit' : 'Enter'} fullscreen for ${label}`} onClick={() => { void toggleFullscreen() }}>
-                {fullscreen ? <Minimize size={17} aria-hidden="true" /> : <Expand size={17} aria-hidden="true" />}
-            </button> : null}
+                }} onClick={() => { if (!player.error) void player.togglePlayback() }} onDoubleClick={() => void toggleFullscreen()} />
             {player.error ? <span className="video-player-status" role="alert">
                 <VideoOff size={24} strokeWidth={1.5} aria-hidden="true" />
                 <span>{player.error}</span>
@@ -57,9 +76,13 @@ function VideoPlayerInstance({ src, label, markdownTarget, sourceControl }: Vide
             </span> : !player.playing ? <button type="button" className="video-player-center-play" aria-label={`Play ${label}`} onClick={() => { void player.togglePlayback() }}>
                 <Play size={25} fill="currentColor" aria-hidden="true" />
             </button> : null}
-        </span>
-        <span className="audio-player video-player-controls">
-            <MediaPlaybackControls player={player} kind="video" label={label} showError={false} />
+            {(fullscreen || (!player.error && !player.loading)) && <span className="audio-player video-player-controls">
+                {!player.error && !player.loading && <MediaPlaybackControls player={player} kind="video" label={label} showError={false} />}
+                <button type="button" className="video-player-fullscreen" data-video-action="fullscreen"
+                    aria-label={`${fullscreen ? 'Exit' : 'Enter'} fullscreen for ${label}`} title={fullscreen ? 'Exit fullscreen (F)' : 'Fullscreen (F)'} onClick={() => { void toggleFullscreen() }}>
+                    {fullscreen ? <Minimize size={17} aria-hidden="true" /> : <Maximize size={17} aria-hidden="true" />}
+                </button>
+            </span>}
         </span>
         {fullscreenError ? <span className="video-player-fullscreen-error" role="status">{fullscreenError}</span> : null}
     </span>

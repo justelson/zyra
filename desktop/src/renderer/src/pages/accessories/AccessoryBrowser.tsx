@@ -1,8 +1,11 @@
 import { useSettings } from '@/lib/settings'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
-import { LoaderCircle, Plus, X } from 'lucide-react'
+import { LoaderCircle, Plus, Volume2, VolumeX, X } from 'lucide-react'
 import { addOverlayEventListener, getOverlayOwnerRect } from '@/components/ui/native-overlay-events'
+import type { DevScopeBrowserHistoryEntry } from '@shared/contracts/devscope-api'
 import { BrowserTabRail, BrowserTitleMenu } from './BrowserTabRail'
+import { HorizontalShortcuts } from './BrowserShortcuts'
+import { siteOrigin } from './browser-shortcuts'
 import { assignGroup, groupedOrder, type BrowserTabGroup, type RenderTab } from './BrowserTabGroups'
 import type { AccessoryNavigationRequest } from '@shared/accessories'
 import type { BrowserSessionMode } from '@shared/browser-view'
@@ -74,6 +77,7 @@ export function AccessoryBrowser({
     const vertical = settings.assistantBrowserVerticalTabs
     const floatingStrip = useRef<HTMLDivElement | null>(null)
     const [groups, setGroups] = useState<BrowserTabGroup[]>([])
+    const [history, setHistory] = useState<DevScopeBrowserHistoryEntry[]>([])
     const groupsRef = useRef(groups)
     groupsRef.current = groups
     const saveGroups = useCallback((next: BrowserTabGroup[]) => {
@@ -386,13 +390,19 @@ export function AccessoryBrowser({
         if (next) setSelectedTabId(next.activeTabId)
     }
     const activeUrl = workspaceState.tabs.find(tab => tab.id === displayedActiveTabId)?.url
+    const toggleMute = async (id: string, muted: boolean) => {
+        try {
+            const result = await window.devscope.browserView.command({ type: 'set-muted', tabId: id, muted })
+            if (!result.success) onError(result.error)
+        } catch { onError('Could not change tab audio.') }
+    }
     const menu = <BrowserTitleMenu vertical={vertical} incognito={sessionMode === 'incognito'}
         changeLayout={value => updateSettings({ assistantBrowserVerticalTabs: value })}
         create={() => createTab()} duplicate={activeUrl ? () => createTab(activeUrl) : undefined} close={() => closeTab(displayedActiveTabId)} />
     const newTab = <button type="button" aria-label="New Browser tab" title="New tab" style={{ WebkitAppRegion: 'no-drag' } as CSSProperties} onClick={() => createTab()} className={cn('sticky right-0 z-20 inline-flex size-7 shrink-0 items-center justify-center rounded-md bg-[var(--surface-topbar)] text-sparkle-text-muted hover:bg-[var(--surface-hover)] hover:text-sparkle-text', !vertical && tabRailOverflow && 'before:pointer-events-none before:absolute before:inset-y-0 before:-left-5 before:w-5 before:bg-gradient-to-r before:from-transparent before:to-[var(--surface-topbar)]')}><Plus size={vertical ? 17 : 13} /></button>
 
     const tabStrip = (railCompact = false, floating = false, rows: (render: RenderTab) => React.ReactNode = render => workspaceState.tabs.map(render)) => (
-            <div ref={floating ? attachFloatingStrip : tabStripRef} onScroll={floating ? publishDropZone : undefined} aria-orientation={vertical ? "vertical" : "horizontal"} role="tablist" aria-label="Browser tabs" style={{ WebkitAppRegion: vertical ? 'no-drag' : 'drag' } as CSSProperties} onWheel={(event) => {
+            <div data-shortcut-scope="browser" ref={floating ? attachFloatingStrip : tabStripRef} onScroll={floating ? publishDropZone : undefined} aria-orientation={vertical ? "vertical" : "horizontal"} role="tablist" aria-label="Browser tabs" style={{ WebkitAppRegion: vertical ? 'no-drag' : 'drag' } as CSSProperties} onWheel={(event) => {
                 const strip = event.currentTarget
                 if (vertical || strip.scrollWidth <= strip.clientWidth) return
                 const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY
@@ -403,8 +413,12 @@ export function AccessoryBrowser({
                 {rows((tab) => {
                     const selected = tab.id === displayedActiveTabId
                     const moving = tab.id === draggingTabId
+                    const hasAudio = !!(tab.audible || tab.muted)
+                    const audioLabel = tab.muted ? 'Unmute tab' : 'Mute tab'
                     return (
-                        <div key={tab.id} data-accessory-browser-tab-id={tab.id} style={{ WebkitAppRegion: 'no-drag', width: vertical ? "100%" : tabWidth } as CSSProperties} onPointerDown={(event) => startTabDrag(event, tab.id)} onClick={() => {
+                        <div key={tab.id} data-accessory-browser-tab-id={tab.id} style={{ WebkitAppRegion: 'no-drag', width: vertical ? "100%" : tabWidth } as CSSProperties} onPointerDown={(event) => startTabDrag(event, tab.id)} onAuxClick={event => {
+                            if (event.button === 1) { event.preventDefault(); closeTab(tab.id) }
+                        }} onClick={() => {
                             if (suppressClickRef.current === tab.id) { suppressClickRef.current = null; return }
                             setSelectedTabId(tab.id)
                             controller?.activateTab(tab.id)
@@ -412,6 +426,7 @@ export function AccessoryBrowser({
                             <button
                                 type="button"
                                 role="tab"
+                                aria-description={tab.muted ? 'Muted' : tab.audible ? 'Playing audio' : undefined}
                                 aria-selected={selected}
                                 aria-label={tab.title || 'New tab'}
                                 title={railCompact ? tab.title || 'New tab' : undefined}
@@ -422,6 +437,11 @@ export function AccessoryBrowser({
                                     : <AssistantBrowserPageIcon faviconUrl={tab.faviconUrl} pageUrl={tab.url} size={vertical ? 15 : 12} />}
                                 {!railCompact && <span className={vertical ? 'truncate' : 'truncate text-[10px]'}>{tab.title || 'New tab'}</span>}
                             </button>
+                            {hasAudio && <button type="button" title={audioLabel} aria-label={`${audioLabel}: ${tab.title || 'New tab'}`}
+                                className={cn('inline-flex shrink-0 items-center justify-center rounded text-sparkle-text-secondary hover:bg-[var(--surface-active)] hover:text-sparkle-text', railCompact ? 'absolute bottom-0 right-0 size-4 bg-[var(--surface-topbar)]' : 'size-5')}
+                                onPointerDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); void toggleMute(tab.id,!tab.muted) }}>
+                                {tab.muted ? <VolumeX size={railCompact ? 11 : 14}/> : <Volume2 size={railCompact ? 11 : 14}/>}
+                            </button>}
                             {!railCompact && <button type="button" aria-label={`Close ${tab.title || 'tab'}`} onPointerDown={(event) => event.stopPropagation()} onClick={(event) => {
                                 event.stopPropagation()
                                 closeTab(tab.id)
@@ -434,15 +454,23 @@ export function AccessoryBrowser({
     )
 
     return (
-        <div className={cn("accessory-browser-workspace flex min-h-0 flex-1 overflow-hidden bg-sparkle-bg", vertical ? "flex-row" : "flex-col")}>
-            {vertical ? <BrowserTabRail menu={menu} tabs={workspaceState.tabs} activeId={displayedActiveTabId} groups={groups} setGroups={saveGroups} dragging={!!draggingTabId} renderStrip={tabStrip}
+        <div data-shortcut-scope="browser" className={cn("accessory-browser-workspace flex min-h-0 flex-1 overflow-hidden bg-sparkle-bg", vertical ? "flex-row" : "flex-col")}>
+            {vertical ? <BrowserTabRail key={sessionMode} history={sessionMode === 'normal' ? history : null} openSite={createTab} menu={menu} tabs={workspaceState.tabs} activeId={displayedActiveTabId} groups={groups} setGroups={saveGroups} dragging={!!draggingTabId} renderStrip={tabStrip}
                 getClosedTabs={() => controller?.getClosedTabs() ?? []} choose={(id, closed) => {
                     if (closed) { controller?.reopenTab(id); return }
                     setGroups(groups.map(group => group.ids.includes(id) ? { ...group, collapsed: false } : group))
                     setSelectedTabId(id)
                     controller?.activateTab(id)
                 }} />
-                : <AccessoryHeaderPortal>{menu}{tabStrip()}</AccessoryHeaderPortal>}
+                : <AccessoryHeaderPortal>{menu}
+                    {sessionMode === 'normal' && <HorizontalShortcuts history={history} tabs={workspaceState.tabs} active={siteOrigin(activeUrl)} open={site => {
+                        const existing = workspaceState.tabs.find(tab => tab.id === displayedActiveTabId && siteOrigin(tab.url) === site)
+                            ?? workspaceState.tabs.find(tab => tab.sessionMode === 'normal' && siteOrigin(tab.url) === site)
+                        if (!existing) return createTab(site + '/')
+                        setSelectedTabId(existing.id)
+                        controller?.activateTab(existing.id)
+                    }}/>}
+                    {tabStrip()}</AccessoryHeaderPortal>}
             <AssistantBrowserWorkspace
                 workspaceKey={`accessory:${workspaceId}`}
                 threadId={`accessory:${workspaceId}`}
@@ -455,6 +483,7 @@ export function AccessoryBrowser({
                 onNavigationRequestHandled={(requestId) => { setNavigationRequest(current => current?.id === requestId ? null : current); onRequestHandled(String(requestId)) }}
                 onSurfaceRequestHandled={() => undefined}
                 onWorkspaceStateChange={() => undefined}
+                onHistoryChange={sessionMode === 'normal' ? setHistory : undefined}
                 onTabsChange={onTabsChange}
                 onRequestTabSelection={setSelectedTabId}
                 onControllerChange={setController}

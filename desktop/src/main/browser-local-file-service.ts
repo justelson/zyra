@@ -3,6 +3,7 @@ import { realpath, stat } from 'node:fs/promises'
 import { basename } from 'node:path'
 import { dialog, type BrowserWindow, type Session } from 'electron'
 import { BROWSER_LOCAL_FILE_SCHEME } from '../shared/browser-view'
+import { parseBrowserLocalAddress, resolveBrowserLocalHtmlPath } from './browser-local-address'
 import { serveLocalFileRequest } from './file-protocol'
 import { resolveFileMimeType } from './local-file-content'
 
@@ -21,6 +22,7 @@ type BrowserLocalFileCapability = {
     token: string
     tabId: string
     filePath: string
+    fromAddress: boolean
     fileName: string
     url: string
 }
@@ -90,6 +92,10 @@ function registryFor(browserSession: Session): BrowserLocalFileRegistry {
         }
         const capability = findCapability(registry, request.url)
         if (!capability) return emptyResponse(404)
+        if (capability.fromAddress) {
+            const current = await resolveBrowserLocalHtmlPath(capability.filePath)
+            if (current !== capability.filePath || registry.capabilities.get(capability.token) !== capability) return emptyResponse(404)
+        }
         return serveLocalFileRequest(capability.filePath, request)
     })
     registries.set(browserSession, registry)
@@ -105,7 +111,6 @@ export async function authorizeBrowserLocalFile(
     tabId: string,
     selectedPath: string
 ): Promise<BrowserLocalFileSelection> {
-    const registry = registryFor(browserSession)
     const filePath = await realpath(selectedPath)
     const fileStats = await stat(filePath)
     if (!fileStats.isFile()) throw new Error('Choose a file, not a folder.')
@@ -113,11 +118,31 @@ export async function authorizeBrowserLocalFile(
         throw new Error('Zyra Browser cannot preview this file type safely.')
     }
 
+    return grantLocalFile(browserSession, tabId, filePath, false)
+}
+
+export async function authorizeBrowserLocalAddress(
+    browserSession: Session,
+    tabId: string,
+    address: unknown,
+    stillOwned: () => boolean
+): Promise<BrowserLocalFileSelection> {
+    const path = parseBrowserLocalAddress(address)
+    if (!path) throw new Error('Enter an absolute Windows path to a local HTML file (.html or .htm).')
+    const filePath = await resolveBrowserLocalHtmlPath(path)
+    if (!filePath) throw new Error('Cannot open this local HTML file. Check its location and permissions.')
+    if (!stillOwned()) throw new Error('The Browser tab is no longer available.')
+    return grantLocalFile(browserSession, tabId, filePath, true)
+}
+
+function grantLocalFile(browserSession: Session, tabId: string, filePath: string, fromAddress: boolean): BrowserLocalFileSelection {
+    const registry = registryFor(browserSession)
     const fileName = safeFileName(basename(filePath))
     const existing = [...registry.capabilities.values()].find((capability) => (
         capability.tabId === tabId && capability.filePath === filePath
     ))
     if (existing) {
+        if (fromAddress) existing.fromAddress = true
         return { url: existing.url, displayAddress: `Local file · ${existing.fileName}`, fileName: existing.fileName }
     }
 
@@ -126,6 +151,7 @@ export async function authorizeBrowserLocalFile(
         token,
         tabId,
         filePath,
+        fromAddress,
         fileName,
         url: `${BROWSER_LOCAL_FILE_SCHEME}://file/${token}/${encodeURIComponent(fileName)}`
     }

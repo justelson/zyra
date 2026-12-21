@@ -113,6 +113,13 @@ function samplePage(created: WorkspaceTab) {
 }
 
 export function SyntheticAssistantBrowserWorkspace(props: any) {
+    useEffect(() => {
+        const colors = ['#3587fa','#08b887','#ba77fc','#fc9237','#e15584','#42aab1']
+        props.onHistoryChange?.(['atlas','grove','trail','camp','nova','studio'].map((domain,index) => ({
+            url:`https://${domain}.test/`, title:domain, visitedAt:'2026-11-09T09:04:00Z',
+            faviconUrl:`data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><rect width="24" height="24" rx="6" fill="${colors[index]}"/><text x="12" y="17" font-family="Arial" font-size="14" fill="white" text-anchor="middle">${domain[0].toUpperCase()}</text></svg>`)}`
+        })))
+    },[props.onHistoryChange])
     const sequence = useRef(1)
     const closed = useRef<WorkspaceTab[]>([])
     const [controllerVersion, setControllerVersion] = useState(0)
@@ -176,6 +183,18 @@ export function SyntheticAssistantBrowserWorkspace(props: any) {
         return () => props.onControllerChange(null)
     }, [controller, props.onControllerChange])
     useEffect(() => props.onTabsChange(workspace), [props.onTabsChange, workspace])
+    useEffect(() => {
+        const audio = (tabId: string, audible: boolean, muted: boolean) => {
+            const current = workspaceRef.current
+            commit({...current,tabs:current.tabs.map(tab => tab.id === tabId ? {...tab,audible,muted} : tab)})
+        }
+        ;(window as any).fixtureAudio = audio
+        ;(window as any).devscope.browserView = {command: async (input: any) => {
+            assert.equal(input.type, 'set-muted')
+            audio(input.tabId, !input.muted, input.muted)
+            return {success:true}
+        }}
+    },[commit])
     return <div data-synthetic-workspace={workspace.activeTabId} />
 }
 
@@ -252,6 +271,14 @@ async function checkWindowControls() {
 
 async function run() {
     await checkWindowControls()
+    const shortcutKey = 'zyra:browser:site-shortcuts:v1'
+    const pins = ['atlas','grove','trail','camp','nova','studio'].map(domain => `https://${domain}.test`)
+    localStorage.setItem(shortcutKey, JSON.stringify({ pins, expanded:false, dismissed:[] }))
+    const captureShortcut = async (name: string) => {
+        await act(async () => { await new Promise(resolve => setTimeout(resolve,180)) })
+        console.log(`rail-capture:${name}`)
+        await act(async () => { await new Promise(resolve => setTimeout(resolve,100)) })
+    }
     const loopId = 'browser-normal-loop'
     const loopApi = createSyntheticApi(state(loopId, [tab(`${loopId}:a`), tab(`${loopId}:b`)]), { echoLimit: 16 })
     await mount(loopApi, loopId)
@@ -267,12 +294,39 @@ async function run() {
         const strip = document.querySelector('[role="tablist"]')!
         assert.equal(strip.getAttribute('aria-orientation'), vertical ? 'vertical' : 'horizontal')
         assert.equal(headerSlot!.contains(strip), !vertical)
+        const backgroundId = `${loopId}:b`
+        await act(async () => { (window as any).fixtureAudio(backgroundId,true,false); await tick() })
+        for (const label of ['Mute tab','Unmute tab']) {
+            const button = strip.querySelector<HTMLButtonElement>(`[data-accessory-browser-tab-id="${backgroundId}"] [title="${label}"]`)
+            assert.ok(button, `${label} indicator is live in both layouts`)
+            await act(async () => { button!.click(); await tick() })
+        }
+        await act(async () => { (window as any).fixtureAudio(backgroundId,false,false); await tick() })
+        assert.ok(!strip.querySelector('[title="Mute tab"]'))
         assert.deepEqual(renderedTabs(), [`${loopId}:a`, `${loopId}:b`])
         assert.equal(strip.querySelector('[aria-selected="true"]')?.closest('[data-accessory-browser-tab-id]')?.getAttribute('data-accessory-browser-tab-id'), `${loopId}:a`)
     }
+    const launcher = document.querySelector<HTMLButtonElement>('.site-launcher')!
+    await act(async () => { launcher.click(); await tick() })
+    assert.equal(document.querySelectorAll('.site-list-row').length,6,'horizontal list includes all pins')
+    await captureShortcut('horizontal-sites')
+    await act(async () => { launcher.click(); await tick() })
     await act(async () => { (window as any).fixtureSetTabOrientation(true); await tick() })
     const rail = document.querySelector<HTMLElement>('aside[aria-label="Vertical Browser tabs"]')!
     const collapse = rail.querySelector<HTMLButtonElement>('[aria-label="Collapse vertical tabs"]')!
+    const grid = rail.querySelector<HTMLElement>('.site-grid')!
+    const more = rail.querySelector<HTMLButtonElement>('.site-more')!
+    for (const expand of [true,false]) {
+        assert.equal(grid.offsetHeight, expand ? 100 : 153)
+        await act(async () => { more.click(); await tick() })
+        const motion = grid.getAnimations().find(item => item instanceof CSSTransition && item.transitionProperty === 'height')!
+        assert.ok(motion,'both grid transitions animate height')
+        motion.pause(); motion.currentTime = 60
+        assert.ok(grid.offsetHeight > 100 && grid.offsetHeight < 153, 'intermediate grid height')
+        motion.finish()
+        await captureShortcut(expand ? 'expanded-sites' : 'collapsed-sites')
+        assert.equal(grid.querySelectorAll('button:not([inert])').length,expand ? 6 : 4)
+    }
     await act(async () => { collapse.click(); await tick() })
     const page = document.querySelector<HTMLElement>('[data-synthetic-workspace]')!
     const checkWidthMotion = async () => {
@@ -291,6 +345,19 @@ async function run() {
     assert.ok(firstTab.getAttribute('aria-label'), 'compact tabs retain accessible names')
     const waitForPaint = (ms: number) => act(async () => { await new Promise(resolve => setTimeout(resolve, ms)) })
     await waitForPaint(60)
+    const overflow = rail.querySelector<HTMLButtonElement>('.site-overflow')!
+    await act(async () => {
+        overflow.dispatchEvent(new PointerEvent('pointerover', {bubbles:true,pointerType:'mouse'}))
+        await new Promise(resolve => setTimeout(resolve,150))
+        overflow.click()
+    })
+    await captureShortcut('overflow-sites')
+    assert.ok(!document.querySelector('[data-rail=open]'),'hovering the chevron keeps the compact rail in place')
+    assert.deepEqual([...document.querySelectorAll('.site-list-row button[title^="https"]')].map(node=>node.getAttribute('title')),pins.slice(4))
+    await act(async () => { overflow.click(); await tick() })
+    assert.ok(!document.querySelector('.site-list'))
+    localStorage.removeItem(shortcutKey)
+    await act(async () => {window.dispatchEvent(new StorageEvent('storage',{ key:shortcutKey })); await tick()})
     console.log('rail-capture:compact')
     await act(async () => {
         rail.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }))

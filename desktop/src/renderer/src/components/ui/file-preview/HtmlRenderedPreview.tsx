@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { cn } from '@/lib/utils'
 import { openDesktopLink } from '@/lib/desktop-links'
 import { getNativeOverlayHost } from '../native-overlay-host'
@@ -64,6 +64,28 @@ export default function HtmlRenderedPreview({
     )
     const viewportWidth = viewport === 'responsive' ? '100%' : `${presetConfig.width}px`
     const [notice, setNotice] = useState<string | null>(null)
+    const frame = useRef<HTMLIFrameElement>(null)
+    const [hasKeyboard, setHasKeyboard] = useState(false)
+    useEffect(() => {
+        const node = frame.current
+        const host = node?.ownerDocument.defaultView
+        if (!node || !host) return
+        // With a child browsing context Chromium can leave the iframe as the
+        // active element without matching :focus. Check after focus has settled.
+        let raf = 0
+        const sync = () => {
+            host.cancelAnimationFrame(raf)
+            raf = host.requestAnimationFrame(() => setHasKeyboard(node.ownerDocument.activeElement === node && node.ownerDocument.hasFocus()))
+        }
+        sync()
+        host.addEventListener('blur', sync, true)
+        host.addEventListener('focus', sync, true)
+        return () => {
+            host.cancelAnimationFrame(raf)
+            host.removeEventListener('blur', sync, true)
+            host.removeEventListener('focus', sync, true)
+        }
+    }, [previewUrl])
 
     useEffect(() => {
         let active = true
@@ -107,7 +129,7 @@ export default function HtmlRenderedPreview({
             {notice ? <div role="alert" className="absolute bottom-2 left-2 right-2 z-20 rounded-md border border-[var(--surface-divider)] bg-[var(--surface-floating)] px-3 py-2 text-xs text-sparkle-text">{notice}</div> : null}
             <div
                 className={cn(
-                    'mx-auto h-full overflow-hidden bg-white transition-[width,max-width,border-radius,box-shadow,transform] duration-420 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[width,max-width]',
+                    'relative mx-auto h-full overflow-hidden bg-white transition-[width,max-width,border-radius,box-shadow,transform] duration-420 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[width,max-width]',
                     isExpanded ? 'rounded-none shadow-none' : 'rounded-lg shadow-2xl'
                 )}
                 style={{
@@ -117,18 +139,24 @@ export default function HtmlRenderedPreview({
             >
                 <iframe
                     key={previewUrl}
+                    ref={frame}
+                    tabIndex={0}
+                    data-html-preview-frame=""
                     src={previewUrl}
                     title={`${fileName} preview`}
                     sandbox="allow-scripts allow-same-origin"
                     allow=""
                     referrerPolicy="no-referrer"
-                    className="block h-full w-full"
+                    className="block h-full w-full outline-none"
                     style={{
                         minHeight: isExpanded ? '100%' : '400px',
                         background: 'white',
                         border: 'none'
                     }}
                 />
+                <span aria-hidden="true" data-html-preview-focus=""
+                    className={cn('pointer-events-none absolute inset-0 rounded-[inherit] transition-opacity duration-150 motion-reduce:transition-none', hasKeyboard ? 'opacity-100' : 'opacity-0')}
+                    style={{ boxShadow: 'inset 0 0 0 2px var(--accent-primary), inset 0 0 12px 2px color-mix(in srgb, var(--accent-primary) 30%, transparent)' }} />
             </div>
         </div>
     )

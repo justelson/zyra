@@ -14,6 +14,7 @@ const FILE_EDITORS = '.monaco-editor, .viewer-document .ProseMirror'
 
 export function canRunAppShortcut(event: KeyEvent, command: CommandId | null): boolean {
     if (!command) return false
+    if (command === 'app.findInChat' && inPath(event, '[data-shortcut-scope="browser"]')) return false
     if (!isProtectedShortcutTarget(event)) return true
     if (isAppNavigationCommand(command) && event.altKey && (event.ctrlKey || event.metaKey)) return true
     return command === 'app.saveFile' && inPath(event, FILE_EDITORS)

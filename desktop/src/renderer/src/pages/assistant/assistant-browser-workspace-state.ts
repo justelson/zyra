@@ -79,6 +79,7 @@ export type AssistantBrowserTabState = {
     canGoBack: boolean
     canGoForward: boolean
     audible: boolean
+    muted?: boolean
     faviconUrl: string | null
     threatStatus?: 'dangerous'
     viewport: AssistantBrowserViewportSetting
@@ -257,6 +258,7 @@ export function updateAssistantBrowserTab(
         && current.canGoBack === nextTab.canGoBack
         && current.canGoForward === nextTab.canGoForward
         && current.audible === nextTab.audible
+        && Boolean(current.muted) === Boolean(nextTab.muted)
         && current.faviconUrl === nextTab.faviconUrl
         && viewportSettingKey(current.viewport) === viewportSettingKey(nextTab.viewport)
         && current.zoomFactor === nextTab.zoomFactor

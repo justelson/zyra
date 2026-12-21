@@ -240,7 +240,9 @@ export function useAccessoryBrowserTabSync({
     const onTabsChange = useCallback((state: AssistantBrowserWorkspaceState) => {
         localStateRef.current = state
         const snapshot = snapshotFromWorkspace(workspaceId, state)
-        setWorkspaceState((current) => sameSnapshot(snapshotFromWorkspace(workspaceId, current), snapshot) ? current : state)
+        // Playback belongs to the live guest, never the persisted tab snapshot.
+        setWorkspaceState((current) => sameSnapshot(snapshotFromWorkspace(workspaceId, current), snapshot)
+            && current.tabs.every((tab, i) => tab.audible === state.tabs[i].audible && !!tab.muted === !!state.tabs[i].muted) ? current : state)
         setSelectedTabId((current) => current === state.activeTabId ? current : state.activeTabId)
         const application = applyingRemoteRef.current
         if (application) {

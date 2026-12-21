@@ -35,6 +35,7 @@ export type BrowserViewState = {
     canGoForward: boolean
     faviconUrl: string | null
     audible: boolean
+    muted?: boolean
     fullscreen: boolean
 }
 
@@ -48,6 +49,7 @@ export type BrowserViewStateCause =
     | 'error'
 
 export type BrowserViewEvent =
+    | { type: 'find-result'; tabId: string; token: string; current: number; total: number }
     | { type: 'link-hover'; tabId: string; url: string }
     | {
         type: 'state'
@@ -90,9 +92,13 @@ export type BrowserViewControlOverlay = {
 export type BrowserViewCommand =
     | { tabId: string; type: 'navigate'; url: string }
     | { tabId: string; type: 'open-local-file' }
+    | { tabId: string; type: 'open-local-address'; address: string }
     | { tabId: string; type: 'back' }
     | { tabId: string; type: 'forward' }
     | { tabId: string; type: 'reload' }
+    | { tabId: string; type: 'set-muted'; muted: boolean }
+    | { tabId: string; type: 'find-page'; token: string; query: string; direction?: 'next' | 'previous' }
+    | { tabId: string; type: 'stop-find' }
     | { tabId: string; type: 'new-tab' }
     | { tabId: string; type: 'stop' }
     | { tabId: string; type: 'focus' }

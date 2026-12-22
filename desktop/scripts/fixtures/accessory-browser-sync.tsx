@@ -336,6 +336,21 @@ async function run() {
     const rail = document.querySelector<HTMLElement>('aside[aria-label="Vertical Browser tabs"]')!
     const collapse = rail.querySelector<HTMLButtonElement>('[aria-label="Collapse vertical tabs"]')!
     const grid = rail.querySelector<HTMLElement>('.site-grid')!
+    const assertActionColumns = (surface: HTMLElement) => {
+        const shortcuts = surface.querySelectorAll<HTMLElement>('.site-grid > button')
+        const actions = surface.querySelectorAll<HTMLElement>('.browser-rail-tools > button')
+        assert.equal(actions.length, 2)
+        assert.equal(actions[0].offsetWidth, actions[1].offsetWidth, 'rail actions split the available space equally')
+        actions.forEach((action, index) => {
+            // A lone shortcut deliberately spans both columns.
+            if (shortcuts.length >= 2) {
+                assert.equal(action.offsetLeft, shortcuts[index].offsetLeft, 'rail action aligns with its shortcut column')
+                assert.equal(action.offsetWidth, shortcuts[index].offsetWidth, 'rail action matches its shortcut width')
+            }
+            assert.ok(action.scrollWidth <= action.clientWidth, 'rail action label fits')
+        })
+    }
+    assertActionColumns(rail)
     const more = rail.querySelector<HTMLButtonElement>('.site-more')!
     for (const expand of [true,false]) {
         assert.equal(grid.offsetHeight, expand ? 100 : 153)
@@ -401,6 +416,7 @@ async function run() {
     const overlay = document.querySelector<HTMLElement>('[data-rail="open"]')!
     assert.ok(overlay?.querySelector('[role="tab"]')?.textContent, 'hover reveals names')
     assert.equal(overlay.getBoundingClientRect().width, 240)
+    assertActionColumns(overlay)
     assert.equal(page.getBoundingClientRect().left, compact.left, 'hover never moves the viewport')
     assert.equal(page.getBoundingClientRect().width, compact.width, 'hover never resizes the page')
     assert.ok(getComputedStyle(overlay).transitionProperty.includes('clip-path'))

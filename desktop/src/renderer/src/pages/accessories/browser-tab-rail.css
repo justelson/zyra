@@ -58,7 +58,9 @@
     padding: 0 9px; white-space: nowrap; color: var(--color-text-secondary);
 }
 .browser-rail-action { width: 100%; min-width: 0; }
-.browser-rail:not([data-rail=compact]) .browser-rail-tools { grid-template-columns: 1.14fr 1fr; gap: 5px; }
+.browser-rail:not([data-rail=compact]) :is(.site-grid, .browser-rail-tools) {
+    grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px;
+}
 .browser-rail:not([data-rail=compact]) .browser-rail-tools .browser-rail-action {
     justify-content: center; gap: 5px; padding: 0 3px; font-size: 11px;
     background: color-mix(in srgb,var(--color-text) 4%,transparent);

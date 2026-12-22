@@ -1,5 +1,5 @@
 .site-shortcuts { flex: none; min-height: 0; max-height: 42%; overflow: auto; scrollbar-width: none; padding: 3px 0; }
-.site-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 6px; }
+.site-grid { display: grid; }
 .site-grid > button {
     position: relative; display: flex; align-items: center; justify-content: center; gap: 6px;
     height: 47px; border-radius: 11px; color: var(--color-text-secondary); user-select: none;

@@ -971,7 +971,7 @@ assert.deepEqual(
     ['low', 'medium', 'high', 'xhigh'],
     'explicit provider capabilities take precedence over legacy model-name assumptions'
 )
-assert.equal(coerceAssistantReasoningEffortForModel('max', staleGpt56ModelCapabilities), 'medium')
+assert.equal(coerceAssistantReasoningEffortForModel('max', staleGpt56ModelCapabilities), 'default', 'unsupported effort with explicit capabilities defers to the provider default')
 assert.equal(coerceAssistantReasoningEffortForModel('max', 'openai-codex/gpt-5.6-terra'), 'max')
 assert.equal(coerceAssistantReasoningEffortForModel('max', 'openai-codex/gpt-5.5'), 'xhigh')
 assert.equal(coerceAssistantReasoningEffortForModel('minimal', 'openai-codex/gpt-5.6-sol'), 'low')
@@ -2902,15 +2902,20 @@ networkRetryHandler.handleZyraEvent(networkRetryContext, {
 }, { turnId: networkRetryTurnId })
 const networkRetryActivities = networkRetryEvents.filter((event) => event.type === 'activity')
 assert.equal(new Set(networkRetryActivities.map((event) => event.eventId)).size, networkRetryActivities.length, 'runtime events remain uniquely sequenced')
-assert.equal(new Set(networkRetryActivities.map((event) => event.type === 'activity' ? event.payload.activityId : null)).size, 1, 'all retry attempts target one Desktop activity component')
+const recoveryUpdates = networkRetryActivities.filter(event => event.type === 'activity' && event.payload.kind === 'connection.recovery')
+const retryErrors = networkRetryActivities.filter(event => event.type === 'activity' && event.payload.kind === 'runtime.retry-error')
+assert.equal(recoveryUpdates.length, 3, 'two attempts plus a terminal status')
+assert.equal(retryErrors.length, 2, 'each failed attempt updates the separate issue detail')
+assert.equal(new Set(recoveryUpdates.map(event => event.payload.activityId)).size, 1, 'all attempts update one recovery component')
+assert.deepEqual(retryErrors.map(event => event.payload.activityId), recoveryUpdates.slice(0, 2).map(event => event.payload.activityId + ':error'))
 assert.equal(networkRetryActivities.at(-1)?.type === 'activity' ? networkRetryActivities.at(-1)?.payload.summary : null, 'Paused · Network issue')
-assert.equal(networkRetryActivities.some((event) => event.type === 'activity' && /fetch failed/i.test(event.payload.detail || '')), false)
+assert.equal(recoveryUpdates.some((event) => event.type === 'activity' && /fetch failed/i.test(event.payload.detail || '')), false)
 const beforeProjectedRecoveryCount = findProjectedRecord(projectedThread.id)?.thread.activities.length || 0
 for (const event of networkRetryActivities) handleAssistantRuntimeEvent(event, projectedDeps)
 const projectedNetworkRecoveries = findProjectedRecord(projectedThread.id)?.thread.activities.filter((activity) => activity.kind === 'connection.recovery') || []
 assert.equal(projectedNetworkRecoveries.length, 1, 'Desktop projection upserts retry progress instead of appending one row per attempt')
 assert.equal(projectedNetworkRecoveries[0]?.summary, 'Paused · Network issue')
-assert.equal(findProjectedRecord(projectedThread.id)?.thread.activities.length, beforeProjectedRecoveryCount + 1)
+assert.equal(findProjectedRecord(projectedThread.id)?.thread.activities.length, beforeProjectedRecoveryCount + 2, 'one issue detail and one recovery status')
 handleAssistantRuntimeEvent({
     eventId: 'network-recovery-paused-state',
     type: 'session.state.changed',
@@ -2922,7 +2927,7 @@ handleAssistantRuntimeEvent({
 }, projectedDeps)
 assert.equal(
     findProjectedRecord(projectedThread.id)?.thread.activities.length,
-    beforeProjectedRecoveryCount + 1,
+    beforeProjectedRecoveryCount + 2,
     'the paused connection state updates the existing recovery component without adding a generic error row'
 )
 

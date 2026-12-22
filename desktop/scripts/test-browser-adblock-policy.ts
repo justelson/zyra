@@ -1,3 +1,4 @@
+import { DEFAULT_DEVICE_SETTINGS } from '../src/shared/preferences/default-settings'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
@@ -268,8 +269,9 @@ const settingsRuntimeSource = readFileSync(new URL('../src/renderer/src/lib/sett
 const settingsSource = readFileSync(new URL('../src/renderer/src/pages/settings/BrowserControlSettings.tsx', import.meta.url), 'utf8')
 const workspaceSource = readFileSync(new URL('../src/renderer/src/pages/assistant/AssistantBrowserWorkspace.tsx', import.meta.url), 'utf8')
 const promptSource = readFileSync(new URL('../src/renderer/src/pages/assistant/AssistantBrowserAdBlockPrompt.tsx', import.meta.url), 'utf8')
-assert.match(settingsRuntimeSource, /assistantBrowserAdBlockEnabled: false/, 'built-in ad blocking defaults off')
-assert.match(settingsRuntimeSource, /assistantBrowserAdBlockPromptDismissed: false/, 'the one-time offer is initially eligible')
+assert.match(settingsRuntimeSource, /structuredClone\(DEFAULT_DEVICE_SETTINGS\)/)
+assert.equal(DEFAULT_DEVICE_SETTINGS.assistantBrowserAdBlockEnabled, false, 'built-in ad blocking defaults off')
+assert.equal(DEFAULT_DEVICE_SETTINGS.assistantBrowserAdBlockPromptDismissed, false, 'the one-time offer is initially eligible')
 assert.match(serviceSource, /fromPrebuiltFull/, 'the blocker uses Ghostery network, cosmetic, scriptlet, and annoyance rules')
 assert.match(serviceSource, /FILTER_CACHE_TTL_MS = 7[\s\S]*mtimeMs[\s\S]*fromPrebuiltFull[\s\S]*deserialize\(cached\)/, 'filter data refreshes weekly and falls back to the last known-good cache offline')
 assert.match(serviceSource, /@@\|\|open\.spotify\.com\^\$document/, 'Spotify playback has a compatibility exception rather than partial media blocking')

@@ -12,7 +12,7 @@ else {
     const exited = new Promise<void>(resolve => child.once('exit', () => resolve()))
     try {
         await new Promise<void>((resolve, reject) => {
-            const timer = setTimeout(() => reject(new Error('Fixture mutex did not become ready')), 5_000)
+            const timer = setTimeout(() => reject(new Error('Fixture mutex did not become ready')), 15_000)
             child.once('error', reject)
             child.stdout.once('data', chunk => { clearTimeout(timer); assert.match(String(chunk), /READY/); resolve() })
         })

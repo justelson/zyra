@@ -12,6 +12,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {zstdCompressSync} from 'node:zlib'
 import {Worker} from 'node:worker_threads'
+import {completeZstdFrames} from '../src/main/assistant/usage/zstd-frames'
 import {HarnessIndex} from '../src/main/assistant/usage/harness-index'
 import {buildUsageSummary} from '../src/shared/assistant/usage-summary'
 import {assignUsageOwnership} from '../src/shared/assistant/usage-ownership'
@@ -22,6 +23,13 @@ const log=(input,output,model='gpt-5')=>[
  ...[1,2].map(()=>({type:'event_msg',timestamp,payload:{type:'token_count',info:{total_token_usage:{input_tokens:input,output_tokens:output,cached_input_tokens:20}}}}))
 ].map(value=>JSON.stringify(value)+'\n').join('')
 try {
+ const frame=zstdCompressSync(log(100,10))
+ const skipped=Buffer.from([0x50,0x2a,0x4d,0x18,2,0,0,0,1,2])
+ const frames=Buffer.concat([frame,skipped,frame])
+ const verify=async chunks=>{const result=[];for await(const chunk of completeZstdFrames(chunks))result.push(chunk);return Buffer.concat(result)}
+ assert.deepEqual(await verify(Array.from(frames,b=>Buffer.from([b]))),frames,'headers may straddle chunks')
+ for(const length of [1,4,5,8,frame.length-1])await assert.rejects(verify([frame,frame.subarray(0,length)]),/Incomplete/)
+ await assert.rejects(verify([skipped.subarray(0,-1)]),/Incomplete/)
  const eofLogs=join(root,'compressed-eof');await mkdir(eofLogs)
  const eofPath=join(eofLogs,'eof.jsonl.zst'),eofCache=join(root,'eof-cache.json')
  const eofLog=log(100,10).split('\n').slice(0,2).join('\n')

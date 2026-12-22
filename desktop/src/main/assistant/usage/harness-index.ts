@@ -1,3 +1,5 @@
+import { Readable } from 'node:stream'
+import { completeZstdFrames } from './zstd-frames'
 import { createReadStream } from 'node:fs'
 import { createZstdDecompress } from 'node:zlib'
 import { mkdir, readFile, readdir, stat, writeFile, rename, open } from 'node:fs/promises'
@@ -109,7 +111,7 @@ export class HarnessIndex {
             const input = createReadStream(path, compressed ? { highWaterMark:256*1024 } : { start:cached.offset,end:info.size-1,highWaterMark:256*1024 })
             // Compressed byte positions are not JSONL offsets. Reparse changed archives
             // from the beginning and stream through the same bounded metadata scanner.
-            const stream = compressed ? input.compose(createZstdDecompress({ chunkSize:256*1024 })) : input
+            const stream = compressed ? Readable.from(completeZstdFrames(input), { objectMode: false }).compose(createZstdDecompress({ chunkSize:256*1024 })) : input
             for await (const chunk of stream) {
                 const buffer = chunk as Buffer
                 let start = 0

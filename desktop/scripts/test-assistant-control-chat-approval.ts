@@ -32,7 +32,7 @@ const actionMarkup = renderToStaticMarkup(createElement(AssistantPendingControlA
     pendingGrants: [],
     targets: [target]
 }))
-assert.match(actionMarkup, /Approve complete a purchase\?/)
+assert.match(actionMarkup, /Allow complete a purchase on Example\?/)
 assert.match(actionMarkup, /needs your attention in the current permission mode/)
 assert.doesNotMatch(actionMarkup, /even in Full access/)
 assert.match(actionMarkup, /Allow this action/)
@@ -54,7 +54,7 @@ const grantMarkup = renderToStaticMarkup(createElement(AssistantPendingControlAp
     }],
     targets: [target]
 }))
-assert.match(grantMarkup, /Allow Zyra to use Example\?/)
+assert.match(grantMarkup, /Allow view and click on Example\?/)
 assert.match(grantMarkup, /Allow for this task/)
 
 const browserSource = readFileSync(new URL('../src/renderer/src/pages/assistant/AssistantBrowserWorkspace.tsx', import.meta.url), 'utf8')

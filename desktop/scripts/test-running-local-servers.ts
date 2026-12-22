@@ -73,6 +73,14 @@ const httpServer = http.createServer((_request, response) => {
 const httpsFixture = createTestHttpsServer()
 const nonHttpServer = net.createServer((socket) => socket.end('not-http'))
 
+// Bun can retain keep-alive and half-open probe sockets after server.close().
+const connections = new Set<net.Socket>()
+for (const server of [httpServer, httpsFixture?.server, nonHttpServer]) {
+    server?.on('connection', (socket: net.Socket) => {
+        connections.add(socket)
+        socket.once('close', () => connections.delete(socket))
+    })
+}
 try {
     const httpPort = await listenOnFirstAvailable(httpServer, [3938, 3940, 3941])
     const httpsPort = httpsFixture ? await listenOnFirstAvailable(httpsFixture.server, [3942, 3943, 3944]) : null
@@ -96,6 +104,7 @@ try {
     assert.ok(servers.every((entry) => !('command' in entry) && !('projectPath' in entry)), 'renderer-facing server records never expose commands or private paths')
     console.log('Running local server discovery: ok')
 } finally {
+    for (const socket of connections) socket.destroy()
     await Promise.all([
         new Promise<void>((resolve) => httpServer.close(() => resolve())),
         ...(httpsFixture ? [new Promise<void>((resolve) => httpsFixture.server.close(() => resolve()))] : []),

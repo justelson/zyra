@@ -116,7 +116,7 @@ jobs:
         run: npm --prefix desktop run test:release-infra
 
       - name: Run onboarding, account, provider, and native readiness contracts
-        run: npm --prefix desktop run test:release-readiness
+        run: dbus-run-session -- xvfb-run -a --server-args="-screen 0 1920x1080x24" bash desktop/scripts/release/linux-native-test-session.sh npm --prefix desktop run test:release-readiness
 
       - name: Run public privacy gate
         run: npm run privacy-check

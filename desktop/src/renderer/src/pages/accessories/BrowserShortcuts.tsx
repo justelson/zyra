@@ -49,7 +49,10 @@ export function useBrowserShortcuts(history: DevScopeBrowserHistoryEntry[] | nul
 }
 
 type Model = ReturnType<typeof useBrowserShortcuts>
-export type ShortcutPanel = { site: string | null; source: 'add' | 'tile' | 'tab' }
+export type ShortcutPanel =
+    | { site: null; source: 'add' }
+    | { site: string; source: 'tile' }
+    | { site: string; source: 'tab'; tabId: string }
 export function ShortcutMenu({ model, panel, anchor, picker, close, add, tab, closeTab, toggleMute }: {
     tab?: AssistantBrowserTabState
     closeTab?: (id: string) => void
@@ -143,8 +146,8 @@ export function HorizontalShortcuts({history, ...props}: SiteListProps & { histo
     </>
 }
 
-export function BrowserShortcuts({model, tabs, active, compact, open, show, onDrag, overflowOpen, toggleOverflow, cancelPeek, pinnedTabs, closeTab}: {
-    pinnedTabs: ReadonlyMap<string, AssistantBrowserTabState>; closeTab: (id: string) => void
+export function BrowserShortcuts({model, tabs, active, compact, open, show, onDrag, overflowOpen, toggleOverflow, cancelPeek, shortcutTabs, closeTab}: {
+    shortcutTabs: ReadonlyMap<string, AssistantBrowserTabState>; closeTab: (id: string) => void
     model: Model; tabs: AssistantBrowserTabState[]; active?: string | null; compact: boolean
     open: (site: string) => void; show: (panel: ShortcutPanel, anchor: HTMLElement) => void; onDrag: (value:boolean) => void
     overflowOpen: boolean; toggleOverflow: (anchor: HTMLElement) => void; cancelPeek: () => void
@@ -218,7 +221,7 @@ export function BrowserShortcuts({model, tabs, active, compact, open, show, onDr
                 const pinned = index < pins.length
                 const name = new URL(site).host
                 const icon = tabs.find(tab => tab.sessionMode === 'normal' && siteOrigin(tab.url) === site)?.faviconUrl || icons.get(site) || null
-                const tab = pinnedTabs.get(site)
+                const tab = shortcutTabs.get(site)
                 return <button type="button" key={site} data-open={!!tab}
                     aria-description={tab?.muted ? 'Muted' : tab?.audible ? 'Playing audio' : tab ? 'Open' : undefined}
                     onAuxClick={event => { if (event.button === 1 && tab) { event.preventDefault(); closeTab(tab.id) } }}

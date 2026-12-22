@@ -136,20 +136,23 @@ export function BrowserTabRail({ menu, tabs, activeId, groups, setGroups, draggi
     }, [peek, panel, pinned])
     const edit = (id: string | null) => { reveal(); setEditing(id); setPanel('groups') }
     const byId = new Map(tabs.map(tab => [tab.id, tab]))
-    // A shortcut represents one real tab. Keep additional pages at the same
-    // origin in the strip and never prune the workspace or its saved groups.
-    const pinnedTabs = new Map<string, Tabs[number]>()
+    // Include overflow pins and only the suggestions actually shown. Each
+    // shortcut owns one page. Other pages at the same origin keep their rows.
+    const shortcutSites = new Set([...shortcuts.state.pins, ...shortcuts.sites])
+    const shortcutTabs = new Map<string, Tabs[number]>()
     const regularTabs = tabs.filter(tab => {
         const site = history && tab.sessionMode === 'normal' && siteOrigin(tab.url)
-        if (!site || !shortcuts.state.pins.includes(site) || pinnedTabs.has(site)) return true
-        pinnedTabs.set(site, tab)
+        if (!site || !shortcutSites.has(site) || shortcutTabs.has(site)) return true
+        shortcutTabs.set(site, tab)
         return false
     })
     const activeOrigin = siteOrigin(byId.get(activeId)?.url)
-    const activeSite = activeOrigin && pinnedTabs.get(activeOrigin)?.id === activeId ? activeOrigin : null
-    const menuTab = panel && typeof panel === 'object' && panel.site ? pinnedTabs.get(panel.site) : undefined
+    const activeSite = activeOrigin && shortcutTabs.get(activeOrigin)?.id === activeId ? activeOrigin : null
+    const menuTab = panel && typeof panel === 'object' && panel.site
+        ? panel.source === 'tab' ? byId.get(panel.tabId) : shortcutTabs.get(panel.site)
+        : undefined
     const openShortcut = (site: string) => {
-        const existing = pinnedTabs.get(site) ?? tabs.find(tab => tab.id === activeId && siteOrigin(tab.url) === site)
+        const existing = shortcutTabs.get(site) ?? tabs.find(tab => tab.id === activeId && siteOrigin(tab.url) === site)
             ?? tabs.find(tab => tab.sessionMode === 'normal' && siteOrigin(tab.url) === site)
         if (existing) choose(existing.id, false)
         else openSite(site + '/')
@@ -175,11 +178,13 @@ export function BrowserTabRail({ menu, tabs, activeId, groups, setGroups, draggi
             onContextMenu={event => {
                 if (!history || event.defaultPrevented) return
                 const row = (event.target as Element).closest<HTMLElement>('[data-accessory-browser-tab-id]')
-                const tab = row && byId.get(row.dataset.accessoryBrowserTabId!)
-                const site = tab?.sessionMode === 'normal' && siteOrigin(tab.url)
-                if (!site || !row) return
+                if (!row) return
+                const tab = byId.get(row.dataset.accessoryBrowserTabId!)
+                if (tab?.sessionMode !== 'normal') return
+                const site = siteOrigin(tab.url)
+                if (!site) return
                 event.preventDefault()
-                showShortcut({source:'tab',site},row)
+                showShortcut({source:'tab',site,tabId:tab.id},row)
             }}>
         <div className="browser-rail-head">
             <button type="button" className="browser-rail-action" aria-label={pinned ? 'Collapse vertical tabs' : 'Pin vertical tabs open'} title={pinned ? 'Collapse vertical tabs' : 'Pin vertical tabs open'} onClick={togglePin}>
@@ -187,7 +192,7 @@ export function BrowserTabRail({ menu, tabs, activeId, groups, setGroups, draggi
             </button>
             {!compact && menu}
         </div>
-        {history && <BrowserShortcuts model={shortcuts} tabs={tabs} compact={compact} active={activeSite} pinnedTabs={pinnedTabs} closeTab={closeTab}
+        {history && <BrowserShortcuts model={shortcuts} tabs={tabs} compact={compact} active={activeSite} shortcutTabs={shortcutTabs} closeTab={closeTab}
             show={showShortcut} onDrag={value => { sorting.current = value; cancel() }} open={openShortcut}
             overflowOpen={panel === 'overflow'} cancelPeek={cancel} toggleOverflow={anchor => {
                 cancel(); shortcutAnchor.current = anchor

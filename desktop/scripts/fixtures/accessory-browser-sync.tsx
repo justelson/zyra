@@ -115,11 +115,12 @@ function samplePage(created: WorkspaceTab) {
 export function SyntheticAssistantBrowserWorkspace(props: any) {
     useEffect(() => {
         const colors = ['#3587fa','#08b887','#ba77fc','#fc9237','#e15584','#42aab1']
+        const visits = props.tabIdPrefix.endsWith(':browser-pins') || props.tabIdPrefix.endsWith(':art')
         props.onHistoryChange?.(['atlas','grove','trail','camp','nova','studio'].map((domain,index) => ({
-            url:`https://${domain}.test/`, title:domain, visitedAt:'2026-11-09T09:04:00Z',
+            url:`https://${domain}.test/`, title:domain, lastVisitedAt:new Date().toISOString(), visitCount:visits ? 10-index : 0,
             faviconUrl:`data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><rect width="24" height="24" rx="6" fill="${colors[index]}"/><text x="12" y="17" font-family="Arial" font-size="14" fill="white" text-anchor="middle">${domain[0].toUpperCase()}</text></svg>`)}`
         })))
-    },[props.onHistoryChange])
+    },[props.onHistoryChange,props.tabIdPrefix])
     const sequence = useRef(1)
     const closed = useRef<WorkspaceTab[]>([])
     const [controllerVersion, setControllerVersion] = useState(0)
@@ -189,6 +190,10 @@ export function SyntheticAssistantBrowserWorkspace(props: any) {
             commit({...current,tabs:current.tabs.map(tab => tab.id === tabId ? {...tab,audible,muted} : tab)})
         }
         ;(window as any).fixtureAudio = audio
+        ;(window as any).fixtureNavigate = (id: string, url: string) => {
+            const current = workspaceRef.current
+            commit({ ...current, tabs: current.tabs.map(tab => tab.id === id ? { ...tab, url } : tab) })
+        }
         ;(window as any).devscope.browserView = {command: async (input: any) => {
             assert.equal(input.type, 'set-muted')
             audio(input.tabId, !input.muted, input.muted)
@@ -292,6 +297,38 @@ async function run() {
     await act(async () => { document.querySelector<HTMLButtonElement>('[aria-label="Pin vertical tabs open"]')!.click(); await tick() })
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 450)) })
     await captureShortcut('pins-wide')
+    const changeShortcuts = async (sites: string[], dismissed: string[] = []) => {
+        localStorage.setItem(shortcutKey, JSON.stringify({ pins:sites, expanded:false, dismissed }))
+        await act(async () => { window.dispatchEvent(new StorageEvent('storage', { key:shortcutKey })); await tick() })
+        await settle()
+    }
+    const mixed = [tab('blank'),openPins[1]]
+    await emit(pinApi,state(pinId,mixed,'pin:grove'))
+    await changeShortcuts([pins[0]])
+    const suggestion = () => document.querySelector<HTMLButtonElement>('.site-grid [data-pin=false][data-site="https://grove.test"]')
+    assert.ok(suggestion(), 'the frequent site fills the second slot')
+    assert.deepEqual(renderedTabs(), ['blank'], 'a frequent tile owns one open page just like a pin')
+    assert.equal(suggestion()!.getAttribute('aria-current'), 'page')
+    await emit(pinApi,state(pinId,[...mixed,tab('second',pins[1]+'/other')],'second'))
+    assert.deepEqual(renderedTabs(), ['blank','second'], 'another page at the same site keeps its own row')
+    const second = document.querySelector<HTMLElement>('[data-accessory-browser-tab-id="second"]')!
+    await act(async () => { second.dispatchEvent(new MouseEvent('contextmenu',{ bubbles:true, cancelable:true })); await tick() })
+    const muteSecond = [...document.querySelectorAll<HTMLButtonElement>('.site-context button')].find(button => button.textContent === 'Mute tab')
+    assert.ok(muteSecond, 'second page offers mute')
+    await act(async () => { muteSecond!.click(); await tick() })
+    assert.ok(second.querySelector('[title="Unmute tab"]') && !suggestion()!.querySelector('.site-audio'), 'mute targets the chosen page')
+    await act(async () => { suggestion()!.click(); await tick() })
+    assert.equal(suggestion()!.getAttribute('aria-current'), 'page', 'tile returns to the represented page')
+    await changeShortcuts([pins[0]],[pins[1]])
+    assert.deepEqual(renderedTabs(), ['blank','pin:grove','second'], 'dismissal restores the live tab without closing it')
+    await changeShortcuts([pins[0]])
+    await act(async () => { (window as any).fixtureNavigate('pin:grove','https://elsewhere.test/'); await tick() })
+    assert.deepEqual(renderedTabs(), ['blank','pin:grove'], 'navigation away restores the row')
+    await act(async () => { (window as any).fixtureNavigate('pin:grove',pins[1]+'/redirected'); await tick() })
+    assert.deepEqual(renderedTabs(), ['blank','second'], 'returning to a shortcut leaves exactly one row for the extra page')
+    await changeShortcuts(pins)
+    await emit(pinApi,state(pinId,openPins))
+    await settle()
     await act(async () => { document.querySelector<HTMLButtonElement>('[aria-label="Collapse vertical tabs"]')!.click(); await tick() })
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 450)) })
     await act(async () => {document.querySelector<HTMLButtonElement>('[data-site="https://grove.test"]')!.click(); await tick()})

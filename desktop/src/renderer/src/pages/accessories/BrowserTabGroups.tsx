@@ -62,7 +62,7 @@ export function BrowserGroupEditor({ tabs, groups, initial, activeId, save, canc
             </span>
         </button>
     }
-    return <form className="text-xs" onSubmit={event => {
+    return <form className="browser-group-editor text-xs" onSubmit={event => {
         event.preventDefault()
         if (!members.length || !name.trim() || duplicate) return
         save({ id: initial?.id || crypto.randomUUID(), name: name.trim(), color, ids: members, collapsed: false })

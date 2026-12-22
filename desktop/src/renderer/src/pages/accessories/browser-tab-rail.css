@@ -80,6 +80,13 @@
 .browser-tab-group { flex: none; border-radius: 8px; }
 .browser-tab-group[data-dropping] { background: color-mix(in srgb, var(--group-color) 14%, transparent); outline: 1px solid var(--group-color); outline-offset: -1px; }
 .browser-group-heading, .browser-group-heading > button { display: flex; align-items: center; gap: 8px; }
+/* Extra shortcut rows reduce the room below New tab group. Keep the actions
+   visible and let the list of tabs take the remaining space. */
+[data-anchored-menu-popover]:has(> .browser-group-editor),
+.browser-group-editor { display: flex; flex-direction: column; }
+.browser-group-editor { min-height: 0; }
+.browser-group-editor > :not(.browser-group-choices) { flex-shrink: 0; }
+.browser-group-editor > .browser-group-choices { min-height: 32px; }
 .browser-group-heading { height: 32px; border-radius: 7px; }
 .browser-group-heading:hover, .browser-group-heading[data-current=true] { background: var(--surface-hover); }
 .browser-group-heading > button:first-child { flex: 1; min-width: 0; height: 100%; padding-left: 10px; font-weight: 550; }

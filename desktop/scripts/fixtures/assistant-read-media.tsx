@@ -40,7 +40,7 @@ const root = createRoot(document.getElementById('root')!)
 let owner = 'thread-A'
 function render() { flushSync(() => root.render(<main className="h-full overflow-auto p-4"><AssistantReadPreviewScope owner={owner}><TimelineToolCallList activities={rows} /></AssistantReadPreviewScope></main>)) }
 const row = (id: string) => document.querySelector<HTMLButtonElement>(`[data-assistant-typed-action="${id}"] [data-assistant-action-row]`)!
-const dialogs = () => document.querySelectorAll('[aria-label="Close preview"]')
+const dialogs = () => document.querySelectorAll('[data-preview-expanded]')
 const mainImage = () => document.querySelector<HTMLImageElement>('[data-assistant-read-media="image"] img:not([aria-hidden])')
 async function click(element: HTMLElement) {
     element.scrollIntoView({ block: 'nearest', inline: 'nearest' }); await sleep(30)
@@ -83,10 +83,11 @@ async function run() {
     check(!dialogs().length, 'Deferred bodies do not open empty source snapshots')
     await click(row('history-second'))
     requests['history-second'].resolve({ success: true, body: { payload: { imageAttachments: [{ path: (window as any).fixtureMediaCaptureURL }] } } })
-    await wait(() => mainImage()?.naturalWidth === 512, 'Canonical cached image opens after hydration')
+    const canonicalPreview = () => dialogs().length === 1 && mainImage()?.naturalWidth === 512 && mainImage()?.src.includes('canonical-capture.svg')
+    await wait(canonicalPreview, 'Canonical cached image opens alone after hydration')
     requests['history-first'].resolve({ success: true, body: { payload: { result: imageResult(firstSource) } } })
     await sleep(150)
-    check(dialogs().length === 1 && mainImage()!.src.includes('canonical-capture.svg'), 'Late earlier hydration cannot cover the later selected call')
+    check(canonicalPreview(), 'Late earlier hydration cannot cover the later selected call: ' + JSON.stringify({ previews: dialogs().length, width: mainImage()?.naturalWidth, canonical: mainImage()?.src.includes('canonical-capture.svg') }))
     await close()
     await click(row('history-error'))
     requests['history-error'].reject(new Error('Cannot load fixture snapshot'))

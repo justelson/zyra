@@ -6,6 +6,8 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
+import { desktopTuiLauncher } from "../src/desktop-tui-install.mjs";
+
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const packageVersion = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")).version;
 const expected = `zyra ${packageVersion}`;
@@ -53,32 +55,21 @@ try {
     );
 
     const nsisInstallerSource = readFileSync(path.join(root, "desktop", "build", "installer.nsh"), "utf8");
-    assert.match(
-      nsisInstallerSource,
-      /if not exist .*zyra-node\\node\.exe.*goto zyra_cli_fallback[\s\S]*zyra-node\\node\.exe.*zyra-runtime\\bin\\zyra\.mjs.*%\*[\s\S]*exit \/b %ERRORLEVEL%[\s\S]*:zyra_cli_fallback/,
-      "the NSIS-managed launcher must read bundled Node's exit code outside a parenthesized CMD block",
-    );
-    assert.doesNotMatch(
-      nsisInstallerSource,
-      /if exist .*zyra-node\\node\.exe.*\(.*zyra-runtime\\bin\\zyra\.mjs.*%ERRORLEVEL%.*\)/,
-      "the NSIS-managed launcher cannot expand ERRORLEVEL before bundled Node exits",
-    );
+    assert.ok(nsisInstallerSource.includes('!insertmacro ZyraInstallTerminal "stable"'));
+    const terminalInstaller = readFileSync(path.join(root, "desktop", "build", "terminal-command.nsh"), "utf8");
+    assert.ok(terminalInstaller.includes("desktop-tui-install-cli.mjs\" install"));
 
     const directDesktopFailure = spawnSync(process.execPath, ["--tui"], { encoding: "utf8" });
     assert.notEqual(directDesktopFailure.status, 0, "the regression fixture needs a failing executable invocation");
     const shimPath = path.join(project, "desktop-exit-code.cmd");
-    writeFileSync(shimPath, [
-      "@echo off",
-      "setlocal",
-      `if not exist "${process.execPath}" goto zyra_cli_fallback`,
-      `"${process.execPath}" --tui`,
-      "exit /b %ERRORLEVEL%",
-      ":zyra_cli_fallback",
-      "exit /b 97",
-      "",
-    ].join("\r\n"), "ascii");
-    const shimFailure = spawnSync(shimPath, [], { encoding: "utf8", shell: true });
-    assert.equal(shimFailure.status, directDesktopFailure.status, "the standalone shim must return the TUI binary's actual exit code");
+    const shim = desktopTuiLauncher(
+      { platform: "win32", channel: "stable", command: shimPath, home: project, appData: project },
+      { executable: process.execPath, namespace: { stateDirectory: path.join(project, "state"), channel: "desktop" } },
+    );
+    assert.ok(shim.endsWith('" %*\r\nexit /b %ERRORLEVEL%\r\n'));
+    writeFileSync(shimPath, shim, "ascii");
+    const shimFailure = spawnSync(shimPath, ["--tui"], { encoding: "utf8", shell: true });
+    assert.equal(shimFailure.status, directDesktopFailure.status, "the desktop shim must return the TUI binary's actual exit code");
   }
 } finally {
   rmSync(project, { recursive: true, force: true });

@@ -117,7 +117,7 @@ try{
  const editor={getDomNode:()=>widgetHost,getScrolledVisiblePosition:()=>({left:0,top:20,height:20}),onDidLayoutChange:disposable,onDidChangeModel:disposable,onKeyDown:disposable,focus:()=>{},onDidScrollChange:disposable,getSelection:()=>({startLineNumber:2,endLineNumber:2,endColumn:4,isEmpty:()=>false,getStartPosition:()=>({lineNumber:2,column:1})}),getModel:()=>model,onDidChangeCursorSelection:callback=>{selectionChanged=callback;return{dispose(){}}},onDidChangeModelContent:disposable}
  await act(async()=>root.render(<MemoryRouter><PreviewCodeSelection editor={editor} filePath="/repo/code.ts" workspaceRoot="/repo"/></MemoryRouter>))
  check(document.body.textContent.includes('Lines 2–2'),'selected lines shown next to action')
- await act(async()=>document.querySelector('[data-code-selection] button').click());await flush(20)
+ await act(async()=>document.querySelector('[data-code-selection] button[aria-label="Ask Zyra"]').click());await flush(20)
  window.testSnapshot.selectedSessionId='chat-b'
  await act(async()=>reads.shift().resolve({success:true,content:'changed on disk',truncated:false}));await flush(20)
  check(attachments.length===1&&attachments[0].selection.text==='two'&&attachments[0].selection.stale,'exact text captured, changed source flagged, attachment stays with original chat')

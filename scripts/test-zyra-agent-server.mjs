@@ -773,6 +773,8 @@ try {
   workers[0].emit('event', { type: 'agent_end' });
   workers[0].finishPrompt({});
   await steeringHost;
+  // The observer consumes completion over its own transport after the caller can return.
+  await waitUntil(() => !tuiRuntime.session.isStreaming);
   const remotePrompt = tuiRuntime.session.prompt("continue from TUI");
   await waitUntil(() => workers[0].activePrompt !== null);
   assert.equal(

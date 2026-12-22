@@ -7,7 +7,7 @@ const [agent] = createFleetTools({ controller: {
   spawn: () => { throw Error('A model lookup must never spawn work.'); }
 } });
 assert.ok(JSON.stringify(agent.parameters).includes('models'));
-assert.match(agent.description, /action=models/);
+assert.match(agent.description, /Use models only to choose overrides/);
 const result = await agent.execute('lookup', { action: 'models', provider: 'fixture', limit: 3 });
 assert.equal(inspected.provider, 'fixture'); assert.equal(inspected.limit, 3);
 assert.equal(JSON.parse(result.content[0].text).models[0].estimatedApiCost, null);

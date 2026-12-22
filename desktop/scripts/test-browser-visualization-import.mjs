@@ -24,7 +24,12 @@ const server = await createServer({
 })
 try {
     console.log('[browser-import] listening')
-    await server.listen()
+    // Vite treats port zero as its default port, which can be reserved on Windows.
+    // Bind the same HTTP server directly to an OS-assigned loopback port.
+    await new Promise((resolve, reject) => {
+        server.httpServer.once('error', reject)
+        server.httpServer.listen(0, '127.0.0.1', resolve)
+    })
     const address = server.httpServer.address()
     assert(address && typeof address !== 'string')
     const origin = `http://127.0.0.1:${address.port}`

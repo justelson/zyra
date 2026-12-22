@@ -14,7 +14,7 @@ const render = async (mode: 'minimal' | 'detailed', running: boolean, outcome: '
 async function run() {
     for (const label of ['Stopped by another agent', 'Interrupted by another agent']) {
         await act(async () => { root.render(<TimelineTurnWorkSummary startedAt="2026-01-01T00:00:00Z" completedAt="2026-01-01T00:00:05Z" outcome="interrupted" interruptionLabel={label} hasWork renderChildren={() => <div>Prior work</div>} />); await wait() })
-        assert(marker()?.textContent === label && marker()?.getAttribute('aria-label') === label, 'Interruption cause stays visible on a collapsed work block')
+        assert(marker()?.textContent?.startsWith(label) && marker()?.getAttribute('aria-expanded') === 'false', 'Interruption cause stays visible on a collapsed work block')
     }
     for (const mode of ['minimal', 'detailed'] as const) {
         await render(mode, true, null)
@@ -22,14 +22,16 @@ async function run() {
         await render(mode, false, 'interrupted')
         const last = document.querySelector('[data-final-action]')
         assert(last && marker(), 'settling work preserves action content during collapse and adds the marker')
-        assert(Boolean(last!.compareDocumentPosition(marker()!) & Node.DOCUMENT_POSITION_FOLLOWING), 'Interrupted must follow the last action, not precede it')
+        assert(marker()?.textContent?.includes('Interrupted'), 'the work heading explains the interruption')
+        const panel = document.getElementById(marker()!.getAttribute('aria-controls')!)
+        assert(panel?.contains(last), 'the interruption heading controls this turn’s last action')
         assert(document.querySelectorAll('[data-assistant-turn-interruption]').length === 1, 'one interruption boundary per turn')
         await act(async () => { await wait(350) })
         assert(marker(), 'the interrupted marker survives collapsed work')
         const show = document.querySelector<HTMLButtonElement>('button[title="Show work"]')
         await act(async () => { show?.click(); await wait(60) })
         const reopened = document.querySelector('[data-final-action]')
-        assert(reopened && Boolean(reopened.compareDocumentPosition(marker()!) & Node.DOCUMENT_POSITION_FOLLOWING), 'expanded work still ends at its interruption marker')
+        assert(reopened && panel?.contains(reopened) && marker()?.getAttribute('aria-expanded') === 'true', 'reopened work preserves the interruption heading and last action')
         await render(mode, false, 'completed')
         assert(!marker(), 'completed turns have no interruption marker')
         await render(mode, false, 'failed')

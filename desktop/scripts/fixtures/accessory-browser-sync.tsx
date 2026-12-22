@@ -279,6 +279,27 @@ async function run() {
         console.log(`rail-capture:${name}`)
         await act(async () => { await new Promise(resolve => setTimeout(resolve,100)) })
     }
+    const pinId = 'browser-pins'
+    const pinApi = createSyntheticApi(state(pinId, [tab('pin:blank')]))
+    await mount(pinApi, pinId); await settle()
+    const openPins = [tab('pin:atlas',pins[0]+'/maps'),tab('pin:grove',pins[1]+'/journal')]
+    await emit(pinApi, state(pinId, openPins))
+    await settle()
+    await act(async () => { (window as any).fixtureSetTabOrientation(true); await tick() })
+    assert.deepEqual(renderedTabs(), [], 'open pinned sites occupy only their tiles')
+    assert.equal(document.querySelector('.site-grid [aria-current=page]')?.getAttribute('data-site'),pins[0])
+    await captureShortcut('pins-only')
+    await act(async () => { document.querySelector<HTMLButtonElement>('[aria-label="Pin vertical tabs open"]')!.click(); await tick() })
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 450)) })
+    await captureShortcut('pins-wide')
+    await act(async () => { document.querySelector<HTMLButtonElement>('[aria-label="Collapse vertical tabs"]')!.click(); await tick() })
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 450)) })
+    await act(async () => {document.querySelector<HTMLButtonElement>('[data-site="https://grove.test"]')!.click(); await tick()})
+    assert.equal(document.querySelector('.site-grid [aria-current=page]')?.getAttribute('data-site'),pins[1])
+    await emit(pinApi,state(pinId,[...openPins,tab('pin:extra',pins[0]+'/other')],'pin:extra'))
+    assert.deepEqual(renderedTabs(),['pin:extra'],'a deliberately opened second page stays accessible')
+    assert.ok(!document.querySelector('.site-grid [aria-current=page]'),'only one item is selected')
+    await act(async () => { (window as any).fixtureSetTabOrientation(false); await tick() })
     const loopId = 'browser-normal-loop'
     const loopApi = createSyntheticApi(state(loopId, [tab(`${loopId}:a`), tab(`${loopId}:b`)]), { echoLimit: 16 })
     await mount(loopApi, loopId)
@@ -360,6 +381,19 @@ async function run() {
     await act(async () => {window.dispatchEvent(new StorageEvent('storage',{ key:shortcutKey })); await tick()})
     console.log('rail-capture:compact')
     await act(async () => {
+        firstTab.dispatchEvent(new PointerEvent('pointerover',{ bubbles:true,pointerType:'mouse' }))
+        const row = firstTab.closest<HTMLElement>('[data-accessory-browser-tab-id]')!
+        row.setPointerCapture = () => {}
+        firstTab.dispatchEvent(new PointerEvent('pointerdown',{ bubbles:true,pointerType:'mouse',button:0,buttons:1 }))
+        Reflect.deleteProperty(row,'setPointerCapture')
+        await new Promise(resolve => setTimeout(resolve,200))
+    })
+    assert.ok(!document.querySelector('[data-rail=open]'),'pressing a compact tab must not open a different surface under the pointer')
+    await act(async () => {
+        firstTab.dispatchEvent(new PointerEvent('pointerup',{ bubbles:true,pointerType:'mouse',button:0 }))
+        firstTab.dispatchEvent(new PointerEvent('pointerout',{ bubbles:true,pointerType:'mouse' }))
+    })
+    await act(async () => {
         rail.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }))
         await new Promise(resolve => setTimeout(resolve, 140))
     })
@@ -370,7 +404,7 @@ async function run() {
     assert.equal(page.getBoundingClientRect().left, compact.left, 'hover never moves the viewport')
     assert.equal(page.getBoundingClientRect().width, compact.width, 'hover never resizes the page')
     assert.ok(getComputedStyle(overlay).transitionProperty.includes('clip-path'))
-    assert.equal(getComputedStyle(overlay).transitionDuration, '0.46s')
+    assert.equal(getComputedStyle(overlay).transitionDuration, '0.36s, 0.2s')
     const labels = [...overlay.querySelectorAll<HTMLElement>('.browser-rail-head > :last-child, .browser-rail-action > span, [role=tab] > span.truncate')]
     const positions = labels.map(label => label.getBoundingClientRect().left)
     const opening = overlay.getAnimations({ subtree: true }).filter(animation => animation instanceof CSSTransition)
@@ -401,9 +435,11 @@ async function run() {
     const hover = (type: 'pointerout' | 'pointerover') => act(async () => {
         overlay.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: 'mouse' })); await tick()
     })
-    await hover('pointerout'); await waitForPaint(130)
+    await hover('pointerout'); await waitForPaint(220)
     assert.equal(overlay.dataset.rail, 'open', 'leaving briefly does not close the rail')
-    await waitForPaint(90); await waitForPaint(50)
+    await hover('pointerover'); await waitForPaint(165)
+    assert.equal(overlay.dataset.rail, 'open', 're-entering within the grace period cancels collapse')
+    await hover('pointerout'); await waitForPaint(335); await waitForPaint(50)
     assert.equal(overlay.dataset.rail, 'closing', 'leaving animates closed')
     const label = overlay.querySelector<HTMLElement>('.browser-rail-action > span')!
     const opacity = Number(getComputedStyle(label).opacity)
@@ -411,7 +447,7 @@ async function run() {
     assert.equal(page.getBoundingClientRect().width, compact.width)
     await hover('pointerover'); await waitForPaint(560)
     assert.ok(overlay.isConnected && overlay.dataset.rail === 'open', 're-entry reverses the exit without remounting')
-    await hover('pointerout'); await waitForPaint(220); await waitForPaint(590)
+    await hover('pointerout'); await waitForPaint(335); await waitForPaint(590)
     assert.equal(document.querySelectorAll('[data-rail]').length, 1, 'overlay unmounts after the transition')
     assert.equal(page.getBoundingClientRect().width, compact.width)
     await act(async () => { rail.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' })); await new Promise(resolve => setTimeout(resolve, 145)) })

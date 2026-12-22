@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict'
 import { performance } from 'node:perf_hooks'
 import {
+    shouldRefillAssistantHistory,
     normalizeAssistantHistoryWheelDelta,
     shouldRevealAssistantInitialHistory,
     resolveAssistantHistoryStreamPlan,
     updateAssistantHistoryScrollVelocity
 } from '../src/renderer/src/pages/assistant/assistant-history-streaming-policy'
 
+assert.equal(shouldRefillAssistantHistory(200, 100, 0), true, 'fresh demand during a pending request survives')
+assert.equal(shouldRefillAssistantHistory(200, 100, 100), false, 'one wheel sample cannot chain multiple pages')
+assert.equal(shouldRefillAssistantHistory(1000, 100, 0), false, 'stale velocity cannot refill history')
 const coldHistory = {initialLayoutReady: true, selectionSettled: true, hasOlder: true, loadingOlder: false, hasLoadError: false, requestPending: false, contentLength: 240, viewportSize: 800, }
 assert.equal(shouldRevealAssistantInitialHistory(coldHistory), false, 'do not reveal the cold one-turn window while it still needs viewport fill')
 assert.equal(shouldRevealAssistantInitialHistory({...coldHistory, loadingOlder: true}), false, 'keep the cold loading presentation during paging')

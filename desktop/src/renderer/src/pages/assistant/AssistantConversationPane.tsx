@@ -1,3 +1,4 @@
+import { forwardAssistantComposerWheel } from './assistant-timeline-scroll-events'
 import { assistantStore } from '@/lib/assistant/assistant-store-core'
 import { waitForAssistantStopConfirmation } from './assistant-stop-confirmation'
 import { createPendingAssistantUserMessage, isPendingAssistantUserMessage, useAssistantPendingMessages } from './useAssistantPendingMessages'
@@ -23,7 +24,7 @@ import {
 } from '@/lib/renderer-visibility'
 import { useAssistantConversationStore, useAssistantStoreActions, useAssistantStoreSelector } from '@/lib/assistant/store'
 import { usePublishAssistantTitleBarContent } from '@/lib/assistant/assistant-title-bar'
-import { hasAssistantPersistedThreadContent, shouldShowAssistantThreadHistoryLoader } from '@/lib/assistant/assistant-history-state'
+import { type ReadAssistantHistoryViewport, hasAssistantPersistedThreadContent, shouldShowAssistantThreadHistoryLoader } from '@/lib/assistant/assistant-history-state'
 import { isAssistantThreadActivelyWorking } from '@/lib/assistant/selectors'
 import { cn } from '@/lib/utils'
 import { chooseProjectFolder, useProjectCreation } from '@/lib/projects/project-creation'
@@ -229,8 +230,8 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
     const selectedSessionId = controller.selectedSession?.id || null
     const activeThreadId = controller.activeThread?.id || null
     const pendingMessages = useAssistantPendingMessages(selectedSessionId, activeThreadId, controller.timelineMessages, !controller.history?.pageInfo.hasNewer)
-    const handleLoadOlderHistory = useCallback((turnLimit = 1) => actions.loadOlderHistory(activeThreadId || undefined, turnLimit), [actions, activeThreadId])
-    const handleLoadNewerHistory = useCallback((turnLimit = 1) => actions.loadNewerHistory(activeThreadId || undefined, turnLimit), [actions, activeThreadId])
+    const handleLoadOlderHistory = useCallback((turnLimit = 1, readViewport?: ReadAssistantHistoryViewport) => actions.loadOlderHistory(activeThreadId || undefined, turnLimit, readViewport), [actions, activeThreadId])
+    const handleLoadNewerHistory = useCallback((turnLimit = 1, readViewport?: ReadAssistantHistoryViewport) => actions.loadNewerHistory(activeThreadId || undefined, turnLimit, readViewport), [actions, activeThreadId])
     const canonicalVoiceBinding = useMemo(() => (
         selectedSessionId && controller.activeThread?.id
             ? { conversationId: controller.activeThread.id, sessionId: selectedSessionId }
@@ -793,7 +794,7 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
         if (deltaY === 0) return
         const element = timelineScrollRef.current
         if (!element) return
-        element.scrollTop += deltaY
+        forwardAssistantComposerWheel(element, deltaY)
         handleTimelineScrollEvent(element)
     }, [handleTimelineScrollEvent, timelineScrollRef])
 

@@ -1,3 +1,4 @@
+import { forwardAssistantComposerWheel } from '../../src/renderer/src/pages/assistant/assistant-timeline-scroll-events'
 import { createPendingAssistantUserMessage, useAssistantPendingMessages } from '../../src/renderer/src/pages/assistant/useAssistantPendingMessages'
 import { createRef, useEffect, useState, type ComponentProps } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -236,6 +237,39 @@ async function run() {
         const element = scrollContainerRef.current!
         return element.scrollHeight - element.scrollTop - element.clientHeight
     }
+    let reads = 0
+    let pendingViewport: Parameters<NonNullable<TimelineProps['onLoadOlder']>>[1]
+    const paging: Partial<TimelineProps> = {
+        rows: historyRows, renderRow: renderTallRow, coldStart: false, hasOlder: true,
+        onLoadOlder: (_, readViewport) => {
+            reads++
+            pendingViewport = readViewport
+            return true
+        }
+    }
+    render('paging', paging)
+    await waitFor(() => !loading() && distanceFromEnd() < 2, 'Paging fixture opens at the end')
+    await pause()
+    const reader = scrollContainerRef.current!
+    forwardAssistantComposerWheel(reader, -900)
+    reader.scrollTop = 150
+    await pause()
+    render('paging', { ...paging, rows: [...historyRows, ...rows('appended')] })
+    await pause()
+    check(distanceFromEnd() > 500, 'Scrolling over the composer detaches live follow')
+    reader.dispatchEvent(new WheelEvent('wheel', { deltaY: -120 }))
+    await pause()
+    check(reads === 1 && pendingViewport?.()?.nearEdge, 'A page can read the current visible range before commit ' + JSON.stringify({ reads, top: reader.scrollTop, state: listRef.current?.getState().scroll, visible: pendingViewport?.() }))
+    render('paging', { ...paging, loadingOlder: true })
+    await pause()
+    render('paging', { ...paging, rows: [...rows('prepended'), ...historyRows] })
+    await pause()
+    await pause()
+    check(reads === 1, 'Rerendering a loaded page cannot chain another request on stale velocity')
+    reader.dispatchEvent(new WheelEvent('wheel', { deltaY: 140 }))
+    check(pendingViewport?.() === null, 'Reversing direction invalidates the in-flight page')
+    results.push('Composer scroll, visible range, one fetch per gesture sample and reversal during paging')
+
     render('send-regression', { rows: historyRows, renderRow: renderTallRow, coldStart: false })
     await waitFor(() => Boolean(scrollContainerRef.current) && distanceFromEnd() < 96, 'The scroll fixture opens at the latest message')
     const viewport = scrollContainerRef.current!

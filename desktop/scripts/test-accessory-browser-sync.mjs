@@ -81,7 +81,7 @@ app.whenReady().then(async()=>{
  win.webContents.on('console-message',(_event,_level,message)=>{
    if(message.startsWith('rail-capture:') && process.env.ZYRA_RAIL_CAPTURE) {
      const name=message.split(':')[1];
-     const sites=['horizontal-sites','expanded-sites','collapsed-sites','overflow-sites'].includes(name);
+     const sites=['horizontal-sites','expanded-sites','collapsed-sites','overflow-sites','pins-only','pins-wide'].includes(name);
      if(sites || ['compact','opening','open','menu','create','grouped','search','custom'].includes(name)) {
        win.webContents.invalidate();
        win.webContents.capturePage(sites ? {x:0,y:0,width:450,height:410} : {x:0,y:34,width:['search','create','custom'].includes(name)?328:252,height:name==='custom'?565:375}).then(image=>{

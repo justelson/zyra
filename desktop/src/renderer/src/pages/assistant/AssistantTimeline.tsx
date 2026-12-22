@@ -1,3 +1,4 @@
+import type { ReadAssistantHistoryViewport } from '@/lib/assistant/assistant-history-state'
 import type { ReactNode, RefObject } from 'react'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { LegendListRef } from '@legendapp/list/react'
@@ -22,7 +23,7 @@ import {
     TimelineWorkingIndicator
 } from './AssistantTimelineRows'
 import { TimelineTurnInterruptionMarker, TimelineTurnWorkSummary } from './AssistantTimelineWorkSummary'
-import type { AssistantActivityRevealRequest } from './assistant-timeline-scroll-events'
+import { ASSISTANT_TIMELINE_MANUAL_SCROLL_EVENT, type AssistantActivityRevealRequest } from './assistant-timeline-scroll-events'
 import { TimelineVoiceTaskStatus } from './AssistantTimelineVoiceTask'
 import { useVoiceAgentStatusPreference } from './useVoiceAgentStatusPreference'
 import { AssistantTimelineNetworkRecovery } from './AssistantTimelineNetworkRecovery'
@@ -63,8 +64,12 @@ function countTimelineWorkActions(rows: TimelineRenderRow[]): number {
     }, 0)
 }
 
+function reduceTimelineMotion() {
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches || document.body.classList.contains('zyra-reduce-motion')
+}
+
 function revealTimelineActivityElement(target: HTMLElement): void {
-    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    const reduceMotion = reduceTimelineMotion()
     target.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'center' })
     target.animate(
         [
@@ -124,8 +129,8 @@ type AssistantTimelineProps = {
     loadingNewer?: boolean
     loadOlderError?: string | null
     loadNewerError?: string | null
-    onLoadOlder?: (turnLimit?: number) => Promise<boolean> | boolean | void
-    onLoadNewer?: (turnLimit?: number) => Promise<boolean> | boolean | void
+    onLoadOlder?: (turnLimit?: number, readViewport?: ReadAssistantHistoryViewport) => Promise<boolean> | boolean | void
+    onLoadNewer?: (turnLimit?: number, readViewport?: ReadAssistantHistoryViewport) => Promise<boolean> | boolean | void
     onScrollContainer?: (element: HTMLDivElement) => void
 }
 
@@ -228,12 +233,14 @@ function AssistantTimelineImpl({
         return next
     }, [messages, turnUsageById])
     const listRef = useRef<LegendListRef | null>(null)
+    const revealTimerRef = useRef(0)
     const pendingActivityRevealRef = useRef<AssistantActivityRevealRequest | null>(null)
     const [activityRevealRequest, setActivityRevealRequest] = useState<AssistantActivityRevealRequest | null>(null)
     useEffect(() => {
         pendingActivityRevealRef.current = null
         setActivityRevealRequest(null)
-    }, [threadId])
+        return () => window.clearTimeout(revealTimerRef.current)
+    }, [threadId, windowKey])
     const revealActivityInDom = useCallback((activityId: string): boolean => {
         const target = document.getElementById(getTimelineActivityDomId(activityId))
         if (!target) return false
@@ -246,7 +253,8 @@ function AssistantTimelineImpl({
         }
         if (batchTriggers.length > 0) {
             batchTriggers.reverse().forEach((trigger) => trigger.click())
-            window.setTimeout(() => {
+            window.clearTimeout(revealTimerRef.current)
+            revealTimerRef.current = window.setTimeout(() => {
                 const revealedTarget = document.getElementById(getTimelineActivityDomId(activityId))
                 if (revealedTarget) revealTimelineActivityElement(revealedTarget)
             }, 230)
@@ -256,13 +264,15 @@ function AssistantTimelineImpl({
         return true
     }, [])
     const revealActivity = useCallback((activityId: string) => {
+        window.clearTimeout(revealTimerRef.current)
         pendingActivityRevealRef.current = null
         setActivityRevealRequest(null)
+        scrollContainerRef?.current?.dispatchEvent(new CustomEvent('assistant:timeline-user-jump'))
         if (revealActivityInDom(activityId)) return
         const request = { activityId }
         pendingActivityRevealRef.current = request
         setActivityRevealRequest(request)
-    }, [revealActivityInDom])
+    }, [revealActivityInDom, scrollContainerRef])
 
     const showVoiceAgentStatus = useVoiceAgentStatusPreference()
     const baseRows = useMemo(
@@ -323,10 +333,27 @@ function AssistantTimelineImpl({
             : row.kind === 'turn-work-summary' && row.rows.some(nested => nested.kind === 'message' && nested.message.id === focusMessageId)
     )), [focusMessageId, stableRows])
     const initialFocusPending = Boolean(focusMessageId) && (focusRowIndex >= 0 || selectionHydrating) && focusedWindowKey !== windowKey
+    useEffect(() => {
+        const viewport = scrollContainerRef?.current
+        if (!viewport) return
+        const cancelReveal = () => {
+            window.clearTimeout(revealTimerRef.current)
+            if (pendingActivityRevealRef.current) {
+                pendingActivityRevealRef.current = null
+                setActivityRevealRequest(null)
+            }
+            if (focusMessageId) {
+                lastMessageRevealRef.current = windowKey + ':' + focusMessageId
+                setFocusedWindowKey(windowKey)
+            }
+        }
+        viewport.addEventListener(ASSISTANT_TIMELINE_MANUAL_SCROLL_EVENT, cancelReveal)
+        return () => viewport.removeEventListener(ASSISTANT_TIMELINE_MANUAL_SCROLL_EVENT, cancelReveal)
+    }, [focusMessageId, loadingChats, scrollContainerRef, windowKey, stableRows.length > 0])
     const revealMessageInDom = useCallback((messageId: string, instant: boolean): boolean => {
         const target = document.getElementById(getTimelineMessageDomId(messageId))
         if (!target) return false
-        const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+        const reduceMotion = reduceTimelineMotion()
         target.scrollIntoView({ behavior: instant || reduceMotion ? 'instant' : 'smooth', block: 'center' })
         target.animate(
             [
@@ -349,11 +376,12 @@ function AssistantTimelineImpl({
     useLayoutEffect(() => {
         const messageId = focusMessageId
         if (!messageId || loadingChats || focusRowIndex < 0 || lastMessageRevealRef.current === `${windowKey}:${messageId}`) return
-        const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+        const reduceMotion = reduceTimelineMotion()
         void listRef.current?.scrollToIndex({ index: focusRowIndex, viewPosition: 0.5, animated: !initialFocusPending && !reduceMotion })
         let secondFrame = 0
         let retryTimer = 0
         const finishReveal = () => {
+            if (lastMessageRevealRef.current === windowKey + ':' + messageId) return true
             if (!revealMessageInDom(messageId, initialFocusPending)) return false
             lastMessageRevealRef.current = `${windowKey}:${messageId}`
             setFocusedWindowKey(windowKey)
@@ -381,7 +409,7 @@ function AssistantTimelineImpl({
             ? row.rows.some(nested => timelineRowHasActivity(nested, activityId))
             : timelineRowHasActivity(row, activityId))
         if (rowIndex < 0) return
-        void listRef.current?.scrollToIndex({ index: rowIndex, viewPosition: 0.5, animated: true })
+        void listRef.current?.scrollToIndex({ index: rowIndex, viewPosition: 0.5, animated: !reduceTimelineMotion() })
         let observer: MutationObserver | null = null
         let timer = 0
         const finish = () => {

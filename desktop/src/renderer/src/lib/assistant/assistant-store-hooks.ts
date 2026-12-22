@@ -36,7 +36,7 @@ import {
     areAssistantSessionsRailSelectionsEqual,
     areAssistantWorkspaceSelectionsEqual
 } from './assistant-store-selection-helpers'
-import { shouldHideAssistantRowsForSelection } from './assistant-history-state'
+import { type ReadAssistantHistoryViewport, shouldHideAssistantRowsForSelection } from './assistant-history-state'
 export function useAssistantStoreSelector<T>(
     selector: (state: AssistantStoreState) => T,
     isEqual: (left: T, right: T) => boolean = Object.is
@@ -94,8 +94,8 @@ const assistantStoreActions = {
     deleteSessionResult: (sessionId: string) => assistantStore.deleteSession(sessionId),
     deleteMessage: (messageId: string, sessionId?: string) => assistantStore.deleteMessage({ messageId, sessionId }).then(() => undefined),
     deleteMessageResult: (messageId: string, sessionId?: string) => assistantStore.deleteMessage({ messageId, sessionId }),
-    loadOlderHistory: (threadId?: string, turnLimit?: number) => assistantStore.loadOlderHistory(threadId, turnLimit),
-    loadNewerHistory: (threadId?: string, turnLimit?: number) => assistantStore.loadNewerHistory(threadId, turnLimit),
+    loadOlderHistory: (threadId?: string, turnLimit?: number, readViewport?: ReadAssistantHistoryViewport) => assistantStore.loadOlderHistory(threadId, turnLimit, readViewport),
+    loadNewerHistory: (threadId?: string, turnLimit?: number, readViewport?: ReadAssistantHistoryViewport) => assistantStore.loadNewerHistory(threadId, turnLimit, readViewport),
     loadLatestHistory: (threadId: string) => assistantStore.loadLatestHistory(threadId),
     loadHistoryAroundMessage: (threadId: string, messageId: string) => assistantStore.loadHistoryAroundMessage(threadId, messageId),
     clearLogs: (sessionId?: string) => assistantStore.clearLogs(sessionId ? { sessionId } : undefined).then(() => undefined),

@@ -25,7 +25,9 @@ export const ACTIVE_ASSISTANT_HISTORY_MAX_CHARACTERS = 6_000_000
 // must not leave a running conversation looking like a single isolated turn.
 export const ACTIVE_ASSISTANT_HISTORY_MIN_TURNS = 3
 
-export type AssistantRetainedHistory = AssistantThreadHistoryState & { lastUsedAt: number; shellRevision: string }
+export type AssistantHistoryVisibleRange = { startAt: string; endAt: string }
+export type ReadAssistantHistoryViewport = () => (AssistantHistoryVisibleRange & { nearEdge: boolean }) | null
+export type AssistantRetainedHistory = AssistantThreadHistoryState & { lastUsedAt: number; shellRevision: string; viewportLimited?: boolean }
 export type AssistantHistoryByThreadId = Record<string, AssistantRetainedHistory>
 
 export function isAssistantRetainedHistoryFresh(
@@ -428,21 +430,42 @@ function filterRecordsBefore<T extends { id: string }>(
     ) < 0)
 }
 
+// Match USER_TURN_BOUNDARY_SQL. A steering bubble belongs to the first
+// prompt carrying that turn ID, even when collapsed tools dominate its size.
+function taskRoots(messages: AssistantRetainedHistory['messages']) {
+    const seen = new Set<string>()
+    return messages.filter(message => {
+        if (message.role !== 'user') return false
+        if (!message.turnId) return true
+        if (seen.has(message.turnId)) return false
+        seen.add(message.turnId)
+        return true
+    })
+}
+
 export function boundAssistantActiveHistoryWindow(
     history: AssistantRetainedHistory,
-    loadedDirection: 'older' | 'newer'
+    loadedDirection: 'older' | 'newer',
+    visible?: AssistantHistoryVisibleRange
 ): AssistantRetainedHistory {
-    let bounded = history
+    let bounded = history.viewportLimited ? { ...history, viewportLimited: false } : history
     const minimumTurns = loadedDirection === 'newer' ? ACTIVE_ASSISTANT_HISTORY_MIN_TURNS : 1
     while (
         bounded.messages.length + bounded.activities.length + bounded.proposedPlans.length > ACTIVE_ASSISTANT_HISTORY_MAX_RECORDS
         || estimateAssistantTimelineCollectionsCharacters(bounded, ACTIVE_ASSISTANT_HISTORY_MAX_CHARACTERS + 1) > ACTIVE_ASSISTANT_HISTORY_MAX_CHARACTERS
     ) {
-        const userMessages = bounded.messages.filter((message) => message.role === 'user')
+        const userMessages = taskRoots(bounded.messages)
         if (userMessages.length <= minimumTurns) break
         const boundaryMessage = loadedDirection === 'older'
             ? userMessages[userMessages.length - 1]!
             : userMessages[1]!
+        // Legend can only preserve an anchor while the row still exists.
+        // Defer this cut until the reader moves, even for an oversized task.
+        if (visible && (loadedDirection === 'older'
+            ? boundaryMessage.createdAt <= visible.endAt
+            : boundaryMessage.createdAt >= visible.startAt)) {
+            return { ...bounded, viewportLimited: true }
+        }
         const boundary = getAssistantTimelineOrderKey('message', boundaryMessage)
         const messages = loadedDirection === 'older'
             ? filterRecordsBefore('message', bounded.messages, boundary)
@@ -594,7 +617,8 @@ export function applyAssistantHistoryPage(
     snapshot: AssistantSnapshot,
     current: AssistantRetainedHistory,
     page: AssistantHistoryPage,
-    direction: 'older' | 'newer' = 'older'
+    direction: 'older' | 'newer' = 'older',
+    visible?: AssistantHistoryVisibleRange
 ): { snapshot: AssistantSnapshot; history: AssistantRetainedHistory } {
     let history = current
     const nextSnapshot = patchThread(snapshot, page.threadId, (thread) => {
@@ -630,12 +654,12 @@ export function applyAssistantHistoryPage(
             loadNewerError: null,
             fullyLoaded: !pageInfo.hasOlder && !pageInfo.hasNewer,
             lastUsedAt: Date.now()
-        }, direction)
+        }, direction, visible)
         history = {
             ...boundedHistory,
             pageInfo: {
                 ...boundedHistory.pageInfo,
-                turnCount: boundedHistory.messages.filter((message) => message.role === 'user').length
+                turnCount: taskRoots(boundedHistory.messages).length
             }
         }
         return {

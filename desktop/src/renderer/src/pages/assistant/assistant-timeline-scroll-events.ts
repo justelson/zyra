@@ -1,3 +1,12 @@
+export const ASSISTANT_TIMELINE_COMPOSER_WHEEL_EVENT = 'assistant:timeline-composer-wheel'
+export const ASSISTANT_TIMELINE_MANUAL_SCROLL_EVENT = 'assistant:timeline-manual-scroll'
+
+export function forwardAssistantComposerWheel(viewport: HTMLElement, deltaY: number): void {
+    // Notify the timeline even at a clamped edge where no scroll event fires.
+    viewport.dispatchEvent(new CustomEvent(ASSISTANT_TIMELINE_COMPOSER_WHEEL_EVENT, { detail: deltaY }))
+    viewport.scrollTop += deltaY
+}
+
 export const ASSISTANT_TIMELINE_DISCLOSURE_TOGGLE_EVENT = 'assistant:timeline-disclosure-toggle'
 export const ASSISTANT_TIMELINE_FOLLOW_END_EVENT = 'assistant:timeline-follow-end'
 export const DOMINANT_MESSAGE_VIEWPORT_RATIO = 0.24

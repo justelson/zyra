@@ -1,3 +1,4 @@
+import type { ReadAssistantHistoryViewport } from '@/lib/assistant/assistant-history-state'
 import { lazy, memo, Suspense, useLayoutEffect, useRef, type RefObject } from 'react'
 import type { AssistantActivity, AssistantMessage, AssistantPendingUserInput, AssistantProposedPlan, AssistantSessionTurnUsageEntry } from '@shared/assistant/contracts'
 import type { AssistantChatDisplayMode, AssistantTextStreamingMode, AssistantToolOutputDefaultMode } from '@/lib/settings'
@@ -55,8 +56,8 @@ export const AssistantConversationTimelinePane = memo(function AssistantConversa
     loadingNewer?: boolean
     loadOlderError?: string | null
     loadNewerError?: string | null
-    onLoadOlder?: (turnLimit?: number) => Promise<boolean> | boolean | void
-    onLoadNewer?: (turnLimit?: number) => Promise<boolean> | boolean | void
+    onLoadOlder?: (turnLimit?: number, readViewport?: ReadAssistantHistoryViewport) => Promise<boolean> | boolean | void
+    onLoadNewer?: (turnLimit?: number, readViewport?: ReadAssistantHistoryViewport) => Promise<boolean> | boolean | void
     showScrollToBottom: boolean
     scrollToBottomLabel?: string
     scrollToBottomPending?: boolean

@@ -7,7 +7,6 @@ import { addOverlayEventListener, addOverlayWindowBlurListener, isOverlayEventIn
 import type { AssistantBrowserWorkspaceState } from '../assistant/assistant-browser-workspace-state'
 import { assignGroup, groupedOrder, BrowserGroupEditor, BrowserGroupRow, type BrowserTabGroup, type RenderTab } from './BrowserTabGroups'
 import { BrowserTabSearch } from './BrowserTabSearch'
-import { ASSISTANT_SIDEBAR_PREVIEW_CLOSE_MS } from '../assistant/assistant-sidebar-preview-state'
 import type { DevScopeBrowserHistoryEntry } from '@shared/contracts/devscope-api'
 import { siteOrigin } from './browser-shortcuts'
 import { BrowserShortcuts, ShortcutListMenu, ShortcutMenu, useBrowserShortcuts, type ShortcutPanel } from './BrowserShortcuts'
@@ -37,8 +36,12 @@ export function BrowserTitleMenu({ vertical, incognito, changeLayout, create, du
 
 type Tabs = AssistantBrowserWorkspaceState['tabs']
 const pinKey = 'zyra:browser:vertical-tabs-pinned'
+const HOVER_OPEN_MS = 120
+const HOVER_HOLD_MS = 310
 
-export function BrowserTabRail({ menu, tabs, activeId, groups, setGroups, dragging, renderStrip, getClosedTabs, choose, history, openSite }: {
+export function BrowserTabRail({ menu, tabs, activeId, groups, setGroups, dragging, renderStrip, getClosedTabs, choose, history, openSite, closeTab, toggleMute }: {
+    closeTab: (id: string) => void
+    toggleMute: (id: string, muted: boolean) => void
     history: DevScopeBrowserHistoryEntry[] | null
     openSite: (site: string) => void
     activeId: string
@@ -81,7 +84,7 @@ export function BrowserTabRail({ menu, tabs, activeId, groups, setGroups, draggi
         localStorage.setItem(pinKey, String(!pinned))
         setResizing(true)
         setPinned(!pinned)
-        setPeek(!pinned && peek !== 'closed' ? 'open' : 'closed')
+        setPeek(pinned ? 'closing' : peek !== 'closed' ? 'open' : 'closed')
     }
     useEffect(() => {
         if (!resizing) return
@@ -97,15 +100,15 @@ export function BrowserTabRail({ menu, tabs, activeId, groups, setGroups, draggi
         else finish()
         return () => { current = false }
     }, [resizing, pinned])
-    const reveal = () => { cancel(); if (!pinned) setPeek('open') }
+    const reveal = () => { cancel(); if (!pinned && !resizing) setPeek('open') }
     const leave = () => {
         cancel()
-        if (pinned || dragging || sorting.current || panel) return
+        if (pinned || resizing || dragging || sorting.current || panel || peek === 'closed') return
         timer.current = window.setTimeout(() => {
             if (!floatingRail.current?.querySelector('[aria-haspopup="menu"][aria-expanded="true"]')) dismiss()
-        }, ASSISTANT_SIDEBAR_PREVIEW_CLOSE_MS)
+        }, HOVER_HOLD_MS)
     }
-    useEffect(() => cancel, [])
+    useEffect(() => cancel, [dragging, pinned, resizing, panel])
     useEffect(() => {
         if (peek !== 'closing') return
         // Follow the actual CSS transition, including reversals and reduced motion.
@@ -133,23 +136,42 @@ export function BrowserTabRail({ menu, tabs, activeId, groups, setGroups, draggi
     }, [peek, panel, pinned])
     const edit = (id: string | null) => { reveal(); setEditing(id); setPanel('groups') }
     const byId = new Map(tabs.map(tab => [tab.id, tab]))
+    // A shortcut represents one real tab. Keep additional pages at the same
+    // origin in the strip and never prune the workspace or its saved groups.
+    const pinnedTabs = new Map<string, Tabs[number]>()
+    const regularTabs = tabs.filter(tab => {
+        const site = history && tab.sessionMode === 'normal' && siteOrigin(tab.url)
+        if (!site || !shortcuts.state.pins.includes(site) || pinnedTabs.has(site)) return true
+        pinnedTabs.set(site, tab)
+        return false
+    })
+    const activeOrigin = siteOrigin(byId.get(activeId)?.url)
+    const activeSite = activeOrigin && pinnedTabs.get(activeOrigin)?.id === activeId ? activeOrigin : null
+    const menuTab = panel && typeof panel === 'object' && panel.site ? pinnedTabs.get(panel.site) : undefined
     const openShortcut = (site: string) => {
-        const existing = tabs.find(tab => tab.id === activeId && siteOrigin(tab.url) === site)
+        const existing = pinnedTabs.get(site) ?? tabs.find(tab => tab.id === activeId && siteOrigin(tab.url) === site)
             ?? tabs.find(tab => tab.sessionMode === 'normal' && siteOrigin(tab.url) === site)
         if (existing) choose(existing.id, false)
         else openSite(site + '/')
         dismiss()
     }
-    const rows = groupedOrder(tabs, groups)
+    const rows = groupedOrder(regularTabs, groups)
+    const regularIds = new Set(regularTabs.map(tab => tab.id))
     const surface = (compact: boolean, floating: boolean) => <aside ref={floating ? floatingRail : undefined} aria-label="Vertical Browser tabs" data-rail={compact ? 'compact' : floating ? peek : pinned ? 'pinned' : 'collapsing'}
         aria-hidden={compact && peek !== 'closed' ? true : undefined}
         inert={compact && peek !== 'closed'}
+        onPointerDownCapture={cancel}
         onPointerEnter={event => {
             if (event.pointerType !== 'mouse') return
             cancel()
-            if (compact && !panel) timer.current = window.setTimeout(reveal, 100)
-            else if (floating) reveal()
-        }} onPointerLeave={() => { if (!compact || peek === 'closed') leave() }} className="browser-rail"
+            if (floating) reveal()
+            else if (compact && !panel && !event.buttons && !dragging && !resizing) {
+                timer.current = window.setTimeout(reveal, HOVER_OPEN_MS)
+            }
+        }} onPointerLeave={() => {
+            // Moving into the native overlay also leaves the compact document.
+            if (!compact || peek === 'closed') leave()
+        }} className="browser-rail"
             onContextMenu={event => {
                 if (!history || event.defaultPrevented) return
                 const row = (event.target as Element).closest<HTMLElement>('[data-accessory-browser-tab-id]')
@@ -165,7 +187,7 @@ export function BrowserTabRail({ menu, tabs, activeId, groups, setGroups, draggi
             </button>
             {!compact && menu}
         </div>
-        {history && <BrowserShortcuts model={shortcuts} tabs={tabs} compact={compact} active={siteOrigin(byId.get(activeId)?.url)}
+        {history && <BrowserShortcuts model={shortcuts} tabs={tabs} compact={compact} active={activeSite} pinnedTabs={pinnedTabs} closeTab={closeTab}
             show={showShortcut} onDrag={value => { sorting.current = value; cancel() }} open={openShortcut}
             overflowOpen={panel === 'overflow'} cancelPeek={cancel} toggleOverflow={anchor => {
                 cancel(); shortcutAnchor.current = anchor
@@ -184,18 +206,18 @@ export function BrowserTabRail({ menu, tabs, activeId, groups, setGroups, draggi
                     dismiss={() => setPanel(null)} choose={(id, closed) => { choose(id, closed); dismiss() }} />}
         </AnchoredMenuPopover>}
         {renderStrip(compact, floating, render => rows.map(row => 'ids' in row ?
-                <BrowserGroupRow key={row.id} group={row} compact={compact} active={row.ids.includes(activeId)}
+                <BrowserGroupRow key={row.id} group={row} compact={compact} active={regularIds.has(activeId) && row.ids.includes(activeId)}
                     toggle={() => setGroups(groups.map(group => group === row ? { ...group, collapsed: !group.collapsed } : group))}
                     edit={() => edit(row.id)} remove={() => setGroups(groups.filter(group => group !== row))}>
-                    {row.ids.map(id => { const tab = byId.get(id); return tab ? render(tab) : null })}
+                    {row.ids.filter(id => regularIds.has(id)).map(id => render(byId.get(id)!))}
                 </BrowserGroupRow> : render(row)))}
     </aside>
-    const docking = pinned && resizing && peek !== 'closed'
     return <div ref={root} className="browser-rail-slot" data-pinned={pinned} data-resizing={resizing}>
-        {surface(docking || (!pinned && !resizing), false)}
+        {surface(!pinned, false)}
         {panel === 'overflow' && <ShortcutListMenu model={shortcuts} anchor={shortcutAnchor} picker={picker} tabs={tabs}
-            active={siteOrigin(byId.get(activeId)?.url)} overflow open={openShortcut} close={() => setPanel(null)} show={setPanel} />}
+            active={activeSite} overflow open={openShortcut} close={() => setPanel(null)} show={setPanel} />}
         {panel && typeof panel === 'object' && <ShortcutMenu model={shortcuts} anchor={shortcutAnchor} panel={panel} picker={picker}
+            tab={menuTab} closeTab={closeTab} toggleMute={toggleMute}
             close={() => setPanel(null)} add={() => setPanel({source:'add',site:null})}/> }
         {peek !== 'closed' && <div className="browser-rail-anchor">
             <AnchoredNativeOverlay scoped autoFocus={false} browserZIndex={90}>{surface(false, true)}</AnchoredNativeOverlay>

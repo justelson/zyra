@@ -18,11 +18,16 @@
 .site-grid > button[inert] { opacity: 0; scale: .94; pointer-events: none; }
 .site-grid > button > * { pointer-events: none; }
 .site-grid > button[data-pin=true] { touch-action: none; }
-.site-grid > button[data-pin=true]::after {
+.site-grid > button[data-open=true]::after {
     content: ''; position: absolute; width: 4px; height: 4px; border-radius: 50%; right: 8px; top: 8px;
     background: var(--color-text-secondary); opacity: .6;
 }
-.site-grid > button[aria-current=page] { background: color-mix(in srgb,var(--color-text) 14%,transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb,var(--color-text) 20%,transparent),0 2px 4px #0001; }
+.site-grid > button[data-open=true][aria-current=page], .site-shortcuts .site-more[data-selected=true] {
+    background: color-mix(in srgb, var(--accent-primary) 15%, var(--surface-hover));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-primary) 62%, transparent);
+}
+.site-grid > button[aria-current=page]::after { background: var(--accent-primary); opacity: 1; }
+.site-grid .site-audio { position: absolute; right: 2px; bottom: 2px; padding: 1px; border-radius: 4px; background: var(--surface-topbar); }
 .site-grid > button:hover { background: color-mix(in srgb,var(--color-text) 12%,transparent); }
 .site-grid > button:active { scale: .95; }
 .site-grid > button:focus-visible, .site-grid > button[data-target] { outline: 2px solid var(--accent-primary); outline-offset: -2px; }
@@ -35,7 +40,7 @@
 .site-more[aria-expanded=true] svg { rotate: 180deg; }
 [data-rail=compact] .site-grid { grid-template-columns: 1fr; gap: 4px; }
 [data-rail=compact] .site-grid > button { height: 32px; border-radius: 8px; }
-[data-rail=compact] .site-grid > button::after { display: none; }
+[data-rail=compact] .site-grid > button[data-open=true]::after { right: 3px; top: 4px; }
 .site-launcher { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 7px; color: var(--color-text-secondary); -webkit-app-region: no-drag; }
 .site-launcher:is(:hover,[aria-expanded=true]), .site-overflow[aria-expanded=true] { background: var(--surface-hover); color: var(--color-text); }
 .site-list { color: var(--color-text); font-size: 12px; }

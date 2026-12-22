@@ -420,11 +420,21 @@ export function groupTimelineRowsIntoWorkSummaries(input: {
             }
         }
     }
+    // Restored progress may use a provider ID different from the original
+    // prompt. A per-ID latest pointer alone cannot identify a final answer.
+    const progressIds = new Set<string>()
+    let laterCommentary = false
     let nextUserIndex = rows.length
     for (let index = rows.length - 1; index >= 0; index -= 1) {
         nextUserIndexByRow[index] = nextUserIndex
         const row = rows[index]
-        if (isUserBoundary(row)) nextUserIndex = index
+        if (row.kind === 'message' && userBoundaryIds.has(row.id)) {
+            nextUserIndex = index
+            laterCommentary = false
+        } else if (row.kind === 'message' && row.message.role === 'assistant' && !row.peerReply) {
+            if (row.message.phase === 'commentary') laterCommentary = true
+            if (laterCommentary && row.message.phase !== 'final_answer') progressIds.add(row.message.id)
+        }
     }
     const runningTurnId = [...(turnUsageById?.entries() || [])]
         .reverse()
@@ -535,7 +545,7 @@ export function groupTimelineRowsIntoWorkSummaries(input: {
         const finalRow = rows[finalIndex]
         if (finalRow.kind !== 'message' || finalRow.message.role !== 'assistant' || !finalRow.message.turnId) continue
         const turnId = finalRow.message.turnId
-        if (finalByTurn.get(turnId) !== finalRow.message.id) continue
+        if (progressIds.has(finalRow.message.id) || finalByTurn.get(turnId) !== finalRow.message.id) continue
 
         // The optimistic local turn id can differ from the provider turn id until
         // canonical reconciliation. The nearest user boundary still owns this response.
@@ -676,10 +686,13 @@ export function groupTimelineRowsIntoWorkSummaries(input: {
             : undefined
         const finalRow = resumedAnswer || (terminalIncomplete
             ? turnRows.find(row => row.kind === 'message' && row.peerReply)
-            : turnRows.findLast(row => row.kind === 'message' && row.message.role === 'assistant' && row.message.id === finalByTurn.get(turnId)))
+            : turnRows.findLast(row => row.kind === 'message' && row.message.role === 'assistant' && !progressIds.has(row.message.id) && row.message.id === finalByTurn.get(turnId)))
+        const completedProgress = usage?.state === 'completed' && turnRows.some(row =>
+            row.kind === 'message' && progressIds.has(row.message.id)
+        )
         const outcome = resumedAnswer ? 'completed' : usage?.state === 'interrupted'
             ? 'interrupted'
-            : projectedTerminalOutcome || (usage?.state === 'error' ? 'failed' : finalRow ? 'completed' : 'no-response')
+            : projectedTerminalOutcome || (usage?.state === 'error' ? 'failed' : finalRow || completedProgress ? 'completed' : 'no-response')
         const displayTurnRows = stopIndex !== undefined || outcome === 'interrupted' ? stripProjectedInterruptions(turnRows) : turnRows
         const workRows = displayTurnRows.filter((row) => row !== finalRow && row.kind !== 'working' && !rowMustStayVisible(row))
         const groupedWorkRows = groupConsecutiveActionRows(workRows)

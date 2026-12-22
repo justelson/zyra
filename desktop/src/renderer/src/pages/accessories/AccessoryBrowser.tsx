@@ -455,7 +455,7 @@ export function AccessoryBrowser({
 
     return (
         <div data-shortcut-scope="browser" className={cn("accessory-browser-workspace flex min-h-0 flex-1 overflow-hidden bg-sparkle-bg", vertical ? "flex-row" : "flex-col")}>
-            {vertical ? <BrowserTabRail key={sessionMode} history={sessionMode === 'normal' ? history : null} openSite={createTab} menu={menu} tabs={workspaceState.tabs} activeId={displayedActiveTabId} groups={groups} setGroups={saveGroups} dragging={!!draggingTabId} renderStrip={tabStrip}
+            {vertical ? <BrowserTabRail key={sessionMode} history={sessionMode === 'normal' ? history : null} openSite={createTab} closeTab={closeTab} toggleMute={toggleMute} menu={menu} tabs={workspaceState.tabs} activeId={displayedActiveTabId} groups={groups} setGroups={saveGroups} dragging={!!draggingTabId} renderStrip={tabStrip}
                 getClosedTabs={() => controller?.getClosedTabs() ?? []} choose={(id, closed) => {
                     if (closed) { controller?.reopenTab(id); return }
                     setGroups(groups.map(group => group.ids.includes(id) ? { ...group, collapsed: false } : group))

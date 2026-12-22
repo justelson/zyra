@@ -12,7 +12,7 @@ try {
     await mkdir(join(scratch, 'profile'))
     let url = process.env.ZYRA_AUDIO_PREVIEW_URL
     if (!url) {
-        server = await createServer({ configFile: join(desktop, 'scripts/audio-player-preview.config.ts'), cacheDir: join(desktop, 'node_modules/.cache/vite-audio-player-test'), logLevel: 'error', server: { port: 0, host: '127.0.0.1', strictPort: false } })
+        server = await createServer({ configFile: join(desktop, 'scripts/audio-player-preview.config.ts'), cacheDir: join(desktop, 'node_modules/.cache/vite-audio-player-test'), logLevel: 'error', server: { port: 38148, host: '127.0.0.1', strictPort: false } })
         await server.listen()
         url = `http://127.0.0.1:${server.httpServer.address().port}/audio-review.html`
     }

@@ -13,6 +13,15 @@ function VideoPlayerInstance({ src, label, markdownTarget, sourceControl }: Vide
     const rootRef = useRef<HTMLSpanElement>(null)
     const [geometry, setGeometry] = useState(() => readMarkdownMediaGeometry(src))
     const [fullscreen, setFullscreen] = useState(false)
+    // Warm visible players without downloading every clip in a long chat.
+    const [nearby, setNearby] = useState(false)
+    useEffect(() => {
+        const root = rootRef.current
+        if (!root || typeof IntersectionObserver === 'undefined') return
+        const observer = new IntersectionObserver(([entry]) => setNearby(entry.isIntersecting), { rootMargin: '120px 0px' })
+        observer.observe(root)
+        return () => observer.disconnect()
+    }, [])
     const [controlsVisible, setControlsVisible] = useState(false)
     const timer = useRef<number | undefined>(undefined)
     function hide() {
@@ -56,7 +65,7 @@ function VideoPlayerInstance({ src, label, markdownTarget, sourceControl }: Vide
             }
         }}>
         <span className="video-player-stage" style={{ aspectRatio: geometry ? `${geometry.width} / ${geometry.height}` : '16 / 9' }}>
-            <video ref={player.mediaRef} src={src} width={geometry?.width} height={geometry?.height} preload="metadata" playsInline data-custom-video="" data-markdown-video-target={markdownTarget}
+            <video ref={player.mediaRef} src={src} width={geometry?.width} height={geometry?.height} preload={nearby || player.playing ? 'auto' : 'metadata'} playsInline data-custom-video="" data-markdown-video-target={markdownTarget}
                 aria-label={label} {...player.events} onLoadedMetadata={event => {
                     player.events.onLoadedMetadata(event)
                     const { videoWidth: width, videoHeight: height } = event.currentTarget

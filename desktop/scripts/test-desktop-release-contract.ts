@@ -18,7 +18,7 @@ const standaloneTuiSignerSource = readFileSync(path.join(repositoryRoot, 'script
 const standaloneTuiSmokeSource = readFileSync(path.join(repositoryRoot, 'scripts', 'test-standalone-tui-binary.mjs'), 'utf8')
 const standaloneTuiEntitlements = readFileSync(path.join(desktopRoot, 'build', 'entitlements.tui.plist'), 'utf8')
 
-assert.equal(rootPackage.version, '0.7.1')
+assert.equal(rootPackage.version, '0.7.5')
 assert.equal(rootPackage.scripts['release:tui'], 'node scripts/build-release.mjs', 'the local standalone TUI build shortcut stays stable')
 assert.match(localTuiReleaseSource, /build-tui-release\.mjs/, 'the local release shortcut delegates to the canonical standalone TUI builder')
 assert.doesNotMatch(localTuiReleaseSource, /git["', ]+archive|checksums\.txt/, 'the local shortcut cannot archive source or emit the obsolete checksum format')
@@ -26,7 +26,7 @@ assert.match(standaloneTuiBuilderSource, /TUI_RELEASE_TARGETS/, 'the canonical T
 assert.match(standaloneTuiBuilderSource, /BUN_RUNTIME_VERSION[\s\S]*assertBunVersion/, 'standalone TUI builds pin the licensed Bun runtime version')
 assert.match(standaloneTuiBuilderSource, /"--compile"/, 'the canonical TUI builder emits native standalone executables')
 assert.match(standaloneTuiBuilderSource, /collectResources/, 'the canonical TUI builder embeds runtime resources')
-assert.match(standaloneTuiBuilderSource, /path\.join\(root,\s*["']desktop["'],\s*["']resources["'],\s*["']icon\.ico["']\)/, 'the Windows TUI reuses the Desktop release icon')
+assert.match(standaloneTuiBuilderSource, /path\.join\(root,\s*["']desktop["'],\s*["']resources["'],\s*["']branding["'],\s*["']tui["'],\s*["']icon\.ico["']\)/, 'the Windows TUI reuses the Desktop release icon')
 assert.match(standaloneTuiBuilderSource, /--windows-icon=/, 'the shared Zyra icon is embedded in the Windows TUI executable')
 assert.match(standaloneTuiBuilderSource, /--windows-title=Zyra/, 'the Windows TUI exposes Zyra product metadata')
 assert.match(standaloneTuiBuilderSource, /--windows-copyright=Copyright 2026 justelson/, 'the Windows TUI carries the copyright holder')
@@ -95,7 +95,9 @@ const persistenceSource = readFileSync(path.join(desktopRoot, 'src', 'main', 'as
 const nativeSqliteSource = readFileSync(path.join(desktopRoot, 'src', 'main', 'assistant', 'native-sqlite-adapter.ts'), 'utf8')
 assert(packageScript.includes('validate-packaged-app.mjs'), 'every native package must validate its installed resource layout')
 assert.match(packageScript, /if \(!expectedSigned\)[\s\S]*delete builderEnvironment\[name\][\s\S]*CSC_IDENTITY_AUTO_DISCOVERY = 'false'/, 'unsigned rehearsals must omit empty signing credentials before electron-builder resolves certificate paths')
-assert.match(installerSource, /!ifndef BUILD_UNINSTALLER\s+\$\{StrStr\}\s+!endif/, 'the installer-only PATH helper must not trigger a fatal unused-function warning during NSIS uninstaller compilation')
+assert.match(installerSource, /!include ".*terminal-command\.nsh"/, 'the installer includes the terminal PATH helper')
+const terminalCommandSource = readFileSync(path.join(desktopRoot, 'build', 'terminal-command.nsh'), 'utf8')
+assert.match(terminalCommandSource, /!ifndef BUILD_UNINSTALLER\s+\$\{StrStr\}\s+!endif/, 'the installer-only PATH helper must not trigger a fatal unused-function warning during NSIS uninstaller compilation')
 assert.match(nodePtyInstallVerifier, /process\.platform === 'darwin'[\s\S]*chmod\(helper, 0o755\)[\s\S]*helperMode & 0o111/, 'macOS installs must restore and verify node-pty spawn-helper execute permissions')
 assert(packageScript.includes('`--version=${version}`'), 'signature verification must receive the exact release version')
 assert(signatureVerifier.includes('platformReleaseContract(version, platform)'), 'signature verification must use the canonical artifact name')
@@ -166,8 +168,8 @@ assert(build.mac.extraResources.some((entry: { to: string }) => entry.to === 'CH
 assert.equal(build.mac.artifactName, 'Zyra-Desktop-${version}-macOS-${arch}.${ext}')
 assert.equal(
     build.mac.x64ArchFiles,
-    'Contents/Resources/{zyra-runtime/node_modules/**,zyra-runtime/src/runtime/terminal/native/darwin/prebuilds,app.asar.unpacked/node_modules/node-pty/prebuilds}/*darwin-{arm64,x64}*/**/*',
-    'universal merging must preserve explicitly architecture-qualified runtime and node-pty prebuilds without trying to lipo identical copies'
+    '{Contents/Resources/{zyra-runtime/node_modules/**,zyra-runtime/src/runtime/terminal/native/darwin/prebuilds,app.asar.unpacked/node_modules/node-pty/prebuilds}/*darwin-{arm64,x64}*/**/*,Contents/Resources/zyra-tui/zyra-macos-{arm64,x64}}',
+    'universal merging must preserve explicitly architecture-qualified runtime, terminal binaries and node-pty prebuilds without trying to lipo identical copies'
 )
 assert.equal(build.mac.hardenedRuntime, true)
 assert.equal(build.mac.category, 'public.app-category.developer-tools')

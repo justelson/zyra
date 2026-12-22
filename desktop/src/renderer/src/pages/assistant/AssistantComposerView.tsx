@@ -508,13 +508,13 @@ function ComposerViewWithQueue({
     }, [])
 
     const handleShelfWheel = useCallback((event: WheelEvent) => {
-        if (!controller.onOverflowWheel || event.deltaY === 0) return
+        if (!controller.onOverflowWheel || event.defaultPrevented || event.ctrlKey || !event.deltaY || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return
         event.preventDefault()
         controller.onOverflowWheel(getNormalizedWheelDelta(event.currentTarget as HTMLDivElement, event.deltaY, event.deltaMode))
     }, [controller.onOverflowWheel, getNormalizedWheelDelta])
 
     const handleTextareaWheel = useCallback((event: WheelEvent) => {
-        if (!controller.onOverflowWheel || event.deltaY === 0) return
+        if (!controller.onOverflowWheel || event.defaultPrevented || event.ctrlKey || !event.deltaY || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return
 
         const element = event.currentTarget as HTMLTextAreaElement
         const normalizedDeltaY = getNormalizedWheelDelta(element, event.deltaY, event.deltaMode)

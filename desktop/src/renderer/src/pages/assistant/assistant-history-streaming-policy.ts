@@ -104,6 +104,12 @@ export function resolveAssistantHistoryStreamPlan(
     return { shouldRequest, turnLimit, lookaheadViewports }
 }
 
+// Consume each sample at most once, including one received during an IPC
+// read. A layout change is never, by itself, a request for more history.
+export function shouldRefillAssistantHistory(now: number, intentAt: number, consumedAt: number): boolean {
+    return intentAt > consumedAt && now - intentAt <= 350
+}
+
 export type AssistantHistoryDirection = 'older' | 'newer'
 
 export function resolveAssistantScrollbarReleaseDirection(input: {

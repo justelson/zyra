@@ -1,7 +1,8 @@
 /* The floating surface lives in a separate native overlay document. */
 .browser-rail-slot {
     position: relative; flex: 0 0 54px; min-width: 0; min-height: 0; overflow: clip;
-    transition: flex-basis 460ms cubic-bezier(.22,1,.36,1);
+    background: var(--surface-topbar);
+    transition: flex-basis 360ms cubic-bezier(.22,1,.36,1);
 }
 .browser-rail-slot[data-resizing=true] > .browser-rail:not([data-rail=compact]) { width: 240px; }
 .browser-rail-slot[data-resizing=true] > .browser-rail[data-rail=compact] { width: 54px; }
@@ -16,9 +17,16 @@
 .browser-rail[data-rail=open], .browser-rail[data-rail=closing] {
     border-radius: 0 9px 9px 0; box-shadow: 5px 0 18px #0002;
     clip-path: inset(0 0 0 0 round 0 9px 9px 0);
-    --rail-motion: 460ms cubic-bezier(.22,1,.36,1);
+    --rail-motion: 360ms cubic-bezier(.22,1,.36,1);
     --label-motion: 210ms ease-out 80ms;
-    transition: clip-path var(--rail-motion);
+    transition: clip-path var(--rail-motion), opacity var(--rail-fade, 200ms) ease-out;
+}
+.browser-rail[data-rail=closing] {
+    opacity: 0;
+    --rail-motion: 240ms cubic-bezier(.55,0,.82,.42);
+}
+.browser-rail-slot[data-resizing=true] > [data-rail=compact] .site-grid > button {
+    transition: none;
 }
 /* Give the edge a head start. Text stays on its final baseline beside the icons. */
 .browser-rail[data-rail=pinned] { --label-motion: 210ms ease-out 80ms; }
@@ -30,7 +38,7 @@
     transition: opacity var(--label-motion);
     @starting-style { opacity: var(--initial-label-opacity, 0); }
 }
-.browser-rail-slot[data-resizing=false] > [data-rail=pinned] { --initial-label-opacity: 1; }
+.browser-rail-slot > [data-rail=pinned] { --initial-label-opacity: 1; }
 .browser-rail:is([data-rail=closing],[data-rail=collapsing]) {
     --rail-label-opacity: 0;
     --label-motion: 185ms ease-out;
@@ -87,5 +95,5 @@
 [data-browser-toolbar] + main:has([data-browser-fullscreen=true]) { z-index: 50; }
 body.zyra-reduce-motion .browser-rail-slot { transition: none; }
 @media (prefers-reduced-motion: reduce) { .browser-rail-slot { transition: none; } }
-body.zyra-reduce-motion .browser-rail[data-rail] { --rail-motion: 0s; --label-motion: 0s; }
-@media (prefers-reduced-motion: reduce) { .browser-rail[data-rail] { --rail-motion: 0s; --label-motion: 0s; } }
+body.zyra-reduce-motion .browser-rail[data-rail] { --rail-motion: 0s; --rail-fade: 0s; --label-motion: 0s; }
+@media (prefers-reduced-motion: reduce) { .browser-rail[data-rail] { --rail-motion: 0s; --rail-fade: 0s; --label-motion: 0s; } }

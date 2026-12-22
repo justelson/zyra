@@ -46,6 +46,14 @@ assert.equal(twice.filter(row => row.kind === 'turn-work-summary').length, 1, 'm
 assert.equal(twice.find(row => row.kind === 'turn-work-summary')?.id, original.id)
 const next = user('new-request', 10, 'next-task')
 assert.equal(display([...messages, final, next, assistant('next-update', 11, 'commentary', 'next-task')], [...tools, tool('next-tool', 12, 'next-task')], true).filter(row => row.kind === 'turn-work-summary').length, 2, 'a new canonical turn remains a new task')
+// Reopened history can carry an optimistic ID, a provider alias and a stale latest pointer.
+const progress = assistant('progress', 4, 'commentary', 'provider-alias')
+const legacy = { ...first, phase: undefined }
+const historical = display([prompt, legacy, progress, next, assistant('answer', 11, 'final_answer', 'next-task')],
+    [tools[0]!, tool('after-progress', 5, 'provider-alias')], false)
+assert.deepEqual(historical.map(row => row.id), [prompt.id, original.id, next.id, 'answer'], 'progress and trailing operations stay in Work across turn aliases')
+assert.equal(display([prompt, legacy, progress], tools, false).length, 2, 'latest commentary is not a final answer')
+assert.equal(display([prompt, legacy], [], false).at(-1)?.id, legacy.id, 'unmarked legacy answers stay visible')
 const stop: AssistantActivity = { ...tool('explicit-stop', 6), turnTerminalOutcome: 'interrupted', payload: { status: 'cancelled' } }
 const stopped = display([...messages, user('after-stop', 8)], [...tools, stop, tool('resumed-tool', 9)], true)
 assert.equal(stopped.filter(row => row.kind === 'turn-work-summary').length, 2, 'explicit Stop remains a boundary even in legacy histories that reuse a turn ID')

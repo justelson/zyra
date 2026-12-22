@@ -83,6 +83,19 @@ const press = (key: string, extra = {}) => {
     full = false; enter(); html = false
     video.emit('before-input-event',{preventDefault:()=>assert.fail('player owns F')},{type:'keyUp',key:'f'})
     await new Promise(resolve => setTimeout(resolve,300)); exited()
+    // Some players process F after the original one-shot check has already run.
+    enter()
+    video.emit('before-input-event',{preventDefault:()=>assert.fail('player owns F')},{type:'keyUp',key:'f'})
+    await new Promise(resolve => setTimeout(resolve,240))
+    assert.ok(record.fullscreen && full, 'a slow player is still in fullscreen')
+    html = false
+    await new Promise(resolve => setTimeout(resolve,1050))
+    assert.ok(!record.fullscreen && !full, 'restore chrome even when the player leaves late without a leave event')
+    exited()
+    enter(); html = false
+    await new Promise(resolve => setTimeout(resolve,1050))
+    assert.ok(!record.fullscreen && !full, 'automatic player exit does not require a second user gesture')
+    exited()
     assert.equal(full,false)
     const resolve = lifecycle.resolveSender
     lifecycle.resolveSender = () => ({window:shell})

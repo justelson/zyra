@@ -15,7 +15,7 @@ try {
     const bytes = await readFile(join(scratch, 'sample.mp4'))
     let unavailableRequests = 0, loadingRequests = 0
     server = await createServer({ configFile: join(desktop, 'scripts/audio-player-preview.config.ts'), logLevel: 'error',
-        cacheDir: join(desktop, 'node_modules/.cache/vite-chat-media-player-test'), server: { host: '127.0.0.1', port: 0, strictPort: false },
+        cacheDir: join(desktop, 'node_modules/.cache/vite-chat-media-player-test'), server: { host: '127.0.0.1', port: 38147, strictPort: false },
         plugins: [{ name: 'synthetic-video-fixture', configureServer(vite) {
             vite.middlewares.use((request, response, next) => {
                 if (!request.url?.startsWith('/__media-preview__/')) return next()

@@ -799,6 +799,14 @@ const oversizedResidentHistory = {
     lastUsedAt: Date.now(),
     shellRevision: 'resident-fixture'
 }
+for (const direction of ['older', 'newer'] as const) {
+    const visible = oversizedResidentHistory.messages.at(direction === 'older' ? -1 : 0)!
+    const protectedWindow = boundAssistantActiveHistoryWindow(oversizedResidentHistory, direction, {
+        startAt: visible.createdAt, endAt: visible.createdAt
+    })
+    assert.ok(protectedWindow.messages.includes(visible), direction + ' paging preserves the reader even under eviction pressure')
+    assert.ok(boundAssistantActiveHistoryWindow(protectedWindow, direction).messages.length < protectedWindow.messages.length, 'release the excess when the reader moves on')
+}
 const olderBoundedWindow = boundAssistantActiveHistoryWindow(oversizedResidentHistory, 'older')
 assert.ok(olderBoundedWindow.messages.length + olderBoundedWindow.activities.length + olderBoundedWindow.proposedPlans.length <= ACTIVE_ASSISTANT_HISTORY_MAX_RECORDS, 'older streaming evicts complete newest turns at the resident hard bound')
 assert.equal(olderBoundedWindow.pageInfo.hasNewer, true)

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type RefObject } from 'react'
-import { ChevronDown, EyeOff, LayoutGrid, Pin, PinOff, Plus } from 'lucide-react'
+import { ChevronDown, EyeOff, LayoutGrid, Pin, PinOff, Plus, Volume2, VolumeX, X } from 'lucide-react'
 import { AnchoredMenuPopover } from '@/components/ui/AnchoredMenuPopover'
 import type { DevScopeBrowserHistoryEntry } from '@shared/contracts/devscope-api'
 import { AssistantBrowserPageIcon } from '../assistant/AssistantBrowserPageIcon'
@@ -50,7 +50,10 @@ export function useBrowserShortcuts(history: DevScopeBrowserHistoryEntry[] | nul
 
 type Model = ReturnType<typeof useBrowserShortcuts>
 export type ShortcutPanel = { site: string | null; source: 'add' | 'tile' | 'tab' }
-export function ShortcutMenu({ model, panel, anchor, picker, close, add }: {
+export function ShortcutMenu({ model, panel, anchor, picker, close, add, tab, closeTab, toggleMute }: {
+    tab?: AssistantBrowserTabState
+    closeTab?: (id: string) => void
+    toggleMute?: (id: string, muted: boolean) => void
     model: Model; panel: ShortcutPanel; anchor: RefObject<HTMLElement | null>; picker: RefObject<HTMLDivElement | null>
     close: () => void; add: () => void
 }) {
@@ -76,6 +79,10 @@ export function ShortcutMenu({ model, panel, anchor, picker, close, add }: {
             <div><button type="button" onClick={close}>Cancel</button><button type="submit" disabled={!value.trim()}>Add shortcut</button></div>
         </form> : site && <div className="site-context">
             <div title={site}>{new URL(site).host}</div>
+            {tab && toggleMute && <button type="button" role="menuitem" onClick={() => { toggleMute(tab.id, !tab.muted); close() }}>
+                {tab.muted ? <Volume2 size={14}/> : <VolumeX size={14}/>}{tab.muted ? 'Unmute tab' : 'Mute tab'}
+            </button>}
+            {tab && closeTab && <button type="button" role="menuitem" onClick={() => { closeTab(tab.id); close() }}><X size={14}/>Close tab</button>}
             <button type="button" role="menuitem" onClick={() => commit(pinned ? removeSite(state, site) : pinSite(state, site))}>
                 {pinned ? <PinOff size={14}/> : <Pin size={14}/>}{pinned ? 'Unpin site' : 'Pin site'}
             </button>
@@ -136,23 +143,29 @@ export function HorizontalShortcuts({history, ...props}: SiteListProps & { histo
     </>
 }
 
-export function BrowserShortcuts({model, tabs, active, compact, open, show, onDrag, overflowOpen, toggleOverflow, cancelPeek}: {
+export function BrowserShortcuts({model, tabs, active, compact, open, show, onDrag, overflowOpen, toggleOverflow, cancelPeek, pinnedTabs, closeTab}: {
+    pinnedTabs: ReadonlyMap<string, AssistantBrowserTabState>; closeTab: (id: string) => void
     model: Model; tabs: AssistantBrowserTabState[]; active?: string | null; compact: boolean
     open: (site: string) => void; show: (panel: ShortcutPanel, anchor: HTMLElement) => void; onDrag: (value:boolean) => void
     overflowOpen: boolean; toggleOverflow: (anchor: HTMLElement) => void; cancelPeek: () => void
 }) {
     const { state, save, sites, icons } = model
     const { pins, expanded } = state
+    const activeOverflow = active && pins.indexOf(active) >= visibleCount
     const grid = useRef<HTMLDivElement>(null)
     const drag = useRef<{ id: number; site: string; x: number; y: number; moving: boolean; to: number } | null>(null)
     const skipClick = useRef(false)
     const previous = useRef(new Map<string,DOMRect>())
+    const previousCompact = useRef(compact)
     const hasMore = pins.length > visibleCount
     const visible = compact ? sites.slice(0,visibleCount) : hasMore ? pins : sites
     const order = visible.join(' ')
     useLayoutEffect(() => {
         const root = grid.current!
         const animate = !root.ownerDocument.body.classList.contains('zyra-reduce-motion') && !root.ownerDocument.defaultView?.matchMedia('(prefers-reduced-motion: reduce)').matches
+        // A column-count change is a rail transition, not a pin reorder.
+        if (previousCompact.current !== compact) previous.current.clear()
+        previousCompact.current = compact
         const next = new Map<string,DOMRect>()
         for (const node of root.querySelectorAll<HTMLElement>('[data-site]')) {
             const site = node.dataset.site!
@@ -205,7 +218,11 @@ export function BrowserShortcuts({model, tabs, active, compact, open, show, onDr
                 const pinned = index < pins.length
                 const name = new URL(site).host
                 const icon = tabs.find(tab => tab.sessionMode === 'normal' && siteOrigin(tab.url) === site)?.faviconUrl || icons.get(site) || null
-                return <button type="button" key={site} inert={!expanded && index >= visibleCount} data-site={site} data-pin={pinned} aria-current={site === active ? 'page' : undefined}
+                const tab = pinnedTabs.get(site)
+                return <button type="button" key={site} data-open={!!tab}
+                    aria-description={tab?.muted ? 'Muted' : tab?.audible ? 'Playing audio' : tab ? 'Open' : undefined}
+                    onAuxClick={event => { if (event.button === 1 && tab) { event.preventDefault(); closeTab(tab.id) } }}
+                    inert={!expanded && index >= visibleCount} data-site={site} data-pin={pinned} aria-current={site === active ? 'page' : undefined}
                     title={`${name} · ${pinned ? 'Pinned' : 'Frequently visited'}`} aria-label={name} aria-haspopup="menu"
                     onContextMenu={event => {event.preventDefault(); show({site,source:'tile'},event.currentTarget)}}
                     onPointerDown={event => {
@@ -223,15 +240,16 @@ export function BrowserShortcuts({model, tabs, active, compact, open, show, onDr
                         save({...state, pins:movePin(pins,index,index+delta)})
                     }} onClick={event => {if (!skipClick.current || !event.detail) open(site); skipClick.current = false}}>
                     <AssistantBrowserPageIcon pageUrl={site} faviconUrl={icon} size={compact ? 16 : 22}/>
+                    {(tab?.muted || tab?.audible) && <span className="site-audio">{tab.muted ? <VolumeX size={12}/> : <Volume2 size={12}/>}</span>}
                 </button>
             })}
             {sites.length < visibleCount && <button type="button" className="site-add" title="Add shortcut" aria-label="Add shortcut"
                 onClick={event => show({site:null,source:'add'},event.currentTarget)}><Plus size={16}/>{!compact && !sites.length && 'Add shortcut'}</button>}
         </div>
-        {compact && hasMore && <button type="button" className="site-more site-overflow" aria-label="More shortcuts" title="More shortcuts"
+        {compact && hasMore && <button type="button" className="site-more site-overflow" data-selected={!!activeOverflow} aria-label="More shortcuts" title="More shortcuts"
             aria-haspopup="menu" aria-expanded={overflowOpen} onPointerEnter={cancelPeek} onPointerDown={cancelPeek}
             onClick={event => toggleOverflow(event.currentTarget)}><ChevronDown size={15}/></button>}
-        {!compact && hasMore && <button type="button" className="site-more" aria-expanded={expanded} onClick={() => save({...state,expanded:!expanded})}>
+        {!compact && hasMore && <button type="button" className="site-more" data-selected={!!activeOverflow && !expanded} aria-expanded={expanded} onClick={() => save({...state,expanded:!expanded})}>
             {expanded ? 'Show less' : `Show more (${pins.length-visibleCount})`}<ChevronDown size={12}/>
         </button>}
         {model.error && !compact && <small role="alert">Could not save shortcuts.</small>}

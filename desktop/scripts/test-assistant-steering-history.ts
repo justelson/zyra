@@ -72,13 +72,13 @@ try {
     assert.equal(rows.filter(row => row.kind === 'turn-work-summary').length, 2, 'canonical projection through SQLite to the timeline shows the two actual tasks')
     const firstWork = rows.find(row => row.kind === 'turn-work-summary')!
     assert.equal(firstWork.kind === 'turn-work-summary' ? firstWork.rows.filter(row => row.kind === 'message' && row.message.role === 'user').length : -1, 2, 'both steering bubbles remain chronological members of the original historical task')
-    // Real renderer eviction can trim at a correction rather than the task root.
+    // Even an oversized task must not be split at a steering correction.
     const oversized = { ...history, messages: history.messages.map((message, index) => index === 5 ? { ...message, text: 'x'.repeat(6_500_000) } : message) }
     const bounded = boundAssistantActiveHistoryWindow({ ...oversized, initialLoading: false, loadingOlder: false, loadingNewer: false, loadOlderError: null, loadNewerError: null, fullyLoaded: true, lastUsedAt: 0, shellRevision: 'fixture' }, 'older')
     assert.equal(bounded.pageInfo.hasNewer, true)
-    assert.equal(bounded.messages.length, 4, 'a large answer forces eviction through the steering boundary')
+    assert.equal(bounded.messages.length, 6, 'preserve the complete oversized task including both corrections')
     const recovered = readAssistantHistoryPage(reopened, { threadId: thread.id, after: bounded.pageInfo.newestCursor!, turnLimit: 1 })
-    assert.deepEqual(recovered.messages.map(message => message.id), projected.messages.slice(4, 6).map(message => message.id), 'scrolling forward restores evicted steering bubbles and responses')
+    assert.deepEqual(recovered.messages.map(message => message.id), projected.messages.slice(6).map(message => message.id), 'scrolling forward restores evicted steering bubbles and responses')
     reopened.run('DELETE FROM assistant_messages WHERE thread_id = ? AND turn_id = ?', [thread.id, projected.messages[6]!.turnId!])
     const lastSuffix = readAssistantHistoryPage(reopened, { threadId: thread.id, after: steeringCursor, turnLimit: 1 })
     assert.deepEqual(lastSuffix.messages.map(message => message.id), projected.messages.slice(2, 6).map(message => message.id), 'a partial final task remains recoverable without a later root')

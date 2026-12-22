@@ -48,6 +48,7 @@ import {
     shouldEagerlyConnectAssistantThread
 } from './assistant-new-chat-policy'
 import {
+    type ReadAssistantHistoryViewport,
     applyAssistantHistoryAnchorPage,
     applyAssistantHistoryPage,
     applyAssistantRetainedHistory,
@@ -503,12 +504,12 @@ export class AssistantStore {
         return this.runAction(() => window.devscope.assistant.deleteMessage(input), true)
     }
 
-    async loadOlderHistory(threadId?: string, turnLimit = 1): Promise<boolean> {
-        return this.loadHistoryPage('older', threadId, turnLimit)
+    async loadOlderHistory(threadId?: string, turnLimit = 1, readViewport?: ReadAssistantHistoryViewport): Promise<boolean> {
+        return this.loadHistoryPage('older', threadId, turnLimit, readViewport)
     }
 
-    async loadNewerHistory(threadId?: string, turnLimit = 1): Promise<boolean> {
-        return this.loadHistoryPage('newer', threadId, turnLimit)
+    async loadNewerHistory(threadId?: string, turnLimit = 1, readViewport?: ReadAssistantHistoryViewport): Promise<boolean> {
+        return this.loadHistoryPage('newer', threadId, turnLimit, readViewport)
     }
 
     async loadLatestHistory(threadId: string): Promise<boolean> {
@@ -643,7 +644,7 @@ export class AssistantStore {
         return promise
     }
 
-    private async loadHistoryPage(direction: 'older' | 'newer', threadId?: string, turnLimit = 1): Promise<boolean> {
+    private async loadHistoryPage(direction: 'older' | 'newer', threadId?: string, turnLimit = 1, readViewport?: ReadAssistantHistoryViewport): Promise<boolean> {
         this.flushPendingAssistantEvents()
         const selectedThreadId = this.state.snapshot.sessions
             .find((session) => session.id === this.state.snapshot.selectedSessionId)?.activeThreadId || null
@@ -674,6 +675,12 @@ export class AssistantStore {
             : currentHistory.pageInfo.hasNewer
         if (!canLoad || !requestedCursor) return false
 
+        // One large page may exceed the budget to preserve the viewport.
+        // While over budget only advance at the actual edge, one task at a time.
+        if (currentHistory.viewportLimited && readViewport) {
+            if (!readViewport()?.nearEdge) return false
+            turnLimit = 1
+        }
         const historyRead = this.historyReads.begin(targetThreadId)
         const requestedRevision = currentHistory.shellRevision
         const requestedNavigation = this.historyNavigationRevisions.get(targetThreadId) || 0
@@ -696,6 +703,7 @@ export class AssistantStore {
             // can throw synchronously; otherwise its finally runs too early.
             await Promise.resolve()
             let revisionChanged = false
+            let abandoned = false
             try {
                 if ((this.historyNavigationRevisions.get(targetThreadId) || 0) !== requestedNavigation) return false
                 const result = await window.devscope.assistant.getHistoryPage({
@@ -734,7 +742,16 @@ export class AssistantStore {
                         }
                     }
                     const page = replayAssistantHistoryRead(current.snapshot, result.page, historyRead)
-                    const applied = applyAssistantHistoryPage(current.snapshot, latest, page, direction)
+                    // Read immediately before merging. Wheel input and direction
+                    // changes can occur while the page is crossing IPC.
+                    const viewport = readViewport?.()
+                    if (viewport === null) {
+                        abandoned = true
+                        return { historyByThreadId: { ...current.historyByThreadId,
+                            [targetThreadId]: { ...latest, loadingOlder: false, loadingNewer: false }
+                        } }
+                    }
+                    const applied = applyAssistantHistoryPage(current.snapshot, latest, page, direction, viewport)
                     return {
                         snapshot: applied.snapshot,
                         historyByThreadId: { ...current.historyByThreadId, [targetThreadId]: applied.history }
@@ -763,6 +780,7 @@ export class AssistantStore {
                 this.historyReads.finish(historyRead)
                 if (this.pendingHistoryLoads.get(targetThreadId) === promise) this.pendingHistoryLoads.delete(targetThreadId)
             }
+            if (abandoned) return false
             if (revisionChanged) {
                 const latestSelectedThreadId = this.state.snapshot.sessions
                     .find((session) => session.id === this.state.snapshot.selectedSessionId)?.activeThreadId || null

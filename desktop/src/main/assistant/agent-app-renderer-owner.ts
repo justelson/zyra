@@ -1,4 +1,5 @@
-import { ipcMain, type WebContents } from 'electron'
+import type { WebContents } from 'electron'
+import { ipcMain } from '../ipc/trusted-ipc'
 import { randomUUID } from 'node:crypto'
 import { AGENT_APP_IPC, type RendererAppResponse } from '../../shared/agent-app-operations'
 import type { AppRequest } from './agent-app-service'

@@ -486,6 +486,8 @@ export class BrowserViewManager implements BrowserViewTransferHost {
             view = new WebContentsView({
                 webPreferences: {
                     session: browserSession,
+                    // This manager, not Chromium, owns the outer window transition.
+                    disableHtmlFullscreenWindowResize: true,
                     preload: undefined,
                     sandbox: true,
                     contextIsolation: true,
@@ -686,6 +688,7 @@ export class BrowserViewManager implements BrowserViewTransferHost {
             record.enteredWindowFullscreen = !record.ownerWindow.isDestroyed() && !record.ownerWindow.isFullScreen()
             if (record.enteredWindowFullscreen) record.ownerWindow.setFullScreen(true)
             this.publishState(record, 'fullscreen')
+            this.checkPlayerExit(record, 700)
         })
         page.on('leave-html-full-screen', () => this.exitPlayer(record, 'page'))
         page.on('before-input-event', (event, input) => {
@@ -1133,6 +1136,7 @@ export class BrowserViewManager implements BrowserViewTransferHost {
 
     private applySlot(record: BrowserViewRecord, slot: ReportedSlot): void {
         if (record.disposed) return
+        if (record.fullscreen && !slot.active) this.exitPlayer(record, 'escape')
         if (slot.bounds) {
             record.view.setBounds(slot.bounds)
             const scale = slot.contentSize
@@ -1191,6 +1195,7 @@ export class BrowserViewManager implements BrowserViewTransferHost {
     private closeRecord(record: BrowserViewRecord, revokeLocalFiles = true): void {
         if (record.disposed) return
         this.cancelRelease(record.tabId)
+        if (record.fullscreen) this.exitPlayer(record, 'page')
         if (revokeLocalFiles) revokeBrowserLocalFilesForTab(record.view.webContents.session, record.tabId)
         record.disposed = true
         this.publishPresentation(record)
@@ -1241,23 +1246,28 @@ export class BrowserViewManager implements BrowserViewTransferHost {
         }
     }
 
-    // Leave F and the player's controls to the page. Only reconcile a missed
-    // leave event if Chromium confirms the fullscreen element has gone away.
-    private checkPlayerExit(record: BrowserViewRecord): void {
+    // A player can finish exiting well after F/mouseup, or exit without input.
+    // Keep one check alive for this session only, even after a positive sample.
+    private checkPlayerExit(record: BrowserViewRecord, delay = 150): void {
         clearTimeout(record.fullscreenCheck)
         const epoch = record.fullscreenEpoch
-        record.fullscreenCheck = setTimeout(() => {
+        const current = () => !record.disposed && record.fullscreen && record.fullscreenEpoch === epoch
+        record.fullscreenCheck = setTimeout(async () => {
+            record.fullscreenCheck = undefined
+            if (!current()) return
             const page = record.view.webContents
-            if (record.disposed || !record.fullscreen || page.isDestroyed()) return
-            void page.executeJavaScript('Boolean(document.fullscreenElement)').then(active => {
-                if (active === false && !record.disposed && record.fullscreenEpoch === epoch) this.exitPlayer(record, 'page')
-            }).catch(() => undefined)
-        }, 150)
+            if (page.isDestroyed()) { this.exitPlayer(record, 'page'); return }
+            const active = await page.executeJavaScript('Boolean(document.fullscreenElement)').catch(() => null)
+            if (!current()) return
+            if (active === false) this.exitPlayer(record, 'page')
+            else if (!record.fullscreenCheck) this.checkPlayerExit(record, 700)
+        }, delay)
     }
 
     private exitPlayer(record: BrowserViewRecord, source: 'page' | 'window' | 'escape'): void {
         if (!record.fullscreen || record.disposed) return
         clearTimeout(record.fullscreenCheck)
+        record.fullscreenCheck = undefined
         const restoreWindow = record.enteredWindowFullscreen && source !== 'window'
         // Clear both flags before notifying either side: on Windows setFullScreen
         // can synchronously emit leave-full-screen with the old getter value.

@@ -29,10 +29,14 @@ const store = new AssistantStore()
 const update = (patch: any) => (store as any).setState(patch)
 update({ snapshot, hydrated: true, historyByThreadId: { [thread.id]: oldHistory, [otherThread.id]: otherHistory } })
 let delay: (() => void) | null = null, fail = false, contextBackfill = false
-let contextPage: any = null
+let contextPage: any = null, forwardPage: any = null
 const requests: any[] = [], follows: Array<{ threadId: string; animated: boolean }> = []
 ;(window as any).devscope = { assistant: { getHistoryPage: async (input: any) => {
     requests.push(input)
+    if (forwardPage && input.after) {
+        await new Promise<void>(resolve => { delay = resolve })
+        return { success: true, page: forwardPage }
+    }
     if (contextBackfill && input.before) { await new Promise(resolve => setTimeout(resolve, 100)); return { success: true, page: contextPage } }
     await new Promise<void>(resolve => { delay = resolve })
     return fail ? { success: false, error: 'Temporary offline fixture' } : { success: true, page: latestHistory }
@@ -58,7 +62,8 @@ function Surface() {
         <AssistantVirtualTimeline rows={rows} windowKey={selectedThread.id} listRef={listRef} scrollContainerRef={scrollRef}
             contentInsetEndAdjustment={0} isWorking={selectedThread.state === 'running'} selectionHydrating={false} hasOlder={current.pageInfo.hasOlder} hasNewer={current.pageInfo.hasNewer}
             loadingOlder={current.loadingOlder} loadingNewer={current.loadingNewer} loadOlderError={current.loadOlderError} loadNewerError={current.loadNewerError}
-            renderRow={renderRow} onScrollContainer={navigation.measure} onLoadOlder={contextBackfill ? limit => store.loadOlderHistory(selectedThread.id, limit) : undefined} />
+            renderRow={renderRow} onScrollContainer={navigation.measure} onLoadOlder={contextBackfill ? (limit, read) => store.loadOlderHistory(selectedThread.id, limit, read) : undefined}
+            onLoadNewer={forwardPage ? (limit, read) => store.loadNewerHistory(selectedThread.id, limit, read) : undefined} />
     </>
 }
 const button = () => document.querySelector<HTMLButtonElement>('#controls button')!
@@ -134,6 +139,40 @@ function resetOlder() { const state = store.getState(); update({ snapshot: { ...
     await until(() => store.getState().historyByThreadId[thread.id]!.messages.length > 2, 'A sparse working view must backfill context without another upward wheel')
     if (requests.length - beforeBackfill > 3) throw new Error('Automatic context fill exceeded its bounded request cap')
     checks.push('sparse working view backfills older context without manual upward scrolling')
+    // Large collapsed tool output consumes the budget without adding much
+    // height. Reproduce a page arriving while an earlier answer is visible.
+    contextBackfill = false
+    forwardPage = history(sourceMessages.slice(30, 34), true)
+    forwardPage.pageInfo.newestCursor = 'further-newer'
+    forwardPage.activities = [{ id: 'large-tool', createdAt: sourceMessages[31].createdAt,
+        kind: 'command', summary: 'Read file', tone: 'tool', payload: { output: 'x'.repeat(6_100_000) } }]
+    resetOlder()
+    await pause(250)
+    const reader = scrollRef.current!
+    const wheel = (deltaY: number) => reader.dispatchEvent(new WheelEvent('wheel', { deltaY, bubbles: true }))
+    wheel(-60)
+    await listRef.current!.scrollToIndex({ index: 0, animated: false })
+    await pause(150)
+    const firstId = oldHistory.messages[0].id
+    const position = () => document.querySelector<HTMLElement>('[data-message-id="' + firstId + '"]')?.getBoundingClientRect().top
+    const top = position()
+    if (top == null || top < -2 || top > reader.clientHeight) throw new Error('Expected the first answer in view')
+    wheel(900)
+    await until(() => Boolean(delay), 'Near-edge forward demand must reach the store')
+    wheel(-120)
+    delay!(); delay = null
+    await until(() => !store.getState().historyByThreadId[thread.id]?.loadingNewer, 'Release abandoned page')
+    const reversed = store.getState().historyByThreadId[thread.id]!
+    if (reversed.loadNewerError || reversed.pageInfo.newestCursor !== 'newer-cursor') throw new Error('Stale forward page applied after reversal')
+    await pause(50)
+    wheel(900)
+    await until(() => Boolean(delay), 'Fresh demand can restart a cancelled read')
+    delay!(); delay = null
+    await until(() => store.getState().historyByThreadId[thread.id]?.pageInfo.newestCursor === 'further-newer', 'Forward page should advance')
+    await pause(250)
+    const after = position()
+    if (after == null || Math.abs(after - top) > 2) throw new Error('Oversized history page displaced the visible answer')
+    checks.push('reversal cancels stale IPC and a 6.1M-character page preserves the visible row within 2px')
     root.unmount()
     return { checks, sourceMessages: sourceMessages.length, requests: requests.map(request => ({ threadId: request.threadId, turnLimit: request.turnLimit, directLatest: !request.before && !request.after })), followEvents: follows, limitations: ['Provider transport is a deferred fixture; actual native pagination is tested separately.', 'This mounts the real store, Latest hook/button and virtual timeline in a hidden window.'] }
 })()

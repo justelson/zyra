@@ -11,6 +11,7 @@ export type AssistantTimelineMediaAnchor = {
     textOffset: number
     range: Range
     offsetWithinRow: number
+    visible?: boolean
 }
 
 type CaretDocument = Omit<Document, 'caretRangeFromPoint'> & {
@@ -54,8 +55,16 @@ export function captureAssistantTimelineMediaAnchor(scroller: HTMLElement, windo
     }
     // Also works without Chromium's caret API. Only inspect mounted semantic blocks.
     const blocks = doc.createTreeWalker(scroller, NodeFilter.SHOW_ELEMENT, {
-        acceptNode: node => (node as Element).matches('p, li, pre, h1, h2, h3, h4, h5, h6, td, th, blockquote, header, .whitespace-pre-wrap')
-            ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP
+        acceptNode: node => {
+            const element = node as Element
+            // Overscan can include entire long answers. Skip their subtrees
+            // before traversing hundreds of offscreen paragraphs.
+            if (element.matches(ROW_SELECTOR)) {
+                const rect = element.getBoundingClientRect()
+                if (rect.height && (rect.bottom <= viewport.top || rect.top >= viewport.bottom)) return NodeFilter.FILTER_REJECT
+            }
+            return element.matches('p, li, pre, h1, h2, h3, h4, h5, h6, td, th, blockquote, header, .whitespace-pre-wrap') ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP
+        }
     })
     let inspected = 0
     for (; inspected < 256; inspected++) {
@@ -118,6 +127,8 @@ export function measureAssistantTimelineMediaAnchorDelta(anchor: AssistantTimeli
     const offset = rect.top - anchor.row.getBoundingClientRect().top
     const delta = offset - anchor.offsetWithinRow
     if (!Number.isFinite(delta)) return null
+    const viewport = scroller.getBoundingClientRect()
+    anchor.visible = rect.bottom - delta > viewport.top && rect.top - delta < viewport.bottom
     anchor.offsetWithinRow = offset
     return delta
 }

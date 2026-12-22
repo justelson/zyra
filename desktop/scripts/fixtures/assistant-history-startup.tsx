@@ -7,6 +7,15 @@ import type { TimelineDisplayRow } from '../../src/renderer/src/pages/assistant/
 const root = createRoot(document.getElementById('root')!)
 const pause = (ms = 20) => new Promise(resolve => setTimeout(resolve, ms))
 function check(value: unknown, label: string): asserts value { if (!value) throw new Error(label) }
+async function waitForPresentation() {
+    const start = performance.now()
+    while (performance.now() - start < 1800) {
+        const scroll = document.querySelector<HTMLElement>('.assistant-chat-scrollbar')
+        if (!concurrent && scroll && getComputedStyle(scroll).visibility === 'visible') return
+        await pause()
+    }
+    throw new Error('History did not become visible: ' + JSON.stringify({ loads, concurrent, maxConcurrent }))
+}
 function rows(count: number): TimelineDisplayRow[] {
     return Array.from({ length: count }, (_, index) => {
         const id = `message-${20 - count + index}`
@@ -58,7 +67,7 @@ function Fixture({ working, cold, fail = false, hydrating = false }: { working: 
             flushSync(() => root.render(<Fixture key={`${working}:${cold}`} working={working} cold={cold} />))
             for (let attempt = 0; attempt < 70 && loads === 0; attempt++) await pause()
             check(loads > 0, `underfilled ${working ? 'working' : 'settled'} ${cold ? 'cold' : 'warm'} chat must fetch older history without user scrolling`)
-            await pause(250)
+            await waitForPresentation()
             check(maxConcurrent === 1, 'initial history pages have one owner')
             const scroll = document.querySelector<HTMLElement>('.assistant-chat-scrollbar')!
             check(scroll.scrollHeight >= scroll.clientHeight, 'older conversation fills the viewport')
@@ -67,7 +76,7 @@ function Fixture({ working, cold, fail = false, hydrating = false }: { working: 
         }
     }
     flushSync(() => root.render(<Fixture key="failure" working={true} cold fail />))
-    await pause(300)
+    await waitForPresentation()
     check(getComputedStyle(document.querySelector('.assistant-chat-scrollbar')!).visibility === 'visible', 'paging failure cannot hide the conversation')
     check(document.body.textContent?.includes('Retry earlier messages'), 'paging failure offers recovery')
     results.push('failed page retains visible conversation and retry')

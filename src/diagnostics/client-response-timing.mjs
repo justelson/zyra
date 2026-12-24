@@ -2,7 +2,8 @@ const LIMIT = 86_400_000;
 const MODELS = new Set(['gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-astra', 'gpt-6-sol', 'gpt-6-luna', 'gpt-5.6-luna', 'gpt-5.6-terra', 'gpt-5.5']);
 const EFFORTS = new Set(['default', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 const ms = value => typeof value === 'number' && Number.isFinite(value) ? Math.round(Math.max(0, Math.min(LIMIT, value))) : null;
-const modelName = value => { const name = String(value || '').split('/').at(-1); return MODELS.has(name) ? name : 'other'; };
+const LOCAL_MODELS = new Set([...MODELS, 'gpt-6.2-sol', 'gpt-6.3-astra']);
+const modelName = value => { const name = String(value || '').split('/').at(-1); return LOCAL_MODELS.has(name) ? name : 'other'; };
 const effortName = value => EFFORTS.has(value) ? value : 'unknown';
 const fields = ['mainReceivedMs', 'dispatchMs', 'acceptedMs', 'firstEventMs', 'firstTextMs', 'firstTextReceivedMs', 'firstDisplayMs', 'completedMs',
   'requestCount', 'retryCount', 'compactionCount', 'compactionMs', 'maxStreamingGapMs', 'stallCount', 'mainStallMs', 'rendererStallMs', 'maxStallMs'];
@@ -81,7 +82,7 @@ export class ClientResponseTiming {
   }
   summary(row) {
     const names = { mainReceivedMs: 'main_received_ms', dispatchMs: 'dispatch_ms', acceptedMs: 'accepted_ms', firstEventMs: 'first_event_ms', firstTextMs: 'first_text_ms', firstTextReceivedMs: 'first_text_received_ms', firstDisplayMs: 'first_display_ms', completedMs: 'duration_ms', requestCount: 'request_count', retryCount: 'retry_count', compactionCount: 'compaction_count', compactionMs: 'compaction_ms', maxStreamingGapMs: 'max_streaming_gap_ms' };
-    return { model_name: row.model, effort: row.effort, outcome: row.outcome, ...Object.fromEntries(Object.entries(names).filter(([key]) => row[key] !== null).map(([key, name]) => [name, row[key]])) };
+    return { model_name: MODELS.has(row.model) ? row.model : 'other', effort: row.effort, outcome: row.outcome, ...Object.fromEntries(Object.entries(names).filter(([key]) => row[key] !== null).map(([key, name]) => [name, row[key]])) };
   }
   trim() { const keep = new Set([...this.active.keys(), ...[...this.records.values()].filter(row => !this.active.has(row.turnId)).sort((a, b) => b.startedAt - a.startedAt).slice(0, 200 - this.active.size).map(row => row.turnId)]); for (const key of this.records.keys()) if (!keep.has(key)) this.records.delete(key); }
   read() { return structuredClone([...this.records.values()].sort((a, b) => b.startedAt - a.startedAt)); }

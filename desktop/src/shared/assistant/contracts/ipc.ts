@@ -75,6 +75,7 @@ export const ASSISTANT_IPC = {
     createSession: 'devscope:assistant:createSession',
     selectSession: 'devscope:assistant:selectSession',
     selectedConfigurationSequence: 'devscope:assistant:selectedConfigurationSequence',
+    permissionCommands: 'devscope:assistant:permissionCommands',
     selectThread: 'devscope:assistant:selectThread',
     setThreadView: 'devscope:assistant:setThreadView',
     getThreadDetailBootstrap: 'devscope:assistant:getThreadDetailBootstrap',
@@ -136,9 +137,15 @@ export const ASSISTANT_IPC = {
 
 export type AssistantIpcChannel = (typeof ASSISTANT_IPC)[keyof typeof ASSISTANT_IPC]
 
+export interface AssistantDraftRoute {
+    model: string
+    codexServiceTier: 'default' | 'priority' | 'ultrafast'
+}
+
 export interface AssistantConnectOptions {
     sessionId?: string
     voicePreparation?: AssistantVoiceExecutionConfiguration
+    draftRoute?: AssistantDraftRoute & { threadId: string }
 }
 
 export type AssistantPromptResourceScope = 'built-in' | 'personal' | 'project'

@@ -9,12 +9,17 @@ import { DesktopAgentServerConnection, resolveDesktopAgentServerNamespace } from
 class FakeWorker extends EventEmitter {
     activePrompt: ((value: Record<string, unknown>) => void) | null = null
     connectPayloads: Array<Record<string, unknown>> = []
+    draftRoutes: Array<Record<string, unknown>> = []
     disposed = false
     isAlive(): boolean { return !this.disposed }
     request(type: string, payload: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
         if (type === 'connect') {
             this.connectPayloads.push(payload)
             return Promise.resolve({ threadId: 'chat:desktop-test', providerThreadId: sessionPath })
+        }
+        if (type === 'model.preconnect') {
+            this.draftRoutes.push(payload)
+            return Promise.resolve({ accepted: true })
         }
         if (type === 'prompt') return new Promise((resolve) => { this.activePrompt = resolve })
         return Promise.resolve({})
@@ -128,6 +133,10 @@ try {
     }
     await worker.request('clear_queue', {})
     await secondWorker.request('reload', {})
+    const draft = { model: 'openai-codex/fixture', codexServiceTier: 'ultrafast' }
+    assert.equal((await worker.request('model.preconnect', draft)).accepted, true)
+    assert.deepEqual(workers[0].draftRoutes, [draft])
+    assert.equal(events.length, 0, 'a draft does not appear as an accepted turn')
     assert.equal(repeatedAttachRequests, 0, 'already-attached workers must not attach again for every request')
 
     await assert.rejects(worker.request('prompt', { prompt: 'cancel before pipe write', turnId: 'turn:cancelled-before-write' }, {
@@ -138,6 +147,8 @@ try {
 
     const prompt = worker.request('prompt', { prompt: 'continue', turnId: 'turn:desktop-test' })
     await waitUntil(() => workers[0]?.activePrompt !== null)
+    assert.equal((await secondWorker.request('model.preconnect', draft)).accepted, false)
+    assert.equal(workers[0].draftRoutes.length, 1, 'an active turn blocks hints from other windows')
     workers[0].emit('control', { type: 'control.request', requestId: 'control:desktop-owner', operation: { action: 'observe' } })
     await waitUntil(() => workers[0].controlResponses.length === 1)
     assert.deepEqual(workers[0].controlResponses[0].result, { owner: 'first' }, 'control must follow the Desktop projection that initiated the turn')
@@ -277,6 +288,28 @@ try {
     assert.equal(await (retryProbe as any).getClient(), recoveredClient, 'a failed initial client connection must be retryable')
     assert.equal(clientCreationAttempts, 2, 'the rejected client promise must not poison every later connection attempt')
     retryProbe.close()
+
+    // Typing must not reattach a detached session or upgrade a read-only client.
+    const hints = new DesktopAgentServerConnection(root, { autoStart: false })
+    const draftWorker = hints.createWorker(project)
+    let deliveries = 0
+    ;(hints as any).createClient = async () => { throw new Error('A draft cannot start a client') }
+    draftWorker.bindSession('fixture', {})
+    assert.deepEqual(await draftWorker.request('model.preconnect', draft), { accepted: false })
+    ;(hints as any).clientPromise = Promise.resolve({
+        close() {},
+        requestConnected: async (method: string, params: unknown) => {
+            assert.equal(method, 'session.request')
+            assert.deepEqual(params, { sessionKey: 'fixture', type: 'model.preconnect', payload: draft })
+            deliveries++
+            throw Object.assign(new Error('Read-only attachment'), { code: 'AGENT_SERVER_AUTH_FAILED' })
+        }
+    })
+    assert.deepEqual(await draftWorker.request('model.preconnect', draft), { accepted: false })
+    ;(hints as any).workers.set('fixture', new Set([draftWorker]))
+    assert.deepEqual(await draftWorker.request('model.preconnect', draft), { accepted: false })
+    assert.equal(deliveries, 1)
+    hints.close()
 
     process.stdout.write('desktop agent-server worker tests passed\n')
 } finally {

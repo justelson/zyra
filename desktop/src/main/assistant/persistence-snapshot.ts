@@ -1,4 +1,4 @@
-import type { AssistantShellSnapshot, AssistantSnapshot, AssistantThread, AssistantThreadShell } from '../../shared/assistant/contracts'
+import type { AssistantDomainEvent, AssistantShellSnapshot, AssistantSnapshot, AssistantThread, AssistantThreadShell } from '../../shared/assistant/contracts'
 import { preserveAssistantMessagePhases } from '../../shared/assistant/message-phase'
 import { latestAssistantMessageAt } from '../../shared/assistant/message-recency'
 
@@ -55,6 +55,32 @@ export function toAssistantThreadShell(thread: AssistantThread): AssistantThread
         hasPendingUserInputs: thread.hasPendingUserInputs || thread.pendingUserInputs.some((entry) => entry.status === 'pending'),
         hasActivePlan: thread.hasActivePlan || Boolean(thread.activePlan)
     }
+}
+
+// A renderer that already holds the immediately preceding revision needs
+// only the authoritative navigation events. Any gap or unrelated activity
+// requires a full shell, including legacy clients with no revision.
+export function selectionEventsSince(
+    state: { events: AssistantDomainEvent[]; snapshot: AssistantSnapshot },
+    knownSequence: number | undefined,
+    sessionId: string,
+    threadId?: string
+): AssistantDomainEvent[] | undefined {
+    if (knownSequence === undefined || !Number.isSafeInteger(knownSequence) || knownSequence < 0
+        || state.snapshot.selectedSessionId !== sessionId) return
+    const count = state.snapshot.snapshotSequence - knownSequence
+    if (count < 1 || count > 2) return
+    const events = state.events.slice(-count)
+    if (events.length !== count) return
+    for (const [index, event] of events.entries()) {
+        if (event.sequence !== knownSequence + index + 1 || event.sessionId !== sessionId
+            || event.payload['sessionId'] !== sessionId) return
+        if (event.type === 'session.selected') continue
+        if (!threadId || event.type !== 'session.updated' || event.threadId !== threadId) return
+        const patch = event.payload['patch'] as Record<string, unknown> | undefined
+        if (!patch || Object.keys(patch).length !== 1 || patch['activeThreadId'] !== threadId) return
+    }
+    return events
 }
 
 export function toAssistantShellSnapshot(snapshot: AssistantSnapshot): AssistantShellSnapshot {

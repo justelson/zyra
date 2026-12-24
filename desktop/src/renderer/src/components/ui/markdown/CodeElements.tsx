@@ -1,6 +1,6 @@
 import { Component, lazy, memo, startTransition, Suspense, useEffect, useId, useRef, useState, type ErrorInfo, type ReactNode } from 'react'
 import { Check, ChevronUp, Copy, WrapText } from 'lucide-react'
-import SyntaxHighlighter from 'react-syntax-highlighter/dist/esm/prism'
+import { codeLanguageReady, prepareCodeLanguage, SyntaxHighlighter } from './codeLanguages'
 import oneDark from 'react-syntax-highlighter/dist/esm/styles/prism/one-dark'
 import oneLight from 'react-syntax-highlighter/dist/esm/styles/prism/one-light'
 import { FileEntryIcon } from '@/components/ui/FileEntryIcon'
@@ -147,7 +147,7 @@ function readPreparedCodeHighlight(language: string | undefined, source: string,
     return cached.node
 }
 
-export function prepareCodeHighlight(
+function prepareCodeHighlight(
     language: string | undefined,
     source: string,
     showLineNumbers: boolean,
@@ -194,15 +194,30 @@ function DeferredCodeHighlight({
     const [prepared, setPrepared] = useState<{ key: string; node: ReactNode } | null>(null)
     const activeNode = prepared?.key === key ? prepared.node : cachedNode
 
+    const ready = codeLanguageReady(language)
     useEffect(() => {
-        if (!defer || activeNode) return
-        return enqueueDeferredHighlight(`${instanceId}:${key}`, () => {
+        if (activeNode || (!defer && ready)) return
+        let disposed = false
+        let cancel: (() => void) | undefined
+        const compile = () => {
+            if (disposed) return
             const node = prepareCodeHighlight(language, source, showLineNumbers, theme)
             startTransition(() => setPrepared({ key, node }))
-        })
-    }, [activeNode, defer, instanceId, key, language, showLineNumbers, source, theme])
+        }
+        const schedule = () => {
+            if (disposed) return
+            if (defer) cancel = enqueueDeferredHighlight(`${instanceId}:${key}`, compile)
+            else compile()
+        }
+        if (ready) schedule()
+        else void prepareCodeLanguage(language).then(schedule, () => { /* Keep the readable plain block. */ })
+        return () => {
+            disposed = true
+            cancel?.()
+        }
+    }, [activeNode, defer, instanceId, key, language, ready, showLineNumbers, source, theme])
 
-    if (!defer) return prepareCodeHighlight(language, source, showLineNumbers, theme)
+    if (!defer && ready) return prepareCodeHighlight(language, source, showLineNumbers, theme)
     if (activeNode) return activeNode
     return (
         <pre className="m-0 overflow-x-auto bg-sparkle-card p-4" style={SYNTAX_CUSTOM_STYLE}>
@@ -228,6 +243,10 @@ export function prewarmCodeBlockHighlight(language: string | undefined, source: 
     const visibleLines = lineLimit > 0 && lines.length > lineLimit ? lines.slice(0, lineLimit) : lines
     const visibleText = visibleLines.join('\n')
     if (visibleText.length > CODE_HIGHLIGHT_CHAR_LIMIT || visibleLines.length > CODE_HIGHLIGHT_LINE_LIMIT) return
+    if (!codeLanguageReady(language)) {
+        void prepareCodeLanguage(language).catch(() => undefined)
+        return
+    }
     prepareCodeHighlight(language, visibleText, lines.length > 3 && visibleLines.length <= 200)
 }
 

@@ -99,12 +99,12 @@ assert.match(
 )
 assert.match(
     conversationPaneSource,
-    /onDraftStarted=\{newChatHandoffActive \? undefined : actions\.warmSelectedSessionConnection\}/u,
+    /onDraftStarted=\{newChatHandoffActive \? undefined : actions\.warmDraftConnection\}/u,
     'the composer draft warmup must reach the canonical assistant store'
 )
 assert.match(
     storeSource,
-    /warmSelectedSessionConnection\(voicePreparation\?: AssistantConnectOptions\['voicePreparation'\]\)[\s\S]{0,500}warmSessionConnection\(selected\.id, selected\.activeThreadId, false, false, voicePreparation\)/u,
+    /warmSelectedSessionConnection\(\s*voicePreparation\?: AssistantConnectOptions\['voicePreparation'\],\s*draftRoute\?: AssistantDraftRoute\s*\)[\s\S]{0,500}warmSessionConnection\(selected\.id, selected\.activeThreadId, false, false, voicePreparation, draftRoute\)/u,
     'draft warmup must reuse the deduplicated background connection path without surfacing speculative errors'
 )
 

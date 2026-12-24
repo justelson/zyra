@@ -178,16 +178,7 @@ export class ZyraSessionManager {
   }
 
   appendMessage(message) {
-    this._refreshFromDisk();
-    const entry = {
-      type: "message",
-      id: createEntryId(this.byId),
-      parentId: this.leafId,
-      timestamp: new Date().toISOString(),
-      message,
-    };
-    this._appendEntry(entry);
-    return entry.id;
+    return this._appendEntry({ type: "message", message }).id;
   }
 
   appendThinkingLevelChange(thinkingLevel) {

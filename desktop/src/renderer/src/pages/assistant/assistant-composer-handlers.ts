@@ -335,6 +335,10 @@ export function createAssistantComposerHandlers(args: AssistantComposerHandlersA
     // draft gets its own handlers and does not wait for this one to settle.
     let submitting = false
     const submitPrompt = async (dispatchMode: 'immediate' | 'queue' | 'steer' | 'force', draftText = text) => {
+        if (args.configurationLoading) {
+            onBlockedSend?.('Chat settings are still loading. Try again in a moment.')
+            return
+        }
         if (submitting) return
         if (pendingAttachments.size) { onBlockedSend?.('Wait for attachments to finish before sending.'); return }
         if (args.sendBlockedReason) { onBlockedSend?.(args.sendBlockedReason); return }

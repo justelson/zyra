@@ -8,7 +8,7 @@ export class ChildTranscriptStore {
     this.maxEntryBytes = Math.max(1024, Number(options.maxEntryBytes) || 128 * 1024);
   }
 
-  async page(sessionFile, options = {}) {
+  async page(sessionFile, options = {}, onEntry) {
     const limit = Math.max(1, Math.min(this.maxPageEntries, Number(options.limit) || this.maxPageEntries));
     const before = Number.isSafeInteger(options.before) ? options.before : Number.MAX_SAFE_INTEGER;
     const after = Number.isSafeInteger(options.after) ? options.after : null;
@@ -32,6 +32,7 @@ export class ChildTranscriptStore {
       } catch {
         entries.push({ index: current, type: "corrupt" });
       }
+      onEntry?.(entries.at(-1));
       if (entries.length > limit) entries.shift();
     }
     const file = await stat(sessionFile);

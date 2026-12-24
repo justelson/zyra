@@ -6,6 +6,37 @@ export type CanonicalChatIdentity = { canonicalChatId: string; aliases?: string[
 export type AssistantChatRecord = { session: AssistantSession; thread: AssistantThread }
 export type AssistantChatRequestEvidence = Pick<AssistantThread, 'pendingApprovals' | 'pendingUserInputs'>
 
+function canonicalChatOrder(left: AssistantChatRecord, right: AssistantChatRecord) {
+    return Number(isImportedChat(left)) - Number(isImportedChat(right))
+        || left.session.createdAt.localeCompare(right.session.createdAt)
+        || left.thread.id.localeCompare(right.thread.id)
+}
+
+/** One lookup per catalog pass. Unclaimed aliases never redirect a linked thread. */
+export function createCanonicalChatLookup(sessions: AssistantSession[]) {
+    const linked = new Map<string, AssistantChatRecord[]>()
+    const unclaimed = new Map<string, AssistantChatRecord[]>()
+    for (const session of sessions) {
+        for (const thread of session.threads) {
+            const index = thread.providerThreadId ? linked : unclaimed
+            const key = thread.providerThreadId || thread.id
+            const records = index.get(key)
+            if (records) records.push({ session, thread })
+            else index.set(key, [{ session, thread }])
+        }
+    }
+    return (chat: CanonicalChatIdentity) => {
+        const records = linked.get(chat.canonicalChatId)?.slice() || []
+        if (unclaimed.size && chat.aliases?.length) {
+            for (const alias of new Set(chat.aliases)) {
+                const matches = unclaimed.get(alias)
+                if (matches) records.push(...matches)
+            }
+        }
+        return records.sort(canonicalChatOrder)
+    }
+}
+
 /** Catalog aliases are registered before Desktop receives thread.started. */
 export function findCanonicalChatRecords(sessions: AssistantSession[], chat: CanonicalChatIdentity): AssistantChatRecord[] {
     const aliases = new Set(chat.aliases || [])
@@ -13,9 +44,7 @@ export function findCanonicalChatRecords(sessions: AssistantSession[], chat: Can
         .filter(thread => thread.providerThreadId === chat.canonicalChatId
             || (!thread.providerThreadId && aliases.has(thread.id)))
         .map(thread => ({ session, thread })))
-        .sort((left, right) => Number(isImportedChat(left)) - Number(isImportedChat(right))
-            || left.session.createdAt.localeCompare(right.session.createdAt)
-            || left.thread.id.localeCompare(right.thread.id))
+        .sort(canonicalChatOrder)
 }
 
 export function isImportedChat(record: AssistantChatRecord): boolean {

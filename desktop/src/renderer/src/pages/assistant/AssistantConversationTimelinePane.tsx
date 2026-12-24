@@ -9,9 +9,9 @@ import { resolveAssistantScrollButtonBottom } from './assistant-pane-layout'
 import { AssistantReadPreviewScope } from './AssistantReadPreviewScope'
 import { useSettings } from '@/lib/settings'
 import { useChatWallpaper } from '@/lib/use-chat-wallpaper'
+import { preloadAssistantTimeline } from './assistant-timeline-loader'
 import { AssistantTimelineLatestButton } from './AssistantTimelineLatestButton'
 
-export const preloadAssistantTimeline = () => import('./AssistantTimeline')
 const AssistantTimeline = lazy(() => preloadAssistantTimeline().then(module => ({ default: module.AssistantTimeline })))
 
 export const AssistantConversationTimelinePane = memo(function AssistantConversationTimelinePane(props: {

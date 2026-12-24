@@ -51,12 +51,12 @@ export function createMemoryStage1OutputPath(deps) {
     listStage1Outputs(root, options = {}) {
       deps.ensureBareMemoryWorkspace(root);
       const paths = deps.getMemoryPaths(root);
-      const state = deps.readMemoryState(root);
+      const state = options.enabledOnly ? deps.readMemoryState(root) : undefined;
       const files = existsSync(paths.stage1)
         ? readdirSync(paths.stage1).filter((file) => file.endsWith(".json")).sort()
         : [];
       const outputs = files
-        .map((file) => ({ file, item: readJsonFile(path.join(paths.stage1, file)) }))
+        .map((file) => ({ file, item: readJsonFile(path.join(paths.stage1, file), options.readInput) }))
         .filter(({ item }) => item)
         .map(({ file, item }) => ({
           ...item,
@@ -89,13 +89,6 @@ export function createMemoryStage1OutputPath(deps) {
         usageCount: output.usageCount ?? 0,
         lastUsage: output.lastUsage,
       };
-    },
-
-    syncStateFromStage1Files(root, state) {
-      const metadata = api.listStage1Outputs(root).map((output) => api.stage1Metadata(output));
-      const runtime = deps.memoryState(root);
-      runtime.write(state);
-      return runtime.syncStage1OutputMetadata(metadata);
     },
 
     stage1File(stage1Dir, threadId) {
@@ -137,9 +130,9 @@ function normalizeIso(value) {
   return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
 }
 
-function readJsonFile(file) {
+function readJsonFile(file, readInput) {
   try {
-    return JSON.parse(readFileSync(file, "utf8"));
+    return JSON.parse(readInput ? readInput(file) : readFileSync(file, "utf8"));
   } catch {
     return undefined;
   }

@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -56,6 +58,33 @@ try {
   assert.equal(stored.length, 5);
   assert.equal(stored[0].type, "session");
   assert.equal(stored.at(-1).message.zyraCanonicalMessage.operationId, "operation_2");
+
+  // Legacy exports may lack a trailing newline. A warm append should only
+  // examine the separator, even when an earlier tool returned megabytes.
+  const largeFile = path.join(sessions, "long.jsonl");
+  const largeEntry = { ...entries[0], message: { role: "user", content: "x".repeat(2 * 1024 * 1024) + "✓" } };
+  writeFileSync(largeFile, [header, largeEntry].map(value => JSON.stringify(value)).join("\r\n"));
+  const writer = ZyraSessionFileManager.open(largeFile, sessions);
+  const reader = ZyraSessionFileManager.open(largeFile, sessions);
+  const originalRead = fs.readFileSync;
+  let rereads = 0;
+  fs.readFileSync = (...args) => { rereads++; return originalRead(...args); };
+  syncBuiltinESMExports();
+  try {
+    writer.appendMessage({ role: "assistant", content: "first" });
+    writer.appendMessage({ role: "user", content: "second" });
+  } finally {
+    fs.readFileSync = originalRead;
+    syncBuiltinESMExports();
+  }
+  assert.equal(rereads, 0, "unchanged transcripts must not be read in full at append");
+  reader.appendMessage({ role: "assistant", content: "third" });
+  const rows = readFileSync(largeFile, "utf8").trimEnd().split(/\r?\n/).map(line => JSON.parse(line));
+  assert.equal(rows.length, 5);
+  assert.deepEqual(rows[1], largeEntry);
+  assert.deepEqual(rows.slice(2).map(row => row.message.content), ["first", "second", "third"]);
+  assert.equal(rows[4].parentId, rows[3].id);
+  assert.equal(writer.getEntries().at(-1).id, rows[4].id);
 
   const outsideDirectory = path.join(fixture, "outside");
   mkdirSync(outsideDirectory);

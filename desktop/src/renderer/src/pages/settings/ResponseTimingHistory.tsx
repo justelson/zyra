@@ -47,7 +47,7 @@ export function ResponseTimingHistory({ records, open, onClose }: { records: Res
             <table aria-label="Response timing history" className="w-full text-xs">
                 <thead><tr className="border-b border-[var(--settings-border)] text-[11px] text-[var(--settings-text-muted)]"><th className="py-2 text-left font-normal">Turn</th><th className="text-right font-normal">First text</th><th className="text-right font-normal">Visible</th><th aria-label="Details" /></tr></thead>
                 <tbody>{sortResponseTimings(records, sort).map(row => <tr key={row.turnId} data-timing-turn={row.turnId} className="border-b border-[var(--settings-border)] last:border-0 hover:bg-[var(--settings-row-hover)]">
-                    <td className="py-2 text-[var(--settings-text-secondary)]"><time dateTime={new Date(row.startedAt).toISOString()}>{shortDate(row.startedAt)}</time><span className="ml-3 hidden sm:inline">{row.model}</span></td>
+                    <td className="py-2 text-[var(--settings-text-secondary)]"><time dateTime={new Date(row.startedAt).toISOString()}>{shortDate(row.startedAt)}</time><span className="block sm:ml-3 sm:inline">{row.model}</span></td>
                     <td className="pl-2 text-right tabular-nums">{timing(row.firstTextReceivedMs)}</td><td className="pl-3 text-right tabular-nums">{timing(row.firstDisplayMs)}</td>
                     <td className="w-9 pl-1"><SettingsButton variant="ghost" className="!w-8 !px-0" aria-label={`View timing for ${row.model}, ${new Date(row.startedAt).toLocaleString()}, ${row.outcome}`}
                         onClick={() => { setSelected(row); setCopied(false); setError(null) }}><ChevronRight size={14} /></SettingsButton></td>

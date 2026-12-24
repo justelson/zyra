@@ -103,6 +103,10 @@ export async function handleAssistantBootstrap() {
     return getAssistantService().getBootstrap()
 }
 
+export function handleAssistantPermissionCommands(_event: Electron.IpcMainInvokeEvent, threadId: string, forgetId?: string) {
+    return getAssistantService().permissionCommands(threadId, forgetId)
+}
+
 export function handleAssistantSelectedConfigurationSequence(_event: Electron.IpcMainInvokeEvent, sessionId: string, threadId: string) {
     return getAssistantService().selectedConfigurationSequence(sessionId, threadId)
 }
@@ -342,14 +346,14 @@ export function handleAssistantCreateSession(_event: Electron.IpcMainInvokeEvent
     return withDesktopAssistantSelectionLease(() => getAssistantService().createSession(input))
 }
 
-export function handleAssistantSelectSession(_event: Electron.IpcMainInvokeEvent, sessionId: string) {
+export function handleAssistantSelectSession(_event: Electron.IpcMainInvokeEvent, sessionId: string, knownSequence?: number) {
     log.info('IPC: assistant:selectSession', { sessionId })
-    return withDesktopAssistantSelectionLease(() => getAssistantService().selectSession(sessionId))
+    return withDesktopAssistantSelectionLease(() => getAssistantService().selectSession(sessionId, knownSequence))
 }
 
-export function handleAssistantSelectThread(_event: Electron.IpcMainInvokeEvent, input: AssistantSelectThreadInput) {
+export function handleAssistantSelectThread(_event: Electron.IpcMainInvokeEvent, input: AssistantSelectThreadInput, knownSequence?: number) {
     log.info('IPC: assistant:selectThread', { sessionId: input?.sessionId, threadId: input?.threadId })
-    return withDesktopAssistantSelectionLease(() => getAssistantService().selectThread(input.sessionId, input.threadId))
+    return withDesktopAssistantSelectionLease(() => getAssistantService().selectThread(input.sessionId, input.threadId, knownSequence))
 }
 
 export function handleAssistantSetThreadView(event: Electron.IpcMainInvokeEvent, input: import('../../../shared/assistant/contracts').AssistantThreadViewInput) {

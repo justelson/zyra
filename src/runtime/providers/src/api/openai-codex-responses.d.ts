@@ -1,5 +1,5 @@
 import type { ResponseCreateParamsStreaming } from "openai/resources/responses/responses.js";
-import type { SimpleStreamOptions, StreamFunction, StreamOptions } from "../types.js";
+import type { Model, ProviderEnv, SimpleStreamOptions, StreamFunction, StreamOptions } from "../types.js";
 export { getOpenAICodexRequestDiagnostics, type OpenAICodexRequestDiagnostic } from "./codex-request-diagnostics.js";
 export interface OpenAICodexResponsesOptions extends StreamOptions {
     reasoningEffort?: "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
@@ -36,3 +36,10 @@ export interface OpenAICodexWebSocketDebugStats {
 export declare function getOpenAICodexWebSocketDebugStats(sessionId: string): OpenAICodexWebSocketDebugStats | undefined;
 export declare function resetOpenAICodexWebSocketDebugStats(sessionId?: string): void;
 export declare function closeOpenAICodexWebSocketSessions(sessionId?: string): void;
+export declare function cancelOpenAICodexPreconnect(sessionId?: string): void;
+export declare function preconnectOpenAICodexWebSocket(model: Model<"openai-codex-responses">, options: {
+    apiKey: string;
+    sessionId: string;
+    tier: "default" | "priority" | "ultrafast";
+    env?: ProviderEnv;
+}): Promise<boolean>;

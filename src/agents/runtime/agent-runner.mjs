@@ -40,6 +40,10 @@ export class AgentRunner {
       });
       if (options.signal?.aborted) throw abortError(options.signal.reason);
       await options.onLinked?.({ ...linked, host });
+      if (options.directUserInput !== undefined) {
+        const result = await host.run(options.directUserInput, { signal: options.signal });
+        return { ...result, host };
+      }
       const result = options.threadMessage
         ? await host.send(options.threadMessage.text, options.threadMessage)
         : await host.run(buildDelegatedPrompt(run), { signal: options.signal, delegation: {

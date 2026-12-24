@@ -44,7 +44,7 @@ import { AssistantConnectionRecoveryBanner } from './AssistantConnectionRecovery
 import { AssistantConversationHeader } from './AssistantConversationHeader'
 import { AssistantForkOriginNote } from './AssistantForkOriginNote'
 import { AssistantConversationComposerPane } from './AssistantConversationComposerPane'
-import { AssistantConversationTimelinePane, preloadAssistantTimeline } from './AssistantConversationTimelinePane'
+import { AssistantConversationTimelinePane } from './AssistantConversationTimelinePane'
 import type { AssistantConversationPaneProps } from './AssistantConversationPane.types'
 import { RenameSessionModal, SessionDeleteModal } from './AssistantSessionsRailDialogs'
 import type { AssistantComposerSendOptions, AssistantElementBounds, ComposerContextFile } from './assistant-composer-types'
@@ -122,10 +122,6 @@ function getPendingPromptTarget(sessionId: string) {
 }
 
 export function AssistantConversationPane(props: AssistantConversationPaneProps) {
-    useEffect(() => {
-        // Empty chats also warm rendering before the first prompt is sent.
-        void preloadAssistantTimeline().catch(() => undefined)
-    }, [])
     const controller = useAssistantConversationStore()
     useAssistantThreadView(controller.activeThread)
     const historyWindowKey = `${controller.selectedSession?.id || ''}:${controller.activeThread?.id || ''}`
@@ -597,7 +593,7 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
         // navigate, so it must not restart this request or blank the toolbar.
         activeComposerSessionId,
         activeThreadId || null, selectionRequestId, selectingChat,
-        window.devscope.assistant.selectedConfigurationSequence
+        window.devscope.assistant.selectedConfigurationSequence && assistantStore.confirmSelectedConfiguration
     )
     const awaitingConfiguration = useAssistantStoreSelector(state => !(selectedSessionIsDraft && !selectingChat)
         && (configurationSequence === null || state.snapshot.snapshotSequence < configurationSequence))
@@ -1616,7 +1612,7 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
                         realtimeVoiceDisabled={!newChatHandoffActive && canonicalVoiceDisabled}
                         onBlockedSend={(message) => props.onShowToast?.(message, 'info')}
                         onAttachmentShelfBoundsChange={handleAttachmentShelfBoundsChange}
-                        onDraftStarted={newChatHandoffActive ? undefined : actions.warmSelectedSessionConnection}
+                        onDraftStarted={newChatHandoffActive ? undefined : actions.warmDraftConnection}
                         sendPrompt={newChatHandoffActive ? async () => false : handleSendPrompt}
                         respondApproval={handleRespondApproval}
                         respondUserInput={handleRespondUserInput}

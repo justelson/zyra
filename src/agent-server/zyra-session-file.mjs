@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, existsSync, fsyncSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, fsyncSync, openSync, readFileSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 export class ZyraSessionFileManager {
@@ -97,11 +97,18 @@ export class ZyraSessionFileManager {
     }
     const serialized = `${JSON.stringify(entry)}\n`;
     const sessionFile = resolveSessionFileWithinDirectory(this.sessionFile, this.sessionDirectory);
-    if (existsSync(sessionFile) && this.hasHeaderOnDisk) {
-      const existing = readFileSync(sessionFile, "utf8");
-      const descriptor = openSync(sessionFile, "a");
+    if (this.hasHeaderOnDisk) {
+      // The revision check already reloaded any external changes. Only the
+      // final byte matters for legacy JSONL without a terminating newline.
+      // Omit O_CREAT so a concurrently removed transcript stays removed.
+      const descriptor = openSync(sessionFile, constants.O_RDWR | constants.O_APPEND);
       try {
-        writeFileSync(descriptor, `${existing && !existing.endsWith("\n") ? "\n" : ""}${serialized}`, "utf8");
+        const { size } = fstatSync(descriptor);
+        const tail = Buffer.allocUnsafe(1);
+        if (!size || readSync(descriptor, tail, 0, 1, size - 1) !== 1) {
+          throw new Error("Zyra session file was cleared while open.");
+        }
+        writeFileSync(descriptor, tail[0] === 0x0a ? serialized : `\n${serialized}`, "utf8");
         fsyncSync(descriptor);
       } finally {
         closeSync(descriptor);
@@ -259,8 +266,9 @@ function resolveSessionFileWithinDirectory(sessionFileValue, sessionDirectoryVal
   const sessionFile = path.resolve(String(sessionFileValue || ""));
   const root = realpathSync.native(sessionDirectory);
   if (existsSync(sessionFile)) {
-    assertSessionFileWithinDirectory(sessionFile, sessionDirectory);
-    return realpathSync.native(sessionFile);
+    const file = realpathSync.native(sessionFile);
+    assertPathWithinDirectory(root, file);
+    return file;
   }
   const parent = realpathSync.native(path.dirname(sessionFile));
   const target = path.join(parent, path.basename(sessionFile));

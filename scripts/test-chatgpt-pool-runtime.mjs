@@ -22,6 +22,19 @@ try {
   const idB = chatGptIdentity(credentials('b')).id;
   await saveChatGptRouting(authPath, { ...DEFAULT_CHATGPT_ROUTING, strategy: 'fill-first', preferredAccountId: idA });
   const runtime = await createZyraRuntime(options);
+  const originalRead = store.read.bind(store), originalSnapshot = store.snapshot.bind(store);
+  let reads = 0, snapshots = 0;
+  store.read = (...args) => { reads++; return originalRead(...args); };
+  store.snapshot = (...args) => { snapshots++; return originalSnapshot(...args); };
+  await runtime.modelRuntime.getAvailable();
+  assert.equal(reads, 0, 'one all-provider availability pass must not read the file once per provider');
+  assert.equal(snapshots, 1);
+  await runtime.modelRuntime.getAvailable();
+  assert.equal(snapshots, 2, 'a new pass must observe changes made by other workers');
+  await runtime.modelRuntime.checkAuth('openai-codex');
+  assert.ok(reads > 0, 'a single account lookup outside a scan must use the current store');
+  store.read = originalRead;
+  store.snapshot = originalSnapshot;
   const model = { id: 'fixture-model', name: 'Fixture model', api: 'openai-codex-responses', provider: 'openai-codex', baseUrl: 'https://chatgpt.com/backend-api', reasoning: true, input: ['text'], contextWindow: 128000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
   const output = { type: 'message', id: 'fixture-message', status: 'completed', role: 'assistant', content: [{ type: 'output_text', text: 'Native pooled response.', annotations: [] }] };
   const events = [

@@ -22,6 +22,7 @@ import type {
     AssistantDeletePlaygroundLabInput,
     AssistantDismissProjectCandidateInput,
     AssistantDeleteMessageInput,
+    AssistantDomainEvent,
     AssistantEventStreamPayload,
     AssistantFleetOperationResultPayload,
     AssistantFleetSnapshotPayload,
@@ -658,6 +659,7 @@ export interface DevScopeAssistantApi {
     unsubscribe: () => Promise<DevScopeResult>
     bootstrap: () => Promise<AssistantBootstrapPayload>
     getSnapshot: () => Promise<AssistantShellSnapshot>
+    permissionCommands?: (threadId: string, forgetId?: string) => Promise<Array<{ id: string; command: string }>>
     selectedConfigurationSequence?: (sessionId: string, threadId: string) => Promise<number | null>
     getFleetSnapshot: (threadId: string) => Promise<DevScopeResult<AssistantFleetSnapshotPayload>>
     agentAction: (input: FleetOperationInput) => Promise<DevScopeResult<AssistantFleetOperationResultPayload>>
@@ -700,8 +702,8 @@ export interface DevScopeAssistantApi {
     connect: (options?: AssistantConnectOptions) => Promise<DevScopeResult<{ threadId: string }>>
     disconnect: (sessionId?: string) => Promise<DevScopeResult>
     createSession: (input?: AssistantCreateSessionInput) => Promise<DevScopeResult<{ sessionId: string }>>
-    selectSession: (sessionId: string) => Promise<DevScopeResult<{ sessionId: string; snapshot?: AssistantShellSnapshot; status?: AssistantRuntimeStatus }>>
-    selectThread: (input: AssistantSelectThreadInput) => Promise<DevScopeResult<{ sessionId: string; threadId: string; snapshot?: AssistantShellSnapshot; status?: AssistantRuntimeStatus }>>
+    selectSession: (sessionId: string, knownSequence?: number) => Promise<DevScopeResult<{ sessionId: string; selectionEvents?: AssistantDomainEvent[]; snapshot?: AssistantShellSnapshot; status?: AssistantRuntimeStatus }>>
+    selectThread: (input: AssistantSelectThreadInput, knownSequence?: number) => Promise<DevScopeResult<{ sessionId: string; threadId: string; selectionEvents?: AssistantDomainEvent[]; snapshot?: AssistantShellSnapshot; status?: AssistantRuntimeStatus }>>
     setThreadView?: (input: AssistantThreadViewInput) => Promise<DevScopeResult>
     getThreadDetailBootstrap: (threadId: string) => Promise<DevScopeResult<AssistantThreadDetailResultPayload>>
     getHistoryPage: (input: AssistantGetHistoryPageInput) => Promise<DevScopeResult<AssistantHistoryPageResultPayload>>

@@ -22,6 +22,10 @@ Every chat has one of four canonical permission modes:
 | **Edits only** (`edits-only`) | Allow non-destructive file edits inside the project. Ask before commands, destructive tools, or out-of-project edits. | Ask in chat before Browser, Chrome, or Windows grants. |
 | **Full access** (`full-access`) | Run tools without permission review or approval prompts, including critical candidates. | Issue bounded root grants automatically and execute control actions without side-effect approval prompts. |
 
+In Supervised, a user can decline a command, allow it once or choose **Remember this command**. A remembered command applies only to the current chat and running session. The command, working directory and other supplied execution options must match. Desktop lists those approvals under **Allowed commands** in the permission picker. Removing an entry, changing the permission mode or restarting the worker clears the corresponding approval. An answer to an earlier prompt cannot restore a cleared grant.
+
+Assigned tools and folder access remain independent limits for workers. A read-only folder does not create a separate chat mode.
+
 Full access bypasses Zyra approval checks entirely. In other modes, consequential actions can require chat approval. These include purchases, external sending or publishing, production deployment, account or security changes, destructive deletion or data loss, Git history rewrites, local-file upload, sensitive-data submission, system software installation, legal acceptance, and credential or secret use.
 
 Updated 2026-10-01: local Auto review sends every permission candidate, including deterministic critical flags, to a separate tool-free session with the current chat model and connection at low effort. The classifier flag is not a final decision. Reviewer approval proceeds without asking; ask/deny decisions and review failures escalate to the existing chat approval surface with their reason. Session grants cannot bypass later flagged actions. Supervised, Edits only, and control-target protections retain their existing behavior. Full access does not create or warm a reviewer session.

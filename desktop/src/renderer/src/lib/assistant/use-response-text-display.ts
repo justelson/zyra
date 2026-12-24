@@ -7,7 +7,7 @@ export function useResponseTextDisplay(turnId: string | null | undefined, ready:
     const reported = useRef<string | null>(null)
     useEffect(() => {
         if (!turnId || !ready || reported.current === turnId || !window.zyraDiagnostics) return
-        let frame = 0
+        let frame: number | null = null
         let cancelled = false
         let inView = false
         const visible = (node: HTMLElement) => {
@@ -17,18 +17,24 @@ export function useResponseTextDisplay(turnId: string | null | undefined, ready:
                 && node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && Boolean(node.innerText.trim())
         }
         const inspect = () => {
+            frame = null
             const node = element.current
             if (cancelled || !node || !visible(node)) return
             // The intervening animation frame gives committed text a paint
             // opportunity. Hidden/collapsed/unmounted content is never counted.
             frame = requestAnimationFrame(() => {
+                frame = null
                 if (cancelled || !visible(node)) return
                 reported.current = turnId
                 stop()
                 void window.zyraDiagnostics?.displayed({ turnId, at: responseTimingNow() }).catch(() => undefined)
             })
         }
-        const schedule = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(inspect) }
+        // Streaming mutations can arrive every frame. Coalesce them without
+        // cancelling the pending inspection or its post-paint confirmation.
+        const schedule = () => {
+            if (!cancelled && frame === null) frame = requestAnimationFrame(inspect)
+        }
         const mutations = new MutationObserver(schedule)
         const intersection = new IntersectionObserver(entries => {
             inView = entries.some(entry => entry.isIntersecting && entry.intersectionRect.width > 0 && entry.intersectionRect.height > 0)
@@ -41,7 +47,7 @@ export function useResponseTextDisplay(turnId: string | null | undefined, ready:
             if (event.target instanceof Element && element.current && event.target.contains(element.current)) schedule()
         }
         const stop = () => {
-            cancelAnimationFrame(frame)
+            if (frame !== null) cancelAnimationFrame(frame)
             mutations.disconnect()
             intersection.disconnect()
             window.removeEventListener('animationend', animationFinished, true)

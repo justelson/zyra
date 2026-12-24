@@ -2,6 +2,9 @@ import { createRoot } from 'react-dom/client'
 import { flushSync } from 'react-dom'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { StreamingAssistantMarkdown } from '../../src/renderer/src/pages/assistant/AssistantTimelineText'
+import { useAssistantVisibleText } from '../../src/renderer/src/pages/assistant/useAssistantVisibleText'
+import { assistantStreamPresentation } from '../../src/renderer/src/lib/assistant/assistant-stream-presentation'
+import type { AssistantDomainEvent } from '../../src/shared/assistant/contracts'
 import ResponseTimingPage from '../../src/renderer/src/pages/settings/ResponseTimingSettings'
 import { SettingsPageLink } from '../../src/renderer/src/pages/settings/SettingsPageTabs'
 import { SettingsPageContainer, SettingsSection } from '../../src/renderer/src/pages/settings/settings-layout'
@@ -15,15 +18,22 @@ const waitFor = async (condition: () => unknown, message: string) => {
 }
 const root = createRoot(document.getElementById('root')!)
 const paintReports: unknown[] = []
+function LiveResponse({ id, mode }: { id: string; mode: 'stream' | 'chunks' }) {
+    const { text } = useAssistantVisibleText({ streamId: id, channel: 'message', text: '', streaming: true, mode })
+    return <StreamingAssistantMarkdown content={text} cacheKey={id} turnId={id} fadeStreamingText={mode === 'stream'} />
+}
+const delta = (messageId: string, text: string) => flushSync(() => assistantStreamPresentation.ingestEvent({
+    type: 'thread.message.assistant.delta', payload: { messageId, delta: text }
+} as AssistantDomainEvent))
 let copied = ''
 let fail = false
 let empty = false
 let failCopy = false
-const row: ResponseTimingRecord = { turnId: 'assistant-turn-ui', startedAt: Date.now(), model: 'gpt-6.1-sol', effort: 'high', outcome: 'completed',
+const row: ResponseTimingRecord = { turnId: 'assistant-turn-ui', startedAt: Date.now(), model: 'gpt-6.2-sol', effort: 'high', outcome: 'completed',
     mainReceivedMs: 2, dispatchMs: 20, acceptedMs: 30, firstEventMs: 100, firstTextMs: 200,
     firstTextReceivedMs: 210, firstDisplayMs: 250, completedMs: 2000, requestCount: 2, retryCount: 1,
     compactionCount: 0, compactionMs: 0, maxStreamingGapMs: 150, stallCount: 1, mainStallMs: 2000, rendererStallMs: 0, maxStallMs: 2000, requests: [] }
-const rows = [row, { ...row, turnId: 'assistant-turn-slow', startedAt: row.startedAt - 1000, firstTextReceivedMs: 3010, firstDisplayMs: 8050 },
+const rows = [row, { ...row, model: 'gpt-6.3-astra' as const, turnId: 'assistant-turn-slow', startedAt: row.startedAt - 1000, firstTextReceivedMs: 3010, firstDisplayMs: 8050 },
     { ...row, turnId: 'assistant-turn-running', startedAt: row.startedAt + 1000, outcome: 'running' as const, firstTextReceivedMs: null, firstDisplayMs: null }]
 window.zyraDiagnostics = {
     read: async () => fail ? { success: false, error: 'synthetic read error' } : { success: true, records: empty ? [] : rows, storageLimitBytes: 2 * 1024 * 1024 },
@@ -53,6 +63,27 @@ const click = (label: string) => {
     renderText(true, 'Visible response text. More tokens.')
     await pause(100)
     check(paintReports.length === 1, 'More tokens do not generate more paint events')
+    // A phase or reasoning event can mount an empty response before text.
+    // Exercise the real stream subscription, reveal policy and Markdown buffer.
+    flushSync(() => root.render(<LiveResponse key="early" id="early" mode="stream" />))
+    delta('early', ' ')
+    check(!document.body.innerText.trim(), 'Whitespace alone is not a response')
+    delta('early', 'First words')
+    check(document.body.innerText.includes('First words'), 'The first readable text must commit without waiting for a reveal frame or Markdown timer')
+    check(paintReports.length === 1, 'DOM commit is not a paint acknowledgment')
+    const node = document.querySelector('[data-assistant-streaming-markdown]')!
+    const live = node.appendChild(document.createTextNode(''))
+    for (let frame = 0; frame < 14 && paintReports.length < 2; frame++) {
+        await new Promise<void>(resolve => requestAnimationFrame(() => { live.data += '.'; resolve() }))
+    }
+    check(paintReports.length === 2, 'Ongoing mutations must not postpone the first visible-text report')
+    flushSync(() => root.render(<LiveResponse key="chunk" id="chunk" mode="chunks" />))
+    delta('chunk', 'Unfinished')
+    await pause(100)
+    check(!document.body.innerText.trim() && paintReports.length === 2, 'Chunk mode still waits for a full line')
+    delta('chunk', ' line\nStill pending')
+    check(document.body.innerText.includes('Unfinished line') && !document.body.innerText.includes('Still pending'), 'The first complete chunk is immediately available')
+    assistantStreamPresentation.clear()
     flushSync(() => root.render(<MemoryRouter initialEntries={['/settings/data/diagnostics']}><Routes>
         <Route path="/settings/data/diagnostics" element={<SettingsPageContainer title="Diagnostics"><SettingsSection title="Response timings" hideHeader><SettingsPageLink to="/settings/data/diagnostics/response-timings" title="Response timings" /></SettingsSection></SettingsPageContainer>} />
         <Route path="/settings/data/diagnostics/response-timings" element={<ResponseTimingPage />} />
@@ -72,6 +103,7 @@ const click = (label: string) => {
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await pause(40)
     click('View turns'); await pause(80)
     check(document.querySelectorAll('[data-timing-turn]').length === 3, 'History contains every retained record')
+    check(document.body.innerText.includes('gpt-6.2-sol') && document.body.innerText.includes('gpt-6.3-astra'), 'History keeps both model names visible at all sizes')
     check(document.querySelector('[data-timing-turn]')?.getAttribute('data-timing-turn') === 'assistant-turn-running', 'History defaults to newest first')
     const sort = document.querySelector<HTMLSelectElement>('select[aria-label="Sort turns"]')!
     sort.value = 'first-text'; sort.dispatchEvent(new Event('change', { bubbles: true })); await pause(50)
@@ -79,6 +111,7 @@ const click = (label: string) => {
     check(document.body.innerText.includes('210 ms') && document.body.innerText.includes('250 ms'), 'Receipt and display remain distinct')
     document.querySelector<HTMLButtonElement>('[data-timing-turn="assistant-turn-ui"] button')!.click(); await pause(80)
     check(document.body.innerText.includes('First provider event'), 'Details show the measured stages')
+    check(document.body.innerText.includes('gpt-6.2-sol'), 'Sol identifies the local timing even in narrow details')
     failCopy = true; click('Copy record'); await pause(40)
     check(document.body.innerText.includes('could not be copied'), 'Copy errors are visible within the details dialog')
     failCopy = false
@@ -104,5 +137,5 @@ const click = (label: string) => {
     document.querySelector<HTMLAnchorElement>('a')!.click()
     await waitFor(() => document.body.innerText.includes('Typical first text'), 'Timing summary reloads after back navigation')
     check(document.documentElement.scrollWidth <= window.innerWidth, 'Summary does not overflow the viewport')
-    return ['hidden/revealed text, first paint only and token updates', 'compact entry, dedicated summary, optional history/sorting, info tips, details/export and recovery']
+    return ['hidden/revealed text, first paint during a continuous stream, immediate first words and whole chunks', 'compact entry, dedicated summary, optional history/sorting, info tips, details/export and recovery']
 })()

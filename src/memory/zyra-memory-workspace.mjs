@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
+  readFileSync,
   readdirSync,
   rmSync,
   writeFileSync,
@@ -168,34 +169,51 @@ export function createMemoryWorkspacePath(deps) {
     },
 
     rebuildPhase2Inputs(root, options = {}) {
-      deps.ensureBareMemoryWorkspace(root);
+      // One source snapshot drives both selection and metadata. Reads still
+      // see edits, removals and mode changes made by other session workers.
+      const all = deps.listStage1Outputs(root, { readInput: options.inputs?.read });
       const paths = deps.getMemoryPaths(root);
-      mkdirSync(paths.rolloutSummaries, { recursive: true });
-      deps.writeMemoryState(root, deps.syncStateFromStage1Files(root, deps.readMemoryState(root)));
-      const outputs = deps.listStage1Outputs(root, { enabledOnly: true, limit: options.limit ?? 80 });
+      const state = deps.readMemoryState(root);
+      const enabled = all.filter(output => deps.effectiveStage1MemoryMode(state, output) === "enabled");
+      const limit = options.limit ?? 80;
+      const outputs = Number.isFinite(limit) ? enabled.slice(0, limit) : enabled;
       const keep = new Set();
+      let changed = false;
 
       for (const output of outputs) {
         const fileName = deps.rolloutSummaryFileName(output);
         keep.add(fileName);
-        writeFileSync(path.join(paths.rolloutSummaries, fileName), renderRolloutSummary(output), "utf8");
+        if (writeChangedInput(path.join(paths.rolloutSummaries, fileName), renderRolloutSummary(output), options.inputs)) changed = true;
       }
 
       for (const file of safeReadDir(paths.rolloutSummaries)) {
         if (file.endsWith(".md") && !keep.has(file)) {
           rmSync(path.join(paths.rolloutSummaries, file), { force: true });
+          changed = true;
         }
       }
 
-      writeFileSync(paths.rawMemories, renderRawMemories(outputs, { fileNameForOutput: deps.rolloutSummaryFileName }), "utf8");
-      const state = deps.readMemoryState(root);
-      state.phase2.selectedThreadIds = outputs.map((item) => item.threadId);
-      state.phase2.lastInputSyncAt = new Date().toISOString();
-      deps.writeMemoryState(root, state);
+      const raw = renderRawMemories(outputs, { fileNameForOutput: deps.rolloutSummaryFileName });
+      if (writeChangedInput(paths.rawMemories, raw, options.inputs)) changed = true;
+      deps.memoryState(root).syncStage1OutputMetadata(all.map(deps.stage1Metadata), {
+        selectedThreadIds: outputs.map(item => item.threadId), inputsChanged: changed,
+      });
       return outputs;
     },
   };
   return api;
+}
+
+function writeChangedInput(file, content, inputs) {
+  inputs?.verified.set(file, content);
+  try {
+    const current = inputs?.read ? inputs.read(file) : readFileSync(file, "utf8");
+    if (current === content) return false;
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
+  writeFileSync(file, content, "utf8");
+  return true;
 }
 
 function phase2InputWatermark(root, deps) {

@@ -21,6 +21,7 @@ import { AgentBridgeWorker } from "./bridge-worker.mjs";
 import { SessionWorkerPool } from './session-worker-pool.mjs';
 import { HarnessTransport } from './harness-transport.mjs';
 import { ExternalToolSessions } from './external-tools.mjs';
+import { chatPermissionLimit, isIndependentChat } from './side-chat.mjs';
 import { AgentThreadCoordinator } from './thread-coordinator.mjs';
 import { isSupportingAgentMessage } from '../threads/message-origin.mjs';
 import { ChildThreadWorker } from './child-thread-worker.mjs';
@@ -56,7 +57,7 @@ const DESKTOP_WORKSPACE_OPERATIONS = new Set(["open", "list", "show"]);
 // or outstanding user decisions need to pin a detached worker.
 const EXECUTING_FLEET_STATUSES = new Set(["queued", "starting", "running", "waiting"]);
 const ACTIVE_FLEET_STATUSES = new Set([...EXECUTING_FLEET_STATUSES, "blocked", "paused", "recovering"]);
-const BRIDGE_REQUEST_PATTERN = /^(?:prompt|thread_message\.receive|configure|preferences\.get|memory\.configure|memory\.run|memory\.global\.configure|auth\.refresh|abort|bash\.abort|steer|model_ping|follow_up|compact|clear_queue|reload|canonical_message\.(?:append|find)|managed_bash\.(?:list|stop)|approval\.respond|user_input\.respond|agents\.[a-zA-Z0-9._-]+|workflows\.[a-zA-Z0-9._-]+)$/;
+const BRIDGE_REQUEST_PATTERN = /^(?:prompt|thread_message\.receive|configure|permissions\.commands|preferences\.get|memory\.configure|memory\.run|memory\.global\.configure|auth\.refresh|abort|bash\.abort|steer|model_ping|model\.preconnect|follow_up|compact|clear_queue|reload|canonical_message\.(?:append|find)|managed_bash\.(?:list|stop)|approval\.respond|user_input\.respond|agents\.[a-zA-Z0-9._-]+|workflows\.[a-zA-Z0-9._-]+)$/;
 
 function hashAuthorityProof(value) {
   return createHash("sha256").update(String(value || "")).digest("base64url");
@@ -455,7 +456,7 @@ export class ZyraAgentServer extends EventEmitter {
       if (!chat) return { chat: null };
       const id = chat.canonicalChatId;
       const saved = params.composerConfiguration === true && !this.sessions.get(id)?.connectedResult
-        ? await readSavedComposerConfiguration(chat.sessionPath).catch(() => null) : null;
+        ? await this.savedComposerConfiguration(chat).catch(() => null) : null;
       // A worker that connected during disk I/O always supersedes the file.
       const projected = this.projectCatalogChat(chat);
       if (!projected.config && saved) projected.config = saved;
@@ -740,11 +741,16 @@ export class ZyraAgentServer extends EventEmitter {
     this.settlementTimer.unref?.();
   }
 
+  savedComposerConfiguration(chat) {
+    return readSavedComposerConfiguration(chat.sessionPath, this.catalog.index?.record?.chats?.[chat.canonicalChatId]);
+  }
+
   projectCatalogChat(chat) {
     if (!chat.archived) this.scheduleSettlementDeadline(this.catalog.nextSettlementDeadline?.(chat));
     const connected = this.sessions.get(chat.canonicalChatId)?.connectedResult;
     if (!connected && chat.model == null) this.catalog.index?.queueModelPresentations?.([chat.canonicalChatId]);
     const presence = this.sessionPresence(chat.canonicalChatId);
+    if ((chat.agentThread || chat.agentRunId) && !presence.permissionLimit) presence.permissionLimit = 'worker';
     const live = connected?.config ?? connected;
     const model = normalizeChatModel(live?.model || connected?.model) || normalizeChatModel(chat.model);
     return { ...chat, settled: ['running', 'background'].includes(presence.state) || presence.attention ? false : chat.settled,
@@ -765,7 +771,11 @@ export class ZyraAgentServer extends EventEmitter {
     };
     const activeTurnId = session.activeRequestContext?.turnId || null;
     const turnRunning = Boolean(activeTurnId && session.latestTurn?.id === activeTurnId && session.latestTurn.state === "running");
+    const permissionLimit = session.parentOwner
+      ? (session.connectedResult?.agentPermissionMode === 'read-only' ? 'worker-read' : 'worker')
+      : chatPermissionLimit(null, session.connectedResult);
     return {
+      ...(permissionLimit ? { permissionLimit } : {}),
       state: turnRunning ? "running" : session.hasBackgroundAgentWork() ? "background" : "ready",
       activeTurnId: turnRunning ? activeTurnId : null,
       clients: [...session.clients, ...session.observers].map((client) => ({ clientId: client.clientId, surface: client.surface, ...(client.displayName ? { displayName: client.displayName } : {}) })),
@@ -815,7 +825,7 @@ export class ZyraAgentServer extends EventEmitter {
     if (requestedCandidate?.forkPending) throw new AgentServerProtocolError('The fork history is saved, but its owning Desktop has not confirmed its scope. Inspect the original operation receipt.', 'CHAT_FORK_SCOPE_PENDING');
     const requested = requestedCandidate;
     this.assertWorkAdmission();
-    if (requested?.agentThread || requested?.agentCreatedBy) {
+    if ((requested?.agentThread || requested?.agentCreatedBy) && !isIndependentChat(requested)) {
       let linked = this.findAgentOwner(requested.canonicalChatId);
       if (!linked && requested.agentConversationKind === 'thread' && requested.agentCreatedBy) {
         // Explicit independent conversations retain their durable creator ID.
@@ -957,7 +967,7 @@ export class ZyraAgentServer extends EventEmitter {
       return existing;
     }
     const view = new ServerOwnedSession({ server: this, sessionKey: agent.providerSessionId, root: this.root, cwd: agent.cwd,
-      createWorker: () => new ChildThreadWorker(owner, agent.agentRunId), idleTimeoutMs: this.idleTimeoutMs, journalDirectory: this.paths.journalDirectory });
+      createWorker: () => new ChildThreadWorker(owner, agent.agentRunId, agent.providerSessionId), idleTimeoutMs: this.idleTimeoutMs, journalDirectory: this.paths.journalDirectory });
     view.parentOwner = owner;
     view.memoryEligible = false;
     view.memoryEligibilityBase = false;
@@ -1248,6 +1258,15 @@ class ServerOwnedSession {
     }
     if (!this.connectPromise) {
       this.connectionAuthorityKey = canonicalConnectionAuthorityKey(payload);
+      this.noSession = Boolean(payload.noSession);
+      // A side chat may inherit project policy, never session IDs, prompts,
+      // temporary user grants, request-specific authority or transport secrets.
+      this.chatEnvironment = structuredClone({
+        filesystemScope: payload.filesystemScope, pluginSkillSources: payload.pluginSkillSources,
+        tools: payload.tools, excludeTools: payload.excludeTools, reasoningSummary: payload.reasoningSummary,
+        contextCompactionThresholdTokens: payload.contextCompactionThresholdTokens,
+        modelCompactionOverrides: payload.modelCompactionOverrides,
+      });
       this.pluginSkillSources = structuredClone(payload.pluginSkillSources || []);
       const usesHarness = String(payload.model || '').startsWith('opencode-harness/');
       const transport = usesHarness
@@ -1370,6 +1389,7 @@ class ServerOwnedSession {
   }
 
   detach(client) {
+    if (this.server.draftOwner?.client === client && this.server.draftOwner.session === this) this.cancelDraftConnection();
     this.streamClients.delete(client);
     this.observers.delete(client);
     this.clients.delete(client);
@@ -1403,6 +1423,12 @@ class ServerOwnedSession {
     return result.receipt || null;
   }
 
+  cancelDraftConnection() {
+    if (this.server.draftOwner?.session !== this) return;
+    this.server.draftOwner = undefined;
+    void this.worker.request('model.preconnect', { cancel: true }).catch(() => {});
+  }
+
   async request(client, typeValue, payload, requestContextValue) {
     this.server.assertWorkAdmission();
     if (this.worker.shutdownReason) throw new AgentServerProtocolError('This chat is still closing after an update request.', 'AGENT_SERVER_UPDATE_PENDING');
@@ -1412,6 +1438,26 @@ class ServerOwnedSession {
     if (['thread_message.receive', 'agents.receiveThreadMessage'].includes(type) && client.internalThreadMailbox !== true) throw new AgentServerProtocolError('Thread messages require server-assigned sender identity.', 'AGENT_SERVER_AUTH_FAILED');
     const ownsTurn = type === 'prompt' || type === 'thread_message.receive' && !isSupportingAgentMessage(payload?.message) && !this.activeRequestContext && !this.foregroundPromptRequests;
     if (!BRIDGE_REQUEST_PATTERN.test(type)) throw new AgentServerProtocolError(`Bridge request type is not allowed: ${type || "missing"}.`);
+    if (type === 'permissions.commands') {
+      if (!client.canControl) throw new AgentServerProtocolError('Only the verified desktop can review command approvals.', 'AGENT_SERVER_AUTH_FAILED');
+      const { forgetId } = payload || {};
+      if (Object.keys(payload || {}).some(key => key !== 'forgetId')
+        || (forgetId !== undefined && (typeof forgetId !== 'string' || !/^[a-f\d-]{36}$/i.test(forgetId)))) {
+        throw new AgentServerProtocolError('Invalid command approval request.');
+      }
+      return this.worker.request(type, forgetId ? { forgetId } : {});
+    }
+    if (type === 'model.preconnect') {
+      if (!client.canControl) throw new AgentServerProtocolError('Draft connections require verified Desktop authority.', 'AGENT_SERVER_AUTH_FAILED');
+      if (this.parentOwner || this.activeRequestContext || this.foregroundPromptRequests ||
+          typeof payload?.model !== 'string' || !/^openai-codex\/[\w.-]{1,128}$/.test(payload.model) ||
+          !['default', 'priority', 'ultrafast'].includes(payload.codexServiceTier) ||
+          Object.keys(payload).some(key => !['model', 'codexServiceTier'].includes(key))) return { accepted: false };
+      const previous = this.server.draftOwner;
+      if (previous && previous.session !== this) previous.session.cancelDraftConnection();
+      this.server.draftOwner = { session: this, client };
+      return this.worker.request(type, { model: payload.model, codexServiceTier: payload.codexServiceTier });
+    }
     if (['prompt', 'configure'].includes(type)
       && String(payload?.model || this.connectedResult?.model || '').startsWith('opencode-harness/')) {
       const transport = await this.server.harnessTransport.get();
@@ -1696,6 +1742,13 @@ class ServerOwnedSession {
     this.updateBackgroundWork(event);
     this.updateRuntimeSummary(event, publishedRequestContext, occurredAt);
     if (event?.type === 'agent_start') this.server.broadcastCatalogChanged({ canonicalChatId: this.sessionKey, presence: true });
+    if (event?.type === 'session_tools' && this.connectedResult && Array.isArray(event.activeToolNames)) {
+      const before = chatPermissionLimit(null, this.connectedResult);
+      this.connectedResult.activeToolNames = event.activeToolNames;
+      if (before !== chatPermissionLimit(null, this.connectedResult)) {
+        this.server.broadcastCatalogChanged({ canonicalChatId: this.sessionKey, tools: true });
+      }
+    }
     if (event?.type === "session_config") {
       const previous = this.connectedResult?.config ?? this.connectedResult ?? {};
       const config = {
@@ -2064,6 +2117,7 @@ class ServerOwnedSession {
   dispose(reason) {
     if (this.disposed) return;
     this.disposed = true;
+    if (this.server.draftOwner?.session === this) this.server.draftOwner = undefined;
     this.releaseUserInputContinuations(new Error(reason || 'The session ended.'));
     clearTimeout(this.idleTimer);
     this.worker.dispose(reason);

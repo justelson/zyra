@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useLayoutEffect, useState } from 'react'
 
 // A cached shell can look complete, including a perfectly valid but stale
 // permission mode. Acknowledge this navigation, not just this thread ID.
@@ -10,7 +10,7 @@ export function useComposerConfigurationSequence(
     confirm: ((sessionId: string, threadId: string) => Promise<number | null>) | undefined
 ): number | null {
     const [ready, setReady] = useState<{ sessionId: string; threadId: string; requestId: number; sequence: number }>()
-    useEffect(() => {
+    useLayoutEffect(() => {
         if (!sessionId || !threadId || selecting || !confirm) return
         let current = true
         const settle = (sequence: number | null) => {

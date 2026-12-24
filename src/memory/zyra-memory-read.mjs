@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { renderMemoryContextPrompt } from "./zyra-memory-prompts.mjs";
+import { beginMemoryInputs } from "./zyra-memory-inputs.mjs";
 
 export function createMemoryReadPath(deps) {
   return {
@@ -9,18 +10,23 @@ export function createMemoryReadPath(deps) {
     },
 
     buildMemoryContext(root, options = {}) {
-      deps.ensureMemoryWorkspace(root);
+      // Use the exact text just checked or repaired for this turn's search.
+      const inputs = beginMemoryInputs(options.session);
+      deps.ensureMemoryWorkspace(root, inputs);
+      const verifiedInputs = inputs.verified;
       const paths = deps.getMemoryPaths(root);
       const query = String(options.query ?? "").trim();
-      const summary = readText(paths.summary).trim();
+      const summaryText = readText(paths.summary);
+      verifiedInputs.set(paths.summary, summaryText);
+      const summary = summaryText.trim();
       const summaryExcerpt = summary.slice(0, options.summaryMaxChars ?? 5000);
-      const results = query
-        ? this.searchMemory(root, { queries: tokenQueries(query), maxResults: 5, contextLines: 1, matchMode: "any" }).matches
-        : this.searchMemory(root, { queries: ["reuse_rule", "Current State"], maxResults: 3, contextLines: 1, matchMode: "any" }).matches;
+      const results = this.searchMemory(root, {
+        queries: query ? tokenQueries(query) : ["reuse_rule", "Current State"],
+        maxResults: query ? 5 : 3, contextLines: 1, matchMode: "any",
+      }, verifiedInputs).matches;
 
-      if (results.length) {
-        this.recordMemoryUsage(root, results.map((match) => match.threadId).filter(Boolean));
-      }
+      const used = results.map(match => match.threadId).filter(Boolean);
+      if (used.length) this.recordMemoryUsage(root, used, { fromVerifiedInputs: true });
 
       const snippets = results.map((match) => {
         const source = `${match.path}:${match.contentStartLineNumber}`;
@@ -96,8 +102,8 @@ export function createMemoryReadPath(deps) {
       return lines;
     },
 
-    searchMemory(root, request = {}) {
-      deps.ensureBareMemoryWorkspace(root);
+    searchMemory(root, request = {}, verifiedInputs) {
+      if (!verifiedInputs) deps.ensureBareMemoryWorkspace(root);
       const paths = deps.getMemoryPaths(root);
       const queries = (request.queries ?? [])
         .flatMap((query) => String(query).split(/\s+/))
@@ -111,16 +117,17 @@ export function createMemoryReadPath(deps) {
       const maxResults = clamp(request.maxResults ?? 8, 1, 40);
       const contextLines = clamp(request.contextLines ?? 1, 0, 5);
       const matchMode = request.matchMode ?? "any";
+      const needles = queries.map(query => normalizeForSearch(query, request.normalized));
       const files = memorySearchFiles(paths);
       const matches = [];
       for (const file of files) {
-        const text = readText(file);
+        const text = verifiedInputs?.get(file) ?? readText(file);
         const lines = text.split(/\r?\n/);
         const relative = path.relative(paths.root, file).replaceAll("\\", "/");
         const threadId = threadIdFromMemoryPath(relative, text);
         for (let idx = 0; idx < lines.length; idx += 1) {
           const haystack = normalizeForSearch(lines[idx], request.normalized);
-          const flags = queries.map((query) => haystack.includes(normalizeForSearch(query, request.normalized)));
+          const flags = needles.map(needle => haystack.includes(needle));
           const matched = matchMode === "all" ? flags.every(Boolean) : flags.some(Boolean);
           if (!matched) continue;
           const start = Math.max(0, idx - contextLines);
@@ -142,22 +149,27 @@ export function createMemoryReadPath(deps) {
       return { queries, matches, truncated: false };
     },
 
-    recordMemoryUsage(root, threadIds = []) {
+    recordMemoryUsage(root, threadIds = [], options = {}) {
       const unique = [...new Set(threadIds.map(sanitizeId).filter(Boolean))];
       if (!unique.length) return deps.readMemoryState(root);
-      const state = deps.readMemoryState(root);
       const now = new Date().toISOString();
+      const updated = [];
       for (const threadId of unique) {
         const output = deps.readStage1Output(root, threadId);
         if (!output) continue;
         output.usageCount = Number(output.usageCount ?? 0) + 1;
         output.lastUsage = now;
-        deps.upsertStage1Output(root, output);
-        state.stage1Outputs[threadId] = deps.stage1Metadata(output);
-        state.stage1Outputs[threadId].usageCount = output.usageCount;
-        state.stage1Outputs[threadId].lastUsage = output.lastUsage;
+        const record = deps.upsertStage1OutputWithoutEnsure(root, output);
+        updated.push(deps.stage1Metadata(record));
       }
-      return deps.writeMemoryState(root, state);
+      // Prompt hits already belong to the selected set. Raising their rank
+      // cannot displace a source. Direct usage calls may promote other sources.
+      if (updated.length && options.fromVerifiedInputs) {
+        const next = deps.memoryState(root).updateSelectedUsage(updated);
+        if (next) return next;
+      }
+      if (updated.length) deps.rebuildPhase2Inputs(root);
+      return deps.readMemoryState(root);
     },
 
     listMemorySources(root) {
@@ -225,13 +237,14 @@ export function formatMemorySources(sources) {
   return lines;
 }
 
-function memorySearchFiles(paths) {
-  const files = [paths.summary, paths.handbook, paths.rawMemories];
+function* memorySearchFiles(paths) {
+  yield paths.summary;
+  yield paths.handbook;
+  yield paths.rawMemories;
   for (const file of safeReadDir(paths.rolloutSummaries)) {
-    if (file.endsWith(".md")) files.push(path.join(paths.rolloutSummaries, file));
+    if (file.endsWith(".md")) yield path.join(paths.rolloutSummaries, file);
   }
-  files.push(...listMemorySkillFiles(paths.skills));
-  return files.filter((file) => existsSync(file));
+  yield* listMemorySkillFiles(paths.skills);
 }
 
 function listMemorySkillFiles(skillsRoot) {

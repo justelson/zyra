@@ -12,7 +12,7 @@ assert.deepEqual(appOperationPolicy(request('settings', 'get', { keys: ['accentC
 assert.deepEqual(appOperationPolicy(request('usage', 'refresh'), 'read-only'), { mutation: false, needsApproval: false });
 assert.equal(appOperationPolicy(request('settings', 'apply', { patch: { accentColor: '#f00' } }), 'full-access').needsApproval, false);
 assert.equal(appOperationPolicy(request('app', 'pin', { area: 'chats', target: 'permission-discussion' }), 'full-access').needsApproval, false, 'a chat identifier is not a permission setting');
-for (const [patch, expected] of [[{runtimeMode:'read-only'}, false], [{model:'catalog-id'}, false], [{runtimeMode:'full-access'}, true], [{runtimeMode:'approval-required'}, true]]) {
+for (const [patch, expected] of [[{ model: 'catalog-id' }, false], ...['read-only', 'full-access', 'approval-required', 'auto-review', 'edits-only'].map(runtimeMode => [{ runtimeMode }, true])]) {
   assert.equal(appOperationPolicy(request('settings', 'apply', { area: 'chat', patch }), 'full-access').needsApproval, expected);
   assert.equal(appOperationPolicy(request('settings', 'apply', { area: 'chat', patch, input: { appScope: 'installation' } }), 'full-access').needsApproval, true);
 }

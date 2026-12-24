@@ -1535,7 +1535,10 @@ assert.equal(inlineDiffPreviewSource.includes("[text-rendering:auto] [-webkit-fo
 assert.equal(inlineDiffPreviewSource.includes('@pierre/diffs'), false, 'inline diff has no rich-renderer dependency')
 assert.equal(inlineDiffPreviewSource.includes("lazy(() => import('./AssistantInlineDiffSyntax')"), true, 'syntax grammars load only when an inline preview opens')
 assert.equal(inlineDiffPreviewSource.includes('More lines — open full diff'), true, 'the truncation row opens the full sidebar diff')
-assert.equal(inlineDiffSyntaxSource.includes("from 'react-syntax-highlighter/dist/esm/prism-light'"), true, 'capped inline rows retain the direct Prism Light syntax-highlighter import')
+const codeLanguages = readFileSync(new URL('../src/renderer/src/components/ui/markdown/codeLanguages.ts', import.meta.url), 'utf8')
+assert.ok(inlineDiffSyntaxSource.includes("from '@/components/ui/markdown/codeLanguages'"))
+assert.ok(codeLanguages.includes("from 'react-syntax-highlighter/dist/esm/prism-light'"), 'diffs and fenced code share the direct Prism Light renderer')
+assert.ok(!codeLanguages.includes("from 'react-syntax-highlighter/dist/esm/prism'"), 'reading a chat must not initialize the full Prism registry')
 assert.equal(inlineDiffSyntaxSource.includes("textShadow: 'none'"), true, 'syntax tokens explicitly remove theme text shadows')
 const inlineDiffMarkup = renderToStaticMarkup(createElement(AssistantInlineDiffPreview, {
     patch: 'diff --git a/src/new-file.ts b/src/new-file.ts\n--- a/src/new-file.ts\n+++ b/src/new-file.ts\n@@ -1 +1 @@\n-old\n+new',

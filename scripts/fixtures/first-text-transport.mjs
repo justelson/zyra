@@ -1,0 +1,70 @@
+// Loaded only by the isolated bridge fixture, after its network guard.
+import assert from 'node:assert/strict';
+import { appendFileSync } from 'node:fs';
+
+const log = process.env.ZYRA_TEST_FIRST_TEXT_LOG;
+if (!process.env.ZYRA_BRIDGE_TEST_NETWORK_LOG || !log) throw Error('First-text fixture requires network isolation.');
+const record = data => appendFileSync(log, JSON.stringify({ at: performance.timeOrigin + performance.now(), ...data }) + '\n');
+const blocked = globalThis.fetch;
+globalThis.fetch = async (url, options) => /\/wham\/(usage|rate-limit-reset-credits)(\?|$)/.test(String(url?.url ?? url))
+  ? Response.json({}) : blocked(url, options);
+
+let sequence = 0;
+globalThis.WebSocket = class FixtureSocket extends EventTarget {
+  readyState = 0;
+
+  constructor(url, { headers }) {
+    super();
+    assert.equal(url, 'wss://chatgpt.com/backend-api/codex/responses');
+    record({ kind: 'handshake', route: headers['x-codex-routing-hint'] });
+    queueMicrotask(() => {
+      if (this.readyState !== 0) return;
+      this.readyState = 1;
+      this.dispatchEvent(new Event('open'));
+    });
+  }
+
+  close() { this.readyState = 3; this.dispatchEvent(new Event('close')); }
+
+  send(raw) {
+    assert.equal(this.readyState, 1);
+    const payload = JSON.parse(raw);
+    record({ kind: 'send', model: payload.model, tier: payload.service_tier, bytes: Buffer.byteLength(raw),
+      effort: payload.reasoning?.effort, continuation: !!payload.previous_response_id });
+    const id = ++sequence;
+    // Only this isolated fixture can request the two fixed local checks.
+    const input = payload.input ?? [];
+    const tail = input.slice(input.findLastIndex(row => row.type === 'function_call_output') + 1);
+    const check = process.env.ZYRA_TEST_SIDE_CHAT === '1'
+      && JSON.stringify(tail.filter(row => row.role === 'user')).match(/local-fixture-check-(manual|side|limited|approved)/);
+    if (process.env.ZYRA_TEST_SIDE_CHAT) record({ kind: 'inputs', id,
+      repeats: tail.filter(row => row.role === 'user' && JSON.stringify(row.content).includes('Repeat these exact words')).length });
+    const item = { type: 'message', role: 'assistant', id: 'msg_' + id, status: 'completed',
+      content: [{ type: 'output_text', text: 'Hello', annotations: [] }] };
+    const response = { id: 'resp_' + id, status: 'completed', output: [item],
+      usage: { input_tokens: 100, output_tokens: 2, total_tokens: 102, input_tokens_details: { cached_tokens: 0 } } };
+    setImmediate(() => {
+      const emit = event => this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(event) }));
+      emit({ type: 'response.created', response: { id: response.id, status: 'in_progress' } });
+      if (check) {
+        const output = [
+          ['edit', { path: 'fixture-' + check[1] + '.txt', edits: [{ oldText: 'before', newText: 'after' }] }],
+          ['bash', { command: 'echo ZYRA_LOCAL_SHELL_OK' }],
+        ].map(([name, args], index) => ({ type: 'function_call', id: 'fc_' + id + '_' + index,
+          call_id: 'call_' + id + '_' + index, name, arguments: JSON.stringify(args), status: 'completed' }));
+        for (const [output_index, call] of output.entries()) {
+          emit({ type: 'response.output_item.added', output_index, item: { ...call, arguments: '', status: 'in_progress' } });
+          emit({ type: 'response.output_item.done', output_index, item: call });
+        }
+        emit({ type: 'response.completed', response: { ...response, output } });
+        return;
+      }
+      emit({ type: 'response.output_item.added', output_index: 0, item: { ...item, status: 'in_progress', content: [] } });
+      emit({ type: 'response.content_part.added', item_id: item.id, output_index: 0, content_index: 0, part: { type: 'output_text', text: '', annotations: [] } });
+      emit({ type: 'response.output_text.delta', item_id: item.id, output_index: 0, content_index: 0, delta: 'Hello' });
+      emit({ type: 'response.output_text.done', item_id: item.id, output_index: 0, content_index: 0, text: 'Hello' });
+      emit({ type: 'response.output_item.done', output_index: 0, item });
+      emit({ type: 'response.completed', response });
+    });
+  }
+};

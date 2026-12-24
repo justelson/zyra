@@ -32,7 +32,6 @@ function normalizeComposerDefaultModel(model: string | null | undefined): string
 }
 
 export function useAssistantComposerControllerEffects(input: {
-    compact: boolean
     creatingChat?: boolean
     acceptNewChatDraft?: boolean
     resetStateToken?: string | null
@@ -61,7 +60,6 @@ export function useAssistantComposerControllerEffects(input: {
     initializedSessionIdRef: MutableRefObject<string | null | undefined>
     persistedSessionStateRef: MutableRefObject<AssistantComposerSessionState>
     persistTimeoutRef: MutableRefObject<number | null>
-    composerRootRef: RefObject<HTMLDivElement | null>
     modelDropdownRef: RefObject<HTMLDivElement | null>
     modelListRef: RefObject<HTMLDivElement | null>
     branchDropdownRef: RefObject<HTMLDivElement | null>
@@ -92,10 +90,8 @@ export function useAssistantComposerControllerEffects(input: {
     setShowBranchDropdown: Dispatch<SetStateAction<boolean>>
     setMentionCanScrollUp: Dispatch<SetStateAction<boolean>>
     setMentionCanScrollDown: Dispatch<SetStateAction<boolean>>
-    setIsCompactFooter: Dispatch<SetStateAction<boolean>>
 }) {
     const {
-        compact,
         resetStateToken,
         sessionId,
         loadedSessionId,
@@ -122,7 +118,6 @@ export function useAssistantComposerControllerEffects(input: {
         initializedSessionIdRef,
         persistedSessionStateRef,
         persistTimeoutRef,
-        composerRootRef,
         modelDropdownRef,
         modelListRef,
         branchDropdownRef,
@@ -152,8 +147,7 @@ export function useAssistantComposerControllerEffects(input: {
         setShowTraitsDropdown,
         setShowBranchDropdown,
         setMentionCanScrollUp,
-        setMentionCanScrollDown,
-        setIsCompactFooter
+        setMentionCanScrollDown
     } = input
 
     useEffect(() => {
@@ -349,17 +343,4 @@ export function useAssistantComposerControllerEffects(input: {
     useEffect(() => {
         if (previewAttachment && !contextFiles.some((entry) => entry.id === previewAttachment.id)) setPreviewAttachment(null)
     }, [contextFiles, previewAttachment, setPreviewAttachment])
-
-    useLayoutEffect(() => {
-        const element = composerRootRef.current
-        if (!element) return
-        setIsCompactFooter(compact || element.clientWidth < 760)
-        if (typeof ResizeObserver === 'undefined') return
-        const observer = new ResizeObserver((entries) => {
-            const width = entries[0]?.contentRect.width || element.clientWidth
-            setIsCompactFooter(compact || width < 760)
-        })
-        observer.observe(element)
-        return () => observer.disconnect()
-    }, [compact, composerRootRef, sessionId, setIsCompactFooter])
 }

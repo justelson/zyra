@@ -228,6 +228,12 @@ assert.equal(legacyDelegation.messages.length, 0, 'Legacy delegation is agent co
 assert.equal(legacyDelegation.activities[0]?.detail, 'Inspect the sidebar.\n\nKeep its animations.', 'Multi-paragraph goals stay intact without internal envelope fields')
 assert(legacyDelegation.legacyMessageIds.length > 0, 'Existing raw projection is replaced rather than duplicated')
 assert.equal(projectCanonicalTimeline([delegationEntry], 'root', 'root', canonicalCreatedAt, 0).messages.length, 1, 'A user quoting an envelope in an ordinary chat keeps their message')
+const resumedLargeTurn = projectCanonicalTimeline([
+    { type: 'message', id: 'after-many-tools', timestamp: canonicalCreatedAt, message: { role: 'assistant', content: [{ type: 'text', text: 'Latest result' }] } },
+    { type: 'message', id: 'next-user', timestamp: canonicalCreatedAt, message: { role: 'user', content: [{ type: 'text', text: 'New task' }] } }
+], 'long-chat', 'long-chat', canonicalCreatedAt, 5400, undefined, null, { sourceId: 'original-prompt', entryIndex: 3 })
+assert.equal(resumedLargeTurn.messages[0]?.turnId, 'shared-turn:long-chat:original-prompt')
+assert.equal(resumedLargeTurn.messages[1]?.turnId, 'shared-turn:long-chat:next-user')
 const newDelegation = projectCanonicalTimeline([{ type: 'custom_message', id: 'task', customType: 'zyra_thread_message', timestamp: canonicalCreatedAt,
     details: { messageId: 'task', senderThreadId: 'parent', recipientThreadId: 'child', senderLabel: 'Xara', text: 'Inspect the sidebar.', origin: 'delegation' } }], 'child', 'child', canonicalCreatedAt, 0)
 assert.equal(newDelegation.messages.length, 0)

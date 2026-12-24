@@ -129,8 +129,8 @@ export function getMemoryPaths(root) {
   };
 }
 
-export function ensureMemoryWorkspace(root) {
-  return memoryBootstrapPath().ensureMemoryWorkspace(root);
+export function ensureMemoryWorkspace(root, inputs) {
+  return memoryBootstrapPath().ensureMemoryWorkspace(root, inputs);
 }
 
 export function readMemoryState(root) {
@@ -189,16 +189,17 @@ function memoryModePath() {
 
 function memoryReadPath() {
   return createMemoryReadPath({
+    memoryState,
+    stage1Metadata,
     ensureMemoryWorkspace,
     ensureBareMemoryWorkspace,
     getMemoryPaths,
     readMemoryState,
-    writeMemoryState,
     readStage1Output,
     listStage1Outputs,
-    upsertStage1Output,
+    upsertStage1OutputWithoutEnsure,
+    rebuildPhase2Inputs,
     getThreadMemoryMode,
-    stage1Metadata,
     effectiveStage1MemoryMode,
     normalizeStoredMemoryMode,
   });
@@ -261,7 +262,8 @@ function memoryWorkspacePath() {
     listStage1Outputs,
     stage1File,
     rolloutSummaryFileName,
-    syncStateFromStage1Files,
+    stage1Metadata,
+    effectiveStage1MemoryMode,
     defaultSummary: DEFAULT_SUMMARY,
     defaultHandbook: DEFAULT_HANDBOOK,
     memoryWorkspaceGitignore: MEMORY_WORKSPACE_GITIGNORE,
@@ -462,10 +464,6 @@ function upsertStage1OutputWithoutEnsure(root, output) {
 
 function stage1Metadata(output) {
   return memoryStage1OutputPath().stage1Metadata(output);
-}
-
-function syncStateFromStage1Files(root, state) {
-  return memoryStage1OutputPath().syncStateFromStage1Files(root, state);
 }
 
 function updateStage1Job(root, threadId, ownershipToken, patch) {

@@ -1137,8 +1137,8 @@ assert.match(
 )
 assert.match(
     assistantStoreSource,
-    /connectionContextKey[\s\S]{0,500}voicePreparationKey[\s\S]{0,600}const key = `\$\{sessionId\}:\$\{threadId\}:\$\{connectionContextKey\}:\$\{voicePreparationKey\}`[\s\S]{0,700}voicePreparation \? \{ voicePreparation \} : \{\}/u,
-    'chat-open preparation must be distinct across canonical-only work and project changes'
+    /connectionContextKey[\s\S]{0,500}voicePreparationKey[\s\S]{0,500}voicePreparation\.serviceTier[\s\S]{0,250}const key = `\$\{sessionId\}:\$\{threadId\}:\$\{connectionContextKey\}:\$\{voicePreparationKey\}:\$\{draftRoute\?\.model[\s\S]{0,100}draftRoute\?\.codexServiceTier[\s\S]{0,750}voicePreparation \? \{ voicePreparation \} : \{\}/u,
+    'chat-open preparation must distinguish project, voice settings, canonical and draft routes'
 )
 assert.match(
     voiceSessionSource,

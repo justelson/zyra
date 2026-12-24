@@ -28,6 +28,7 @@ import type {
     AssistantModelInfo,
     AssistantPluginSkillSource,
     AssistantPluginMcpSource,
+    AssistantDraftRoute,
     AssistantReasoningEffort,
     AssistantRuntimeEvent,
     AssistantRuntimeMode,
@@ -1884,6 +1885,15 @@ export class ZyraRuntime extends EventEmitter {
         await this.getAgentServerConnection(resolveZyraRoot()).prepareRuntime(normalizeZyraModel(model || undefined) || null)
     }
 
+    preconnectDraft(threadId: string, route: AssistantDraftRoute): void {
+        const context = this.getSessionContext(threadId)
+        if (!context || context.activeTurnId || typeof route.model !== 'string' ||
+            !route.model.startsWith('openai-codex/') || !['default', 'priority', 'ultrafast'].includes(route.codexServiceTier)) return
+        void context.worker.request('model.preconnect', {
+            model: route.model, codexServiceTier: route.codexServiceTier
+        }).catch(() => { /* Optional hint. Older servers still handle Send normally. */ })
+    }
+
     async generateText(
         prompt: string,
         options: { cwd: string; model?: string; effort?: AssistantReasoningEffort; timeoutMs?: number; requireExactModel?: boolean }
@@ -2183,6 +2193,14 @@ export class ZyraRuntime extends EventEmitter {
 
     getFleetSnapshot(threadId: string): FleetSnapshot | null {
         return this.getSessionContext(threadId)?.fleetSnapshot || null
+    }
+
+    async permissionCommands(threadId: string, forgetId?: string) {
+        const context = this.requireSession(threadId)
+        const { commands } = await context.worker.request('permissions.commands', forgetId ? { forgetId } : {})
+        if (!Array.isArray(commands)) throw new Error('Command approvals are unavailable.')
+        return commands.flatMap(entry => typeof entry?.id === 'string' && typeof entry?.command === 'string'
+            ? [{ id: entry.id as string, command: entry.command as string }] : [])
     }
 
     async configureSession(

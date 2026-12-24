@@ -3,6 +3,12 @@ export const ASSISTANT_HISTORY_MAX_LOOKAHEAD_VIEWPORTS = 9
 export const ASSISTANT_HISTORY_MAX_TURNS_PER_PAGE = 3
 export const ASSISTANT_INITIAL_HISTORY_CONTEXT_PX = 96
 
+// Legend reports the entire scrollable area, including space reserved for
+// the composer. Compare that with the same area when every row is measured.
+export function measuredInitialHistoryLength(reported: number, rowsWithHeader: number, composerInset: number): number {
+    return Math.min(reported, rowsWithHeader + Math.max(0, composerInset))
+}
+
 export type AssistantInitialHistoryBackfillInput = {
     initialLayoutReady: boolean
     selectionSettled: boolean

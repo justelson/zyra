@@ -75,7 +75,7 @@ assert.equal(inspectCatalog([], astra.id).resolvedModel, astra.id, 'catalog remo
 function renderMenu(catalog: ReturnType<typeof inspectCatalog>, compact: boolean, selected = oldSelection, efforts = ['medium', 'high']) {
     const noop = () => {}
     return renderToStaticMarkup(createElement(ComposerFooterControls, {
-        isCompactFooter: compact, placement: compact ? 'center' : 'bottom',
+        placement: compact ? 'center' : 'bottom',
         modelDropdownRef: createRef<HTMLDivElement>(), showModelDropdown: false,
         setShowModelDropdown: noop, modelsError: null,
         // Old callers supplying refresh props must not add a manual action.

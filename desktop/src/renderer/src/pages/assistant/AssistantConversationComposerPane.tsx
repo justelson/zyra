@@ -2,7 +2,7 @@ import type { AssistantSpeedPreference } from './assistant-model-groups'
 // @refresh reset
 import { memo, useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { useNonPassiveWheel } from '@/lib/useNonPassiveWheel'
-import type { AssistantApprovalDecision, AssistantPendingApproval, AssistantPendingUserInput, AssistantPlaygroundPendingLabRequest, AssistantReasoningEffort, AssistantRuntimeMode, AssistantThreadShell, AssistantTurnUsage, AssistantVoiceExecutionConfiguration } from '@shared/assistant/contracts'
+import type { AssistantApprovalDecision, AssistantPendingApproval, AssistantPendingUserInput, AssistantPlaygroundPendingLabRequest, AssistantReasoningEffort, AssistantRuntimeMode, AssistantThreadShell, AssistantTurnUsage, AssistantDraftRoute, AssistantVoiceExecutionConfiguration } from '@shared/assistant/contracts'
 import type { ControlPendingActionApproval, ControlPendingGrant, ControlTarget } from '@shared/agent-control/contracts'
 import { cn } from '@/lib/utils'
 import { AssistantWorkStatus } from './AssistantWorkStatus'
@@ -75,7 +75,7 @@ export const AssistantConversationComposerPane = memo(function AssistantConversa
     availableModels: Array<{ id: string; label: string; description?: string }>
     activeModel: string | undefined
     activeEffort?: AssistantReasoningEffort | null
-    questionThread?: Pick<AssistantThreadShell, 'model' | 'thinking' | 'latestTurn'> | null
+    questionThread?: Pick<AssistantThreadShell, 'model' | 'thinking' | 'latestTurn' | 'canonicalPresence'> | null
     activeFastModeEnabled?: AssistantSpeedPreference
     modelsLoading: boolean
     latestTurnUsage?: AssistantTurnUsage | null
@@ -105,7 +105,7 @@ export const AssistantConversationComposerPane = memo(function AssistantConversa
     onOverflowWheel?: (deltaY: number) => void
     onBlockedSend?: (message: string) => void
     onAttachmentShelfBoundsChange?: (bounds: AssistantElementBounds | null) => void
-    onDraftStarted?: () => void
+    onDraftStarted?: (route?: AssistantDraftRoute) => void
     sendPrompt: (
         prompt: string,
         contextFiles: ComposerContextFile[],
@@ -288,6 +288,7 @@ export const AssistantConversationComposerPane = memo(function AssistantConversa
                         predictionTurn={props.questionThread?.latestTurn}
                         configurationThreadId={props.configurationThreadId}
                         configurationLoading={props.configurationLoading}
+                        permissionLimit={props.useSettingsDefaults ? undefined : props.questionThread?.canonicalPresence?.permissionLimit}
                         useSettingsDefaults={props.useSettingsDefaults}
                         resetStateToken={props.resetComposerStateToken}
                         placement={placement}

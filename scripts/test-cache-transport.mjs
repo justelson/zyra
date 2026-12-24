@@ -60,6 +60,13 @@ try {
   rows[0].localFingerprintChanges.push('mutated');
   assert.ok(!getOpenAICodexRequestDiagnostics('fixture-session')[0].localFingerprintChanges.includes('mutated'), 'getter returns detached snapshots');
   mode = 'ok';
+  const editable = { role: 'user', content: [{ type: 'input_text', text: 'Résumé 👋' }] };
+  const mutable = { ...options('edited-prefix', privateAccountB), onPayload: body => ({ ...body, input: [editable] }) };
+  await stream(model, context, mutable).result();
+  editable.content[0].text = 'Revised question';
+  await stream(model, context, mutable).result();
+  assert.equal(getOpenAICodexRequestDiagnostics('edited-prefix').at(-1).context, 'full',
+    'editing an object from the previous request cannot rewrite the prefix already sent over the socket');
   await stream(model, context, options('delta-session', privateAccountB)).result();
   await stream(model, { ...context, messages: [...context.messages, { role: 'user', content: 'private-follow-up', timestamp: clock }] }, options('delta-session', privateAccountB)).result();
   const delta = getOpenAICodexRequestDiagnostics('delta-session').at(-1);

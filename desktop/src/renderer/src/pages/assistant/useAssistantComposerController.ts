@@ -66,6 +66,7 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
         configurationThreadId,
         useSettingsDefaults = false,
         configurationLoading = false,
+        permissionLimit,
         resetStateToken = null,
         placement = 'bottom',
         onSend,
@@ -196,7 +197,6 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
     const [branchActionError, setBranchActionError] = useState<string | null>(null)
     const [selectedEffort, setSelectedEffort] = useState<AssistantComposerPreferenceEffort>(initialComposerSessionState.effort || fallbackComposerState.effort || 'medium')
     const [fastModeEnabled, setFastModeEnabled] = useState(initialComposerSessionState.fastModeEnabled ?? fallbackComposerState.fastModeEnabled ?? false)
-    const [isCompactFooter, setIsCompactFooter] = useState(compact)
     const [loadedSessionId, setLoadedSessionId] = useState<string | null>(normalizedSessionId)
     const textareaRef = useRef<HTMLTextAreaElement>(null)
     const filePickerRef = useRef<HTMLInputElement>(null)
@@ -214,6 +214,7 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
     const latestInlineMentionTagsRef = useRef(inlineMentionTags)
     const latestContextFilesRef = useRef(contextFiles)
     const warmedDraftKeyRef = useRef<string | null>(null)
+    const typedDraftKeyRef = useRef<string | null>(null)
 
     const [selectedModel, setSelectedModel] = useState(normalizeComposerDefaultModel(initialComposerSessionState.model || resolvedModel))
     const [selectedRuntimeMode, setSelectedRuntimeMode] = useState<AssistantRuntimeMode>(initialComposerSessionState.runtimeMode || baseRuntimeMode)
@@ -224,7 +225,7 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
     ), [])
     const publishConfiguration = useCallback((patch: Pick<AssistantUpdateSessionConfigurationInput, 'model' | 'runtimeMode' | 'effort' | 'codexServiceTier'>) => {
         // New/unconnected chats retain their local launch choices until Send.
-        if (isThinking || useSettingsDefaults || !normalizedSessionId || !configurationThreadId) return
+        if ((isThinking && patch.runtimeMode === undefined) || useSettingsDefaults || !normalizedSessionId || !configurationThreadId) return
         void configurationPublisher({ sessionId: normalizedSessionId, threadId: configurationThreadId, ...patch })
             .catch(error => {
                 const canonical = canonicalConfigurationRef.current
@@ -260,10 +261,11 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
     const chooseRuntimeMode = useCallback((value: SetStateAction<AssistantRuntimeMode>) => {
         const next = typeof value === 'function' ? value(selectedRuntimeMode) : value
         setSelectedRuntimeMode(next)
-        try { rememberComposerChoices({ ...readRememberedChoices(), runtimeMode: next }) } catch { onBlockedSend?.('Could not remember this permission mode.') }
-        void updateSettings({ assistantDefaultRuntimeMode: next })
-        if (next !== selectedRuntimeMode) publishConfiguration({ runtimeMode: next })
-    }, [publishConfiguration, selectedRuntimeMode, updateSettings, onBlockedSend])
+        if (useSettingsDefaults || !normalizedSessionId || !configurationThreadId) {
+            try { rememberComposerChoices({ ...readRememberedChoices(), runtimeMode: next }) } catch { onBlockedSend?.('Could not remember this permission mode.') }
+            void updateSettings({ assistantDefaultRuntimeMode: next })
+        } else if (next !== selectedRuntimeMode) publishConfiguration({ runtimeMode: next })
+    }, [publishConfiguration, selectedRuntimeMode, updateSettings, onBlockedSend, useSettingsDefaults, normalizedSessionId, configurationThreadId])
     const chooseEffort = useCallback((value: SetStateAction<AssistantComposerPreferenceEffort>) => {
         const next = typeof value === 'function' ? value(selectedEffort) : value
         setSelectedEffort(next)
@@ -392,6 +394,7 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
     useEffect(() => {
         if (!text.trim()) {
             warmedDraftKeyRef.current = null
+            typedDraftKeyRef.current = null
             return
         }
         if (!draftWarmKey || normalizedSessionId !== loadedSessionId || warmedDraftKeyRef.current === draftWarmKey) return
@@ -427,7 +430,6 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
 
     const syncComposerCursor = (element: HTMLTextAreaElement | null) => setComposerCursor(element?.selectionStart ?? 0)
     useAssistantComposerControllerEffects({
-        compact,
         creatingChat: props.creatingChat,
         acceptNewChatDraft: props.acceptNewChatDraft,
         resetStateToken,
@@ -456,7 +458,6 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
         initializedSessionIdRef,
         persistedSessionStateRef,
         persistTimeoutRef,
-        composerRootRef,
         modelDropdownRef,
         modelListRef,
         branchDropdownRef,
@@ -486,8 +487,7 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
         setShowTraitsDropdown,
         setShowBranchDropdown,
         setMentionCanScrollUp,
-        setMentionCanScrollDown,
-        setIsCompactFooter
+        setMentionCanScrollDown
     })
 
     // Restore the draft first, then apply the thread snapshot before paint.
@@ -546,10 +546,25 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
     })
     const selectedModelMetadata = availableModelOptions.find(model => model.id === selectedModel) ?? null
     const effectiveSpeed = resolveComposerSpeed(selectedModelMetadata, fastModeEnabled)
+    // Restored drafts, predictions and programmatic edits only warm the local
+    // worker. Only a real typing event may ask it to make a provider connection.
+    const onTypedDraft = (value: string, event: Event) => {
+        if (!onDraftStarted || !draftWarmKey || normalizedSessionId !== loadedSessionId ||
+            configurationLoading || disabled || isThinking || isSending || !selectedModel.startsWith('openai-codex/') ||
+            !/^\s*[^\s/]/.test(value) || (event.type !== 'compositionend' &&
+                !['insertText', 'insertCompositionText'].includes((event as InputEvent).inputType))) return
+        const routeKey = `${draftWarmKey}:${selectedModel}:${effectiveSpeed}`
+        if (typedDraftKeyRef.current === routeKey) return
+        typedDraftKeyRef.current = routeKey
+        warmedDraftKeyRef.current = draftWarmKey
+        const speed = composerServiceTier(effectiveSpeed)
+        onDraftStarted({ model: selectedModel, codexServiceTier: speed === 'fast' ? 'priority' : speed || 'default' })
+    }
     const handlers = createAssistantComposerHandlers({
         startInNewWorktree: placement === 'center' && isGitRepo && startInNewWorktree,
         disabled,
         disabledReason,
+        configurationLoading,
         allowEmptySubmit,
         isConnected,
         isSending,
@@ -654,7 +669,7 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
                 return { id: `mention_${tag.id}`, path: tag.path, name: tag.label,
                     kind: meta.category === 'image' ? 'image' : meta.category === 'code' ? 'code' : 'file', source: 'manual' }
             })
-            const blocked = disabled || !isConnected || isSending
+            const blocked = configurationLoading || disabled || !isConnected || isSending
                 || (!modelsLoading && modelOptions && selectedModel && !modelOptions.some(option => option.id === selectedModel))
                 || !effortOptions.includes(selectedEffort)
             const options = {
@@ -743,7 +758,7 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
         loadedSessionId,
         disabled,
         allowEmptySubmit,
-        selectionUnavailableReason: !modelsLoading && modelOptions && selectedModel && !modelOptions.some(option => option.id === selectedModel)
+        selectionUnavailableReason: configurationLoading ? null : !modelsLoading && modelOptions && selectedModel && !modelOptions.some(option => option.id === selectedModel)
             ? 'Selected model unavailable. Choose a model to send.' : !effortOptions.includes(selectedEffort) ? 'Selected effort unavailable for this model.' : null,
         placement,
         isConnected,
@@ -837,7 +852,6 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
         effortOptions,
         fastModeEnabled,
         setFastModeEnabled: chooseSpeed,
-        isCompactFooter,
         textareaRef,
         filePickerRef,
         composerRootRef,
@@ -852,11 +866,13 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
         setSelectedModel: chooseModel,
         selectedModelLabel,
         configurationLoading,
+        permissionLimit,
         openCodeSpeeds,
         selectedModelInputModes: typeof selectedModelOption === 'string' ? undefined : selectedModelOption.inputModes,
         selectedModelContextWindow: availableModelOptions.find((model) => model.id === selectedModel)?.contextWindow ?? null,
         selectedModelMetadata,
         effectiveSpeed,
+        onTypedDraft,
         latestModelId,
         filteredModelOptions,
         setActiveModelIndex,

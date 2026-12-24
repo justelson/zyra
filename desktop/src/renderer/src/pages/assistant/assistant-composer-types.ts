@@ -1,5 +1,5 @@
 import type { AssistantSpeedPreference } from './assistant-model-groups'
-import type { AssistantChatScopeRoot, AssistantInteractionMode, AssistantModelInfo, AssistantReasoningEffort, AssistantRuntimeMode, AssistantTurnUsage, AssistantVoiceExecutionConfiguration } from '@shared/assistant/contracts'
+import type { AssistantChatScopeRoot, AssistantInteractionMode, AssistantModelInfo, AssistantReasoningEffort, AssistantRuntimeMode, AssistantTurnUsage, AssistantDraftRoute, AssistantVoiceExecutionConfiguration } from '@shared/assistant/contracts'
 import type { AssistantBusyMessageMode } from '@/lib/settings'
 import type { AssistantComposerQueueState } from './AssistantComposerQueue'
 import type { AssistantProjectChoice } from './assistant-project-choices'
@@ -65,10 +65,11 @@ export type AssistantComposerProps = {
     configurationThreadId?: string | null
     useSettingsDefaults?: boolean
     configurationLoading?: boolean
+    permissionLimit?: import('@shared/assistant/contracts/runtime').AssistantPermissionLimit
     resetStateToken?: string | null
     placement?: 'bottom' | 'center'
     onSend: (prompt: string, contextFiles: ComposerContextFile[], options: AssistantComposerSendOptions) => Promise<boolean>
-    onDraftStarted?: () => void
+    onDraftStarted?: (route?: AssistantDraftRoute) => void
     onStop?: () => Promise<void> | void
     isStopping?: boolean
     canContinue?: boolean

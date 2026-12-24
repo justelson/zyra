@@ -9,6 +9,16 @@ function toolHandler(options) {
 
 assert.equal(describeZyraToolPermission({ toolName: 'read', input: { path: 'README.md' } }), null, 'read-only tools should not prompt');
 assert.equal(describeZyraToolPermission({ toolName: 'browser_control', input: {} }), null, 'browser control keeps its dedicated capability broker');
+{
+  let requests = 0;
+  const check = toolHandler({ getPermissionMode: () => 'approval-required', requestPermission: async () => ++requests === 1 ? 'decline' : 'acceptOnce' });
+  const action = { toolName: 'bash', input: { command: 'echo test' } };
+  assert.equal(await check({ toolName: 'read', input: { path: 'README.md' } }), undefined);
+  assert.equal(requests, 0);
+  assert.equal((await check(action))?.block, true);
+  assert.equal(await check(action), undefined, 'Supervised permits an action after an explicit approval');
+  assert.equal(requests, 2);
+}
 const mcpPermission = describeZyraToolPermission({ toolName: 'plugin_mcp', input: { action: 'call', pluginId: 'p', server: 's', tool: 'write', arguments: { token: 'secret' } } });
 assert.equal(describeZyraToolPermission({ toolName: 'plugin_mcp', input: { action: 'servers' } }), null, 'listing pinned servers does not start a connection');
 assert.equal(mcpPermission.grantKey, 'plugin_mcp:p:s:call:write');
@@ -96,6 +106,66 @@ const allowForSession = toolHandler({
 assert.equal(await allowForSession({ toolName: 'write', input: { path: 'src/a.ts' } }), undefined);
 assert.equal(await allowForSession({ toolName: 'write', input: { path: 'src/b.ts' } }), undefined);
 assert.equal(sessionRequests, 1, 'session grants should be bounded to the same tool, request type, and project');
+
+{
+  let requests = 0;
+  const gate = createZyraPermissionGateExtension({
+    project: process.cwd(),
+    getPermissionMode: () => 'approval-required',
+    requestPermission: async request => {
+      requests++;
+      assert.equal(request.grantLabel, 'Allow this exact command for this chat');
+      return 'acceptForSession';
+    },
+  });
+  const grant = gate.commandGrants;
+  const run = gate.handlers.get('tool_call')[0];
+  const command = (text, input = {}, childAgent) => run({ toolName: 'bash', input: { command: text, ...input }, childAgent });
+  await command('echo local');
+  await command('echo local');
+  assert.equal(requests, 1);
+  await command('echo different');
+  await command('echo local', { cwd: 'other' });
+  await command('echo  local');
+  assert.equal(requests, 4, 'only an exact command and identical execution options reuse approval');
+  const actor = { id: 'scoped-child', chatRevision: 1 };
+  await command('echo local', {}, actor);
+  assert.equal(requests, 5, 'an approval cannot cross from parent to child');
+  const { commands } = grant.review();
+  assert.equal(commands.length, 4);
+  assert.equal(grant.review(actor.id).commands.length, 1);
+  assert.throws(() => grant.review(actor.id, commands[0].id), /no longer active/);
+  assert.equal(grant.review(undefined, commands[0].id).commands.length, 3);
+  await command('echo local');
+  assert.equal(requests, 6, 'removing this approval asks again');
+  await command('echo different');
+  assert.equal(requests, 6, 'unrelated approvals remain valid');
+  grant.reset();
+  assert.deepEqual(grant.review(), { commands: [] });
+  assert.deepEqual(grant.review(actor.id), { commands: [] });
+  await command('echo different');
+  assert.equal(requests, 7);
+}
+
+{
+  // A reply can outlive a permission change even if the user goes back
+  // to Supervised before the next request arrives.
+  let resolveApproval;
+  const gate = createZyraPermissionGateExtension({
+    project: process.cwd(),
+    getPermissionMode: () => 'approval-required',
+    requestPermission: () => new Promise(resolve => { resolveApproval = resolve; }),
+  });
+  const run = gate.handlers.get('tool_call')[0];
+  for (const childAgent of [undefined, { id: 'worker', chatRevision: 4 }]) {
+    const pending = run({ toolName: 'bash', input: { command: 'echo later' }, childAgent });
+    gate.commandGrants.reset(childAgent?.id);
+    resolveApproval('acceptForSession');
+    assert.equal(await pending, undefined, 'the specific request was approved');
+    assert.deepEqual(gate.commandGrants.review(childAgent?.id).commands, [],
+      'an old prompt cannot restore remembered commands after a mode change');
+  }
+}
 
 let editsOnlyRequests = 0;
 const editsOnly = toolHandler({

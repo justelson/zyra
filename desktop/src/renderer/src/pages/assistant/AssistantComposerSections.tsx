@@ -5,12 +5,12 @@ import { reasoningChoiceLabel } from '@shared/assistant/reasoning-efforts'
 import { AssistantQuestionTransition as ComposerControlsTransition } from './AssistantQuestionTransition'
 import { AnchoredNativeOverlay } from '@/components/ui/AnchoredNativeOverlay'
 import { getOverlayOwnerRect } from '@/components/ui/native-overlay-events'
-import { addOverlayEventListener, isOverlayEventInside } from '@/components/ui/native-overlay-portal'
-import { memo, useCallback, useEffect, useContext, useLayoutEffect, useRef, useState, type CSSProperties, type Dispatch, type RefObject, type SetStateAction } from 'react'
+import { AssistantPermissionPicker } from './AssistantPermissionPicker'
+import { memo, useCallback, useEffect, useContext, useLayoutEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react'
 import { AnimatedHeight } from '@/components/ui/AnimatedHeight'
 import { FileEntryIcon } from '@/components/ui/FileEntryIcon'
 import { cn } from '@/lib/utils'
-import { TimerReset, AudioLines, Check, ChevronDown, ChevronUp, FilePenLine, GitBranch, Loader2, Lock, LockOpen, Mic, RotateCw, ShieldCheck, Square, X } from 'lucide-react'
+import { TimerReset, AudioLines, ChevronDown, ChevronUp, GitBranch, Loader2, Mic, RotateCw, Square, X } from 'lucide-react'
 import { RouteMark, SpeedBolt } from './RouteMark'
 import type { AssistantRuntimeMode } from '@shared/assistant/contracts'
 import { formatAssistantModelLabel } from './assistant-model-labels'
@@ -25,23 +25,6 @@ import { AssistantAttachmentPill } from './AssistantAttachmentCards'
 import { AssistantComposerAttachment } from './AssistantComposerAttachment'
 import { AssistantComposerMenuSurface, ComposerMenuContext } from './AssistantComposerMenuSurface'
 import { AssistantCitationChip } from './AssistantCitationChip'
-
-const ASSISTANT_ACCESS_OPTIONS: Array<{
-    mode: AssistantRuntimeMode
-    label: string
-    shortLabel: string
-    pillWidth: string
-    description: string
-    pillClass: string
-    accentClass: string
-    selectedMenuClass: string
-    icon: typeof Lock
-}> = [
-    { mode: 'approval-required', label: 'Supervised', shortLabel: 'Supervised', pillWidth: '104px', description: 'Ask before commands, edits, and control.', pillClass: 'border-emerald-400/35 bg-emerald-500/[0.13] text-emerald-100 hover:bg-emerald-500/[0.18]', accentClass: 'text-emerald-300', selectedMenuClass: 'bg-emerald-500/[0.09]', icon: Lock },
-    { mode: 'auto-review', label: 'Auto review', shortLabel: 'Auto', pillWidth: '68px', description: 'Review automatically; ask when risk is unclear.', pillClass: 'border-sky-400/35 bg-sky-500/[0.13] text-sky-100 hover:bg-sky-500/[0.18]', accentClass: 'text-sky-300', selectedMenuClass: 'bg-sky-500/[0.09]', icon: ShieldCheck },
-    { mode: 'edits-only', label: 'Edits only', shortLabel: 'Edits', pillWidth: '72px', description: 'Allow project edits; ask for commands and control.', pillClass: 'border-amber-400/35 bg-amber-500/[0.13] text-amber-100 hover:bg-amber-500/[0.18]', accentClass: 'text-amber-300', selectedMenuClass: 'bg-amber-500/[0.09]', icon: FilePenLine },
-    { mode: 'full-access', label: 'Full access', shortLabel: 'Full', pillWidth: '64px', description: 'Run routine tools directly. Protected changes ask a question before they run.', pillClass: 'border-rose-400/35 bg-rose-500/[0.13] text-rose-100 hover:bg-rose-500/[0.18]', accentClass: 'text-rose-300', selectedMenuClass: 'bg-rose-500/[0.09]', icon: LockOpen }
-]
 
 export const ComposerAttachmentsShelf = memo(function ComposerAttachmentsShelf({
     contextFiles,
@@ -287,10 +270,11 @@ function speedLabel(speed: AssistantSpeedPreference) {
 }
 
 export const ComposerFooterControls = memo(function ComposerFooterControls({
-    isCompactFooter,
     forceSingleRow = false,
     placement = 'bottom',
     controlsLocked = false,
+    permissionLocked = controlsLocked,
+    permissionContext,
     configurationLoading = false,
     lockedModelSummary,
     modelDropdownRef,
@@ -314,16 +298,18 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
     serviceTiers,
     setFastModeEnabled,
     selectedRuntimeMode,
+    permissionLimit,
     setSelectedRuntimeMode,
     isConnected = true,
     isConnecting = false,
     reconnectPending = false,
     onReconnect,
 }: {
-    isCompactFooter: boolean
     forceSingleRow?: boolean
     placement?: 'bottom' | 'center'
     controlsLocked?: boolean
+    permissionLocked?: boolean
+    permissionContext?: string | null
     configurationLoading?: boolean
     lockedModelSummary?: string
     modelDropdownRef: RefObject<HTMLDivElement | null>
@@ -354,6 +340,7 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
     selectedInteractionMode: string
     setSelectedInteractionMode: Dispatch<SetStateAction<any>>
     selectedRuntimeMode: AssistantRuntimeMode
+    permissionLimit?: import('@shared/assistant/contracts/runtime').AssistantPermissionLimit
     setSelectedRuntimeMode: Dispatch<SetStateAction<AssistantRuntimeMode>>
     displayedProfile: string
     zyraProfile?: 'concise' | 'friendly' | 'direct' | 'thoughtful' | 'playful'
@@ -368,12 +355,10 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
     const [controlsReady, setControlsReady] = useState(false)
     const handleControlsReady = useCallback(() => setControlsReady(true), [])
     const controlsVisible = showTraitsDropdown && controlsMotion.open && controlsReady
-    const [showAccessMenu, setShowAccessMenu] = useState(false)
     const [startWithSearch, setStartWithSearch] = useState(false)
     const modelScrollPositions = useRef(new Map<string, number>())
     const modelPanelRef = useRef<HTMLDivElement>(null)
     const modelRouteRef = useRef<HTMLButtonElement | null>(null)
-    const accessMenuRef = useRef<HTMLDivElement | null>(null)
     const selectedModelText = formatAssistantModelLabel(selectedModelLabel)
     const pickerId = openCodeSpeeds?.standard ?? selectedModel
     const fastModeEnabled = openCodeSpeeds
@@ -407,8 +392,6 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
         ? 'var(--color-text-dark)'
         : 'var(--accent-primary)'
     const traitsMenuOpensDown = placement === 'center'
-    const selectedAccess = ASSISTANT_ACCESS_OPTIONS.find((option) => option.mode === selectedRuntimeMode) || ASSISTANT_ACCESS_OPTIONS[0]
-    const SelectedAccessIcon = selectedAccess.icon
 
     const menuPanelClass = 'overflow-hidden rounded-xl border border-[color-mix(in_srgb,var(--color-text)_16%,transparent)] bg-[var(--surface-floating)] p-1.5 text-[13px] text-sparkle-text shadow-[0_18px_48px_rgba(0,0,0,0.22),inset_0_1px_0_color-mix(in_srgb,var(--color-text)_5%,transparent)] backdrop-blur-xl'
     const connectionPillState = isConnected || reconnectPending || isConnecting
@@ -469,22 +452,6 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
         return () => window.removeEventListener('resize', fitModelPanel)
     }, [activeSubmenu, controlsReady, fitModelPanel])
 
-    useEffect(() => {
-        if (!showAccessMenu) return
-        const closeOnPointerDown = (event: PointerEvent) => {
-            if (!isOverlayEventInside(event, accessMenuRef.current)) setShowAccessMenu(false)
-        }
-        const closeOnEscape = (event: KeyboardEvent) => {
-            if (event.key === 'Escape') setShowAccessMenu(false)
-        }
-        const removePointer = addOverlayEventListener('pointerdown', closeOnPointerDown)
-        const removeKey = addOverlayEventListener('keydown', closeOnEscape)
-        return () => {
-            removePointer()
-            removeKey()
-        }
-    }, [showAccessMenu])
-
     if (configurationLoading) return (
         <div role="status" aria-label="Loading chat settings" className="flex h-7 min-w-0 flex-1 items-center justify-between gap-3 motion-safe:animate-pulse">
             <span className="h-5 w-20 rounded-full bg-[var(--surface-hover)]" />
@@ -492,65 +459,16 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
         </div>
     )
     return (
-        <div className={cn('flex min-w-0 flex-1 flex-nowrap items-center justify-start text-[14px]', forceSingleRow ? 'gap-1' : 'gap-1.5 max-[520px]:gap-1', isCompactFooter ? 'overflow-visible' : 'overflow-visible')}>
-            <div ref={accessMenuRef} className="relative shrink-0">
-                {showAccessMenu ? (
-                    <AnchoredNativeOverlay enabled={true} browserZIndex={180}><div
-                        role="menu"
-                        aria-label="Permission mode"
-                        className={cn(
-                            'absolute left-0 z-[180] w-[226px] overflow-hidden rounded-xl border border-[color-mix(in_srgb,var(--color-text)_16%,transparent)] bg-[var(--surface-floating)] p-1.5 text-[12px] text-sparkle-text shadow-[0_18px_48px_rgba(0,0,0,0.24)] backdrop-blur-xl animate-in fade-in duration-150',
-                            traitsMenuOpensDown ? 'top-[36px] slide-in-from-top-1' : 'bottom-[36px] slide-in-from-bottom-1'
-                        )}
-                    >
-                        {ASSISTANT_ACCESS_OPTIONS.map((option) => {
-                            const Icon = option.icon
-                            const selected = option.mode === selectedRuntimeMode
-                            return (
-                                <button
-                                    key={option.mode}
-                                    type="button"
-                                    role="menuitemradio"
-                                    aria-checked={selected}
-                                    onClick={() => {
-                                        setShowAccessMenu(false)
-                                        setSelectedRuntimeMode(option.mode)
-                                    }}
-                                    className={cn(
-                                        'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-primary)]',
-                                        selected && option.selectedMenuClass
-                                    )}
-                                >
-                                    <Icon size={14} className={cn('shrink-0', option.accentClass)} />
-                                    <span className="min-w-0 flex-1">
-                                        <span className="block font-medium text-sparkle-text">{option.label}</span>
-                                        <span className="block truncate text-[10px] text-sparkle-text-dark">{option.description}</span>
-                                    </span>
-                                    {selected ? <Check size={14} className={cn('shrink-0', option.accentClass)} /> : null}
-                                </button>
-                            )
-                        })}
-                    </div></AnchoredNativeOverlay>
-                ) : null}
-                <button
-                    type="button"
-                    disabled={controlsLocked}
-                    aria-haspopup="menu"
-                    aria-expanded={showAccessMenu}
-                    onClick={() => setShowAccessMenu((open) => !open)}
-                    aria-label={`${selectedAccess.label} permission mode`}
-                    style={{ '--assistant-access-expanded-width': selectedAccess.pillWidth } as CSSProperties}
-                    className={cn(
-                        'assistant-composer-footer-access-control inline-flex h-7 shrink-0 items-center justify-center gap-1.5 overflow-hidden rounded-full border px-2.5 text-[12px] font-medium transition-[width,height,padding,gap,color,background-color,border-color]',
-                        selectedAccess.pillClass,
-                        controlsLocked && 'cursor-not-allowed opacity-45'
-                    )}
-                    title={selectedAccess.label}
-                >
-                    <SelectedAccessIcon className="assistant-composer-footer-access-icon" />
-                    <span className="assistant-composer-footer-access-label">{selectedAccess.shortLabel}</span>
-                </button>
-            </div>
+        <div className={cn('flex min-w-0 flex-1 flex-nowrap items-center justify-start text-[14px]', forceSingleRow ? 'gap-1' : 'gap-1.5 max-[520px]:gap-1', 'overflow-visible')}>
+            <AssistantPermissionPicker
+                key={permissionContext}
+                threadId={permissionContext}
+                mode={selectedRuntimeMode}
+                limit={permissionLimit}
+                opensDown={traitsMenuOpensDown}
+                disabled={permissionLocked}
+                onChange={setSelectedRuntimeMode}
+            />
             <div className="relative ml-auto flex min-w-0 max-w-full justify-end" ref={traitsDropdownRef}>
                 {controlsMotion.present ? <AnchoredNativeOverlay browserZIndex={170} autoFocus={showTraitsDropdown} onReady={handleControlsReady} onBoundsChange={fitModelPanel}><div
                     data-composer-controls-motion

@@ -182,13 +182,16 @@ assert.match(
     /shouldSnapRendererPresentation[\s\S]*?assistantStreamPresentation\.getSnapshot\(channel, streamId\)/,
     'visible text must read the latest stream snapshot when hidden presentation is reconciled'
 )
+// Startup has its own bounded scrollTop fallback before presenting a new
+// viewport. Only inspect the resume effect for this hidden-stream contract.
+const resumeEffect = assistantVirtualTimelineSource.match(/const shouldSnap = shouldSnapRendererPresentation\([\s\S]*?\n    \}, \[/)?.[0] || ''
 assert.match(
-    assistantVirtualTimelineSource,
+    resumeEffect,
     /shouldSnapRendererPresentation[\s\S]*?clearCompletionEndFollow\(\)[\s\S]*?cancelEndAlignment\(\)[\s\S]*?scrollToEnd\(\{ animated: false \}\)/,
     'hidden timeline presentation collapses pending follow work into one non-animated end alignment'
 )
 assert.equal(
-    assistantVirtualTimelineSource.includes('scrollElement.scrollTop ='),
+    resumeEffect.includes('scrollElement.scrollTop ='),
     false,
     'hidden reconciliation leaves viewport ownership with LegendList'
 )
@@ -219,8 +222,13 @@ assert.match(
 )
 assert.match(
     readFileSync(new URL('../src/main/browser-view-manager.ts', import.meta.url), 'utf8'),
-    /backgroundThrottling: false/,
-    'main-owned Browser pages retain their existing background execution policy'
+    /backgroundThrottling: true/,
+    'idle Browser pages should be throttled while hidden'
+)
+assert.match(
+    readFileSync(new URL('../src/main/browser-view-presentation.ts', import.meta.url), 'utf8'),
+    /controlViewportListeners\.size[\s\S]*?setBackgroundThrottling\(false\)[\s\S]*?setBackgroundThrottling\(true\)/,
+    'active browser control temporarily removes idle throttling and restores it on release'
 )
 
 const visibilitySource = new FakeRendererVisibilitySource()

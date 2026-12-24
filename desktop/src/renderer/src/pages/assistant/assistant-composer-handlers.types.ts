@@ -17,6 +17,7 @@ type SetInlineMentionTagsState = Dispatch<SetStateAction<InlineMentionTag[]>>
 export type AssistantComposerHandlersArgs = {
     disabled: boolean
     disabledReason?: AssistantComposerDisabledReason | null
+    configurationLoading?: boolean
     allowEmptySubmit: boolean
     isConnected: boolean
     isSending: boolean

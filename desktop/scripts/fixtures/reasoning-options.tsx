@@ -5,6 +5,7 @@ import { useRef } from 'react'
 import { useAssistantComposerPlacementMotion } from '../../src/renderer/src/pages/assistant/useAssistantComposerPlacementMotion'
 import { flushSync } from 'react-dom'
 import { SettingsProvider, loadSettings } from '../../src/renderer/src/lib/settings'
+import { applyAppearanceMotionRate } from '../../src/renderer/src/lib/settings-motion'
 import { useAssistantComposerController } from '../../src/renderer/src/pages/assistant/useAssistantComposerController'
 import { useComposerConfigurationSequence } from '../../src/renderer/src/pages/assistant/useComposerConfigurationSequence'
 import { ComposerFooterControls } from '../../src/renderer/src/pages/assistant/AssistantComposerSections'
@@ -53,6 +54,68 @@ const sent: any[] = []
     secrets: { migrateLegacyHostedAiKeys: async () => ({ success: false }) },
 }
 rememberComposerChoices({ model: first, effort: 'high', runtimeMode: 'approval-required' })
+// Use the actual composer menu after a saved chat's selection is confirmed.
+async function checkMotionRate() {
+    const target = document.body.appendChild(document.createElement('div'))
+    const animation = target.animate([{ opacity: 0 }, { opacity: 1 }], 5000)
+    const read = target.getAnimations.bind(target)
+    let scans = 0
+    target.getAnimations = options => { scans++; return read(options) }
+    let reset = applyAppearanceMotionRate(1.5)
+    try {
+        check(animation.playbackRate === 1.5, 'custom speed updates existing animations')
+        target.dispatchEvent(new Event('transitionrun'))
+        await Promise.resolve()
+        check(scans === 1, 'custom speed tracks new transitions')
+        reset()
+        reset = applyAppearanceMotionRate(1)
+        check(animation.playbackRate === 1, 'normal speed resets active animations')
+        target.dispatchEvent(new Event('transitionrun'))
+        target.dispatchEvent(new Event('animationstart'))
+        await Promise.resolve()
+        check(scans === 1, 'normal speed avoids layout scans for new animations')
+    } finally {
+        reset()
+        animation.cancel()
+        target.remove()
+    }
+}
+
+async function checkPermissionPicker() {
+    const bridge = (window as any).devscope
+    const prior = bridge.assistant
+    const calls: [string, string | undefined][] = []
+    bridge.assistant = { ...prior, permissionCommands: async (id: string, forgetId?: string) => {
+        calls.push([id, forgetId])
+        return forgetId ? [] : [{ id: 'saved-command', command: 'npm run test:unit' }]
+    } }
+    try {
+        const trigger = document.querySelector<HTMLButtonElement>('.assistant-composer-footer-access-control')!
+        check(trigger && !trigger.disabled, 'saved chat can open permissions before the worker finishes connecting')
+        flushSync(() => trigger.click())
+        await wait(() => Boolean(document.querySelector('[aria-label="Permission mode"] [role="menuitem"]')), 'remembered command is available')
+        const items = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Permission mode"] [role="menuitemradio"]')]
+        check(items.map(item => item.textContent).join('|') === 'Supervised|Auto review|Edits only|Full access', 'only the four permission choices are offered')
+        const hint = document.querySelector<HTMLElement>('[data-permission-info]')!
+        for (const item of items) {
+            item.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }))
+            await sleep()
+            check(hint.getBoundingClientRect().height <= 17 && hint.scrollWidth <= hint.clientWidth + 1, 'one line of permission help without clipping')
+        }
+        check(controller.selectedRuntimeMode === 'edits-only', 'previewing a permission does not select it')
+        document.querySelector<HTMLButtonElement>('[aria-label="Permission mode"] [role="menuitem"]')!.click()
+        const forget = '[aria-label="Forget approval for npm run test:unit"]'
+        await wait(() => Boolean(document.querySelector(forget)), 'show the exact approved command')
+        document.querySelector<HTMLButtonElement>(forget)!.click()
+        await wait(() => calls.length === 2 && Boolean(document.querySelector('[aria-label="Permission mode"]')), 'forget returns to modes when no approvals remain')
+        check(calls.every(([id]) => id === 'speed-thread') && calls[1]?.[1] === 'saved-command', 'revoke only in the active conversation')
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+        await wait(() => trigger.getAttribute('aria-expanded') === 'false', 'Escape closes the menu')
+    } finally {
+        bridge.assistant = prior
+    }
+}
+
 function Fixture() {
     const sequence = useComposerConfigurationSequence(sessionId, threadId ?? null, requestId, selecting, confirmConfiguration)
     const configurationLoading = sequence === null || snapshotSequence < sequence
@@ -65,7 +128,8 @@ function Fixture() {
     })
     return <div ref={pane} style={{ padding: 24, marginTop: centered ? 40 : 220, boxSizing: 'border-box', width: 'min(100%, 650px)' }}>
         <textarea ref={controller.textareaRef} value={controller.text} onChange={event => controller.setText(event.target.value)} />
-        <ComposerFooterControls {...controller as any} placement="bottom" fastModeEnabled={controller.effectiveSpeed} serviceTiers={controller.selectedModelMetadata?.serviceTiers} />
+        <ComposerFooterControls {...controller as any} placement="bottom" permissionContext={controller.configurationThreadId}
+            permissionLocked={controller.capabilities.controlsLocked} fastModeEnabled={controller.effectiveSpeed} serviceTiers={controller.selectedModelMetadata?.serviceTiers} />
         <ComposerSendButton disabled={controller.capabilities.sendDisabled || Boolean(controller.selectionUnavailableReason)}
             isConnected isThinking={working} canSend={controller.capabilities.canSend}
             onStop={() => { stopped++ }} onSend={() => void controller.handleSend()} />
@@ -74,6 +138,7 @@ function Fixture() {
 }
 const render = () => flushSync(() => root.render(<SettingsProvider><Fixture /></SettingsProvider>))
 ;(window as any).verifyReasoning = (async () => {
+    await checkMotionRate()
     render(); await wait(() => controller.selectedEffort === 'high', 'initial choice remains exact')
     flushSync(() => controller.setSelectedModel(second))
     await wait(() => controller.selectedEffort === 'default' && !controller.selectionUnavailableReason, 'model switch defaults without inventing an effort')
@@ -165,6 +230,7 @@ const render = () => flushSync(() => root.render(<SettingsProvider><Fixture /></
     check(hidden(), 'confirmation ahead of the renderer cannot expose stale settings')
     activeModel = first; activeEffort = 'high'; mode = 'edits-only'; latestTurnSpeed = 'ultrafast'; snapshotSequence = 12; render()
     check(!controller.configurationLoading && controller.effectiveSpeed === 'ultrafast' && controller.selectedRuntimeMode === mode && controller.selectedModel === first, 'first visible controls use confirmed settings together')
+    await checkPermissionPicker()
     activeModel = unknown; activeEffort = 'default'; mode = 'edits-only'
     render()
     const readyBeforeConnection = controller.selectedModel === unknown && controller.selectedRuntimeMode === mode && controller.selectedEffort === 'default'
@@ -183,6 +249,13 @@ const render = () => flushSync(() => root.render(<SettingsProvider><Fixture /></
     check(!controller.configurationLoading && controller.effectiveSpeed === true && controller.selectedModel === first, 'first send preserves confirmed draft model and speed without a loading frame')
     threadId = undefined; defaults = true; sessionId = 'other-history'; render()
     check(!pane.getAnimations().length, 'opening saved history does not animate from the previous chat')
+    const rect = pane.getBoundingClientRect.bind(pane)
+    let paneReads = 0
+    pane.getBoundingClientRect = () => { paneReads++; return rect() }
+    sessionId = 'second-history'; render()
+    render()
+    check(paneReads === 0, 'switching between docked chats does not force synchronous placement measurements')
+    pane.getBoundingClientRect = rect
     check(readyBeforeConnection, 'known thread settings appear without waiting for a connection')
     const trigger = document.querySelector('.assistant-composer-footer-model-summary')!.closest('button')!
     check(trigger.querySelector('.assistant-composer-footer-model-label') && trigger.querySelector('svg') && trigger.querySelector('.font-semibold'), 'provider, model, effort and chevron share one trigger')

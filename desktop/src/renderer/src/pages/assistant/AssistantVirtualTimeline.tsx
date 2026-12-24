@@ -26,6 +26,7 @@ import {
     type AssistantTimelineScrollMode
 } from './assistant-timeline-scroll-policy'
 import {
+    measuredInitialHistoryLength,
     normalizeAssistantHistoryWheelDelta,
     resolveAssistantInitialHistoryBackfill,
     shouldRevealAssistantInitialHistory,
@@ -327,7 +328,7 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
             for (const row of renderedRows) { const bounds = row.getBoundingClientRect(); top = Math.min(top, bounds.top); bottom = Math.max(bottom, bounds.bottom) }
             // A short fully mounted window has real geometry; do not reveal it
             // based on Legend's earlier item-height estimates.
-            contentLength = Math.min(contentLength, Math.max(0, bottom - top) + 44)
+            contentLength = measuredInitialHistoryLength(contentLength, Math.max(0, bottom - top) + 44, props.contentInsetEndAdjustment)
         }
         const initialHistory = {
             initialLayoutReady: initialHistoryBackfillReadyRef.current,
@@ -374,8 +375,9 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
         })
     }, [
         props.hasOlder,
-        props.rows.length,
+        props.rows,
         props.listRef,
+        props.contentInsetEndAdjustment,
         props.loadOlderError,
         props.loadingOlder,
         props.onLoadOlder,
@@ -395,25 +397,17 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
         })
     }, [props.windowKey])
 
-    const scheduleInitialPresentation = useCallback(() => {
+    // Legend's onLoad is already a measurement signal. Resolve the initial
+    // viewport and any missing history in that pass. A recycled list may
+    // skip onLoad on a window switch, so keep one cancellable frame as a
+    // fallback. The separate tail check still guards against layout shifts.
+    const measureInitialWindow = useCallback(() => {
+        if (activeWindowKeyRef.current !== props.windowKey || settledWindowKeyRef.current === props.windowKey) return
         cancelStartupAlignment()
-        const targetWindowKey = props.windowKey
-        const onInitialLayout = props.onInitialLayout
-        startupAlignmentFrameRef.current = window.requestAnimationFrame(() => {
-            startupAlignmentFrameRef.current = null
-            if (
-                activeWindowKeyRef.current !== targetWindowKey
-                || settledWindowKeyRef.current === targetWindowKey
-            ) return
-            startupAlignmentFrameRef.current = window.requestAnimationFrame(() => {
-                startupAlignmentFrameRef.current = null
-                if (activeWindowKeyRef.current !== targetWindowKey) return
-                initialHistoryBackfillReadyRef.current = true
-                scheduleInitialHistoryBackfillCheck()
-                settleInitialPresentation(targetWindowKey, onInitialLayout)
-            })
-        })
-    }, [cancelStartupAlignment, props.listRef, props.onInitialLayout, props.windowKey, scheduleInitialHistoryBackfillCheck, settleInitialPresentation])
+        initialHistoryBackfillReadyRef.current = true
+        settleInitialPresentation(props.windowKey, props.onInitialLayout)
+        requestInitialHistoryBackfillRef.current(props.windowKey)
+    }, [cancelStartupAlignment, props.onInitialLayout, props.windowKey, settleInitialPresentation])
 
     const interruptNavigation = useCallback(() => {
         if (!scrollElement) return
@@ -596,6 +590,7 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
     }, [props.loadNewerError, props.loadingNewer, props.onLoadNewer, props.windowKey, readViewport, requestNewerPage])
 
     const handleInitialLoad = useCallback(() => {
+        if (activeWindowKeyRef.current !== props.windowKey) return
         const now = performance.now()
         previousScrollTopRef.current = props.scrollContainerRef?.current?.scrollTop || 0
         previousScrollSampleAtRef.current = now
@@ -606,17 +601,15 @@ export const AssistantVirtualTimeline = memo(function AssistantVirtualTimeline(p
         if (!userNavigationAwayRef.current) {
             updateScrollMode('following-end')
         }
-        initialHistoryBackfillReadyRef.current = true
-        scheduleInitialHistoryBackfillCheck()
-        scheduleInitialPresentation()
-    }, [props.scrollContainerRef, scheduleInitialHistoryBackfillCheck, scheduleInitialPresentation, updateScrollMode])
+        measureInitialWindow()
+    }, [props.scrollContainerRef, props.windowKey, measureInitialWindow, updateScrollMode])
 
     useLayoutEffect(() => {
         if (settledWindowKeyRef.current === props.windowKey) return
         cancelInitialHistoryBackfillCheck()
-        scheduleInitialPresentation()
+        startupAlignmentFrameRef.current = window.requestAnimationFrame(measureInitialWindow)
         return cancelStartupAlignment
-    }, [cancelInitialHistoryBackfillCheck, cancelStartupAlignment, props.windowKey, scheduleInitialPresentation])
+    }, [cancelInitialHistoryBackfillCheck, cancelStartupAlignment, props.windowKey, measureInitialWindow])
 
     useLayoutEffect(() => {
         if (

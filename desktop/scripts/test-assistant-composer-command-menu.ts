@@ -237,12 +237,19 @@ assert.match(mainPromptResourcesSource, /if \(forceRefresh\) promptResourceCache
 assert.match(composerSource, /PROMPT_RESOURCE_CACHE_MAX_PROJECTS = 24/, 'renderer discovery cache cannot grow across unbounded project keys')
 assert.match(composerSectionsSource, /relative inline-flex h-7 w-fit min-w-0 max-w-full/, 'the model and speed trigger must not claim the footer spacer as a click target')
 assert.match(rendererStylesSource, /\.assistant-composer-footer-access-control\s*\{[\s\S]*?width:\s*var\(--assistant-access-expanded-width\);/, 'permission pill widths remain state-driven so transitions can interpolate')
-assert.match(composerSectionsSource, /transition-\[width,height,padding,gap,color,background-color,border-color\]/, 'permission mode changes must animate the pill width')
+const permissionPickerSource = readFileSync(new URL('../src/renderer/src/pages/assistant/AssistantPermissionPicker.tsx', import.meta.url), 'utf8')
+assert.match(composerSectionsSource, /<AssistantPermissionPicker/)
+assert.match(permissionPickerSource, /transition-\[width,height,padding,gap,color,background-color,border-color\]/, 'permission mode changes must animate the pill width')
+assert.deepEqual(
+    [...permissionPickerSource.matchAll(/\{ mode: '([^']+)', label: '([^']+)'/g)].map(([, mode, label]) => [mode, label]),
+    [['approval-required', 'Supervised'], ['auto-review', 'Auto review'], ['edits-only', 'Edits only'], ['full-access', 'Full access']],
+    'the chat picker has four choices, with supervision for approval-based work'
+)
 for (const width of ['104px', '68px', '72px', '64px']) {
-    assert.match(composerSectionsSource, new RegExp(`pillWidth: '${width}'`), `permission mode keeps its ${width} animated width`)
+    assert.match(permissionPickerSource, new RegExp(`pillWidth: '${width}'`), `permission mode keeps its ${width} animated width`)
 }
 for (const color of ['emerald', 'sky', 'amber', 'rose']) {
-    assert.match(composerSectionsSource, new RegExp(`border-${color}-400`), `permission mode ${color} remains visually distinct`)
+    assert.match(permissionPickerSource, new RegExp(`border-${color}-400`), `permission mode ${color} remains visually distinct`)
 }
 
 console.log('Assistant composer command menu: ok')

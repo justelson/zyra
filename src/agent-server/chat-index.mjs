@@ -1,6 +1,9 @@
 import { stripSidebarBrowserContext } from "../browser-context.mjs";
 import { mobileHistoryStart } from './mobile-history-window.mjs';
 import { EventEmitter } from 'node:events';
+import { noteComposerEntry, inheritComposerEntry } from './composer-configuration.mjs';
+import { beginTurnIndex, noteTurnAnchor, precedingTurn } from './history-turn-anchor.mjs';
+import { ChatIndexCheckpoint } from './chat-index-checkpoint.mjs';
 import { ChatModelBackfill } from './chat-model-backfill.mjs';
 import { applyEntryModel, isVoiceTranscriptModel, newModelPresentation } from './chat-model.mjs';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
@@ -31,6 +34,7 @@ export class CanonicalChatIndex extends EventEmitter {
     this.paths = getAgentServerPaths(options);
     this.file = path.join(this.paths.stateDirectory, "chat-index-v3.json");
     this.record = readIndex(this.file);
+    this.checkpoint = new ChatIndexCheckpoint(this.file, () => this.record, error => this.emit('checkpointError', error));
     this.projectScans = new Map();
     const modelChanges = new Map();
     this.modelBackfill = new ChatModelBackfill({
@@ -56,46 +60,67 @@ export class CanonicalChatIndex extends EventEmitter {
   }
 
   queueModelPresentations(ids) { this.modelBackfill.enqueue(ids); }
-  async closeModelBackfill() { this.modelBackfill.close(); await this.modelBackfill.idle(); }
+  async closeModelBackfill() {
+    this.modelBackfill.close();
+    await this.modelBackfill.idle();
+    await this.checkpoint.flush();
+  }
+
   async listProjects(projects = []) {
-    const normalized = [...new Set(projects.map(normalizePath).filter(Boolean))];
-    await Promise.all(normalized.map((project) => this.refreshProject(project)));
+    const roots = new Map();
+    for (const value of projects) {
+      const project = normalizePath(value);
+      if (project) roots.set(pathKey(project), { project, chats: [] });
+    }
+    if (!roots.size) return [];
+    for (const chat of Object.values(this.record.chats)) {
+      roots.get(pathKey(chat.storageProject))?.chats.push(chat);
+    }
+    const pending = [];
+    for (const [key, { project, chats }] of roots) {
+      let scan = this.projectScans.get(key);
+      if (!scan) {
+        scan = this.scanProject(project, chats).finally(() => this.projectScans.delete(key));
+        this.projectScans.set(key, scan);
+      }
+      pending.push(scan);
+    }
+    await Promise.all(pending);
     return Object.values(this.record.chats)
-      .filter((chat) => normalized.some((project) => pathKey(chat.storageProject) === pathKey(project)))
+      .filter(chat => roots.has(pathKey(chat.storageProject)))
       .map(cloneChat);
   }
 
-  async refreshProject(projectValue) {
-    const project = normalizePath(projectValue);
-    if (!project) return [];
-    const key = pathKey(project);
-    const existing = this.projectScans.get(key);
-    if (existing) return existing;
-    const scan = this.scanProject(project).finally(() => this.projectScans.delete(key));
-    this.projectScans.set(key, scan);
-    return scan;
+  refreshProject(project) {
+    return this.listProjects([project]);
   }
 
-  async scanProject(project) {
+  async scanProject(project, chats) {
     const sessionDir = getProjectSessionsDir(project);
-    if (!existsSync(sessionDir)) return [];
+    if (!existsSync(sessionDir)) return;
     const files = readdirSync(sessionDir)
       .filter((name) => name.toLowerCase().endsWith(".jsonl"))
       .map((name) => path.resolve(sessionDir, name));
     const present = new Set(files.map(pathKey));
+    const byPath = new Map();
     let changed = false;
 
-    for (const [chatId, chat] of Object.entries(this.record.chats)) {
-      if (pathKey(chat.storageProject) !== pathKey(project)) continue;
-      if (chat.agentThread === true && existsSync(chat.sessionPath)) { files.push(chat.sessionPath); present.add(pathKey(chat.sessionPath)); }
-      if (present.has(pathKey(chat.sessionPath))) continue;
-      delete this.record.chats[chatId];
-      changed = true;
+    for (const chat of chats) {
+      const key = pathKey(chat.sessionPath);
+      if (!present.has(key) && chat.agentThread === true && existsSync(chat.sessionPath)) {
+        files.push(chat.sessionPath);
+        present.add(key);
+      }
+      if (present.has(key)) byPath.set(key, chat);
+      else {
+        delete this.record.chats[chat.canonicalChatId];
+        changed = true;
+      }
     }
 
     for (const file of files) {
       const stats = statSync(file);
-      const current = findBySessionPath(this.record.chats, file);
+      const current = byPath.get(pathKey(file));
       if (current && current.fileSize === stats.size && current.fileMtimeMs === stats.mtimeMs) continue;
       const next = scanSessionFile(file, project, current, stats);
       if (!next?.canonicalChatId) continue;
@@ -107,8 +132,7 @@ export class CanonicalChatIndex extends EventEmitter {
       changed = true;
     }
 
-    if (changed) this.persist();
-    return Object.values(this.record.chats).filter((chat) => pathKey(chat.storageProject) === pathKey(project)).map(cloneChat);
+    if (changed) this.checkpointScan();
   }
 
   get(canonicalChatId) {
@@ -137,12 +161,14 @@ export class CanonicalChatIndex extends EventEmitter {
     const id = String(canonicalChatId || "").trim();
     const chat = this.record.chats[id];
     if (!chat) return null;
-    if (patch.title !== undefined) chat.title = normalizeTitle(patch.title, chat.firstMessage);
-    if (patch.project !== undefined) chat.project = normalizePath(patch.project) || chat.storageProject;
-    if (patch.cwd !== undefined) chat.cwd = normalizePath(patch.cwd) || chat.cwd;
-    chat.indexedAt = new Date().toISOString();
-    this.persist();
-    return cloneChat(chat);
+    const title = patch.title === undefined ? chat.title : normalizeTitle(patch.title, chat.firstMessage);
+    const project = patch.project === undefined ? chat.project : normalizePath(patch.project) || chat.storageProject;
+    const cwd = patch.cwd === undefined ? chat.cwd : normalizePath(patch.cwd) || chat.cwd;
+    if (title === chat.title && project === chat.project && cwd === chat.cwd) return cloneChat(chat);
+    const updated = { ...chat, title, project, cwd, indexedAt: new Date().toISOString() };
+    this.record.chats[id] = updated;
+    this.checkpointScan();
+    return cloneChat(updated);
   }
 
   history(canonicalChatId, options = {}) {
@@ -178,6 +204,7 @@ export class CanonicalChatIndex extends EventEmitter {
       chat: cloneChat(chat),
       entries,
       pageInfo: {
+        ...(options.includeTurnAnchor === true && start > 0 ? { leadingTurn: precedingTurn(chat, start, entries[0]) } : {}),
         startCursor: String(start),
         endCursor: String(requestedEnd),
         oldestCursor: start > 0 ? String(start) : null,
@@ -212,7 +239,7 @@ export class CanonicalChatIndex extends EventEmitter {
     }
     this.record.chats[id] = next;
     if (current.agentThread) next.agentThread = true;
-    this.persist();
+    this.checkpointScan();
     return next;
   }
 
@@ -249,10 +276,37 @@ export class CanonicalChatIndex extends EventEmitter {
     return structuredClone(this.record);
   }
 
+  checkpointScan() {
+    // Keep tiny indexes cheap and immediately readable for one-shot clients.
+    let entries = 0;
+    for (const chat of Object.values(this.record.chats)) {
+      entries += chat.entryOffsets?.length || 0;
+      if (entries > 8192) {
+        this.record.updatedAt = new Date().toISOString();
+        this.checkpoint.schedule();
+        return;
+      }
+    }
+    this.persist();
+  }
+
   persist() {
     this.record.updatedAt = new Date().toISOString();
     writeJsonAtomic(this.file, this.record);
+    this.checkpoint.supersede();
   }
+}
+
+function copyForAppend(current) {
+  // Completed offsets and deferred body descriptors are immutable. Only the
+  // arrays grow. Keep mutable presentation and path evidence isolated.
+  const { entryOffsets, toolResultEntryIndexes, deferredToolResults, ...metadata } = current;
+  return {
+    ...structuredClone(metadata),
+    entryOffsets: entryOffsets.slice(),
+    toolResultEntryIndexes: toolResultEntryIndexes.slice(),
+    deferredToolResults: deferredToolResults.slice()
+  };
 }
 
 function scanSessionFile(file, storageProject, current, stats) {
@@ -265,7 +319,7 @@ function scanSessionFile(file, storageProject, current, stats) {
     && Array.isArray(current.toolResultEntryIndexes)
     && Array.isArray(current.deferredToolResults);
   const record = canAppend
-    ? structuredClone(current)
+    ? copyForAppend(current)
     : {
         version: INDEX_VERSION,
         ...newModelPresentation(),
@@ -291,6 +345,8 @@ function scanSessionFile(file, storageProject, current, stats) {
         deferredToolResults: [],
         scanOffset: 0
       };
+  beginTurnIndex(record.entryOffsets, canAppend ? current.entryOffsets : null);
+  if (canAppend) inheritComposerEntry(current.entryOffsets, record.entryOffsets);
   const start = canAppend ? record.scanOffset : 0;
   const questionCallIds = new Set(canAppend ? record.questionCallIds : []);
   const fd = openSync(file, "r");
@@ -363,6 +419,10 @@ function consumeLine(record, line, offset, byteLength, questionCallIds) {
   const entryIndex = record.entryOffsets.length;
   trackQuestionCalls(entry, questionCallIds);
   record.entryOffsets.push([offset, byteLength]);
+  noteTurnAnchor(record.entryOffsets, entry, entryIndex);
+  if (entry.type === 'custom' && entry.customType === 'zyra.chat-config.v1') {
+    noteComposerEntry(record.entryOffsets, offset, byteLength);
+  }
   const toolResult = inspectToolResultEntry(entry, entryIndex, byteLength, {
     canonicalChatId: record.canonicalChatId,
     resolvedToolName: questionCallIds.has(entry.message?.toolCallId || entry.message?.tool_call_id) ? "request_user_input" : undefined,

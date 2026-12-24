@@ -117,11 +117,11 @@ try {
         projectId: 'synthetic-project', revision: 2, workingRoot: root,
         roots: [{ id: 'root', kind: 'project-home' as const, path: root, label: 'Fixture', access: 'read-only' as const }],
         createdAt: new Date().toISOString(), updatedAt: new Date().toISOString()
-    }, runtimeMode: 'read-only' as const, model: 'openai-codex/fixture', profile: 'builder' }
+    }, runtimeMode: 'approval-required' as const, model: 'openai-codex/fixture', profile: 'builder' }
     await replacement.runPrivateVoiceTask(narrowed)
     const connected = (await requests()).filter(value => value.type === 'connect').at(-1).payload
     assert.equal(connected.noSession, true, 'private work must not create a canonical session')
-    assert.equal(connected.runtimeMode, 'read-only')
+    assert.equal(connected.runtimeMode, 'approval-required', 'Supervised remains distinct from the read-only project root')
     assert.equal(connected.model, narrowed.model)
     assert.deepEqual(connected.filesystemScope, narrowed.filesystemScope)
     assert.equal(connected.profile, 'builder')

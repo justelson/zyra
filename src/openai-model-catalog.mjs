@@ -13,7 +13,7 @@ const EFFORTS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'm
 const TTL_MS = 15 * 60_000;
 const REFRESH_TIMEOUT_MS = 25_000;
 // Known-compatible floor for first use without the public release feed.
-const BUNDLED_CLIENT_VERSION = '0.177.4';
+export const BUNDLED_CLIENT_VERSION = '0.177.4';
 const CODEX_RELEASE = 'https://registry.npmjs.org/@openai%2fcodex/latest';
 import { mediaModes } from './media-capabilities.mjs';
 const manifestUrl = version => `https://chatgpt.com/backend-api/codex/models?client_version=${version}`;
@@ -198,6 +198,41 @@ async function readAccountCache(file, identity) {
   return null;
 }
 
+function hasCurrentCapabilities(cached) {
+  return cached.clientVersion === newerStableVersion(cached.clientVersion, BUNDLED_CLIENT_VERSION)
+    && cached.models.every(model => Array.isArray(model.serviceTiers)
+      && (!model.supportedEfforts?.includes('variant:persistent') || model.persistentBudget));
+}
+
+const promptRefreshes = new Set();
+
+// Send only. Use a positive, account-matched capability during one additional
+// cache interval while discovery catches up. Older or unrecognized metadata
+// must use normal discovery. Never infer support from a model name.
+export async function readRecentCodexModel(options, modelId, requiredTier) {
+  if (options.forceRefresh) return;
+  const identity = await identityFor(options.authStorage, 'openai-codex', options.signal);
+  if (!identity) return;
+  const directory = options.catalogDirectory ?? catalogRoot(options.authPath ?? resolveZyraAuthPath(options));
+  const file = join(directory, 'openai-codex.json');
+  const cached = await readAccountCache(file, identity);
+  if (!cached || !hasCurrentCapabilities(cached) || !Number.isSafeInteger(cached.updatedAt)) return;
+  const age = Date.now() - cached.updatedAt;
+  if (age < 0 || age >= 2 * TTL_MS) return;
+  const model = cached.models.find(candidate => candidate.id === modelId);
+  if (!model || (requiredTier && !model.serviceTiers.includes(requiredTier))) return;
+  if (age >= TTL_MS && !options.cacheOnly && !offlineCatalog(options)) {
+    const key = file + '\0' + identity.fingerprint;
+    if (!promptRefreshes.has(key)) {
+      promptRefreshes.add(key);
+      void syncOpenAIModelCatalog({ ...options, codexCapabilitiesOnly: true, allowStale: true, refreshFrom: cached.updatedAt })
+        .catch(() => { /* The next Send rechecks the last successful catalog. */ })
+        .finally(() => promptRefreshes.delete(key));
+    }
+  }
+  return model;
+}
+
 // Only sanitized, account-matched metadata crosses the Desktop worker boundary.
 export async function readSubscriptionCatalogStatus(authStorage, directory = catalogRoot(resolveZyraAuthPath())) {
   const identity = await identityFor(authStorage, 'openai-codex');
@@ -209,9 +244,13 @@ export async function readSubscriptionCatalogStatus(authStorage, directory = cat
   return { clientVersion, updatedAt, releaseStatus: ['current', 'incompatible'].includes(releaseStatus) ? releaseStatus : 'unavailable' };
 }
 
+function offlineCatalog(options) {
+  return /^(?:1|true|yes)$/i.test(String((options.env ?? process.env).ZYRA_OFFLINE ?? ''));
+}
+
 /** Zyra owns discovery/cache. Provider results replace lists, never merge built-ins. */
 export async function syncOpenAIModelCatalog(options = {}) {
-  if (options.cacheOnly || /^(?:1|true|yes)$/i.test(String((options.env ?? process.env).ZYRA_OFFLINE ?? ''))) return readOrRefreshCatalog(options);
+  if (options.cacheOnly || offlineCatalog(options)) return readOrRefreshCatalog(options);
   const controller = new AbortController();
   const requestedTimeout = Number(options.refreshTimeoutMs);
   const timeoutMs = Number.isFinite(requestedTimeout) && requestedTimeout > 0 ? Math.min(requestedTimeout, REFRESH_TIMEOUT_MS) : REFRESH_TIMEOUT_MS;
@@ -236,7 +275,7 @@ export async function syncOpenAIModelCatalog(options = {}) {
 async function readOrRefreshCatalog(options, cacheFailure) {
   const authPath = options.authPath ?? resolveZyraAuthPath(options);
   const fileRoot = options.catalogDirectory ?? catalogRoot(authPath);
-  const offline = /^(?:1|true|yes)$/i.test(String((options.env ?? process.env).ZYRA_OFFLINE ?? ""));
+  const offline = offlineCatalog(options);
   // A prompt needs current account capabilities, not pricing or another provider's credentials.
   const capabilitiesOnly = options.codexCapabilitiesOnly === true;
   const pricingTask = capabilitiesOnly ? null : refreshModelPricing({ ...options, directory: fileRoot, fetchImpl: options.pricingFetchImpl ?? options.fetchImpl });
@@ -249,9 +288,7 @@ async function readOrRefreshCatalog(options, cacheFailure) {
     const file = join(fileRoot, `${provider}.json`);
     const cached = await readAccountCache(file, identity);
     const valid = cached !== null;
-    const currentCapabilities = valid && (provider !== 'openai-codex' || (cached.clientVersion === newerStableVersion(cached.clientVersion, BUNDLED_CLIENT_VERSION)
-      && cached.models.every(model => Array.isArray(model.serviceTiers)
-        && (!model.supportedEfforts?.includes('variant:persistent') || model.persistentBudget))));
+    const currentCapabilities = valid && (provider !== 'openai-codex' || hasCurrentCapabilities(cached));
     if (cacheFailure && !valid) throw cacheFailure;
     if (options.cacheOnly || offline || (currentCapabilities && !options.forceRefresh && Date.now() - cached.updatedAt < TTL_MS)) {
       catalog.set(provider, valid ? cached.models : []);
@@ -266,6 +303,9 @@ async function readOrRefreshCatalog(options, cacheFailure) {
       const published = await withProviderStoreLock(file, async () => {
         if (clientVersion) {
           const latest = await readAccountCache(file, identity);
+          // An explicit refresh, deletion or account switch outranks this
+          // background result, even when both use the same client version.
+          if (options.refreshFrom !== undefined && latest?.updatedAt !== options.refreshFrom) return latest?.models ?? [];
           if (latest && newerStableVersion(latest.clientVersion, clientVersion) !== clientVersion) return latest.models;
         }
         options.signal?.throwIfAborted();

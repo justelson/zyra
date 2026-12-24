@@ -26,27 +26,21 @@ export function useAssistantComposerPlacementMotion(
         const element = paneRef?.current
         previousOwnerRef.current = ownerKey
         if (!element) return
-        // Opening history still goes straight to the docked position.
-        if (!animatePlacement) {
-            animationRef.current?.cancel()
-            animationRef.current = null
-            previousPlacementRef.current = placement
-            previousRectRef.current = element.getBoundingClientRect()
-            return
-        }
-        const nextRect = element.getBoundingClientRect()
-        const previousRect = previousRectRef.current
         const placementChanged = previousPlacementRef.current !== placement
         previousPlacementRef.current = placement
-
-        if (!placementChanged) {
-            if (!animationRef.current) previousRectRef.current = nextRect
-            return
+        // Opening history still goes straight to the docked position.
+        if (!animatePlacement || placementChanged) {
+            animationRef.current?.cancel()
+            animationRef.current = null
         }
+
+        // ResizeObserver keeps the origin current between transitions.
+        // A normal thread switch doesn't need to flush layout to read it.
+        const previousRect = previousRectRef.current
+        if (!placementChanged && previousRect) return
+        const nextRect = element.getBoundingClientRect()
         previousRectRef.current = nextRect
-        animationRef.current?.cancel()
-        animationRef.current = null
-        if (!previousRect || prefersReducedMotion()) return
+        if (!animatePlacement || !placementChanged || !previousRect || prefersReducedMotion()) return
 
         const deltaX = previousRect.left - nextRect.left
         const deltaY = previousRect.top - nextRect.top
@@ -70,12 +64,30 @@ export function useAssistantComposerPlacementMotion(
         })
         animationRef.current = animation
         const clear = () => {
-            if (animationRef.current === animation) animationRef.current = null
+            if (animationRef.current !== animation) return
+            animationRef.current = null
+            if (element.isConnected) previousRectRef.current = element.getBoundingClientRect()
         }
         animation.addEventListener('finish', clear, { once: true })
         animation.addEventListener('cancel', clear, { once: true })
-    })
+    }, [animatePlacement, ownerKey, paneRef, placement])
 
-    useLayoutEffect(() => () => animationRef.current?.cancel(), [])
+    useLayoutEffect(() => {
+        const element = paneRef?.current
+        if (!element) return
+        const measure = () => {
+            if (!animationRef.current) previousRectRef.current = element.getBoundingClientRect()
+        }
+        const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+        observer?.observe(element)
+        window.addEventListener('resize', measure)
+        return () => {
+            observer?.disconnect()
+            window.removeEventListener('resize', measure)
+            animationRef.current?.cancel()
+            animationRef.current = null
+            previousRectRef.current = null
+        }
+    }, [paneRef])
     return animatePlacement
 }

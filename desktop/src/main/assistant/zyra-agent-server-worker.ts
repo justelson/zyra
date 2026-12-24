@@ -50,6 +50,7 @@ type AgentServerClient = EventEmitter & {
     attach(params: Record<string, unknown>): Promise<Record<string, unknown>>
     detach(sessionKey: string): Promise<Record<string, unknown>>
     request(method: string, params?: Record<string, unknown>, options?: { timeoutMs?: number; beforeDispatch?: () => void }): Promise<Record<string, unknown>>
+    requestConnected(method: string, params: Record<string, unknown>, options: { timeoutMs: number }): Promise<Record<string, unknown>>
     setControlHandler(handler: (operation: unknown, message: Record<string, unknown>) => Promise<Record<string, unknown>>): void
     setAppOperationHandler(handler: (request: Record<string, unknown>) => Promise<Record<string, unknown>>): void
     setDesktopWorkspaceHandler(handler: (request: Record<string, unknown>, message: Record<string, unknown>) => Promise<Record<string, unknown>>): void
@@ -60,6 +61,7 @@ type AgentServerClient = EventEmitter & {
 }
 
 export type CanonicalAgentChatPresence = {
+    permissionLimit?: import('../../shared/assistant/contracts/runtime').AssistantPermissionLimit
     modelRequestProgress?: import('../../shared/assistant/model-progress').AssistantModelRequestProgress | null
     state: 'detached' | 'ready' | 'running' | 'background'
     activeTurnId: string | null
@@ -88,6 +90,8 @@ export type CanonicalAgentChat = {
     settlementManual?: boolean
     agentConversationKind?: 'thread' | 'subagent' | null
     agentCreatedBy?: string | null
+    agentThread?: boolean
+    agentRunId?: string | null
     agentLabel?: string | null
     canonicalChatId: string
     aliases?: string[]
@@ -117,12 +121,14 @@ export type CanonicalAgentChatHistoryOptions = {
     before?: string | null
     limit?: number
     toolResultBodies?: 'lazy-v1' | 'lazy-desktop-v2'
+    includeTurnAnchor?: boolean
 }
 
 export type CanonicalAgentChatHistory = {
     chat: CanonicalAgentChat
     entries: unknown[]
     pageInfo?: {
+        leadingTurn?: { entryIndex: number; sourceId: string } | null
         startCursor?: string
         endCursor?: string
         oldestCursor: string | null
@@ -317,7 +323,8 @@ export class DesktopAgentServerConnection {
             project,
             before: options.before,
             limit: options.limit || 1000,
-            toolResultBodies: options.toolResultBodies
+            toolResultBodies: options.toolResultBodies,
+            ...(options.includeTurnAnchor ? { includeTurnAnchor: true } : {})
         }, { timeoutMs: 35_000 })
         return asRecord(result['history']) as CanonicalAgentChatHistory | null
     }
@@ -446,6 +453,16 @@ export class DesktopAgentServerConnection {
     }
 
     async request(worker: ZyraAgentServerWorker, type: string, payload: Record<string, unknown>, options?: ZyraWorkerRequestOptions): Promise<Record<string, unknown>> {
+        if (type === 'model.preconnect') {
+            // A draft may use an existing attachment only. Normal Send owns
+            // reconnects, replay and read-only to writable transitions.
+            const sessionKey = worker.sessionKey
+            const client = await this.clientPromise
+            if (!client || !sessionKey || sessionKey !== worker.sessionKey || !this.workers.get(sessionKey)?.has(worker)
+                || this.disposed || this.activationPending || this.installationPending) return { accepted: false }
+            return client.requestConnected('session.request', { sessionKey, type, payload }, { timeoutMs: 2_000 })
+                .catch(() => ({ accepted: false }))
+        }
         await this.ensureAttached(worker)
         const client = await this.getClient()
         const request = () => client.request('session.request', {

@@ -1,5 +1,8 @@
 import { getSelectedAssistantSession, getActiveAssistantThread } from '@/lib/assistant/selectors'
-import { Outlet } from 'react-router-dom'
+import { useEffect } from 'react'
+import { Outlet, useLocation } from 'react-router-dom'
+import { isChatLaunch } from '@/components/ui/chat-launch'
+import { preloadAssistantTimeline } from './assistant-timeline-loader'
 import { useAssistantStoreActions, useAssistantStoreLifecycle, useAssistantStoreSelector } from '@/lib/assistant/store'
 import { useSettings } from '@/lib/settings'
 import { AssistantWorkspaceLayout } from './AssistantWorkspaceLayout'
@@ -11,6 +14,12 @@ import { ASSISTANT_LEFT_SIDEBAR_WIDTH_STORAGE_KEY, resolveStoredAssistantLeftSid
 // Leaving this workspace still tears down the stream and reconciles on re-entry.
 export function AssistantWorkspaceLifetime() {
     useAssistantStoreLifecycle()
+    const { pathname } = useLocation()
+    useEffect(() => {
+        // Begin fetching the timeline chunk while the store restores the
+        // selected chat. Keep it lazy outside the chat workspace.
+        if (isChatLaunch(pathname)) void preloadAssistantTimeline().catch(() => undefined)
+    }, [pathname])
     const { settings } = useSettings()
     const actions = useAssistantStoreActions()
     const startup = useAssistantStoreSelector(state => ({

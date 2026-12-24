@@ -151,10 +151,9 @@ export function AssistantPendingUserInputFooter(props: {
             'flex min-w-0 items-center justify-between px-1.5 pb-1.5 [container-type:inline-size] sm:px-2 sm:pb-2',
             isReviewStep
                 ? 'flex-nowrap gap-2'
-                : cn('gap-3', !composerController.isCompactFooter && 'flex-wrap sm:flex-nowrap')
+                : 'gap-3'
         )}>
             <ComposerFooterControls
-                isCompactFooter={composerController.isCompactFooter}
                 forceSingleRow={isReviewStep}
                 controlsLocked={composerCapabilities.controlsLocked}
                 modelDropdownRef={composerController.modelDropdownRef}

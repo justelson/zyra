@@ -1,9 +1,10 @@
+import { readCanonicalImportWindow } from './canonical-history-import'
 import { noPreview } from './prediction-previews'
 import { PromptPredictions } from './prompt-prediction'
 import { canonicalCatalogConfigPatch, canonicalServiceTier, composerCodexTier, voiceSpeedFromThread } from './canonical-live-sync'
 import { findSupersededRuntimeCompactionIds } from './compaction-reconciliation'
 import { readUserTurnRootMessageId } from '../../../../src/user-turn-continuity.mjs'
-import { findCanonicalChatRecords, isImportedChat } from '../../shared/assistant/chat-identity'
+import { createCanonicalChatLookup, findCanonicalChatRecords, isImportedChat } from '../../shared/assistant/chat-identity'
 import { remapAssistantFleetRoot } from '../../shared/assistant/fleet-projection'
 import { VisualizationLibrary, resolveVisualizationLibraryContext } from './visualization-library'
 import type { GetVisualizationInput, ListVisualizationsInput } from '../../shared/visualization-resources'
@@ -172,7 +173,7 @@ import {
     listAssistantPromptResources,
     updateAssistantSkillSourceSettings
 } from './prompt-resources'
-import { shouldKeepHydratedThread, toAssistantShellSnapshot } from './persistence-snapshot'
+import { selectionEventsSince, shouldKeepHydratedThread, toAssistantShellSnapshot } from './persistence-snapshot'
 import { FleetProjection, shouldApplyAssistantFleetSnapshot } from './fleet-projection'
 import { queueGeneratedSessionTitle, regenerateSessionTitle as generateReplacementSessionTitle, regenerateSessionTitleFromPrompt, shouldAutoRegenerateSessionTitle, shouldGenerateSessionTitleForPrompt } from './session-title-generation'
 import { findSessionTitleThread, resolveSessionTitleTarget } from './session-title-target'
@@ -214,7 +215,7 @@ import {
     buildStreamingToolActivity,
     handleAssistantRuntimeEvent
 } from './service-runtime-events'
-import { projectCanonicalAgentOrigin } from './service-canonical-agent-origin'
+import { legacyAgentSender, projectCanonicalAgentOrigin } from './service-canonical-agent-origin'
 import { hasCanonicalUserInputAttention, isCanonicalPresenceActive, mergeCanonicalCompletionReceipt, mergeCanonicalPresenceLatestTurn, mergeCanonicalPresenceObservation, resolveCanonicalPresenceAttention, resolveCanonicalPresenceThreadState } from './service-canonical-presence'
 import { leaveAssistantThreadForNavigation, shouldKeepAssistantThreadAttachedDuringNavigation } from './service-navigation-runtime'
 import { CanonicalHistoryRefreshTracker, shouldRefreshCanonicalHistory } from './canonical-history-refresh-policy'
@@ -233,7 +234,6 @@ import {
 const REALTIME_VOICE_LAB_CWD = join(tmpdir(), 'zyra-voice-lab')
 const MAX_REALTIME_BRIDGE_EVENT_BYTES = 256 * 1024
 const CANONICAL_CHAT_HISTORY_PAGE_LIMIT = 160
-const CANONICAL_SINGLE_TURN_MAX_ENTRIES = 5_000
 const MAX_CACHED_HISTORY_BODIES = 15
 const MAX_CACHED_HISTORY_BODY_BYTES = 16 * 1024 * 1024
 const MAX_SINGLE_CACHED_HISTORY_BODY_BYTES = 8 * 1024 * 1024
@@ -1294,6 +1294,14 @@ export class AssistantService {
             ? ++this.voicePrimaryPreparationGeneration
             : null
         const result = await connectAssistantSession(this.actionDeps, options)
+        const route = options?.draftRoute
+        if (route && !voicePreparation && !this.activeCanonicalVoice && !this.pendingCanonicalVoiceStart) {
+            const selected = getSelectedSession(this.state.snapshot)
+            const thread = getActiveThread(selected)
+            if (selected?.id === options.sessionId && thread && thread.id === result.threadId && thread.id === route.threadId) {
+                this.runtime.preconnectDraft(getAssistantCanonicalThreadId(thread), route)
+            }
+        }
         if (preparationGeneration !== null
             && preparationGeneration === this.voicePrimaryPreparationGeneration
             && !this.activeCanonicalVoice
@@ -1519,30 +1527,32 @@ export class AssistantService {
         return { success: true as const, fixtures: fixtures.summaries }
     }
 
-    async selectSession(sessionId: string) {
+    async selectSession(sessionId: string, knownSequence?: number) {
         await this.ensureReady()
         const generation = ++this.navigationSelectionGeneration
         if (generation !== this.navigationSelectionGeneration) return { success: true as const, sessionId }
         const result = await selectAssistantSessionAction(this.actionDeps, sessionId)
         if (generation !== this.navigationSelectionGeneration) return result
-        const snapshot = toAssistantShellSnapshot(this.state.snapshot)
+        const selectionEvents = selectionEventsSince(this.state, knownSequence, sessionId)
+        const snapshot = selectionEvents ? undefined : toAssistantShellSnapshot(this.state.snapshot)
         if (!isAssistantDevelopmentChatFixtureSessionId(sessionId)) {
             this.scheduleSelectedCanonicalSessionSynchronization(sessionId, generation)
         }
-        return { ...result, snapshot }
+        return { ...result, snapshot, selectionEvents }
     }
 
-    async selectThread(sessionId: string, threadId: string) {
+    async selectThread(sessionId: string, threadId: string, knownSequence?: number) {
         await this.ensureReady()
         const generation = ++this.navigationSelectionGeneration
         if (generation !== this.navigationSelectionGeneration) return { success: true as const, sessionId, threadId }
         const result = await selectAssistantThreadAction(this.actionDeps, sessionId, threadId)
         if (generation !== this.navigationSelectionGeneration) return result
-        const snapshot = toAssistantShellSnapshot(this.state.snapshot)
+        const selectionEvents = selectionEventsSince(this.state, knownSequence, sessionId, result.threadId)
+        const snapshot = selectionEvents ? undefined : toAssistantShellSnapshot(this.state.snapshot)
         if (!isAssistantDevelopmentChatFixtureSessionId(sessionId)) {
             this.scheduleSelectedCanonicalSessionSynchronization(sessionId, generation)
         }
-        return { ...result, snapshot }
+        return { ...result, snapshot, selectionEvents }
     }
 
     async getThreadDetailBootstrap(threadId: string) {
@@ -1865,6 +1875,22 @@ export class AssistantService {
         return deleteAssistantMessageAction(this.actionDeps, input)
     }
 
+    async permissionCommands(threadId: string, forgetId?: string) {
+        await this.ensureReady()
+        if (typeof threadId !== 'string' || !threadId
+            || (forgetId !== undefined && (typeof forgetId !== 'string' || !/^[a-f\d-]{36}$/i.test(forgetId)))) {
+            throw new Error('Invalid command approval request.')
+        }
+        const thread = getActiveThread(getSelectedSession(this.state.snapshot))
+        if (thread?.id !== threadId) throw new Error('The active chat has changed.')
+        const runtimeId = thread.providerThreadId || thread.id
+        if (!this.runtime.hasSession(runtimeId)) {
+            if (forgetId) throw new Error('The chat has reconnected. Reopen permissions.')
+            return []
+        }
+        return this.runtime.permissionCommands(runtimeId, forgetId)
+    }
+
     async updateSessionConfiguration(value: AssistantUpdateSessionConfigurationInput) {
         const input = validateAssistantSessionConfiguration(value)
         await this.ensureReady()
@@ -1872,7 +1898,8 @@ export class AssistantService {
         if (!record || record.session.id !== input.sessionId) throw new Error('This chat configuration belongs to a stale selection.')
         const runtimeId = record.thread.providerThreadId || record.thread.id
         if (!this.runtime.hasSession(runtimeId)) {
-            if (!record.thread.providerThreadId || record.thread.source === 'subagent') throw new Error('Choose a canonical root chat before changing its configuration.')
+            if (!record.thread.providerThreadId) throw new Error('Wait for the chat to finish opening before changing its configuration.')
+            if (record.thread.source === 'subagent' && input.runtimeMode === undefined) throw new Error('The owner sets this worker’s model and effort.')
             await this.connectSessionRuntime(record.session, record.thread)
         }
         const { sessionId: _sessionId, threadId: _threadId, ...patch } = input
@@ -3276,6 +3303,13 @@ export class AssistantService {
         await this.pendingSelectionSyncs.get(`${generation}:${sessionId}`)
         const session = getSelectedSession(this.state.snapshot)
         if (generation !== this.navigationSelectionGeneration || session?.id !== sessionId || getActiveThread(session)?.id !== threadId) return null
+        // Deliver the ordered settings event before acknowledging it. Otherwise
+        // even a cache hit can wait behind the next two streaming frames.
+        if (this.pendingBroadcastTimer) {
+            clearTimeout(this.pendingBroadcastTimer)
+            this.pendingBroadcastTimer = null
+            this.flushBroadcastEvents()
+        }
         return this.state.snapshot.snapshotSequence
     }
 
@@ -3284,7 +3318,13 @@ export class AssistantService {
         if (this.pendingSelectionSyncs.has(key)) return
         let configurationReady!: () => void
         this.pendingSelectionSyncs.set(key, new Promise<void>(resolve => { configurationReady = resolve }))
+        // Begin the small catalog read while the selection reply is in flight.
+        // The worker is deliberately deferred until after navigation returns.
+        const presence = this.refreshSelectedCanonicalPresence(sessionId, generation).then(confirmed => {
+            if (confirmed) configurationReady()
+        })
         void new Promise<void>(resolve => setImmediate(resolve)).then(async () => {
+            await presence
             if (this.disposeRequested || generation !== this.navigationSelectionGeneration || this.state.snapshot.selectedSessionId !== sessionId) return
             await this.synchronizeSelectedCanonicalSession(sessionId, generation, configurationReady)
         }).catch(error => {
@@ -3296,10 +3336,6 @@ export class AssistantService {
     }
 
     private async synchronizeSelectedCanonicalSession(sessionId: string, generation: number, configurationReady: () => void) {
-        const confirmed = await this.refreshSelectedCanonicalPresence(sessionId, generation)
-        if (generation !== this.navigationSelectionGeneration) return null
-        if (confirmed) configurationReady()
-
         const session = this.state.snapshot.sessions.find((entry) => entry.id === sessionId) || null
         const thread = getActiveThread(session)
         if (!session || !thread) return null
@@ -3326,7 +3362,6 @@ export class AssistantService {
             }
             return null
         }
-        return toAssistantShellSnapshot(this.state.snapshot)
     }
 
     private async refreshSelectedCanonicalPresence(sessionId: string, generation?: number): Promise<boolean | undefined> {
@@ -3403,15 +3438,21 @@ export class AssistantService {
             log.warn('[Assistant] Failed to read the canonical Zyra chat catalog', error)
             return
         }
+        let lookup = createCanonicalChatLookup(this.state.snapshot.sessions)
         for (const chat of chats) {
             if (!chat.canonicalChatId) continue
             const agentOrigin = projectCanonicalAgentOrigin(chat)
-            const matches = findCanonicalChatRecords(this.state.snapshot.sessions, chat)
+            const indexed = lookup(chat)
+            // Multiple provider threads can share a session whose title or scope
+            // changed earlier in this pass. Get fresh records in that case.
+            const matches = indexed.some(match => match.session.threads.length > 1)
+                ? findCanonicalChatRecords(this.state.snapshot.sessions, chat) : indexed
             let existing: (typeof matches)[number] | undefined = matches[0]
             if (existing && !existing.thread.providerThreadId) {
                 this.appendEvent('thread.updated', nowIso(), {
                     threadId: existing.thread.id, patch: { providerThreadId: chat.canonicalChatId }
                 }, existing.session.id, existing.thread.id)
+                lookup = createCanonicalChatLookup(this.state.snapshot.sessions)
             }
             const duplicates = matches.slice(1).filter(isImportedChat)
             if (existing && !isImportedChat(existing) && duplicates.length > 0) {
@@ -3446,6 +3487,8 @@ export class AssistantService {
                     this.markCanonicalHistoryDirty(chat.canonicalChatId)
                 }
                 existing = findThreadRecord(this.state.snapshot, existing.thread.id) || undefined
+                // The request reads yielded to live mutations and may have merged sessions.
+                lookup = createCanonicalChatLookup(this.state.snapshot.sessions)
             }
             const preparedFork = this.agentForkImports.get(chat.canonicalChatId)
             if (chat.forkPending && !existing && !preparedFork) continue
@@ -3562,13 +3605,13 @@ export class AssistantService {
                         }
                     }, existing.session.id, existing.thread.id)
                 }
-                const currentThread = findThreadRecord(this.state.snapshot, existing.thread.id)?.thread || existing.thread
-                const selectedThread = getActiveThread(getSelectedSession(this.state.snapshot))
-                if (
-                    selectedThread?.id !== currentThread.id
-                    && nextCanonicalPresence?.state === 'ready'
-                    && !shouldKeepAssistantThreadAttachedDuringNavigation(currentThread)
-                ) this.runtime.releaseNavigationBackgroundedThread(currentThread.id)
+                if (nextCanonicalPresence?.state === 'ready') {
+                    const currentThread = findThreadRecord(this.state.snapshot, existing.thread.id)?.thread || existing.thread
+                    const selectedThread = getActiveThread(getSelectedSession(this.state.snapshot))
+                    if (selectedThread?.id !== currentThread.id && !shouldKeepAssistantThreadAttachedDuringNavigation(currentThread)) {
+                        this.runtime.releaseNavigationBackgroundedThread(currentThread.id)
+                    }
+                }
                 continue
             }
             this.markCanonicalHistoryDirty(chat.canonicalChatId)
@@ -3724,59 +3767,31 @@ export class AssistantService {
         fallbackCreatedAt: string
     }): Promise<boolean> {
         try {
-            const history = await this.runtime.readCanonicalChatHistory(input.canonicalChatId, input.project, {
+            const window = await readCanonicalImportWindow({
                 before: input.before,
-                limit: CANONICAL_CHAT_HISTORY_PAGE_LIMIT,
-                toolResultBodies: 'lazy-desktop-v2'
-            })
-            if (!history) return false
-            let canonicalEntries = history.entries || []
-            let canonicalStartCursor = Math.max(0, Number(history.pageInfo?.startCursor) || 0)
-            let canonicalOldestCursor = history.pageInfo?.oldestCursor || null
-            let canonicalHasOlder = history.pageInfo?.hasOlder === true
-            let projection = projectCanonicalTimeline(
-                canonicalEntries,
-                input.canonicalChatId,
-                input.key,
-                input.fallbackCreatedAt,
-                canonicalStartCursor,
-                history.chat.cwd || input.project,
-                history.chat.agentCreatedBy
-            )
-            const seenCanonicalCursors = new Set<string>()
-            while (
-                !projection.messages.some((message) => message.role === 'user')
-                && !projection.activities.some((activity) => activity.payload?.origin === 'delegation')
-                && canonicalHasOlder
-                && canonicalOldestCursor
-            ) {
-                if (
-                    seenCanonicalCursors.has(canonicalOldestCursor)
-                    || canonicalEntries.length >= CANONICAL_SINGLE_TURN_MAX_ENTRIES
-                ) {
-                    throw new Error('Canonical history could not find a complete user turn within the bounded import window.')
+                pageSize: CANONICAL_CHAT_HISTORY_PAGE_LIMIT,
+                read: (before, limit) => this.runtime.readCanonicalChatHistory(input.canonicalChatId, input.project, {
+                    before, limit, toolResultBodies: 'lazy-desktop-v2', includeTurnAnchor: true
+                }),
+                isTurnBoundary: (entry, index, chat) => {
+                    const row = asCanonicalRecord(entry)
+                    if (!(row?.['type'] === 'message' && asCanonicalRecord(row['message'])?.['role'] === 'user')
+                        && !(row?.['type'] === 'custom_message' && row['customType'] === 'zyra_thread_message')) return false
+                    // Use the same rules for image prompts, legacy delegations,
+                    // title-generation prompts and peer messages as the timeline.
+                    const candidate = projectCanonicalTimeline([entry], input.canonicalChatId, input.key,
+                        input.fallbackCreatedAt, index, chat.cwd || input.project, legacyAgentSender(chat))
+                    return candidate.messages.some(message => message.role === 'user')
+                        || candidate.activities.some(activity => activity.payload?.origin === 'delegation')
                 }
-                seenCanonicalCursors.add(canonicalOldestCursor)
-                const older = await this.runtime.readCanonicalChatHistory(input.canonicalChatId, input.project, {
-                    before: canonicalOldestCursor,
-                    limit: CANONICAL_CHAT_HISTORY_PAGE_LIMIT,
-                    toolResultBodies: 'lazy-desktop-v2'
-                })
-                if (!older) break
-                canonicalEntries = [...(older.entries || []), ...canonicalEntries]
-                canonicalStartCursor = Math.max(0, Number(older.pageInfo?.startCursor) || 0)
-                canonicalOldestCursor = older.pageInfo?.oldestCursor || null
-                canonicalHasOlder = older.pageInfo?.hasOlder === true
-                projection = projectCanonicalTimeline(
-                    canonicalEntries,
-                    input.canonicalChatId,
-                    input.key,
-                    input.fallbackCreatedAt,
-                    canonicalStartCursor,
-                    history.chat.cwd || input.project,
-                    history.chat.agentCreatedBy
-                )
-            }
+            })
+            if (!window) return false
+            const { history, entries: canonicalEntries, start: canonicalStartCursor,
+                cursor: canonicalOldestCursor, hasOlder: canonicalHasOlder } = window
+            const projection = projectCanonicalTimeline(
+                canonicalEntries, input.canonicalChatId, input.key, input.fallbackCreatedAt,
+                canonicalStartCursor, history.chat.cwd || input.project, legacyAgentSender(history.chat), window.leadingTurn
+            )
             const record = findThreadRecord(this.state.snapshot, input.threadId)
             const canonicalHistoryModifiedAt = normalizeCatalogDate(history.chat.modifiedAt, record?.thread.updatedAt || input.fallbackCreatedAt)
             const canonicalHistoryEntryCount = Math.max(0, Number(history.chat.entryCount ?? history.pageInfo?.totalEntries) || 0)
@@ -3947,7 +3962,7 @@ export class AssistantService {
             thread.createdAt,
             baseEntryIndex,
             latest.chat.cwd || project,
-            latest.chat.agentCreatedBy || thread.providerParentThreadId
+            legacyAgentSender(latest.chat, thread.providerParentThreadId)
         )
         const persistedTimeline = await this.persistence.readTimelineProjectionRows(thread.id)
         const canonicalMessages = preserveCanonicalUserReplayBoundaries(persistedTimeline.messages, projection.messages)
@@ -4572,7 +4587,8 @@ export function projectCanonicalTimeline(
     fallbackCreatedAt: string,
     baseEntryIndex: number,
     cwd = process.cwd(),
-    agentSenderCanonicalThreadId?: string | null
+    agentSenderCanonicalThreadId?: string | null,
+    leadingTurn?: { entryIndex: number; sourceId: string } | null
 ): {
     messages: AssistantMessage[]
     activities: AssistantActivity[]
@@ -4587,7 +4603,9 @@ export function projectCanonicalTimeline(
         activityId: string
         outcome: NonNullable<AssistantActivity['turnTerminalOutcome']>
     }>()
-    let activeTurnId: string | null = null
+    let activeTurnId: string | null = leadingTurn && leadingTurn.entryIndex >= 0 && leadingTurn.entryIndex < baseEntryIndex
+        ? `shared-turn:${key}:${leadingTurn.sourceId || `entry:${key}:${leadingTurn.entryIndex + 1}`}`
+        : null
     let activeActionBatchIntent: string | null = null
     let suppressInternalTitleTurn = false
     for (let entryIndex = 0; entryIndex < entries.length; entryIndex += 1) {

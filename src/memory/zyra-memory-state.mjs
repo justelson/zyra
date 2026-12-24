@@ -163,18 +163,37 @@ export function createMemoryStateRuntime(stateFile) {
       return { removed };
     },
 
-    syncStage1OutputMetadata(metadataList = []) {
+    updateSelectedUsage(updates) {
+      const state = readMemoryStateFile(stateFile);
+      for (const next of updates) {
+        const current = state.stage1Outputs[next.threadId];
+        if (!current || !state.phase2.selectedThreadIds.includes(next.threadId) ||
+            effectiveStage1MemoryMode(state, next) !== "enabled" ||
+            next.usageCount !== current.usageCount + 1) return;
+        const updated = { ...current, usageCount: next.usageCount, lastUsage: next.lastUsage };
+        if (JSON.stringify(updated) !== JSON.stringify(next)) return;
+        state.stage1Outputs[next.threadId] = updated;
+      }
+      state.phase2.lastInputSyncAt = new Date().toISOString();
+      return writeMemoryStateFile(stateFile, state);
+    },
+
+    syncStage1OutputMetadata(metadataList = [], options = {}) {
       const normalized = metadataList.map((item) => ({ ...item, threadId: sanitizeId(item.threadId) })).filter((item) => item.threadId);
-      return mutateMemoryStateFile(stateFile, (state) => {
-        state.stage1Outputs = {};
-        for (const item of normalized) {
-          state.stage1Outputs[item.threadId] = item;
-        }
-        state.phase2.selectedThreadIds = normalized
-          .filter((item) => effectiveStage1MemoryMode(state, item) === "enabled")
-          .map((item) => item.threadId);
-        return state;
-      });
+      // Merge into the latest ledger. A prompt may overlap another worker's job.
+      const state = readMemoryStateFile(stateFile);
+      const metadata = Object.fromEntries(normalized.map(item => [item.threadId, item]));
+      const selected = options.selectedThreadIds ?? normalized
+        .filter((item) => effectiveStage1MemoryMode(state, item) === "enabled")
+        .map((item) => item.threadId);
+      if (!options.inputsChanged && state.phase2.lastInputSyncAt
+        && Object.keys(state.stage1Outputs).length === normalized.length
+        && normalized.every(item => JSON.stringify(state.stage1Outputs[item.threadId]) === JSON.stringify(item))
+        && JSON.stringify(state.phase2.selectedThreadIds) === JSON.stringify(selected)) return state;
+      state.stage1Outputs = metadata;
+      state.phase2.selectedThreadIds = selected;
+      state.phase2.lastInputSyncAt = new Date().toISOString();
+      return writeMemoryStateFile(stateFile, state);
     },
 
     tryClaimStage1Job(source, options = {}) {

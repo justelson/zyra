@@ -76,6 +76,7 @@ assert.deepEqual(
   { runtimeMode: "full-access" },
   "the legacy yolo profile must retain its full-access behavior",
 );
+assert.throws(() => extractZyraPermissionModeArgs(["--permission-mode=read-only", "resume"]), /Permission mode/);
 assert.deepEqual(ACCESS_MODES, ["supervised", "auto", "edits", "full"]);
 assert.equal(getSlashCommand("/access")?.name, "access", "the TUI must expose the permission-mode command");
 assert.equal(getSlashCommand("/permissions")?.name, "access", "the permissions alias must resolve to /access");

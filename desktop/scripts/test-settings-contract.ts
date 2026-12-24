@@ -92,8 +92,8 @@ assert.deepEqual(sanitized.projectIconOverrides, { 'C:/project': 'C:/icon.png' }
 assert.equal('scrollMode' in sanitized, false)
 assert.equal('betaSettingsEnabled' in sanitized, false)
 assert.equal(sanitized.settingsSchemaVersion, 5)
-assert.equal(sanitized.filePreviewExplorerNameLayout, 'horizontal', 'existing installs migrate to compact single-line file names')
-assert.equal(loadSettings({ settingsSchemaVersion: 5, filePreviewExplorerNameLayout: 'wrap' }).filePreviewExplorerNameLayout, 'wrap', 'wrapping remains an explicit post-migration choice')
+assert.equal(sanitized.filePreviewExplorerNameLayout, 'wrap', 'the legacy wrap key now selects the single-line truncate default')
+assert.equal(loadSettings({ settingsSchemaVersion: 5, filePreviewExplorerNameLayout: 'horizontal' }).filePreviewExplorerNameLayout, 'horizontal', 'explicit horizontal scrolling is preserved')
 assert.equal(sanitized.assistantToolOutputDefaultMode, 'expanded', 'existing installs preserve their prior live tool output behavior during schema migration')
 assert.equal(sanitized.assistantChatDisplayMode, 'minimal', 'the quiet conversation display is the default when no preference exists')
 assert.equal(sanitized.assistantHistoryPrefetch, false, 'older settings must not force an immediate second history page')
@@ -355,7 +355,7 @@ assert.match(settingsShellSource, /schedulePreviewClose\(ASSISTANT_SIDEBAR_COLLA
 assert.match(settingsShellSource, /aria-label=\{previewPinned \? 'Unpin bubble sidebar' : 'Pin bubble sidebar'\}/, 'the Settings bubble should expose the shared pin control')
 assert.match(settingsShellSource, /aria-label="Expand sidebar"/, 'the Settings bubble should expose the shared expand control')
 assert.match(settingsShellSource, /mx-2 mt-auto shrink-0 border-t border-\[var\(--surface-divider\)\] pb-2\.5 pt-2/, 'Back to chats should use the same inset divider as Settings in the chat sidebar')
-assert.match(settingsShellSource, /groupSettingsSearchMatches\(normalizedQuery\)/, 'Settings search must group exact matches beneath their destination')
+assert.match(settingsShellSource, /groupSettingsSearchMatches\(normalizedQuery, pluginsEnabled\)/, 'Settings search must group exact matches beneath their destination')
 assert.match(settingsShellSource, /to=\{`\$\{destination\.to\}\?setting=\$\{encodeURIComponent\(target\.targetId\)\}`\}/, 'sub-option results must navigate to an exact setting target')
 assert.doesNotMatch(settingsShellSource, /resultGroups\.reduce|rounded-full bg-\[var\(--settings-text-faint\)\]/, 'Settings search must keep the flat reference hierarchy instead of counts and tree bullets')
 assert.match(settingsShellSource, /target\.scrollIntoView\(\{[\s\S]{0,140}block: sectionTarget \? 'start' : 'center'/, 'section jumps align headings while exact setting searches remain centered')
@@ -372,40 +372,36 @@ const voiceSettingsSource = readFileSync(resolve(import.meta.dir, '../src/render
 assert.match(voiceSettingsSource, /<VoiceTranscriptionSettings \/>/, 'Voice owns dictation controls')
 assert.doesNotMatch(assistantSettingsSource, /getVoiceTranscriptionState|<SettingsSection title="Voice transcription"/, 'opening Assistant defaults must not load unrelated voice state')
 assert.match(assistantSettingsSource, /view === 'defaults' \? <ChatDefaultsSettings \/>/, 'Chats must render its dedicated defaults tab')
-assert.match(chatDefaultsSource, /title="Chat models"[\s\S]{0,2200}assistantDefaultFastMode/, 'new-chat model, reasoning and service-tier defaults belong in Chats')
+assert.match(chatDefaultsSource, /title="Composer choices".*Existing chats keep their own choices\./, 'Settings explains where new chats get their defaults')
+assert.match(chatDefaultsSource, /title="Fast service tier".*settings\.assistantDefaultFastMode.*updateSettings\(\{ assistantDefaultFastMode \}\)/, 'the fast service tier persists through Chat settings')
 assert.doesNotMatch(providerModelsSource, /assistantDefaultEffort|assistantDefaultFastMode/, 'Providers must not render chat-default controls')
-for (const mode of ['approval-required', 'auto-review', 'edits-only', 'full-access']) {
-    assert.match(chatDefaultsSource, new RegExp(`<option value="${mode}">`), `Chat defaults must expose ${mode}`)
+const composerControls = readFileSync(resolve(import.meta.dir, '../src/renderer/src/pages/assistant/AssistantComposerSections.tsx'), 'utf8')
+const permissionPicker = readFileSync(resolve(import.meta.dir, '../src/renderer/src/pages/assistant/AssistantPermissionPicker.tsx'), 'utf8')
+const chatModes = ['approval-required', 'auto-review', 'edits-only', 'full-access']
+assert.match(composerControls, /<AssistantPermissionPicker\b/, 'the composer must mount the permission picker')
+assert.deepEqual(Array.from(permissionPicker.matchAll(/\{ mode: '([^']+)', label:/g), match => match[1]), chatModes, 'the picker displays exactly the four chat modes')
+for (const mode of chatModes) {
+    assert.equal(loadSettings({ settingsSchemaVersion: 5, assistantDefaultRuntimeMode: mode }).assistantDefaultRuntimeMode, mode)
 }
-assert.match(
-    providerModelsSource,
-    /title="Chat title model"[\s\S]{0,520}updateSettings\(\{ assistantTitleModel: event\.target\.value \}\)/,
-    'Assistant Settings must expose the persisted chat-title model selector'
-)
-assert.match(
-    providerModelsSource,
-    /Names new chats without adding the title request to the conversation\./,
-    'the title-model row must explain that utility prompts stay out of the chat timeline'
-)
+assert.match(providerModelsSource, /ariaLabel="Chat title model" value=\{settings\.assistantTitleModel\}.*updateSettings\(\{ assistantTitleModel \}\)/,
+    'Providers exposes the persisted chat-title model selector')
+assert.match(providerModelsSource, /Used for later title refreshes\. Initial titles come from the chat model\./,
+    'The title model row explains when the chat model or refresh model is used')
 assert.match(
     assistantSettingsSource,
     /title="Reasoning summaries"[\s\S]{0,1200}<option value="detailed">Detailed<\/option>/,
     'Assistant Settings must expose the provider-supported detailed reasoning-summary mode'
 )
-assert.match(
-    memorySource,
-    /title="Context limit"[\s\S]{0,1200}assistantContextCompactionThresholdTokens: Number\(event\.target\.value\)/,
-    'Assistant Settings must persist the real automatic-compaction threshold'
-)
-assert.match(
-    memorySource,
-    /ASSISTANT_CONTEXT_COMPACTION_THRESHOLD_OPTIONS\.map/,
-    'the context selector must use the shared bounded runtime policy options'
-)
+assert.match(memorySource, /<ModelCompactionSettings \/>/, 'Context & memory owns compaction controls')
+const compactionSource = readFileSync(resolve(import.meta.dir, '../src/renderer/src/pages/settings/ModelCompactionSettings.tsx'), 'utf8')
+assert.match(compactionSource, /updateSettings\(\{ assistantModelCompactionOverrides: next \}\)/, 'persist per-model thresholds')
+assert.match(compactionSource, /getModelCompactionPresets\(model\)/, 'use the shared model presets')
+assert.match(compactionSource, /Math\.min\(value, policy\.maxThresholdTokens\)/, 'cap saved choices at the model limit')
+assert.match(compactionSource, /save\(\{ \.\.\.overrides, \[id\]: Number\(event\.target\.value\) \}\)/, 'change only the selected model')
 assert.match(memorySource, /title="Processing model"/, 'Memory settings must expose the processing model selector')
-assert.match(memorySource, /getModelPreference\(\)[\s\S]{0,900}setModelPreference\(/, 'Memory model selection must load and persist through the shared memory API')
-assert.match(memorySource, /title="Processing model"/, 'Memory settings must expose the processing model selector')
-assert.match(memorySource, /getModelPreference\(\)[\s\S]{0,900}setModelPreference\(/, 'Memory model selection must load and persist through the shared memory API')
+assert.match(memorySource, /window\.devscope\.memory\.getModelPreference\(\)/, 'load memory model preferences')
+assert.match(memorySource, /memoryModel\.save\(value \|\| 'auto'\)/, 'handle automatic and explicit choices')
+assert.match(memorySource, /window\.devscope\.memory\.setModelPreference\(nextPreference\)/, 'save through the shared memory API')
 assert.match(providerModelsSource, /settings\.assistantTitleAutoRegenerate \? \(/, 'Title refresh interval is shown only while automatic refresh is on')
 assert.match(voiceTranscriptionSource, /settings\.assistantTranscriptionEnabled \? \(/, 'Voice input owns the visibility of its dependent controls')
 assert.match(voiceTranscriptionSource, /disabled=\{!settings\.assistantTranscriptionEnabled\}/, 'transcription controls retain their disabled-state guard')
@@ -431,7 +427,7 @@ assert.match(gitSettingsSource, /title="Global guide"[\s\S]{0,420}disabled=\{set
 assert.match(gitSettingsSource, /title="Guide file"[\s\S]{0,420}disabled=\{settings\.gitPullRequestGlobalGuide\.mode !== 'file'\}/, 'the guide file retains its editing guard')
 assert.match(
     chatDefaultsSource,
-    /title="Default prompt"(?:(?!<SettingsRow\b|<\/SettingsSection>)[\s\S])*?control=\{<SettingsButton onClick=\{openPromptTemplate\}>Edit prompt<\/SettingsButton>\}/,
+    /title="Default prompt".*control=\{<SettingsButton onClick=.*setPromptTemplateDraft\(settings\.assistantDefaultPromptTemplate\); setPromptTemplateOpen\(true\).*Edit prompt<\/SettingsButton>/,
     'the default prompt should be represented by a compact settings row'
 )
 assert.match(
@@ -441,7 +437,7 @@ assert.match(
 )
 assert.match(
     chatDefaultsSource,
-    /onClick=\{savePromptTemplate\}>Save prompt<\/SettingsButton>[\s\S]*?<SettingsTextarea[\s\S]*?value=\{promptTemplateDraft\}/,
+    /onClick=.*updateSettings\(\{ assistantDefaultPromptTemplate: promptTemplateDraft \}\).*setPromptTemplateOpen\(false\).*Save prompt<\/SettingsButton>[\s\S]*?<SettingsTextarea[\s\S]*?value=\{promptTemplateDraft\}/,
     'the modal should expose an explicit Save action and draft-backed textarea'
 )
 assert.match(
@@ -471,7 +467,7 @@ assert.match(
 )
 assert.match(
     voiceTranscriptionSource,
-    /title="Browser dictation"[\s\S]{0,220}status=\{browserSpeechAvailable \? 'Available' : 'Unavailable'\}[\s\S]{0,140}statusTone=\{browserSpeechAvailable \? 'ready' : 'warning'\}/,
+    /title="Browser dictation"[\s\S]{0,220}status=\{browserSpeechAvailable \? 'Available' : transcriptionState\?\.status === 'ready' \? 'ChatGPT fallback' : 'Unavailable'\}[\s\S]{0,140}statusTone=\{browserSpeechAvailable \|\| transcriptionState\?\.status === 'ready' \? 'ready' : 'warning'\}/,
     'Browser availability should use the shared compact status beside the setting name'
 )
 assert.doesNotMatch(
@@ -501,7 +497,7 @@ assert.match(settingsNavigationSource, /label: 'Skills'[\s\S]{0,260}to: '\/setti
 assert.match(appSource, /<Route path="assistant\/skills" element=\{<SkillsSettings \/>\}/, 'the Skills detail destination must render the real source manager')
 assert.match(appSource, /<Route path="assistant\/skills\/conflicts" element=\{<SkillsSettings view="conflicts" \/>\}/, 'skill conflicts need their own settings page')
 assert.match(settingsRouteLoadersSource, /skills: loadSkillsSettings/, 'Skills must participate in Settings intent preloading')
-assert.match(skillsSettingsSource, /title="Resolution order"[\s\S]{0,350}info="Project skills win/, 'Skills settings must explain deterministic scope and source priority in an info tip')
+assert.match(skillsSettingsSource, /<SettingsInfoTooltip label="About resolution order">\s*<p>Project skills win over personal skills\..*\/reload/, 'Skills settings must explain deterministic scope and source priority in an info tip')
 assert.match(skillsSettingsSource, /getSkillSourceOverview\(selectedProjectPath\)/, 'Skills settings must inspect personal and current-project source folders')
 assert.match(skillsSettingsSource, /cachedOverviewProjectKey === projectCacheKey\(projectPath\)/, 'Skills settings must not reuse one project overview for another project')
 assert.match(skillsSettingsSource, /updateSkillSourceSettings\(settings, selectedProjectPath\)/, 'source choices must persist through Desktop IPC with current-project context')
@@ -512,7 +508,7 @@ assert.match(skillConflictsPageSource, /useState<SkillConflictFilter>\('unresolv
 assert.match(skillConflictsPageSource, /onPreferenceChange\(conflict, event\.target\.value\)/, 'overlapping skill names must expose an explicit per-name source choice')
 assert.match(settingsShellSource, /<Suspense fallback=\{<SettingsRouteFallback \/>\}>[\s\S]{0,100}<Outlet \/>/, 'first-visit page loading must preserve the Settings sidebar and shell')
 const settingsSidebarSource = readFileSync(resolve(import.meta.dir, '../src/renderer/src/pages/settings/SettingsSidebarNavigation.tsx'), 'utf8')
-assert.match(settingsShellSource, /<SettingsSidebarNavigation hidden=\{Boolean\(normalizedQuery\)\} preloadRoute=\{preloadSettingsRoute\} \/>/, 'search must preserve the navigation component and real route preloader')
+assert.match(settingsShellSource, /<SettingsSidebarNavigation hidden=\{Boolean\(normalizedQuery\)\} pluginsEnabled=\{pluginsEnabled\} preloadRoute=\{preloadSettingsRoute\} \/>/, 'search must preserve the navigation component and real route preloader')
 const intentHandlers = ['onPointerEnter', 'onPointerDown', 'onFocus'].map(event => `${event}=\\{\\(\\) => preloadRoute\\(destination\\.to\\)\\}`).join('\\s+')
 assert.match(settingsSidebarSource, new RegExp(intentHandlers), 'direct page links preload from mouse and keyboard intent')
 assert.match(settingsLayoutSource, /<SettingsSectionNavigation containerRef=\{containerRef\}/, 'page layout includes real section navigation')

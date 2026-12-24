@@ -247,6 +247,7 @@ async function disposeRuntime() {
   unsubscribeChildSessions?.();
   unsubscribeChildSessions = undefined;
   const disposedRuntime = runtime;
+  disposedRuntime?.draftConnection?.cancel();
   disposedRuntime?.managedBash?.abortAll?.("Zyra bridge disposed");
   const fleetDisposal = disposedRuntime?.fleet?.cancelAll?.("Zyra bridge disposed");
   disposedRuntime?.session?.dispose?.();
@@ -296,7 +297,7 @@ async function handleConnect(payload) {
     surface: payload.surface === "memory-worker" ? "memory-worker" : "agent-server",
     skipMemoryStartup: true,
     skipModelAvailability: true,
-    persistStartupPreferences: payload.purpose === "voice-primary" ? false : undefined,
+    persistStartupPreferences: ['voice-primary', 'side-chat'].includes(payload.purpose) ? false : undefined,
     rootThreadId: payload.localThreadId || undefined,
     controlBridgeClient,
     threadBridgeClient,
@@ -322,7 +323,7 @@ async function handleConnect(payload) {
   try {
     runtime = await createRuntime();
   } catch (error) {
-    if (!requestedThreadId || !isMissingLocalChatError(error)) {
+    if (payload.purpose === 'side-chat' || !requestedThreadId || !isMissingLocalChatError(error)) {
       throw error;
     }
     runtime = await createRuntime({ session: undefined, noSession: Boolean(payload.noSession) });
@@ -784,7 +785,7 @@ async function applyChatConfig(sdk, value, options = {}) {
   if (requestedProvider) await refreshServerAuthProvider(requestedProvider);
   const current = currentChatConfig(sdk);
   if (requested.model && requested.model !== current.model) {
-    await sdk.setModel(runtime, requested.model, { skipAvailabilityCheck: true });
+    await sdk.setModel(runtime, requested.model, { skipAvailabilityCheck: true, forPrompt: options.forPrompt });
   }
   if (requested.thinking && requested.thinking !== current.thinking) {
     // Stored/client settings may outlive a model's advertised controls. Admission
@@ -795,7 +796,13 @@ async function applyChatConfig(sdk, value, options = {}) {
   if (requested.profile && requested.profile !== current.profile) {
     await sdk.setProfile(runtime, requested.profile);
   }
-  if (requested.runtimeMode) activePermissionMode = requested.runtimeMode;
+  if (value?.expectedRuntimeMode && activePermissionMode !== value.expectedRuntimeMode) {
+    throw new Error('Permission mode changed. Review the current mode before retrying.');
+  }
+  if (requested.runtimeMode && requested.runtimeMode !== activePermissionMode) {
+    runtime.commandGrants?.reset();
+    activePermissionMode = requested.runtimeMode;
+  }
   if (
     (typeof requested.webSearch === "boolean" && requested.webSearch !== current.webSearch)
     || (typeof requested.webFetch === "boolean" && requested.webFetch !== current.webFetch)
@@ -825,6 +832,7 @@ async function handleConfigure(payload) {
 
 async function handleAuthRefresh(payload) {
   const provider = String(payload?.provider || "").trim();
+  if (provider === 'openai-codex') runtime?.draftConnection?.cancel();
   await refreshServerAuthProvider(provider);
   return { provider, configured: runtime.session.modelRegistry.authStorage.hasAuth(provider) };
 }
@@ -842,19 +850,23 @@ async function refreshServerAuthProvider(provider) {
 let stopGeneration = 0;
 async function handlePrompt(payload) {
   const generation = stopGeneration;
+  runtime?.draftConnection?.stopLookup();
   if (!runtime) {
     throw new Error("Zyra bridge is not connected.");
   }
   const sdk = await loadSdk();
-  await applyChatConfig(sdk, payload);
+  await applyChatConfig(sdk, payload, { forPrompt: true });
   if (currentChatConfig(sdk).codexServiceTier === 'ultrafast') {
     const { model, modelRegistry } = runtime.session;
-    const { syncOpenAIModelCatalog } = await import('./openai-model-catalog.mjs');
-    const catalog = await syncOpenAIModelCatalog({ ...modelRegistry.zyraOpenAIModelCatalogOptions, authStorage: modelRegistry.authStorage, allowStale: true, codexCapabilitiesOnly: true });
-    const available = model?.provider === 'openai-codex' && catalog.get(model.provider)?.find(entry => entry.id === model.id);
+    const { readRecentCodexModel, syncOpenAIModelCatalog } = await import('./openai-model-catalog.mjs');
+    const options = { ...modelRegistry.zyraOpenAIModelCatalogOptions, authStorage: modelRegistry.authStorage, allowStale: true, codexCapabilitiesOnly: true };
+    const available = model?.provider === 'openai-codex' && (await readRecentCodexModel(options, model.id, 'ultrafast')
+      ?? (await syncOpenAIModelCatalog(options)).get(model.provider)?.find(entry => entry.id === model.id));
     if (!available?.serviceTiers?.includes('ultrafast')) throw new Error('Ultra Fast is unavailable for this ChatGPT account and model. Choose another response speed.');
   }
-  if (typeof payload.memoryEnabled === "boolean") sdk.setZyraMemoryEnabled(runtime, payload.memoryEnabled);
+  // runZyraPrompt retrieves memory for the actual query. Do not perform an
+  // additional empty-query retrieval (and charge usage) during admission.
+  if (typeof payload.memoryEnabled === "boolean") sdk.setZyraMemoryEnabled(runtime, payload.memoryEnabled, { deferRetrieval: true });
   sdk.setZyraReasoningSummary(runtime, payload.reasoningSummary);
   const images = normalizePromptImages(payload.images);
   if (generation !== stopGeneration) throw new Error('Turn stopped during setup.');
@@ -1220,6 +1232,22 @@ async function handleMessage(message) {
       sendResponse(id, true, { result: { allowed: decision === 'acceptOnce' || decision === 'acceptForSession' } });
       return;
     }
+    if (message?.type === 'model.preconnect') {
+      const { model, codexServiceTier } = message.payload || {};
+      const session = runtime?.session;
+      // A new chat may still have the worker default until Send applies the
+      // composer's selection. Resolve that choice without changing the session.
+      const selected = session && !session.isStreaming && !session.isCompacting &&
+        typeof model === 'string' && model.startsWith('openai-codex/')
+        ? session.modelRegistry.find('openai-codex', model.slice('openai-codex/'.length)) : undefined;
+      if (selected) {
+        void runtime.draftConnection?.start(selected, session.agent.sessionId, codexServiceTier, session.agent.transport);
+      } else {
+        runtime?.draftConnection?.cancel();
+      }
+      sendResponse(id, true, { result: { accepted: !!selected } });
+      return;
+    }
     if (message?.type === 'prepare') {
       const sdk = await loadSdk();
       sendResponse(id, true, { result: await sdk.prepareZyraSessionRuntime(message.payload || {}) });
@@ -1232,6 +1260,22 @@ async function handleMessage(message) {
     }
     if (message?.type === "prompt") {
       sendResponse(id, true, { result: await handlePrompt(message.payload ?? {}) });
+      return;
+    }
+    // Private owner operation. The public bridge only admits configure
+    // against a session the user has actually attached to.
+    if (message?.type === 'permissions.commands') {
+      const { agentRunId, forgetId } = message.payload ?? {};
+      if (!runtime?.commandGrants) throw new Error('No command approvals are available.');
+      sendResponse(id, true, { result: runtime.commandGrants.review(agentRunId, forgetId) });
+      return;
+    }
+    if (message?.type === 'worker_chat.configure') {
+      const { agentRunId, sessionId, runtimeMode } = message.payload ?? {};
+      if (!runtime?.fleet) throw new Error('The owning chat is unavailable.');
+      const result = runtime.fleet.configureWorkerChat(agentRunId, sessionId, runtimeMode);
+      runtime.commandGrants?.reset(agentRunId);
+      sendResponse(id, true, { result });
       return;
     }
     if (message?.type === "configure") {

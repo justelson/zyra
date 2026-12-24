@@ -1,3 +1,4 @@
+import { isChatLaunch } from '@/components/ui/chat-launch'
 import { recordStreamQueue } from '@shared/performance-samples'
 import { responseTimingNow } from '@shared/response-timing'
 import { readRememberedChoices } from '@/pages/assistant/assistant-remembered-choices'
@@ -7,6 +8,7 @@ import type {
     AssistantAttachSessionToPlaygroundLabInput,
     AssistantClearLogsInput,
     AssistantConnectOptions,
+    AssistantDraftRoute,
     AssistantCreatePlaygroundLabInput,
     AssistantCreateSessionInput,
     AssistantCreatePluginChatInput,
@@ -40,7 +42,7 @@ import { deriveAssistantRuntimeStatus, INITIAL_ASSISTANT_RUNTIME_STATUS, type As
 import { shouldAutoReconnectAssistantOnStartup } from './assistant-runtime-preferences'
 import { getAssistantThreadHydrationRevision } from './assistant-thread-hydration-revision'
 import { runAssistantStoreAction } from './assistant-store-action-runner'
-import { selectAssistantStoreSession } from './assistant-store-session-selection'
+import { selectAssistantStoreSession, yieldForSelectedComposer } from './assistant-store-session-selection'
 import { hasAssistantWarmSelection, prepareAssistantWarmSelection } from './assistant-warm-selection'
 import { preserveAssistantClientRoute } from './assistant-client-route'
 import {
@@ -61,7 +63,6 @@ import {
     hasRenderableAssistantRetainedHistory,
     isAssistantRetainedHistoryFresh,
     materializeAssistantShellSnapshot,
-    mergeAssistantShellSnapshot,
     reconcileAssistantShellSnapshot,
     pruneAssistantHistoryCache,
     replaceAssistantVisibleHistory,
@@ -161,6 +162,7 @@ export class AssistantStore {
             this.visibilityUnsubscribe = null
         }
         if (this.retainCount === 0) {
+            this.selectedConfiguration = undefined
             this.clearPendingAssistantEvents()
         }
     }
@@ -201,6 +203,16 @@ export class AssistantStore {
                 const selectedSession = clientSnapshot.sessions.find((session) => session.id === selectedSessionId) || null
                 const activeThreadId = selectedSession?.activeThreadId || null
                 const selectedThread = selectedSession?.threads.find((thread) => thread.id === activeThreadId) || null
+                // The route may still be loading. Start the selected chat's
+                // confirmation in parallel with its first history read. A
+                // background subscriber or a recovery snapshot must not
+                // start a worker or replace an active navigation request.
+                if (!this.state.hydrated && this.retainCount > 0 && clientStatus.available
+                    && !this.state.selectionRequestSessionId && selectedSessionId && activeThreadId
+                    && selectedSessionId === bootstrap.snapshot.selectedSessionId
+                    && selectedThread?.providerThreadId && window.location && isChatLaunch(window.location.hash)) {
+                    this.primeSelectedConfiguration(selectedSessionId, activeThreadId, this.state.selectionRequestId)
+                }
                 const shouldRestoreConnection = Boolean(
                     selectedSessionId
                     && activeThreadId
@@ -299,7 +311,8 @@ export class AssistantStore {
         threadId: string,
         restoreThreadSelection = false,
         reportError = true,
-        voicePreparation?: AssistantConnectOptions['voicePreparation']
+        voicePreparation?: AssistantConnectOptions['voicePreparation'],
+        draftRoute?: AssistantDraftRoute
     ): void {
         const connectionSession = this.state.snapshot.sessions.find((session) => session.id === sessionId) || null
         const connectionThread = connectionSession?.threads.find((thread) => thread.id === threadId) || null
@@ -313,10 +326,11 @@ export class AssistantStore {
                 voicePreparation.effort,
                 voicePreparation.runtimeMode,
                 voicePreparation.interactionMode,
+                voicePreparation.serviceTier || 'default',
                 voicePreparation.profile
             ])
             : 'canonical-only'
-        const key = `${sessionId}:${threadId}:${connectionContextKey}:${voicePreparationKey}`
+        const key = `${sessionId}:${threadId}:${connectionContextKey}:${voicePreparationKey}:${draftRoute?.model || ''}:${draftRoute?.codexServiceTier || ''}`
         if (this.backgroundConnectionPromises.has(key)) return
         const pending = (async () => {
             try {
@@ -326,6 +340,7 @@ export class AssistantStore {
                 }
                 const result = await window.devscope.assistant.connect({
                     sessionId,
+                    ...(draftRoute ? { draftRoute: { ...draftRoute, threadId } } : {}),
                     ...(voicePreparation ? { voicePreparation } : {})
                 })
                 if (!result.success) throw new Error(result.error)
@@ -353,13 +368,16 @@ export class AssistantStore {
         this.backgroundConnectionPromises.set(key, pending)
     }
 
-    warmSelectedSessionConnection(voicePreparation?: AssistantConnectOptions['voicePreparation']): void {
+    warmSelectedSessionConnection(
+        voicePreparation?: AssistantConnectOptions['voicePreparation'],
+        draftRoute?: AssistantDraftRoute
+    ): void {
         if (!this.state.status.available) return
         const selected = this.state.snapshot.sessions.find(
             (session) => session.id === this.state.snapshot.selectedSessionId
         ) || null
         if (!selected?.activeThreadId) return
-        this.warmSessionConnection(selected.id, selected.activeThreadId, false, false, voicePreparation)
+        this.warmSessionConnection(selected.id, selected.activeThreadId, false, false, voicePreparation, draftRoute)
     }
 
     async createSession(input?: AssistantCreateSessionInput): Promise<AssistantCreateSessionResult> {
@@ -468,9 +486,37 @@ export class AssistantStore {
         }
     }
 
+    private selectedConfiguration?: { requestId: number; sessionId: string; threadId: string; ready: Promise<number | null> }
+
+    // Start the ordered confirmation as soon as the host acknowledges
+    // selection, before history hydration or a React effect can delay it.
+    // A stale route must never provide another selection's permission mode.
+    private primeSelectedConfiguration = (sessionId: string, threadId: string, requestId: number) => {
+        if (!window.devscope.assistant.selectedConfigurationSequence) return
+        const ready = this.readSelectedConfiguration(sessionId, threadId)
+        this.selectedConfiguration = { requestId, sessionId, threadId, ready }
+    }
+
+    private async readSelectedConfiguration(sessionId: string, threadId: string) {
+        try { return await window.devscope.assistant.selectedConfigurationSequence?.(sessionId, threadId) ?? null }
+        catch { return null } // Offline or older host. The saved shell remains usable.
+    }
+
+    confirmSelectedConfiguration = async (sessionId: string, threadId: string) => {
+        const pending = this.selectedConfiguration
+        const requestId = this.state.selectionRequestId
+        const matches = pending && pending.requestId === requestId && pending.sessionId === sessionId && pending.threadId === threadId
+        const sequence = await (matches ? pending.ready : this.readSelectedConfiguration(sessionId, threadId))
+        if (matches && this.selectedConfiguration === pending) this.selectedConfiguration = undefined
+        if (requestId !== this.state.selectionRequestId) return null
+        if (sequence !== null && sequence > this.state.snapshot.snapshotSequence) this.flushPendingAssistantEvents()
+        return sequence
+    }
+
     async selectSession(sessionId: string, options?: { force?: boolean }) {
         return selectAssistantStoreSession({
             state: this.state,
+            primeSelectedConfiguration: this.primeSelectedConfiguration,
             hydratedThreadCache: this.hydratedThreadCache,
             setState: this.setState,
             getState: this.getState,
@@ -857,6 +903,11 @@ export class AssistantStore {
         const previousThreadId = previousSession?.activeThreadId || null
         const transitionKey = `${input.sessionId}:${input.threadId}`
         let selectionRequestId = 0
+        // Match selectAssistantStoreSession. Start before the warm history mounts.
+        const authoritativeSelection = Promise.resolve().then(() => {
+            if (!selectionRequestId || this.state.selectionRequestId !== selectionRequestId) return null
+            return window.devscope.assistant.selectThread(input, this.state.snapshot.snapshotSequence)
+        })
         this.setState((current) => {
             selectionRequestId = current.selectionRequestId + 1
             const warmSelection = prepareAssistantWarmSelection({
@@ -877,13 +928,6 @@ export class AssistantStore {
                 status: deriveAssistantRuntimeStatus(snapshot, current.status)
             }
         })
-
-        await Promise.resolve()
-        if (this.state.selectionRequestId !== selectionRequestId) {
-            return { success: true as const, snapshot: this.state.snapshot }
-        }
-
-        const authoritativeSelection = window.devscope.assistant.selectThread(input)
 
         const restorePreviousSelection = (message: string) => {
             this.setState((current) => {
@@ -914,17 +958,20 @@ export class AssistantStore {
 
         try {
             const result = await authoritativeSelection
+            if (!result) return { success: true as const, snapshot: this.state.snapshot }
             if (this.state.selectionRequestId !== selectionRequestId) return result
             if (!result.success) {
                 restorePreviousSelection(result.error)
                 return result
             }
             const shellSnapshot = result.snapshot
-            if (shellSnapshot) {
+            if (shellSnapshot || result.selectionEvents) {
+                if (targetThread.providerThreadId) this.primeSelectedConfiguration(input.sessionId, input.threadId, selectionRequestId)
                 this.setState((current) => {
                     if (current.selectionRequestId !== selectionRequestId) return {}
                     const warmSelection = prepareAssistantWarmSelection({
-                        snapshot: mergeAssistantShellSnapshot(current.snapshot, shellSnapshot),
+                        snapshot: shellSnapshot ? reconcileAssistantShellSnapshot(current.snapshot, shellSnapshot)
+                            : applyAssistantDomainEvents(current.snapshot, result.selectionEvents || []),
                         sessionId: input.sessionId,
                         threadId: input.threadId,
                         hydratedThreadCache: this.hydratedThreadCache,
@@ -1489,6 +1536,16 @@ export class AssistantStore {
             this.setState({ selectionHydrationKey: hydrationKey })
             try {
                 const result = await window.devscope.assistant.getThreadDetailBootstrap(threadId)
+                if (
+                    result.success && !validatedPreview && retryAttempt === 0
+                    && this.state.selectionRequestSessionId === sessionId
+                    && this.state.snapshot.selectedSessionId === sessionId
+                    && this.state.selectionHydrationKey === hydrationKey
+                    && typeof document !== 'undefined' && !document.hidden
+                    && typeof window.requestAnimationFrame === 'function'
+                ) {
+                    await yieldForSelectedComposer(window)
+                }
                 if ((this.historyNavigationRevisions.get(threadId) || 0) !== requestedNavigation) return
                 if (!result.success) {
                     const latestThread = this.state.snapshot.sessions

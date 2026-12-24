@@ -25,6 +25,7 @@ function presentPath(path: string): ApprovalPathPresentation {
 }
 
 export function compactApprovalGrantLabel(label: string): string {
+    if (label === 'Allow this exact command for this chat') return 'Remember this command'
     if (/\buntil (?:this )?chat reconnects\.?$/i.test(label)) return 'Until reconnect'
     if (/\bfor (?:this )?chat\.?$/i.test(label)) return 'For this chat'
     if (/\bfor (?:this )?session\.?$/i.test(label)) return 'For this session'

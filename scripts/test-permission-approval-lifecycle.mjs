@@ -9,7 +9,7 @@ const call = gate({ toolName: 'bash', toolCallId: 'fixture-call', input: { comma
 await Promise.resolve();
 assert.equal(executed, false, 'waiting for permission cannot execute the tool');
 assert.equal(received.toolCallId, 'fixture-call', 'approval carries exact action correlation');
-assert.equal(received.grantLabel, 'Allow shell commands for this chat');
+assert.equal(received.grantLabel, 'Allow this exact command for this chat');
 resolve('decline');
 assert.equal((await call).block, true);
 assert.equal(executed, false, 'declined action cannot execute');

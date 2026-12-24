@@ -5,6 +5,7 @@ import {
     getMarkdownRenderCacheStats,
     prepareMarkdownRender
 } from '../src/renderer/src/components/ui/MarkdownRenderer'
+import { codeLanguageReady, prepareCodeLanguage } from '../src/renderer/src/components/ui/markdown/codeLanguages'
 import { getCodeHighlightCacheStats } from '../src/renderer/src/components/ui/markdown/CodeElements'
 import {
     StreamingAssistantMarkdown,
@@ -97,6 +98,25 @@ assert.match(oldThreadVisual, /data-visualization-state="complete"/)
 assert.match(oldThreadVisual, /Before[\s\S]*Chart[\s\S]*After/)
 const literalVisual = renderToStaticMarkup(createElement(CompletedAssistantMarkdown, { content: '```html\n' + visual + '\n</visualization>\n```', cacheKey: 'visual-example' }))
 assert.doesNotMatch(literalVisual, /data-visualization-state/)
+
+// A fresh renderer can show uncommon languages immediately, without loading
+// a full language registry during the first plain-text conversation.
+assert.ok(codeLanguageReady('ts') && codeLanguageReady('sh') && codeLanguageReady('yml'))
+assert.equal(codeLanguageReady('rust'), false)
+const rare = { content: '```rust\nfn main() { let n = 24; }\n```', cacheKey: 'lazy-language' }
+const rareTree = prepareMarkdownRender(rare)
+const beforeLanguage = getCodeHighlightCacheStats().compilations
+assert.match(renderToStaticMarkup(createElement(Fragment, null, rareTree)), /fn main\(\) \{ let n = 24; \}/)
+assert.equal(getCodeHighlightCacheStats().compilations, beforeLanguage, 'a fallback must never poison the highlighted cache')
+await Promise.all(['rust', 'vb', 'rust', 'missing-language'].map(prepareCodeLanguage))
+assert.ok(codeLanguageReady('rust') && codeLanguageReady('visual-basic') && codeLanguageReady('vb'))
+assert.ok(codeLanguageReady('missing-language'), 'unknown languages settle to plain text')
+assert.equal(codeLanguageReady('go'), false, 'loading one grammar must not execute the others')
+const markupRust = renderToStaticMarkup(createElement(Fragment, null, rareTree))
+assert.match(markupRust, /class="token function-definition"[^>]*>main</)
+assert.equal(getCodeHighlightCacheStats().compilations, beforeLanguage + 1)
+assert.equal(renderToStaticMarkup(createElement(Fragment, null, rareTree)), markupRust)
+assert.equal(getCodeHighlightCacheStats().compilations, beforeLanguage + 1)
 
 // Reference compilation cost belongs here, outside the native UI fixture's
 // 20s deadline. Native chat-display still tests forty real reveal updates for

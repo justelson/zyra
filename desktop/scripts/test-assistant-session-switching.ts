@@ -5,7 +5,7 @@ import {
     deriveAssistantRuntimeStatus,
     type AssistantStoreState
 } from '../src/renderer/src/lib/assistant/assistant-store-runtime'
-import { selectAssistantStoreSession } from '../src/renderer/src/lib/assistant/assistant-store-session-selection'
+import { selectAssistantStoreSession, yieldForSelectedComposer } from '../src/renderer/src/lib/assistant/assistant-store-session-selection'
 import {
     applyCachedSessionSelection,
     cacheHydratedThreads,
@@ -311,6 +311,40 @@ function createContext() {
 }
 
 try {
+    // A fast disk response yields a frame to the controls. A hidden or stalled
+    // renderer cannot leave the history read pending indefinitely.
+    for (const delivery of ['task', 'timer', 'stalled'] as const) {
+        let frame!: FrameRequestCallback
+        let task!: () => void
+        let cap!: () => void
+        let cleared = false
+        let cancelled = false
+        let applied = false
+        const host = {
+            requestAnimationFrame(callback: FrameRequestCallback) { frame = callback; return 9 },
+            cancelAnimationFrame(id: number) { assert.equal(id, 9); cancelled = true },
+            setTimeout(callback: () => void, delay = 0) {
+                if (delay > 0) { cap = callback; return 4 }
+                task = callback
+                return 5
+            },
+            clearTimeout(id: number) { assert.equal(id, 4); cleared = true },
+            scheduler: delivery === 'task' ? { postTask: async (callback: () => void) => { task = callback } } : undefined
+        }
+        const ready = yieldForSelectedComposer(host as Parameters<typeof yieldForSelectedComposer>[0]).then(() => { applied = true })
+        if (delivery === 'stalled') cap()
+        else {
+            frame(1)
+            await Promise.resolve()
+            assert.equal(applied, false, 'applying inside the frame would still block the control paint')
+            task()
+        }
+        await ready
+        assert.equal(applied, true)
+        assert.equal(cancelled, delivery === 'stalled')
+        assert.equal(cleared, delivery !== 'stalled')
+    }
+
     const mismatchedStatus = deriveAssistantRuntimeStatus(
         { ...state.snapshot, selectedSessionId: 'b' },
         { ...state.status, connected: true, selectedSessionId: 'a', activeThreadId: 'thread-a' }
@@ -568,8 +602,8 @@ try {
     assert.match(serviceSource, /selectAssistantSessionAction[\s\S]{0,180}generation !== this\.navigationSelectionGeneration/, 'main-process navigation rechecks latest intent after authoritative selection mutation')
     assert.match(canonicalSyncScheduleSource, /setImmediate[\s\S]{0,300}synchronizeSelectedCanonicalSession/, 'canonical attachment begins after the selection response can return to the renderer')
     assert.match(canonicalSyncSource, /await this\.connectSessionRuntime/, 'background synchronization still attaches the selected canonical chat')
-    assert.match(canonicalSyncSource, /return toAssistantShellSnapshot/, 'background synchronization still converges on the live canonical shell')
-    assert.match(serviceSource, /const snapshot = toAssistantShellSnapshot\(this\.state\.snapshot\)[\s\S]{0,180}scheduleSelectedCanonicalSessionSynchronization/, 'the selection handoff carries an immediate authoritative shell and defers live attachment')
+    assert.match(canonicalSyncSource, /await this\.refreshSelectedCanonicalPresence\(sessionId\)/, 'the live attachment converges through an ordered presence event without rebuilding the entire unused shell')
+    assert.match(serviceSource, /const snapshot = selectionEvents \? undefined : toAssistantShellSnapshot\(this\.state\.snapshot\)[\s\S]{0,180}scheduleSelectedCanonicalSessionSynchronization/, 'the selection handoff carries an immediate authoritative shell and defers live attachment')
     assert.match(canonicalSyncSource, /currentThread\?\.id !== thread\.id\) \{[\s\S]{0,200}leaveAssistantThreadForNavigation/, 'a superseded canonical attachment follows the same active-turn navigation policy')
     assert.match(serviceSource, /async getThreadDetailBootstrap[\s\S]{0,500}await this\.ensureCanonicalHistoryLoaded[\s\S]{0,300}readThreadDetail/, 'detail bootstrap refreshes canonical history before reading persisted rows')
     assert.equal(agentInboxSource.includes('props.commandPending && !isThreadBusy'), false, 'Agent Inbox selection pending cannot masquerade as active work')

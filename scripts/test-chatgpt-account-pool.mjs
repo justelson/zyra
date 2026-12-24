@@ -110,12 +110,18 @@ try {
   // Conversation affinity survives independent workers, but never bypasses eligibility.
   const affinityTake = async (sessionId, owner = pool, excluded = new Set()) => { const lease = await owner.acquire('affinity-model', excluded, undefined, sessionId); await lease.release(); return lease.id; };
   const pinned = await affinityTake('conversation-one');
+  const beforeDraft = await store.snapshot();
+  assert.equal(chatGptIdentity(await pool.peekAvailableCredential('affinity-model', 'conversation-one')).id, pinned);
+  const predicted = chatGptIdentity(await pool.peekAvailableCredential('affinity-model', 'conversation-two')).id;
+  assert.deepEqual(await store.snapshot(), beforeDraft, 'Typing must not rotate the cursor, reserve accounts or record requests.');
   assert.equal(await affinityTake('conversation-one'), pinned, 'Follow-up stays on its healthy account.');
   assert.equal(await affinityTake('conversation-one', new ChatGptAccountPool(store, options)), pinned, 'Affinity is shared across worker instances.');
   const otherStart = await affinityTake('conversation-two');
+  assert.equal(otherStart, predicted, 'Send makes an independent selection using the same policy.');
   assert.notEqual(otherStart, pinned, 'New conversations distribute their initial accounts fairly.');
   assert.equal(await affinityTake('conversation-one'), pinned);
   await pool.markFailure(pinned, 'affinity-model', { status: 429, resetAt: now + 1000 });
+  assert.notEqual(chatGptIdentity(await pool.peekAvailableCredential('affinity-model', 'conversation-one')).id, pinned);
   const replacement = await affinityTake('conversation-one');
   assert.notEqual(replacement, pinned, 'A real model limit fails over the conversation.');
   now += 1001;

@@ -6,14 +6,21 @@ const MAX_CIRCUITS = 256;
 const COOLDOWN_MS = 6e4;
 const MAX_COOLDOWN_MS = 5 * 6e4;
 const salt = `${Math.random()}-${Date.now()}`;
+const seed = fingerprintParts(salt + ":", 2166136261, 5381);
 function fingerprint(value) {
-  const text = `${salt}:${JSON.stringify(value) ?? ""}`;
-  let a = 2166136261, b = 5381;
-  for (let i = 0; i < text.length; i++) {
-    a = Math.imul(a ^ text.charCodeAt(i), 16777619);
-    b = Math.imul(b, 33) ^ text.charCodeAt(i);
-  }
+  return fingerprintJson(JSON.stringify(value) ?? "");
+}
+function fingerprintJson(json) {
+  const [a, b] = fingerprintParts(json, seed[0], seed[1]);
   return `${(a >>> 0).toString(36)}${(b >>> 0).toString(36)}`;
+}
+function fingerprintParts(text, a, b) {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    a = Math.imul(a ^ code, 16777619);
+    b = Math.imul(b, 33) ^ code;
+  }
+  return [a, b];
 }
 const sessions = /* @__PURE__ */ new Map();
 const circuits = /* @__PURE__ */ new Map();
@@ -54,7 +61,7 @@ function finishCodexWebSocketProbe(key, outcome) {
 function codexWebSocketRetryAt(key) {
   return circuits.get(key)?.retryAt;
 }
-function beginCodexRequestDiagnostic(sessionId, body, accountId, endpoint, serializedBytes) {
+function beginCodexRequestDiagnostic(sessionId, body, accountId, endpoint, serializedBytes, serializedItems) {
   if (!sessionId) return void 0;
   prune();
   let state = sessions.get(sessionId);
@@ -75,7 +82,7 @@ function beginCodexRequestDiagnostic(sessionId, body, accountId, endpoint, seria
     cacheKey: body.prompt_cache_key,
     configuration: { text: body.text, tool_choice: body.tool_choice, parallel_tool_calls: body.parallel_tool_calls, temperature: body.temperature, reasoning: body.reasoning, include: body.include, store: body.store }
   }).map(([key, value]) => [key, fingerprint(value)]));
-  const items = input.slice(0, 4096).map(fingerprint);
+  const items = serializedItems ? serializedItems.slice(0, 4096).map(fingerprintJson) : input.slice(0, 4096).map(fingerprint);
   const changes = state.snapshot ? Object.keys(fields).filter((key) => fields[key] !== state.snapshot.fields[key]).map((key) => `${key}-changed`) : ["first-request"];
   if (state.snapshot) {
     const previous = state.snapshot;

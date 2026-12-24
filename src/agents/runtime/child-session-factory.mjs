@@ -1,3 +1,4 @@
+import { workerChatPolicy, withWorkerPermissions, assertWorkerPermissionUnchanged } from './worker-chat-permissions.mjs';
 import { installSessionReasoningOptions } from '../../session-reasoning-options.mjs';
 import { toRuntimeThinkingLevel } from '../../thinking-levels.mjs';
 import { normalizeReasoningChoice } from '../../reasoning-choices.mjs';
@@ -34,6 +35,10 @@ export class ChildSessionFactory {
     this.transcriptDirectory = path.resolve(options.transcriptDirectory);
     this.modelCompactionOverrides = options.modelCompactionOverrides ?? {};
     this.settings = options.settings ?? { compaction: { enabled: true }, retry: { enabled: true, maxRetries: 2 } };
+  }
+
+  savedChat(file) {
+    return ZyraSessionManager.open(file, this.transcriptDirectory);
   }
 
   appendContext(file, update) {
@@ -99,8 +104,14 @@ export class ChildSessionFactory {
       : ZyraSessionManager.create(cwd, this.transcriptDirectory, { parentSession: options.parentSessionFile });
     const browserSessionRef = { current: null };
     const chatReadTools = options.tools?.includes('app') ? createAppControlTools(options.threadClient, { chatReadOnly: true }) : [];
-    const authorize = this.authorizeChild && ((name, input, toolCallId, signal) =>
-      this.authorizeChild({ name, input, toolCallId, signal, cwd, label:options.label, agentRunId:options.agentRunId }));
+    const policy = workerChatPolicy(sessionManager, options.agentRunId);
+    const authorize = this.authorizeChild && (async (name, input, toolCallId, signal) => {
+      const revision = policy?.revision;
+      await this.authorizeChild({ name, input, toolCallId, signal, cwd, label: options.label,
+        agentRunId: options.agentRunId, chatRuntimeMode: policy?.mode, chatRevision: revision });
+      assertWorkerPermissionUnchanged(policy, revision);
+      return revision;
+    });
     const customTools = [
       ...(options.tools?.includes('context') ? [createContextManagementTool({ getSession: () => browserSessionRef.current, getDiagnostics: async () => {
         const session = browserSessionRef.current;
@@ -108,7 +119,7 @@ export class ChildSessionFactory {
         return { policy: session?.getContextCompactionPolicy?.(), contributions: estimateContextContributions(session), requests: transport?.getOpenAICodexRequestDiagnostics?.(session?.sessionId) ?? [] };
       } })] : []),
       ...(options.tools?.includes('bash') ? [createChildShell(cwd, this.managedBash, options, authorize, this.shellSettings)] : []),
-      ...createScopedFileTools({ createEditTool, createFindTool, createGrepTool, createLsTool, createReadTool, createWriteTool }, cwd, { ...options, authorize, workspaceGuard: this.workspaceGuard }),
+      ...createScopedFileTools({ createEditTool, createFindTool, createGrepTool, createLsTool, createReadTool, createWriteTool }, cwd, { ...options, authorize, policy, workspaceGuard: this.workspaceGuard }),
       ...createDelegatedControlTools(options, browserSessionRef),
       ...createThreadTool(options.threadClient),
       ...chatReadTools,
@@ -120,7 +131,7 @@ export class ChildSessionFactory {
       model: options.model,
       thinkingLevel: toRuntimeThinkingLevel(normalizeThinkingLevel(options.effort)),
       tools: [...(options.tools || []).filter(tool => tool !== 'app' || chatReadTools.length > 0), ...(options.threadClient ? ['thread'] : [])],
-      customTools,
+      customTools: withWorkerPermissions(customTools, policy, authorize),
       noTools: options.tools?.length || options.threadClient ? undefined : 'all',
       sessionManager,
       settingsManager,
@@ -176,12 +187,14 @@ export function createScopedFileTools(pi, cwd, options = {}) {
         const writing = name === 'edit' || name === 'write';
         const requested = resolvePermissionPath(input?.path ?? '.', cwd, name);
         const target = await assertPathWithinScopes(cwd, requested, scopes, writing ? 'write' : 'read');
+        const revision = options.policy?.revision;
         await options.authorize?.(name, { ...input, path:requested }, toolCallId, signal);
         // Queue just the actual mutation. Neither approval nor exploration holds a directory lock.
         const lock = writing && options.workspaceGuard
           ? await options.workspaceGuard.acquire(Symbol(toolCallId), [target], { signal }) : null;
         try {
           signal?.throwIfAborted?.();
+          assertWorkerPermissionUnchanged(options.policy, revision);
           if (canonicalPermissionPath(requested) !== target) throw new Error('Child path changed during authorization.');
           return await tool.execute(toolCallId, { ...input, path:requested }, signal, onUpdate, context);
         } finally {

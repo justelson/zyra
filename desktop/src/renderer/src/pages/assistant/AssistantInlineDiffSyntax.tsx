@@ -1,36 +1,11 @@
 import { memo } from 'react'
-import SyntaxHighlighter from 'react-syntax-highlighter/dist/esm/prism-light'
+import { SyntaxHighlighter } from '@/components/ui/markdown/codeLanguages'
 import createSyntaxElement from 'react-syntax-highlighter/dist/esm/create-element'
-import bash from 'react-syntax-highlighter/dist/esm/languages/prism/bash'
-import css from 'react-syntax-highlighter/dist/esm/languages/prism/css'
-import javascript from 'react-syntax-highlighter/dist/esm/languages/prism/javascript'
-import jsx from 'react-syntax-highlighter/dist/esm/languages/prism/jsx'
-import json from 'react-syntax-highlighter/dist/esm/languages/prism/json'
-import markdown from 'react-syntax-highlighter/dist/esm/languages/prism/markdown'
-import markup from 'react-syntax-highlighter/dist/esm/languages/prism/markup'
-import python from 'react-syntax-highlighter/dist/esm/languages/prism/python'
-import scss from 'react-syntax-highlighter/dist/esm/languages/prism/scss'
-import tsx from 'react-syntax-highlighter/dist/esm/languages/prism/tsx'
-import typescript from 'react-syntax-highlighter/dist/esm/languages/prism/typescript'
-import yaml from 'react-syntax-highlighter/dist/esm/languages/prism/yaml'
 import oneDark from 'react-syntax-highlighter/dist/esm/styles/prism/one-dark'
 import oneLight from 'react-syntax-highlighter/dist/esm/styles/prism/one-light'
 import { cn } from '@/lib/utils'
 import { useMarkdownVisualTheme } from '@/components/ui/markdown/markdownTheme'
 import type { InlineDiffLine } from './AssistantInlineDiffPreview'
-
-SyntaxHighlighter.registerLanguage('bash', bash)
-SyntaxHighlighter.registerLanguage('css', css)
-SyntaxHighlighter.registerLanguage('javascript', javascript)
-SyntaxHighlighter.registerLanguage('jsx', jsx)
-SyntaxHighlighter.registerLanguage('json', json)
-SyntaxHighlighter.registerLanguage('markdown', markdown)
-SyntaxHighlighter.registerLanguage('markup', markup)
-SyntaxHighlighter.registerLanguage('python', python)
-SyntaxHighlighter.registerLanguage('scss', scss)
-SyntaxHighlighter.registerLanguage('tsx', tsx)
-SyntaxHighlighter.registerLanguage('typescript', typescript)
-SyntaxHighlighter.registerLanguage('yaml', yaml)
 
 function createSyntaxTheme(theme: typeof oneDark) {
     return Object.fromEntries(

@@ -74,6 +74,20 @@ try {
     assert(!stored.includes('PRIVATE_FIXTURE_TEXT'))
     const reopened = new ResponseTimingRecorder(directory, undefined, () => clock)
     assert.deepEqual((await reopened.read()).records, [row], 'local timings survive restart independently of analytics')
+    const localSummaries: any[] = []
+    const local = new ResponseTimingRecorder(join(directory, 'local'), input => localSummaries.push(input), () => clock)
+    const names = ['gpt-6.2-sol', 'gpt-6.3-astra']
+    for (const [index, name] of names.entries()) {
+        const id = 'assistant-turn-tier-' + index
+        clock += 10
+        local.start({ turnId: id, model: 'openai-codex/' + name, effort: 'high', receivedAt: clock })
+        local.finish(id, 'completed')
+    }
+    await local.dispose()
+    const restored = new ResponseTimingRecorder(join(directory, 'local'))
+    assert.deepEqual((await restored.read()).records.map(record => record.model).sort(), names)
+    assert.deepEqual(localSummaries.map(input => input.properties.model_name), ['other', 'other'])
+    await restored.dispose()
     reopened.start({ turnId: 'assistant-turn-long-running', model: '', receivedAt: clock })
     reopened.observe({ eventId: 'actual-model', type: 'turn.started', threadId: 'thread', turnId: 'assistant-turn-long-running', createdAt: new Date(clock).toISOString(), payload: { model: 'openai-codex/gpt-6-luna', effort: 'low', interactionMode: 'default' } })
     for (let index = 0; index < 240; index++) {

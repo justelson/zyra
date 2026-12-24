@@ -6,13 +6,24 @@ const MAX_CIRCUITS = 256;
 const COOLDOWN_MS = 60_000;
 const MAX_COOLDOWN_MS = 5 * 60_000;
 const salt = `${Math.random()}-${Date.now()}`;
+// Seed once so a long input never needs a second string with the salt prepended.
+const seed = fingerprintParts(salt + ':', 2166136261, 5381);
 
 // Ephemeral, non-exported fingerprints. No prompt text, account ids, keys or response ids are retained.
 function fingerprint(value: unknown): string {
- const text = `${salt}:${JSON.stringify(value) ?? ''}`;
- let a = 2166136261, b = 5381;
- for (let i = 0; i < text.length; i++) { a = Math.imul(a ^ text.charCodeAt(i), 16777619); b = Math.imul(b, 33) ^ text.charCodeAt(i); }
+ return fingerprintJson(JSON.stringify(value) ?? '');
+}
+function fingerprintJson(json: string): string {
+ const [a, b] = fingerprintParts(json, seed[0], seed[1]);
  return `${(a >>> 0).toString(36)}${(b >>> 0).toString(36)}`;
+}
+function fingerprintParts(text: string, a: number, b: number): [number, number] {
+ for (let i = 0; i < text.length; i++) {
+  const code = text.charCodeAt(i);
+  a = Math.imul(a ^ code, 16777619);
+  b = Math.imul(b, 33) ^ code;
+ }
+ return [a, b];
 }
 export interface OpenAICodexRequestDiagnostic {
  sequence: number;
@@ -76,7 +87,7 @@ export function finishCodexWebSocketProbe(key: string, outcome: 'success' | 'fai
 }
 export function codexWebSocketRetryAt(key: string): number | undefined { return circuits.get(key)?.retryAt; }
 
-export function beginCodexRequestDiagnostic(sessionId: string | undefined, body: Record<string, unknown>, accountId: string, endpoint: string, serializedBytes?: number): OpenAICodexRequestDiagnostic | undefined {
+export function beginCodexRequestDiagnostic(sessionId: string | undefined, body: Record<string, unknown>, accountId: string, endpoint: string, serializedBytes?: number, serializedItems?: readonly string[]): OpenAICodexRequestDiagnostic | undefined {
  if (!sessionId) return undefined;
  prune();
  let state = sessions.get(sessionId);
@@ -86,7 +97,8 @@ export function beginCodexRequestDiagnostic(sessionId: string | undefined, body:
  const input = Array.isArray(body.input) ? body.input : [];
  const fields = Object.fromEntries(Object.entries({ model: body.model, effort: reasoning?.effort, tier: body.service_tier, account: accountId, endpoint, instructions: body.instructions, tools: body.tools, cacheKey: body.prompt_cache_key,
   configuration: { text: body.text, tool_choice: body.tool_choice, parallel_tool_calls: body.parallel_tool_calls, temperature: body.temperature, reasoning: body.reasoning, include: body.include, store: body.store } }).map(([key, value]) => [key, fingerprint(value)]));
- const items = input.slice(0, 4096).map(fingerprint);
+ // The continuation check already serialized each item. Retain only the fingerprints here.
+ const items = serializedItems ? serializedItems.slice(0, 4096).map(fingerprintJson) : input.slice(0, 4096).map(fingerprint);
  const changes = state.snapshot ? Object.keys(fields).filter(key => fields[key] !== state!.snapshot!.fields[key]).map(key => `${key}-changed`) : ['first-request'];
  if (state.snapshot) {
   const previous = state.snapshot;

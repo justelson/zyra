@@ -91,6 +91,41 @@ export function getChatGptAccountPool(store, options = {}) {
   return pools.get(key);
 }
 
+// Both admission and a draft handshake need the same candidate. Only admission
+// runs under a write lock and is allowed to reserve, refresh or advance routing.
+function selectChatGptAccount(values, policy, model, excluded, sessionId, now) {
+  const entries = chatGptAccountEntries(values);
+  for (const entry of entries) {
+    const leases = { ...entry.credential.pool?.leases };
+    for (const [id, until] of Object.entries(leases)) if (!(until > now)) delete leases[id];
+    entry.credential.pool = { ...entry.credential.pool, id: entry.id, leases };
+  }
+  const allowed = entries.filter(entry => !entry.credential.pool.disabled && !entry.credential.pool.requiresLogin && (policy.accountMode === 'all' || policy.accountIds.includes(entry.id)));
+  const available = allowed.filter(entry => !excluded.has(entry.id) && !chatGptUsageAvailability(entry.credential.pool, model, now).until);
+  if (!available.length) {
+    const deadlines = allowed.map(entry => chatGptUsageAvailability(entry.credential.pool, model, now).until).filter(until => until > now);
+    const resetAt = deadlines.length ? new Date(Math.min(...deadlines)).toISOString() : null;
+    throw Object.assign(new Error(entries.length ? `No ChatGPT account is available for this model. Check accounts and usage rules in Providers > Limits.${resetAt ? ` Next retry: ${new Date(resetAt).toLocaleString()}.` : ''}` : 'Connect a ChatGPT account in Providers.'), { code: 'ZYRA_CHATGPT_POOL_UNAVAILABLE', resetAt });
+  }
+  const active = entry => Object.keys(entry.credential.pool.leases).length;
+  const minimum = Math.min(...available.map(active));
+  let ready = available.filter(entry => active(entry) === minimum).sort((a, b) => a.id.localeCompare(b.id));
+  if (policy.strategy === 'balanced') {
+    const bucket = entry => Math.floor(chatGptUsageAvailability(entry.credential.pool, model, now).score / 10);
+    const lowest = Math.min(...ready.map(bucket));
+    ready = ready.filter(entry => bucket(entry) === lowest);
+  }
+  const primary = entries.find(entry => entry.key === CHATGPT_PROVIDER);
+  const previous = primary?.credential.pool.lastPickedByModel?.[model] || '';
+  const conversation = affinityKey(sessionId);
+  const affinities = readAffinities(entries, now);
+  const preferred = conversation && available.find(entry => entry.id === affinities[conversation]?.id);
+  const selected = preferred || (policy.strategy === 'fill-first'
+    ? available.find(entry => entry.id === policy.preferredAccountId) || available.find(entry => entry.key === CHATGPT_PROVIDER) || ready[0]
+    : ready.find(entry => entry.id > previous) || ready[0]);
+  return { selected, primary, preferred, conversation, affinities };
+}
+
 export class ChatGptAccountPool {
   constructor(store, options = {}) {
     this.store = store;
@@ -131,6 +166,16 @@ export class ChatGptAccountPool {
     });
   }
 
+  async peekAvailableCredential(model, sessionId, signal) {
+    const [values, policy] = await Promise.all([this.store.snapshot({ signal }), readChatGptRouting(this.store.authPath)]);
+    signal?.throwIfAborted();
+    const now = this.now();
+    // Lease pruning in the selector must never touch the store on this path.
+    const { selected } = selectChatGptAccount(structuredClone(values), policy, model, new Set(), sessionId, now);
+    if (openAICodexCredentialNeedsRefresh(selected.credential, { now, refreshWindowMs: 300_000 })) return;
+    return selected.credential;
+  }
+
   async acquire(model, excluded = new Set(), signal, sessionId) {
     signal?.throwIfAborted();
     let selected, credential;
@@ -138,35 +183,9 @@ export class ChatGptAccountPool {
     try {
       await this.store.modifyAll(async values => {
         const now = this.now(), policy = await readChatGptRouting(this.store.authPath);
-        const entries = chatGptAccountEntries(values);
-        for (const entry of entries) {
-          const leases = { ...entry.credential.pool?.leases };
-          for (const [id, until] of Object.entries(leases)) if (!(until > now)) delete leases[id];
-          entry.credential.pool = { ...entry.credential.pool, id: entry.id, leases };
-        }
-        const allowed = entries.filter(entry => !entry.credential.pool.disabled && !entry.credential.pool.requiresLogin && (policy.accountMode === 'all' || policy.accountIds.includes(entry.id)));
-        const available = allowed.filter(entry => !excluded.has(entry.id) && !chatGptUsageAvailability(entry.credential.pool, model, now).until);
-        if (!available.length) {
-          const deadlines = allowed.map(entry => chatGptUsageAvailability(entry.credential.pool, model, now).until).filter(until => until > now);
-          const resetAt = deadlines.length ? new Date(Math.min(...deadlines)).toISOString() : null;
-          throw Object.assign(new Error(entries.length ? `No ChatGPT account is available for this model. Check accounts and usage rules in Providers > Limits.${resetAt ? ` Next retry: ${new Date(resetAt).toLocaleString()}.` : ''}` : 'Connect a ChatGPT account in Providers.'), { code: 'ZYRA_CHATGPT_POOL_UNAVAILABLE', resetAt });
-        }
-        const active = entry => Object.keys(entry.credential.pool.leases).length;
-        const minimum = Math.min(...available.map(active));
-        let ready = available.filter(entry => active(entry) === minimum).sort((a, b) => a.id.localeCompare(b.id));
-        if (policy.strategy === 'balanced') {
-          const bucket = entry => Math.floor(chatGptUsageAvailability(entry.credential.pool, model, now).score / 10);
-          const lowest = Math.min(...ready.map(bucket));
-          ready = ready.filter(entry => bucket(entry) === lowest);
-        }
-        const primary = entries.find(entry => entry.key === CHATGPT_PROVIDER);
-        const previous = primary?.credential.pool.lastPickedByModel?.[model] || '';
-        const conversation = affinityKey(sessionId);
-        const affinities = readAffinities(entries, now);
-        const preferred = conversation && available.find(entry => entry.id === affinities[conversation]?.id);
-        selected = preferred || (policy.strategy === 'fill-first'
-          ? available.find(entry => entry.id === policy.preferredAccountId) || available.find(entry => entry.key === CHATGPT_PROVIDER) || ready[0]
-          : ready.find(entry => entry.id > previous) || ready[0]);
+        const selection = selectChatGptAccount(values, policy, model, excluded, sessionId, now);
+        selected = selection.selected;
+        const { primary, preferred, conversation, affinities } = selection;
         // Selection and reservation share a file lock across session workers and processes.
         const refreshed = openAICodexCredentialNeedsRefresh(selected.credential, { now, refreshWindowMs: 300_000 })
           ? await refreshOpenAICodexCredential(selected.credential, { ...this.options, now }) : selected.credential;

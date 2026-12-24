@@ -205,7 +205,10 @@ class ModelRuntime {
     }
     const errorSeq = ++this.availabilityErrorSeq;
     const effectiveSignal = operationSignal(signal);
-    return this.runAvailabilityRefresh(seq, errorSeq, effectiveSignal).catch((error) => {
+    return this.credentials.withAvailabilitySnapshot(
+      effectiveSignal,
+      (pass) => this.runAvailabilityRefresh(seq, errorSeq, pass)
+    ).catch((error) => {
       if (errorSeq === this.availabilityErrorSeq && !effectiveSignal.aborted) {
         this.availabilityError = error instanceof Error ? error.message : String(error);
       }

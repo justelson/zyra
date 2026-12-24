@@ -1,5 +1,7 @@
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { configureSideChat, startSideChat } from './side-chat.mjs';
+import { newChatDefaults } from './composer-defaults.mjs';
 import { ThreadMailbox } from './thread-mailbox.mjs';
 import { getAgentConversationKind } from '../agents/contracts.mjs';
 import { resolveThreadStartSettings, threadStartOptions } from '../threads/start-settings.mjs';
@@ -15,14 +17,14 @@ export class AgentThreadCoordinator {
     const project = source.connectedResult.project || source.connectedResult.cwd;
     const agent = agentRunId ? source.latestFleetSnapshot?.agents?.[agentRunId] : null;
     if (agentRunId && (!agent || !['starting', 'running', 'waiting', 'completed'].includes(agent.status))) throw new Error('The sending agent is unavailable.');
-    return { project, senderThreadId: agent ? `agent-run:${agent.agentRunId}` : source.sessionKey, senderLabel: agent?.label || source.connectedResult.sessionName || 'Zyra', senderCanonicalThreadId: agent?.providerSessionId || source.sessionKey, senderConversationKind: agent ? getAgentConversationKind(agent) : 'thread', agent };
+    return { project, ...(source.noSession ? { ephemeral: true } : {}), senderThreadId: agent ? `agent-run:${agent.agentRunId}` : source.sessionKey, senderLabel: agent?.label || source.connectedResult.sessionName || 'Zyra', senderCanonicalThreadId: agent?.providerSessionId || source.sessionKey, senderConversationKind: agent ? getAgentConversationKind(agent) : 'thread', agent };
   }
   async request(source, message) {
     const sender = this.sender(source, message.agentRunId);
     const input = message.input || {};
     if (input.action === 'models') {
       const response = await source.worker.request('agents.models', { provider: input.provider, modelQuery: input.modelQuery });
-      return { ...(response.result || response), ...threadStartOptions(sender, source.connectedResult) };
+      return { ...(response.result || response), ...threadStartOptions(sender, source.connectedResult, newChatDefaults(this.server.paths.stateDirectory)) };
     }
     if (input.action === 'list') {
       const chats = await this.server.catalog.list({ project: sender.project, limit: 100 });
@@ -32,6 +34,7 @@ export class AgentThreadCoordinator {
       }
       return { threads: threads.slice(0, 200), senderThreadId: sender.senderThreadId };
     }
+    if (input.action === 'configure') return configureSideChat(this.server, source, sender, input);
     if (input.action === 'start') {
       if (!String(input.prompt || '').trim()) throw new Error('A new agent thread needs a task.');
       if (!input.dedupeKey) throw new Error('A stable thread creation operation id is required.');
@@ -48,10 +51,16 @@ export class AgentThreadCoordinator {
         if (pending.configuration !== startFingerprint(input)) throw new Error('Thread creation operation was reused with another task or settings.');
         return pending.operation;
       }
-      if (Object.keys(source.latestFleetSnapshot?.agents || {}).length >= 128) throw new Error('This fleet has reached its agent thread limit.');
       const inherited = sender.agent;
       if (inherited?.workflowRunId) throw new Error('This agent belongs to a budgeted workflow. Start additional work through its workflow scheduler.');
       if (Buffer.byteLength(String(input.prompt)) > 64 * 1024) throw new Error('Agent thread task is too long.');
+      if (!inherited && !sender.ephemeral) {
+        const configuration = startFingerprint(input);
+        const operation = startSideChat(this.server, source, sender, input, digest, configuration);
+        this.starting.set(agentRunId, { operation, configuration });
+        try { return await operation; } finally { this.starting.delete(agentRunId); }
+      }
+      if (Object.keys(source.latestFleetSnapshot?.agents || {}).length >= 128) throw new Error('This fleet has reached its agent thread limit.');
       const settings = resolveThreadStartSettings(input, sender, source.connectedResult);
       const operation = source.worker.request('agents.spawn', {
         agentRunId, goal: String(input.prompt), label: String(input.label || 'Agent thread').slice(0, 120),

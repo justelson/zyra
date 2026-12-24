@@ -14,6 +14,7 @@ import {
 } from '../src/renderer/src/pages/assistant/assistant-timeline-scroll-policy'
 import {
     normalizeAssistantHistoryWheelDelta,
+    measuredInitialHistoryLength,
     resolveAssistantInitialHistoryBackfill,
     resolveAssistantHistoryStreamPlan,
     resolveAssistantScrollbarHistoryDemand,
@@ -76,6 +77,16 @@ const idleStreamPlan = resolveAssistantHistoryStreamPlan({
     hasLoadError: false
 })
 assert.equal(idleStreamPlan.shouldRequest, false, 'opening at the latest turn cannot preload older history without user motion')
+const measuredWindow = { initialLayoutReady: true, selectionSettled: true, hasOlder: true,
+    loadingOlder: false, hasLoadError: false, requestPending: false, viewportSize: 789 }
+assert.equal(resolveAssistantInitialHistoryBackfill({
+    ...measuredWindow, contentLength: measuredInitialHistoryLength(809, 646, 162)
+}).shouldRequest, true, 'three short turns leave space for one more')
+assert.equal(resolveAssistantInitialHistoryBackfill({
+    ...measuredWindow, contentLength: measuredInitialHistoryLength(1010, 847, 162)
+}).shouldRequest, false, 'the composer covers the last 162px, so the fourth turn fills this viewport')
+assert.equal(measuredInitialHistoryLength(900, 635, 0), 635, 'stale estimates cannot hide an underfilled page')
+assert.equal(measuredInitialHistoryLength(702, 900, 200), 702, 'never add the inset twice')
 assert.deepEqual(resolveAssistantInitialHistoryBackfill({
     initialLayoutReady: true,
     selectionSettled: true,
@@ -304,11 +315,14 @@ assert.match(
     /maintainVisibleContentPosition = useMemo\(\(\) => \(\{[\s\S]{0,180}size:\s*startupSettled\s*&&\s*scrollMode\s*===\s*'free-scrolling'/,
     'row-size anchoring waits for startup and only protects a reader who moved away from the live edge'
 )
-const startupPresentationSource = virtualTimelineSource.split('const scheduleInitialPresentation')[1]?.split('const stopFollowingForUserNavigation')[0] || ''
+const startupPresentationSource = virtualTimelineSource.split('const measureInitialWindow')[1]?.split('const interruptNavigation')[0] || ''
 const initialLoadSource = virtualTimelineSource.split('const handleInitialLoad')[1]?.split('useLayoutEffect')[0] || ''
 assert.doesNotMatch(startupPresentationSource, /scrollToEnd/, 'startup settling must not override LegendList measured end positioning with estimated geometry')
 assert.doesNotMatch(initialLoadSource, /scrollToEnd/, 'LegendList onLoad already reports completed initial positioning and must not be followed by another end jump')
-assert.match(startupPresentationSource, /requestAnimationFrame[\s\S]{0,700}requestAnimationFrame[\s\S]{0,700}settleInitialPresentation/, 'startup still settles deterministically when LegendList does not repeat onLoad')
+assert.match(initialLoadSource, /measureInitialWindow\(\)/, 'onLoad uses the measurement immediately')
+assert.match(startupPresentationSource, /activeWindowKeyRef\.current !== props\.windowKey[\s\S]*cancelStartupAlignment\(\)[\s\S]*settleInitialPresentation[\s\S]*requestInitialHistoryBackfillRef\.current/, 'only the current chat settles and fills the viewport')
+assert.doesNotMatch(startupPresentationSource, /requestAnimationFrame|setTimeout/, 'a measured list never waits for another frame')
+assert.match(virtualTimelineSource, /startupAlignmentFrameRef\.current = window\.requestAnimationFrame\(measureInitialWindow\)\s+return cancelStartupAlignment/, 'a recycled list without onLoad has one cancellable fallback frame')
 assert.match(virtualTimelineSource, /stopFollowingForUserNavigation[\s\S]{0,500}cancelStartupAlignment\(\)[\s\S]{0,350}settleInitialPresentation/, 'an immediate wheel or touch gesture cancels pending startup alignment instead of snapping back afterward')
 assert.equal(conversationPaneSource.includes('ASSISTANT_HISTORY_PREFETCH_SETTLE_MS'), false, 'chat open has no timer-driven older-history request')
 assert.equal(conversationPaneSource.includes('prefetchedHistoryThreadIdsRef'), false, 'older history is driven exclusively by current upward scroll demand')

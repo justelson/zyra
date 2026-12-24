@@ -73,6 +73,7 @@ import {
     handleAssistantSaveVoiceHistory,
     handleAssistantGetTurnDetail,
     handleAssistantGetSnapshot,
+    handleAssistantPermissionCommands,
     handleAssistantSelectedConfigurationSequence,
     handleAssistantGetStatus,
     handleAssistantInterruptTurn,
@@ -472,6 +473,7 @@ export function registerIpcHandlers(mainWindow: BrowserWindow, setupServices: De
     ipcMain.handle(ASSISTANT_IPC.unsubscribe, requireCompletedSetup(handleAssistantUnsubscribe))
     ipcMain.handle(ASSISTANT_IPC.bootstrap, requireCompletedSetup(handleAssistantBootstrap))
     ipcMain.handle(ASSISTANT_IPC.getSnapshot, requireCompletedSetup(handleAssistantGetSnapshot))
+    ipcMain.handle(ASSISTANT_IPC.permissionCommands, requireCompletedSetup(handleAssistantPermissionCommands))
     ipcMain.handle(ASSISTANT_IPC.selectedConfigurationSequence, requireCompletedSetup(handleAssistantSelectedConfigurationSequence))
     ipcMain.handle(ASSISTANT_IPC.getFleetSnapshot, requireCompletedSetup(handleAssistantGetFleetSnapshot))
     ipcMain.handle(ASSISTANT_IPC.agentAction, requireCompletedSetup(handleAssistantAgentAction))

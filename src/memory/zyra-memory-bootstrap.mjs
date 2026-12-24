@@ -9,7 +9,7 @@ import path from "node:path";
 
 export function createMemoryBootstrapPath(deps) {
   return {
-    ensureMemoryWorkspace(root) {
+    ensureMemoryWorkspace(root, inputs) {
       const paths = deps.getMemoryPaths(root);
       for (const dir of [
         paths.root,
@@ -29,10 +29,11 @@ export function createMemoryBootstrapPath(deps) {
       writeIfMissing(paths.workspaceGitignore, deps.memoryWorkspaceGitignore);
       writeIfMissing(paths.adHocInstructions, deps.adHocInstructions);
 
-      let state = deps.readMemoryState(root);
-      state = migrateLayerFiles(root, state, deps);
-      deps.writeMemoryState(root, state);
-      deps.rebuildPhase2Inputs(root);
+      const state = deps.readMemoryState(root);
+      if (!state.migrations.legacyLayersAt) {
+        deps.writeMemoryState(root, migrateLayerFiles(root, state, deps));
+      }
+      deps.rebuildPhase2Inputs(root, { inputs });
       return deps.readMemoryState(root);
     },
 
@@ -51,7 +52,6 @@ export function createMemoryBootstrapPath(deps) {
 
 function migrateLayerFiles(root, state, deps) {
   const paths = deps.getMemoryPaths(root);
-  if (state.migrations.legacyLayersAt) return state;
   const legacy = [];
   let newest = 0;
   for (const file of deps.layerFiles) {

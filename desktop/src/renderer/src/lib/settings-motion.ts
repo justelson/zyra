@@ -17,6 +17,9 @@ export function applyAppearanceMotionRate(rate: number): () => void {
     }
 
     apply()
+    // At normal speed new transitions already run at 1x. Only existing
+    // animations need resetting when leaving a custom speed.
+    if (rate === 1) return () => {}
     document.addEventListener('animationstart', applyTarget, true)
     document.addEventListener('transitionrun', applyTarget, true)
     return () => {

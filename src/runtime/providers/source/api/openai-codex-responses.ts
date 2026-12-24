@@ -212,6 +212,10 @@ function loadNodeZlib(): typeof NodeZlib | null {
 	return (process as ProcessWithBuiltinModule).getBuiltinModule?.("node:zlib") ?? null;
 }
 
+function utf8Bytes(value: string): number {
+	return typeof Buffer !== "undefined" ? Buffer.byteLength(value, "utf8") : new TextEncoder().encode(value).byteLength;
+}
+
 // Returns the zstd-compressed body bytes, or null when compression is
 // unavailable (browser/Vite builds). Callers fall back to sending the
 // uncompressed JSON when this returns null.
@@ -290,18 +294,20 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			);
 			// Codex routes HTTP requests and WebSocket handshakes by model/tier.
 			// Derive this after onPayload so the route agrees with the actual frame.
-			const routingHint = `model=${body.model}${body.service_tier ? `;tier=${body.service_tier}` : ""}`;
+			const routingHint = codexRoutingHint(body.model, body.service_tier);
 			sseHeaders.set("x-codex-routing-hint", routingHint);
 			websocketHeaders.set("x-codex-routing-hint", routingHint);
 			// Codex requires store:false, including when a payload hook customizes the request.
 			body.store = false;
 			const bodyJson = JSON.stringify(body);
-			const bodyByteLength = new TextEncoder().encode(bodyJson).byteLength;
-			requestDiagnostic = beginCodexRequestDiagnostic(options?.sessionId, body, accountId, resolveCodexUrl(model.baseUrl), bodyByteLength);
+			const bodyByteLength = utf8Bytes(bodyJson);
+			const transport = options?.transport || "auto";
+			const snapshot = cacheSessionId && (transport === "auto" || transport === "websocket-cached") &&
+				Array.isArray(body.input) && !("toJSON" in body) ? snapshotWebSocketRequest(body) : undefined;
+			requestDiagnostic = beginCodexRequestDiagnostic(options?.sessionId, body, accountId, resolveCodexUrl(model.baseUrl), bodyByteLength, snapshot?.items);
 			const circuitKey = codexCircuitKey(accountId, resolveCodexWebSocketUrl(model.baseUrl));
 			const httpTimeoutMs = normalizeTimeoutMs(options?.timeoutMs);
 			const websocketConnectTimeoutMs = normalizeTimeoutMs(options?.websocketConnectTimeoutMs);
-			const transport = options?.transport || "auto";
 			let startEmitted = false;
 			const websocketDisabled = transport !== "sse" && !acquireCodexWebSocketProbe(circuitKey);
 			if (websocketDisabled) recordWebSocketSseFallback(cacheSessionId, circuitKey);
@@ -316,6 +322,8 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 						await processWebSocketStream(
 							resolveCodexWebSocketUrl(model.baseUrl),
 							body,
+							bodyJson,
+							snapshot,
 							websocketHeaders,
 							output,
 							stream,
@@ -872,10 +880,13 @@ interface WebSocketLike {
 	removeEventListener(type: WebSocketEventType, listener: WebSocketListener): void;
 }
 
-interface CachedWebSocketContinuationState {
-	lastRequestBody: RequestBody;
+interface WebSocketRequestSnapshot {
+	settings: string;
+	items: string[];
+}
+
+interface CachedWebSocketContinuationState extends WebSocketRequestSnapshot {
 	lastResponseId: string;
-	lastResponseItems: ResponseInput;
 }
 
 interface CachedWebSocketConnection {
@@ -951,6 +962,7 @@ export function resetOpenAICodexWebSocketDebugStats(sessionId?: string): void {
 }
 
 export function closeOpenAICodexWebSocketSessions(sessionId?: string): void {
+	cancelOpenAICodexPreconnect(sessionId);
 	const closeEntry = (entry: CachedWebSocketConnection) => {
 		if (entry.idleTimer) clearTimeout(entry.idleTimer);
 		closeWebSocketSilently(entry.socket, 1000, "debug_close");
@@ -1084,6 +1096,7 @@ async function connectWebSocket(
 	env?: ProviderEnv,
 ): Promise<WebSocketLike> {
 	const WebSocketCtor = await getWebSocketConstructor(env);
+	signal?.throwIfAborted();
 	if (!WebSocketCtor) {
 		throw new Error("WebSocket transport is not available in this runtime");
 	}
@@ -1154,6 +1167,105 @@ async function connectWebSocket(
 	});
 }
 
+function codexRoutingHint(model: string, tier?: string | null): string {
+	return `model=${model}${tier ? `;tier=${tier}` : ""}`;
+}
+
+function socketScope(accountId: string, url: string, headers: Headers): string {
+	return `${accountId}\n${url}\n${headers.get("x-codex-routing-hint") ?? ""}`;
+}
+
+// One speculative handshake per worker. Never put it in the continuation cache
+// until a real request independently resolves the same route and credentials.
+const PRECONNECT_TTL_MS = 45_000;
+interface PendingHandshake {
+	sessionId: string;
+	startedAt: number;
+	matches: (scope: string, headers: Headers) => boolean;
+	controller: AbortController;
+	timer: ReturnType<typeof setTimeout>;
+	ready: Promise<WebSocketLike | undefined>;
+}
+let pendingHandshake: PendingHandshake | undefined;
+
+export function cancelOpenAICodexPreconnect(sessionId?: string): void {
+	const pending = pendingHandshake;
+	if (!pending || (sessionId && pending.sessionId !== sessionId)) return;
+	pendingHandshake = undefined;
+	clearTimeout(pending.timer);
+	pending.controller.abort();
+	void pending.ready.then(socket => { if (socket) closeWebSocketSilently(socket); });
+}
+
+export async function preconnectOpenAICodexWebSocket(
+	model: Model<"openai-codex-responses">,
+	options: { apiKey: string; sessionId: string; tier: "default" | "priority" | "ultrafast"; env?: ProviderEnv },
+): Promise<boolean> {
+	const { apiKey, sessionId, tier } = options;
+	const requestId = clampOpenAIPromptCacheKey(sessionId);
+	if (!requestId || !apiKey || model.provider !== "openai-codex" || model.api !== "openai-codex-responses" ||
+		!["default", "priority", "ultrafast"].includes(tier) || !/^[\w.-]+$/.test(model.id) ||
+		(model.headers && Object.keys(model.headers).length)) return false;
+	const url = resolveCodexWebSocketUrl(model.baseUrl);
+	if (url !== resolveCodexWebSocketUrl()) return false;
+	const accountId = extractAccountId(apiKey);
+	if (codexWebSocketRetryAt(codexCircuitKey(accountId, url))) return false;
+	const headers = buildWebSocketHeaders(undefined, undefined, accountId, apiKey, requestId);
+	headers.set("x-codex-routing-hint", codexRoutingHint(model.id, tier === "default" ? undefined : tier));
+	const scope = socketScope(accountId, url, headers);
+	const cached = websocketSessionCache.get(sessionId)?.get(scope);
+	if (cached && (cached.busy || (!isWebSocketSessionExpired(cached) && isWebSocketReusable(cached.socket)))) return false;
+	if (pendingHandshake?.sessionId === sessionId && pendingHandshake.matches(scope, headers)) {
+		const previous = pendingHandshake;
+		const socket = await previous.ready;
+		if (!socket || previous.controller.signal.aborted) return false;
+		if (isWebSocketReusable(socket)) return true;
+		// A peer can close an idle socket well before the local expiry.
+		// Do not replace a newer draft or a connection claimed by Send.
+		if (pendingHandshake !== previous) return false;
+	}
+	cancelOpenAICodexPreconnect();
+	const controller = new AbortController();
+	const timer = setTimeout(() => cancelOpenAICodexPreconnect(sessionId), PRECONNECT_TTL_MS);
+	timer.unref?.();
+	const pending: PendingHandshake = {
+		sessionId, startedAt: Date.now(), controller, timer,
+		matches: (candidateScope, candidate) => candidateScope === scope &&
+			[...headers].every(([key, value]) => candidate.get(key) === value) &&
+			[...candidate.keys()].every(key => headers.has(key)),
+		ready: connectWebSocket(url, headers, controller.signal, 5_000, options.env).catch(() => undefined),
+	};
+	pendingHandshake = pending;
+	const socket = await pending.ready;
+	if (!socket && pendingHandshake === pending) cancelOpenAICodexPreconnect(sessionId);
+	return !!socket && !controller.signal.aborted;
+}
+
+async function takePreconnection(sessionId: string, scope: string, headers: Headers, timeoutMs: number, signal?: AbortSignal) {
+	const pending = pendingHandshake;
+	if (!pending || pending.sessionId !== sessionId) return;
+	if (signal?.aborted || Date.now() - pending.startedAt >= PRECONNECT_TTL_MS || !pending.matches(scope, headers)) {
+		cancelOpenAICodexPreconnect(sessionId);
+		return;
+	}
+	pendingHandshake = undefined;
+	clearTimeout(pending.timer);
+	const abort = () => pending.controller.abort();
+	let timedOut = false;
+	const deadline = timeoutMs > 0 ? setTimeout(() => { timedOut = true; abort(); }, timeoutMs) : undefined;
+	signal?.addEventListener("abort", abort, { once: true });
+	try {
+		const socket = await pending.ready;
+		if (timedOut) throw new Error(`WebSocket connect timeout after ${timeoutMs}ms`);
+		if (!socket) return;
+		if (!signal?.aborted && isWebSocketReusable(socket)) return socket;
+		closeWebSocketSilently(socket);
+	} finally {
+		clearTimeout(deadline);
+		signal?.removeEventListener("abort", abort);
+	}
+}
+
 async function acquireWebSocket(
 	url: string,
 	headers: Headers,
@@ -1168,7 +1280,7 @@ async function acquireWebSocket(
 	reused: boolean;
 	release: (options?: { keep?: boolean }) => void;
 }> {
-	const scopeKey = `${accountId}\n${url}\n${headers.get("x-codex-routing-hint") ?? ""}`;
+	const scopeKey = socketScope(accountId, url, headers);
 	const existingEntries = requestedSessionId ? websocketSessionCache.get(requestedSessionId) : undefined;
 	// Active requests are never evicted. Overflow uses an uncached connection instead.
 	const sessionId = requestedSessionId && !existingEntries?.has(scopeKey) &&
@@ -1232,7 +1344,20 @@ async function acquireWebSocket(
 		}
 	}
 
-	const socket = await connectWebSocket(url, headers, signal, connectTimeoutMs, env);
+	// Joining an incomplete handshake and retrying after a failure must
+	// share the same connection budget as an ordinary Send.
+	let prepared: WebSocketLike | undefined;
+	if (pendingHandshake?.sessionId === sessionId) {
+		const started = performance.now();
+		const budget = connectTimeoutMs ?? DEFAULT_WEBSOCKET_CONNECT_TIMEOUT_MS;
+		prepared = await takePreconnection(sessionId, scopeKey, headers, budget, signal);
+		if (!prepared && budget > 0) {
+			signal?.throwIfAborted();
+			connectTimeoutMs = budget - Math.floor(performance.now() - started);
+			if (connectTimeoutMs <= 0) throw new Error(`WebSocket connect timeout after ${budget}ms`);
+		}
+	}
+	const socket = prepared ?? await connectWebSocket(url, headers, signal, connectTimeoutMs, env);
 	const entry: CachedWebSocketConnection = { socket, busy: true, createdAt: Date.now() };
 	accountEntries = websocketSessionCache.get(sessionId);
 	if (!accountEntries) {
@@ -1243,7 +1368,7 @@ async function acquireWebSocket(
 	return {
 		socket,
 		entry,
-		reused: false,
+		reused: !!prepared,
 		release: ({ keep } = {}) => {
 			if (!keep || !isWebSocketReusable(entry.socket)) {
 				closeWebSocketSilently(entry.socket);
@@ -1434,49 +1559,23 @@ async function* parseWebSocket(
 	}
 }
 
-function requestBodyWithoutInput(body: RequestBody): RequestBody {
+// Compare the exact serialized inputs. A caller can edit previously supplied
+// objects in place, so retaining the old object graph is not a safe baseline.
+function snapshotWebSocketRequest(body: RequestBody): WebSocketRequestSnapshot {
 	const { input: _input, previous_response_id: _previousResponseId, ...rest } = body;
-	return rest;
+	return { settings: JSON.stringify(rest), items: Array.from(_input ?? [], item => JSON.stringify(item) ?? "null") };
 }
 
-function responseInputsEqual(a: ResponseInput | undefined, b: ResponseInput | undefined): boolean {
-	return JSON.stringify(a ?? []) === JSON.stringify(b ?? []);
-}
-
-function requestBodiesMatchExceptInput(a: RequestBody, b: RequestBody): boolean {
-	return JSON.stringify(requestBodyWithoutInput(a)) === JSON.stringify(requestBodyWithoutInput(b));
-}
-
-function getCachedWebSocketInputDelta(
+function buildCachedWebSocketRequestBody(
+	entry: CachedWebSocketConnection,
 	body: RequestBody,
-	continuation: CachedWebSocketContinuationState,
-): ResponseInput | undefined {
-	if (!requestBodiesMatchExceptInput(body, continuation.lastRequestBody)) {
-		return undefined;
-	}
-
-	const currentInput = body.input ?? [];
-	const baseline = [...(continuation.lastRequestBody.input ?? []), ...continuation.lastResponseItems];
-	if (currentInput.length < baseline.length) {
-		return undefined;
-	}
-
-	const prefix = currentInput.slice(0, baseline.length);
-	if (!responseInputsEqual(prefix, baseline)) {
-		return undefined;
-	}
-
-	return currentInput.slice(baseline.length);
-}
-
-function buildCachedWebSocketRequestBody(entry: CachedWebSocketConnection, body: RequestBody): RequestBody {
+	snapshot: WebSocketRequestSnapshot | undefined,
+): RequestBody {
 	const continuation = entry.continuation;
-	if (!continuation) {
-		return body;
-	}
-
-	const delta = getCachedWebSocketInputDelta(body, continuation);
-	if (!delta || !continuation.lastResponseId) {
+	if (!continuation) return body;
+	if (!snapshot || !continuation.lastResponseId || continuation.settings !== snapshot.settings ||
+		continuation.items.length > snapshot.items.length ||
+		continuation.items.some((item, index) => item !== snapshot.items[index])) {
 		entry.continuation = undefined;
 		return body;
 	}
@@ -1484,7 +1583,7 @@ function buildCachedWebSocketRequestBody(entry: CachedWebSocketConnection, body:
 	return {
 		...body,
 		previous_response_id: continuation.lastResponseId,
-		input: delta,
+		input: body.input?.slice(continuation.items.length),
 	};
 }
 
@@ -1505,6 +1604,8 @@ async function* startWebSocketOutputOnFirstEvent(
 async function processWebSocketStream(
 	url: string,
 	body: RequestBody,
+	bodyJson: string,
+	snapshot: WebSocketRequestSnapshot | undefined,
 	headers: Headers,
 	output: AssistantMessage,
 	stream: AssistantMessageEventStream,
@@ -1534,7 +1635,7 @@ async function processWebSocketStream(
 	// ChatGPT Codex Responses rejects `store: true` ("Store must be set to false").
 	// WebSocket continuation still works via connection-scoped previous_response_id state.
 	const fullBody = body;
-	const requestBody = useCachedContext && entry ? buildCachedWebSocketRequestBody(entry, fullBody) : fullBody;
+	const requestBody = useCachedContext && entry ? buildCachedWebSocketRequestBody(entry, fullBody, snapshot) : fullBody;
 	const stats = cacheSessionId ? getOrCreateWebSocketDebugStats(cacheSessionId) : undefined;
 	if (stats) {
 		stats.requests++;
@@ -1555,10 +1656,16 @@ async function processWebSocketStream(
 		}
 	}
 	try {
-		const frame = JSON.stringify({ type: "response.create", ...requestBody });
+		options?.signal?.throwIfAborted();
+		// The full body was already serialized for diagnostics and SSE fallback.
+		// Preserve custom payload hooks and only serialize a second time for
+		// their nonstandard objects or a different (continuation) request.
+		const frame = requestBody === body && !Object.hasOwn(body, "type") && !("toJSON" in body) && bodyJson.startsWith("{")
+			? '{"type":"response.create",' + bodyJson.slice(1)
+			: JSON.stringify({ type: "response.create", ...requestBody });
 		if (requestDiagnostic) {
 			requestDiagnostic.context = requestBody.previous_response_id ? "delta" : "full";
-			const bytes = new TextEncoder().encode(frame).byteLength;
+			const bytes = utf8Bytes(frame);
 			requestDiagnostic.requestBytes += bytes;
 			if (requestBody.previous_response_id) requestDiagnostic.deltaBytes += bytes;
 			else requestDiagnostic.fullBytes += bytes;
@@ -1581,15 +1688,15 @@ async function processWebSocketStream(
 		);
 		if (options?.signal?.aborted) {
 			keepConnection = false;
-		} else if (useCachedContext && entry && output.responseId) {
+		} else if (useCachedContext && snapshot && entry && output.responseId) {
 			const responseItems = convertResponsesMessages(model, { messages: [output] }, CODEX_TOOL_CALL_PROVIDERS, {
 				includeSystemPrompt: false,
 				grammarToolInputProperties,
 			}).filter((item) => item.type !== "function_call_output" && item.type !== "custom_tool_call_output");
 			entry.continuation = {
-				lastRequestBody: fullBody,
+				settings: snapshot.settings,
 				lastResponseId: output.responseId,
-				lastResponseItems: responseItems,
+				items: snapshot.items.concat(responseItems.map(item => JSON.stringify(item))),
 			};
 		}
 	} catch (error) {

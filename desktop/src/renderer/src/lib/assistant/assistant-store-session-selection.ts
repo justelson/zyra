@@ -3,7 +3,8 @@ import {
     deriveAssistantRuntimeStatus,
     type AssistantStoreState
 } from './assistant-store-runtime'
-import { mergeAssistantShellSnapshot } from './assistant-history-state'
+import { reconcileAssistantShellSnapshot } from './assistant-history-state'
+import { applyAssistantDomainEvents } from '@shared/assistant/projector'
 import { hasAssistantWarmSelection, prepareAssistantWarmSelection } from './assistant-warm-selection'
 
 type SetAssistantStoreState = (
@@ -17,7 +18,32 @@ type AssistantStoreSessionSelectionContext = {
     hydratedThreadCache: Map<string, CachedHydratedThreadState>
     getState: () => AssistantStoreState
     setState: SetAssistantStoreState
+    primeSelectedConfiguration?: (sessionId: string, threadId: string, requestId: number) => void
     requestSessionHydration: (sessionId: string, threadId: string | null, options?: { force?: boolean; resetLoadedRange?: boolean }) => Promise<void>
+}
+
+type ComposerPaintHost = Pick<Window, 'requestAnimationFrame' | 'cancelAnimationFrame' | 'setTimeout' | 'clearTimeout'> & {
+    scheduler?: { postTask(callback: () => void): Promise<unknown> }
+}
+
+// React can have the selected controls ready just as a fast history read
+// returns. Applying the transcript synchronously steals that entire frame.
+// Continue in a task after the frame, with a cap if the window stops drawing.
+export function yieldForSelectedComposer(host: ComposerPaintHost): Promise<void> {
+    return new Promise(resolve => {
+        const finish = () => {
+            host.clearTimeout(limit)
+            resolve()
+        }
+        const frame = host.requestAnimationFrame(() => {
+            if (host.scheduler?.postTask) void host.scheduler.postTask(finish).catch(finish)
+            else host.setTimeout(finish, 0)
+        })
+        const limit = host.setTimeout(() => {
+            host.cancelAnimationFrame(frame)
+            resolve()
+        }, 28)
+    })
 }
 
 export async function selectAssistantStoreSession(
@@ -38,6 +64,13 @@ export async function selectAssistantStoreSession(
     const targetThread = selectedSession.threads.find((thread) => thread.id === targetThreadId) || null
     const transitionKey = `${sessionId}:${targetThreadId || ''}`
     let selectionRequestId = 0
+    // Queue the IPC before notifying React. The microtask still coalesces
+    // same-tick clicks, but a warm timeline cannot postpone the host lookup.
+    const authoritativeSelection = Promise.resolve().then(() => {
+        const current = context.getState()
+        if (!selectionRequestId || current.selectionRequestId !== selectionRequestId) return null
+        return window.devscope.assistant.selectSession(sessionId, current.snapshot.snapshotSequence)
+    })
 
     context.setState((current) => {
         selectionRequestId = current.selectionRequestId + 1
@@ -60,11 +93,6 @@ export async function selectAssistantStoreSession(
         }
     })
 
-    await Promise.resolve()
-    if (context.getState().selectionRequestId !== selectionRequestId) {
-        return { success: true as const, snapshot: context.getState().snapshot }
-    }
-
     const restorePreviousSelection = (message: string) => {
         context.setState((current) => {
             if (current.selectionRequestId !== selectionRequestId) return {}
@@ -86,18 +114,21 @@ export async function selectAssistantStoreSession(
     }
 
     try {
-        const result = await window.devscope.assistant.selectSession(sessionId)
+        const result = await authoritativeSelection
+        if (!result) return { success: true as const, snapshot: context.getState().snapshot }
         if (context.getState().selectionRequestId !== selectionRequestId) return result
         if (!result.success) {
             restorePreviousSelection(result.error)
             return result
         }
         const shellSnapshot = result.snapshot
-        if (shellSnapshot) {
+        if (shellSnapshot || result.selectionEvents) {
+            if (targetThreadId && targetThread?.providerThreadId) context.primeSelectedConfiguration?.(sessionId, targetThreadId, selectionRequestId)
             context.setState((current) => {
                 if (current.selectionRequestId !== selectionRequestId) return {}
                 const warmSelection = prepareAssistantWarmSelection({
-                    snapshot: mergeAssistantShellSnapshot(current.snapshot, shellSnapshot),
+                    snapshot: shellSnapshot ? reconcileAssistantShellSnapshot(current.snapshot, shellSnapshot)
+                        : applyAssistantDomainEvents(current.snapshot, result.selectionEvents || []),
                     sessionId,
                     threadId: targetThreadId,
                     hydratedThreadCache: context.hydratedThreadCache,

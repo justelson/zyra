@@ -81,8 +81,8 @@ const percentile = (values: number[], p: number) => [...values].sort((a, b) => a
     const beforeCold = getCodeHighlightCacheStats().compilations
     let copied = ''
     ;(window as any).devscope = { copyToClipboard: async (text: string) => { copied = text; return { success: true } } }
-    const coldSource = source(100)
-    flushSync(() => root.render(<CompletedAssistantMarkdown content={`\`\`\`ts\n${coldSource}\n\`\`\``} cacheKey="cold-copy-contract" />))
+    const coldSource = Array.from({ length: 45 }, (_, i) => `fn example_${i}() { let n = ${i}; }`).join('\n')
+    flushSync(() => root.render(<CompletedAssistantMarkdown content={`\`\`\`rust\n${coldSource}\n\`\`\``} cacheKey="cold-copy-contract" />))
     const coldHighlights = getCodeHighlightCacheStats().compilations - beforeCold
     const code = document.querySelector('code')!
     const plainHeight = document.querySelector('pre')!.getBoundingClientRect().height
@@ -95,6 +95,7 @@ const percentile = (values: number[], p: number) => [...values].sort((a, b) => a
     for (let attempt = 0; attempt < 100 && getCodeHighlightCacheStats().compilations === beforeCold; attempt++) await pause(50)
     await pause(100)
     if (getCodeHighlightCacheStats().compilations === beforeCold) throw new Error('Cold code never highlighted at idle')
+    if (!document.querySelector('pre .function-definition')) throw new Error('Rust code did not load its grammar')
     const highlightedHeight = document.querySelector('pre')!.getBoundingClientRect().height
     return { workload: { rows: rows.length, codeLinesPerRow: 45, framesPerSample: 64, samples: 2 }, samples,
         highlightsWhileScrollBusy,

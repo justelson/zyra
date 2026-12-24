@@ -6,6 +6,13 @@ import { chatGptAccountEntries, CHATGPT_PROVIDER } from './chatgpt-account-pool.
 export function createChatGptRequestCredentials(store) {
   const context = new AsyncLocalStorage();
   const credentials = {
+    readAvailabilitySnapshot: typeof store.snapshot === 'function' ? async options => {
+      const values = await store.snapshot(options);
+      const visible = new Map(Object.entries(values).filter(([id]) => !id.startsWith('openai-codex.account.')));
+      const lease = context.getStore();
+      if (lease) visible.set(CHATGPT_PROVIDER, lease.credential);
+      return visible;
+    } : undefined,
     read: (provider, options) => provider === CHATGPT_PROVIDER && context.getStore()
       ? context.getStore().credential : store.read(provider, options),
     list: async options => (await store.list(options)).filter(entry => !entry.providerId.startsWith('openai-codex.account.')),

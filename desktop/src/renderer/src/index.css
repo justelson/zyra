@@ -474,6 +474,16 @@ body:not(.light) .framework-badge {
   transition-delay: 0s, 0s, 0s, 0s, 220ms;
 }
 
+.assistant-composer-size {
+  container: assistant-composer / inline-size;
+}
+
+@container assistant-composer (min-width: 760px) {
+  .assistant-composer-wide-footer {
+    gap: 0.75rem;
+  }
+}
+
 @container (max-width: 620px) {
   .assistant-composer-footer-model-summary {
     gap: 0;

@@ -185,6 +185,7 @@ export interface AssistantThreadShell {
     /** Live mobile adapter state; cleared on process startup, never inferred from attached clients. */
     mobileVoice?: { deviceName: string } | null
     canonicalPresence?: {
+        permissionLimit?: import('./runtime').AssistantPermissionLimit
         state: 'detached' | 'ready' | 'running' | 'background'
         activeTurnId: string | null
         clients: Array<{ clientId: string; surface: string; displayName?: string }>

@@ -19,8 +19,9 @@ export function useStreamingMarkdownContent(content: string, cacheKey: string): 
         pending.current = { content, cacheKey }
         if (published.content === content && published.cacheKey === cacheKey) return
         const publish = () => setPublished(pending.current)
-        // Replacements and navigation must never retain another document's text.
-        if (published.cacheKey !== cacheKey || !content.startsWith(published.content)) {
+        // Only throttle extensions of readable text. A phase-only shell and
+        // leading whitespace must not consume the first publication interval.
+        if (published.cacheKey !== cacheKey || !published.content.trim() || !content.startsWith(published.content)) {
             publish()
             return
         }

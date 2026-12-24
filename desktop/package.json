@@ -55,6 +55,7 @@
         "test:chat-presentation-stability": "bun scripts/test-chat-presentation-stability.tsx",
         "test:assistant-stop-flow": "bun scripts/test-assistant-stop-flow.tsx",
         "test:assistant-unread-completion": "node scripts/test-assistant-sidebar-continuity.mjs --unread-completion",
+        "test:assistant-thread-load": "bun scripts/test-assistant-thread-load.ts",
         "test:assistant-thread-view": "bun scripts/test-thread-view.ts && bun scripts/test-chat-notifications.ts",
         "test:chat-notifications-native": "node scripts/test-chat-notifications-native.mjs",
         "test:assistant-workspace-context": "node scripts/test-assistant-workspace-context.mjs",

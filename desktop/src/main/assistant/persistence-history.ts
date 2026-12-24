@@ -167,26 +167,11 @@ function readPlans(db: SqlDatabase, threadId: string, lower: AssistantTimelineOr
     return descending ? records.reverse() : records
 }
 
-function readHistoryRangeSize(
-    db: SqlDatabase,
-    threadId: string,
-    lower: AssistantTimelineOrderKey,
-    upper: AssistantTimelineOrderKey | null
-): { records: number; characters: number } {
-    let records = 0
-    let characters = 0
-    for (const [table, kind, characterExpression] of [
-        ['assistant_messages', 'message', "LENGTH(COALESCE(text, ''))"],
-        ['assistant_activities', 'activity', `LENGTH(COALESCE(summary, '')) + LENGTH(COALESCE(detail, '')) + CASE WHEN LENGTH(COALESCE(payload_json, '')) <= ${ASSISTANT_ACTIVITY_PAYLOAD_MAX_CHARACTERS} THEN LENGTH(COALESCE(payload_json, '')) ELSE ${ASSISTANT_TRUNCATED_ACTIVITY_PAYLOAD_ESTIMATED_CHARACTERS} END`],
-        ['assistant_proposed_plans', 'plan', "LENGTH(COALESCE(plan_markdown, ''))"]
-    ] as const) {
-        const range = keyRangeSql(kind, lower, upper)
-        const row = db.exec(`SELECT COUNT(*), COALESCE(SUM(${characterExpression}), 0) FROM ${table} WHERE thread_id = ?${range.sql}`, [threadId, ...range.params])[0]?.values?.[0]
-        records += toNumber(row?.[0])
-        characters += toNumber(row?.[1])
-    }
-    return { records, characters }
-}
+const HISTORY_COST_COLUMNS = [
+    ['assistant_messages', 'message', "LENGTH(COALESCE(text, ''))"],
+    ['assistant_activities', 'activity', `LENGTH(COALESCE(summary, '')) + LENGTH(COALESCE(detail, '')) + CASE WHEN LENGTH(COALESCE(payload_json, '')) <= ${ASSISTANT_ACTIVITY_PAYLOAD_MAX_CHARACTERS} THEN LENGTH(COALESCE(payload_json, '')) ELSE ${ASSISTANT_TRUNCATED_ACTIVITY_PAYLOAD_ESTIMATED_CHARACTERS} END`],
+    ['assistant_proposed_plans', 'plan', "LENGTH(COALESCE(plan_markdown, ''))"]
+] as const
 
 function historyRangeExceedsBudget(
     db: SqlDatabase,
@@ -198,11 +183,7 @@ function historyRangeExceedsBudget(
 ): boolean {
     let records = 0
     let characters = 0
-    for (const [table, kind, characterExpression] of [
-        ['assistant_messages', 'message', "LENGTH(COALESCE(text, ''))"],
-        ['assistant_activities', 'activity', `LENGTH(COALESCE(summary, '')) + LENGTH(COALESCE(detail, '')) + CASE WHEN LENGTH(COALESCE(payload_json, '')) <= ${ASSISTANT_ACTIVITY_PAYLOAD_MAX_CHARACTERS} THEN LENGTH(COALESCE(payload_json, '')) ELSE ${ASSISTANT_TRUNCATED_ACTIVITY_PAYLOAD_ESTIMATED_CHARACTERS} END`],
-        ['assistant_proposed_plans', 'plan', "LENGTH(COALESCE(plan_markdown, ''))"]
-    ] as const) {
+    for (const [table, kind, characterExpression] of HISTORY_COST_COLUMNS) {
         const remainingRecordBudget = maxRecords - records
         if (remainingRecordBudget < 0) return true
         const range = keyRangeSql(kind, lower, upper)
@@ -353,6 +334,48 @@ export function readAssistantHistoryPage(db: SqlDatabase, input: AssistantGetHis
     }
 }
 
+// The first turn is always kept, even when it alone exceeds the budget.
+function lastAffordableHistoryBoundary(
+    db: SqlDatabase, threadId: string, boundaries: SqlValue[][], upper: AssistantTimelineOrderKey | null,
+    maxRecords: number, maxCharacters: number
+): number {
+    if (boundaries.length < 2) return 0
+    const keys = boundaries.map(historyBoundaryKey)
+    // Most opens fit all three turns. Check just their costs, avoiding the
+    // extra sort and copying ids and timestamps out of SQL.js for each row.
+    if (keys.length <= INITIAL_ASSISTANT_HISTORY_TURN_LIMIT) {
+        for (let index = keys.length - 1; index > 0; index--) {
+            if (!historyRangeExceedsBudget(db, threadId, keys[index]!, upper, maxRecords, maxCharacters)) return index
+        }
+        return 0
+    }
+    // For deeper reads, walk one ordered prefix per table with a sentinel.
+    const sources = HISTORY_COST_COLUMNS.map(([table, kind, cost]) => {
+        const range = keyRangeSql(kind, keys[keys.length - 1]!, upper)
+        const rows = db.exec(`SELECT created_at, COALESCE(timeline_sequence, -1), id, ${cost}
+            FROM ${table} WHERE thread_id = ?${range.sql}
+            ORDER BY created_at DESC, COALESCE(timeline_sequence, -1) DESC, id DESC LIMIT ?`,
+            [threadId, ...range.params, maxRecords + 1])[0]?.values || []
+        return { rows, kindRank: ASSISTANT_TIMELINE_KIND_RANK[kind], offset: 0 }
+    })
+    let records = 0
+    let characters = 0
+    for (const [index, key] of keys.entries()) {
+        for (const source of sources) {
+            while (source.offset < source.rows.length) {
+                const row = source.rows[source.offset]!
+                const rowKey = { createdAt: String(row[0]), timelineSequence: Number(row[1]), kindRank: source.kindRank, id: String(row[2]) }
+                if (compareAssistantTimelineOrderKeys(rowKey, key) < 0) break
+                source.offset++
+                records++
+                characters += toNumber(row[3])
+                if (records > maxRecords || characters > maxCharacters) return Math.max(0, index - 1)
+            }
+        }
+    }
+    return keys.length - 1
+}
+
 function readAssistantHistoryPageRows(db: SqlDatabase, input: AssistantGetHistoryPageInput): AssistantHistoryPage {
     const threadId = String(input.threadId || '').trim()
     if (!threadId) throw new Error('Assistant thread id is required.')
@@ -383,42 +406,9 @@ function readAssistantHistoryPageRows(db: SqlDatabase, input: AssistantGetHistor
 
     if (boundaryRows.length === 0) return readLegacyFallbackPage(db, threadId, upper, turnLimit)
 
-    // Range size grows monotonically as the boundary moves toward older turns.
-    // Binary search keeps initial hydration bounded to O(log turnLimit) aggregate
-    // checks instead of issuing three COUNT/SUM queries for every candidate turn.
-    let selectedBoundaryIndex = 0
-    let low = 0
-    let high = boundaryRows.length - 1
-    while (low <= high) {
-        const index = Math.floor((low + high) / 2)
-        const candidateBoundary = boundaryRows[index]!
-        const candidateLower: AssistantTimelineOrderKey = {
-            id: String(candidateBoundary[0] || ''),
-            timelineSequence: typeof candidateBoundary[1] === 'number' ? candidateBoundary[1] : null,
-            createdAt: String(candidateBoundary[2] || new Date(0).toISOString()),
-            kindRank: ASSISTANT_TIMELINE_KIND_RANK.message
-        }
-        const size = readHistoryRangeSize(db, threadId, candidateLower, upper)
-        const withinBudget = index === 0 || (
-            size.records <= maxRecords
-            && size.characters <= maxCharacters
-        )
-        if (withinBudget) {
-            selectedBoundaryIndex = index
-            low = index + 1
-        } else {
-            high = index - 1
-        }
-    }
-    const selectedBoundary = boundaryRows[selectedBoundaryIndex]!
+    const selectedBoundaryIndex = lastAffordableHistoryBoundary(db, threadId, boundaryRows, upper, maxRecords, maxCharacters)
     const selectedTurnCount = selectedBoundaryIndex + 1
-
-    const lower: AssistantTimelineOrderKey = {
-        id: String(selectedBoundary[0] || ''),
-        timelineSequence: typeof selectedBoundary[1] === 'number' ? selectedBoundary[1] : null,
-        createdAt: String(selectedBoundary[2] || new Date(0).toISOString()),
-        kindRank: ASSISTANT_TIMELINE_KIND_RANK.message
-    }
+    const lower = historyBoundaryKey(boundaryRows[selectedBoundaryIndex]!)
     return {
         threadId,
         messages: readMessages(db, threadId, lower, upper),

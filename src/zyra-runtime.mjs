@@ -1,6 +1,7 @@
 import { registerSavedProviders, readProviderConnections, providerConfigPath } from "./provider-connections.mjs";
 import { recoverProviderTransaction } from "./provider-transactions.mjs";
 import { getChatGptAccountPool } from './chatgpt-account-pool.mjs';
+import { createChatGptPreconnect } from './chatgpt-preconnect.mjs';
 import { createChatGptRequestCredentials, installChatGptAccountRouting } from './chatgpt-account-runtime.mjs';
 import { loginOpenAICodexAuth } from './openai-codex-login.mjs';
 import { syncOpenAIModelCatalog, applyOpenAIModelCatalog } from "./openai-model-catalog.mjs";
@@ -99,7 +100,8 @@ export async function createZyraRuntime(options = {}) {
     await applyDirectApiModelCatalog(modelRegistry, catalog);
   }
 
-  return { authStorage, modelRegistry, modelRuntime };
+  const draftConnection = options.modelRuntime ? undefined : createChatGptPreconnect(accountPool, modelRegistry, options.env);
+  return { authStorage, modelRegistry, modelRuntime, draftConnection };
 }
 
 export async function createZyraAuthStorage(options = {}) {

@@ -1,12 +1,9 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import MarkdownRenderer, { prepareMarkdownRender, type MarkdownMediaMode } from '@/components/ui/MarkdownRenderer'
-import { useObservedElementWidth } from '@/lib/text-layout/useObservedElementWidth'
 import { VisualizationMessage } from '@/components/ui/visualization/VisualizationMessage'
 import { useStreamingMarkdownContent } from './useStreamingMarkdownContent'
 import { useResponseTextDisplay } from '@/lib/assistant/use-response-text-display'
 import {
-    getUserMessageBodyWidth,
-    measureTimelinePlainTextHeight,
     TIMELINE_TEXT_LINE_HEIGHT,
     USER_MESSAGE_COLLAPSED_LINE_COUNT
 } from './assistant-timeline-text-metrics'
@@ -176,52 +173,44 @@ const CompletedAssistantMarkdownText = memo(function CompletedAssistantMarkdownT
 export const CollapsibleUserMessageBody = memo(function CollapsibleUserMessageBody({
     content
 }: CollapsibleUserMessageBodyProps) {
-    const { elementRef, width } = useObservedElementWidth<HTMLDivElement>()
     const renderedBodyRef = useRef<HTMLDivElement | null>(null)
     const [renderedBodyHeight, setRenderedBodyHeight] = useState(0)
     const [showFullUserBody, setShowFullUserBody] = useState(false)
-
-    useEffect(() => {
-        setShowFullUserBody(false)
-    }, [content])
+    const collapsedUserBodyMaxHeight = USER_MESSAGE_COLLAPSED_LINE_COUNT * TIMELINE_TEXT_LINE_HEIGHT
 
     useLayoutEffect(() => {
         const node = renderedBodyRef.current
         if (!node) return
+        setShowFullUserBody(false)
 
-        const measure = () => setRenderedBodyHeight(Math.ceil(node.getBoundingClientRect().height))
-        measure()
-        if (typeof ResizeObserver === 'undefined') return
-        const observer = new ResizeObserver(measure)
+        // Clamp from the first layout. The inner Markdown body is never clipped
+        // itself, so the observer sees its full height on edits and reflow.
+        // Short messages stay at zero and need no second render or width read.
+        const measure = (height: number) =>
+            setRenderedBodyHeight(height > collapsedUserBodyMaxHeight + 1 ? Math.ceil(height) : 0)
+        if (typeof ResizeObserver === 'undefined') {
+            measure(node.getBoundingClientRect().height)
+            return
+        }
+        const observer = new ResizeObserver(([entry]) => {
+            if (entry) measure(entry.contentRect.height)
+        })
         observer.observe(node)
         return () => observer.disconnect()
-    }, [content])
+    }, [content, collapsedUserBodyMaxHeight])
 
-    const bodyMetrics = useMemo(
-        () => measureTimelinePlainTextHeight(
-            content,
-            width > 0 ? width : getUserMessageBodyWidth(),
-            'pre-wrap'
-        ),
-        [content, width]
-    )
-
-    const collapsedUserBodyMaxHeight = USER_MESSAGE_COLLAPSED_LINE_COUNT * TIMELINE_TEXT_LINE_HEIGHT
-    const expandedBodyHeight = Math.max(renderedBodyHeight, bodyMetrics.height)
-    const shouldCollapseUserBody = bodyMetrics.lineCount > USER_MESSAGE_COLLAPSED_LINE_COUNT
-        || renderedBodyHeight > collapsedUserBodyMaxHeight + 1
+    const shouldCollapseUserBody = renderedBodyHeight > collapsedUserBodyMaxHeight
+    const expanded = shouldCollapseUserBody && showFullUserBody
 
     return (
-        <div ref={elementRef}>
+        <div>
             <div
                 className="motion-reduce:transition-none"
-                style={shouldCollapseUserBody
-                    ? {
-                        maxHeight: `${showFullUserBody ? expandedBodyHeight : collapsedUserBodyMaxHeight}px`,
-                        overflow: 'hidden',
-                        transition: 'max-height 240ms cubic-bezier(0.16, 1, 0.3, 1)'
-                    }
-                    : undefined}
+                style={{
+                    maxHeight: expanded ? renderedBodyHeight : collapsedUserBodyMaxHeight,
+                    overflow: 'clip',
+                    transition: shouldCollapseUserBody ? 'max-height 240ms cubic-bezier(0.16, 1, 0.3, 1)' : undefined
+                }}
             >
                 <div ref={renderedBodyRef}>
                     <MarkdownRenderer
@@ -234,6 +223,7 @@ export const CollapsibleUserMessageBody = memo(function CollapsibleUserMessageBo
             {shouldCollapseUserBody ? (
                 <button
                     type="button"
+                    aria-expanded={expanded}
                     onClick={() => setShowFullUserBody((current) => !current)}
                     className="mt-2 text-[12px] text-sparkle-text-muted transition-colors hover:text-sparkle-text"
                 >

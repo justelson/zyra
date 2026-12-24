@@ -42,6 +42,14 @@ assert.equal(captures.length, 1);
 assert.doesNotMatch(JSON.stringify({ row, captures }), /Private response|private-provider|private-model|private-effort|secret-request/);
 assert.doesNotMatch(JSON.stringify(captures), /turn:one|startedAt|requests|providerTimingOrigin/);
 const missingHost = new ClientResponseTiming({ now: () => clock });
+for (const name of ['gpt-6.2-sol', 'gpt-6.3-astra']) {
+  const local = new ClientResponseTiming({ now: () => clock });
+  local.start('turn:local', 'openai-codex/' + name, 'high');
+  const [record] = local.read();
+  assert.equal(record.model, name);
+  assert.equal(local.summary(record).model_name, 'other', 'preserve the analytics model allowlist');
+  local.dispose();
+}
 missingHost.start('old:host', 'gpt-6.1-sol', 'high');
 missingHost.observe('old:host', { type: 'model_request_progress', progress: { requestId: 'one', startedAt: 100, firstTextAt: 125 } });
 assert.equal(missingHost.read()[0].firstTextMs, null);

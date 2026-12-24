@@ -28,6 +28,5 @@ export function isRoutineChatConfiguration(params, mode, child) {
   const patch = params.patch;
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return false;
   const keys = Object.keys(patch);
-  return keys.length > 0 && keys.every(key => ['model', 'effort', 'fastModeEnabled'].includes(key)
-    || key === 'runtimeMode' && patch.runtimeMode === 'read-only');
+  return keys.length > 0 && keys.every(key => ['model', 'effort', 'fastModeEnabled'].includes(key));
 }

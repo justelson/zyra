@@ -6,6 +6,7 @@ import type {
     AssistantCreatePlaygroundLabInput,
     AssistantCreateSessionInput,
     AssistantDeclinePendingPlaygroundLabRequestInput,
+    AssistantDraftRoute,
     AssistantSendPromptOptions,
     AssistantSetSessionProjectInput,
     AssistantVoiceExecutionConfiguration
@@ -119,6 +120,8 @@ const assistantStoreActions = {
     sendPromptResult: (prompt: string, options?: AssistantSendPromptOptions, canSubmit?: () => boolean) => assistantStore.sendPrompt(prompt, options, canSubmit),
     warmSelectedSessionConnection: (voicePreparation?: AssistantVoiceExecutionConfiguration) =>
         assistantStore.warmSelectedSessionConnection(voicePreparation),
+    warmDraftConnection: (route?: AssistantDraftRoute) =>
+        assistantStore.warmSelectedSessionConnection(undefined, route),
     interruptTurn: (turnId?: string, sessionId?: string) => assistantStore.interruptTurn(turnId, sessionId).then(() => undefined),
     interruptTurnResult: (turnId?: string, sessionId?: string) => assistantStore.interruptTurn(turnId, sessionId),
     connect: (sessionId?: string) => assistantStore.connect(sessionId ? { sessionId } : undefined).then(() => undefined),

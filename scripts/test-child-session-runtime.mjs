@@ -70,8 +70,8 @@ try {
     requestPermission: async value => { decisions.push(value); return 'decline'; } });
   const guarded = new ChildSessionFactory({ project: directory, agentDir: directory,
     transcriptDirectory:path.join(directory, 'guarded'), modelRuntime,
-    authorizeChild: async ({ name, input, toolCallId, label, agentRunId, signal }) => {
-      const result = await parentGate.handlers.get('tool_call')[0]({ toolName:name, input, toolCallId, childAgent:{ label, id:agentRunId }, signal });
+    authorizeChild: async ({ name, input, toolCallId, label, agentRunId, signal, chatRuntimeMode, chatRevision }) => {
+      const result = await parentGate.handlers.get('tool_call')[0]({ toolName:name, input, toolCallId, childAgent:{ label, id:agentRunId, chatRuntimeMode, chatRevision }, signal });
       if (result?.block) throw new Error(result.reason);
     } });
   const actor = await guarded.create({ model, tools:['read','edit','write','bash'], noSession:true,
@@ -89,6 +89,24 @@ try {
     assert.equal(decisions.length,2);
     permissionMode = 'approval-required';
     await assert.rejects(write.execute('deny-again',{path:'local.txt',content:'overwrite'}),/declined/);
+    const { setWorkerChatMode } = await import('../src/agents/runtime/worker-chat-permissions.mjs');
+    const manager = actor.session.sessionManager;
+    const setMode = runtimeMode => setWorkerChatMode({
+      providerSessionId: manager.getSessionId(), agentRunId: 'fixture-writer', selectedModel: 'fixture/model', effort:'high',
+    }, manager, runtimeMode);
+    setMode('full-access');
+    await assert.rejects(write.execute('still-supervised',{path:'local.txt',content:'overwrite'}),/declined/);
+    permissionMode = 'full-access';
+    setMode('approval-required');
+    await assert.rejects(write.execute('now-supervised',{path:'local.txt',content:'overwrite'}),/declined/);
+    assert.throws(() => setMode('read-only'), /supported permission mode/);
+    setMode('edits-only');
+    await write.execute('allow-edit',{path:'local.txt',content:'edits-only'});
+    await assert.rejects(shell.execute('ask-for-command',{command:'echo fixture'}),/declined/);
+    setMode('full-access');
+    await write.execute('allow-again',{path:'local.txt',content:'restored'});
+    await assert.rejects(write.execute('no-new-folders',{path:'../denied.txt',content:'no'}),/outside/);
+    assert.throws(() => setMode('invalid'), /supported permission mode/);
   } finally { actor.session.dispose(); }
   console.log('PASS real child edit and shell tools respect parent decisions and scope changes');
 

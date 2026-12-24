@@ -9,6 +9,12 @@ export function responseTimingModel(model: string): ResponseTimingModel {
     const name = model.split('/').pop()
     return RESPONSE_TIMING_MODELS.find(value => value === name) || 'other'
 }
+// Recognize these routes in local history without changing the analytics allowlist.
+const LOCAL_TIMING_MODELS = [...RESPONSE_TIMING_MODELS, 'gpt-6.2-sol', 'gpt-6.3-astra'] as const
+export function localResponseTimingModel(model: string) {
+    const name = model.split('/').pop()
+    return LOCAL_TIMING_MODELS.find(value => value === name) || 'other'
+}
 const RESPONSE_TIMING_EFFORTS = ['default', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 export type ResponseTimingEffort = typeof RESPONSE_TIMING_EFFORTS[number] | 'unknown'
 export function responseTimingEffort(value: unknown): ResponseTimingEffort {
@@ -27,7 +33,7 @@ export type ResponseTimingRequest = {
 export type ResponseTimingRecord = {
     turnId: string
     startedAt: number
-    model: ResponseTimingModel
+    model: ReturnType<typeof localResponseTimingModel>
     effort: ResponseTimingEffort
     outcome: ResponseTimingOutcome
     mainReceivedMs: number

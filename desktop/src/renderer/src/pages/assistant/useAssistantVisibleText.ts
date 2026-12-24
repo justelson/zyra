@@ -89,6 +89,14 @@ export function useAssistantVisibleText({
         const nextStreamKey = `${channel}:${streamId}`
         if (activeStreamKeyRef.current.key === nextStreamKey) {
             if (sourceStreaming) activeStreamKeyRef.current.hasPresentedLiveStream = true
+            // A phase update can mount an empty text row. Give its first
+            // readable delta the same treatment as an initially populated row.
+            if (channel === 'message' && sourceStreaming && !selectionPaused
+                && !visibleTextRef.current.trim() && initialVisibleText.trim()) {
+                visibleTextRef.current = initialVisibleText
+                setVisibleText(initialVisibleText)
+                return
+            }
             if (activeStreamKeyRef.current.hasPresentedLiveStream || visibleTextRef.current === targetText) return
             // Hydrating a completed response must not animate a saved suffix.
             visibleTextRef.current = targetText
@@ -100,7 +108,7 @@ export function useAssistantVisibleText({
         visibleTextRef.current = nextVisibleText
         lastRevealAtRef.current = 0
         setVisibleText(nextVisibleText)
-    }, [channel, mode, sourceStreaming, streamId, targetText])
+    }, [channel, initialVisibleText, mode, selectionPaused, sourceStreaming, streamId, targetText])
 
     useLayoutEffect(() => {
         const shouldSnap = shouldSnapRendererPresentation(

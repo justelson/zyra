@@ -1,5 +1,6 @@
 import type { AssistantTextUpdate } from '../stream-text-update'
 import type { AssistantInterruption } from '../interruption'
+export type AssistantPermissionLimit = 'worker' | 'worker-read' | 'shell' | 'files' | 'shell-and-files'
 export type AssistantRuntimeMode = 'approval-required' | 'auto-review' | 'edits-only' | 'full-access'
 
 export function isAssistantRuntimeMode(value: unknown): value is AssistantRuntimeMode {

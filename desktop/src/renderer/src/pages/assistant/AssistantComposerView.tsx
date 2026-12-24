@@ -131,9 +131,10 @@ type AssistantComposerViewProps = {
 function AgentControls({ controller, locked = false }: { controller: AssistantComposerController; locked?: boolean }) {
     return (
         <ComposerFooterControls
-            isCompactFooter={controller.isCompactFooter}
             placement={controller.placement}
             controlsLocked={controller.capabilities.controlsLocked || locked}
+            permissionContext={controller.configurationThreadId}
+            permissionLocked={controller.capabilities.controlsLocked}
             configurationLoading={controller.configurationLoading}
             modelDropdownRef={controller.modelDropdownRef}
             showModelDropdown={controller.showModelDropdown}
@@ -163,6 +164,7 @@ function AgentControls({ controller, locked = false }: { controller: AssistantCo
             selectedInteractionMode={controller.selectedInteractionMode}
             setSelectedInteractionMode={controller.setSelectedInteractionMode}
             selectedRuntimeMode={controller.selectedRuntimeMode}
+            permissionLimit={controller.permissionLimit}
             setSelectedRuntimeMode={controller.setSelectedRuntimeMode}
             displayedProfile={controller.displayedProfile}
             zyraProfile={controller.zyraProfile}
@@ -261,13 +263,13 @@ function ComposerViewWithQueue({
     })
     const composerPlaceholder = capabilities.placeholder
     const primaryActionStops = controller.isStopping || (capabilities.canStop && !canSend)
-    const canContinue = controller.canContinue && !controller.isThinking && !controller.isSending && !controller.isStopping
+    const canContinue = !controller.configurationLoading && controller.canContinue && !controller.isThinking && !controller.isSending && !controller.isStopping
         && !voiceBusy && !controller.text.trim() && controller.contextFiles.length === 0 && !controller.isDirty
-    const sendActionDisabled = capabilities.sendDisabled || Boolean(controller.selectionUnavailableReason) || (voiceBusy && !primaryActionStops)
+    const sendActionDisabled = capabilities.sendDisabled || Boolean(controller.selectionUnavailableReason) || ((voiceBusy || controller.configurationLoading) && !primaryActionStops)
     const currentSubmitLabel = controller.isDirty && controller.dirtySubmitLabel
         ? controller.dirtySubmitLabel
         : controller.submitLabel
-    const showRealtimeVoicePrimaryAction = !canContinue && shouldShowComposerRealtimeVoicePrimaryAction({
+    const showRealtimeVoicePrimaryAction = !controller.configurationLoading && !canContinue && shouldShowComposerRealtimeVoicePrimaryAction({
         currentSubmitLabel,
         text: controller.text,
         contextFilesLength: controller.contextFiles.length,
@@ -756,7 +758,7 @@ function ComposerViewWithQueue({
                                 onApplyMention={controller.applyMentionCandidate}
                             />
                 {controller.placement === 'center' && controller.isGitRepo && !slashMenuPresent && !controller.showMentionMenu && <NewChatGitDrawer branch={controller.branches.find(branch => branch.current)?.name || ''} selected={controller.startInNewWorktree} onChange={controller.setStartInNewWorktree} />}
-                <div ref={controller.composerRootRef} className="pointer-events-auto relative z-40">
+                <div ref={controller.composerRootRef} className="assistant-composer-size pointer-events-auto relative z-40">
                     {showProjectChip && controller.onSelectProject && controller.onCreateProject ? (
                         <AssistantNewChatProjectChip
                             projectId={controller.projectId || null}
@@ -829,6 +831,7 @@ function ComposerViewWithQueue({
                                         onChange={(event) => {
                                             controller.voiceInput.stopBrowserOnInput()
                                             const nextText = event.target.value
+                                            if (event.isTrusted) controller.onTypedDraft(nextText, event.nativeEvent)
                                             controller.setInlineMentionTags((current) => reconcileInlineMentionTags(controller.text, nextText, current))
                                             controller.setText(nextText)
                                             controller.setComposerCursor(event.target.selectionStart ?? nextText.length)
@@ -883,9 +886,7 @@ function ComposerViewWithQueue({
                             'flex items-center justify-between [container-type:inline-size] transition-[padding] duration-200 motion-reduce:transition-none',
                             showCodexRecorder
                                 ? 'gap-2 px-3 py-2.5'
-                                : controller.isCompactFooter
-                                    ? 'gap-2 px-1.5 pb-1.5 sm:px-2 sm:pb-2'
-                                    : 'flex-wrap gap-2.5 px-1.5 pb-1.5 sm:flex-nowrap sm:gap-3 sm:px-2 sm:pb-2'
+                                : cn('gap-2 px-1.5 pb-1.5 sm:px-2 sm:pb-2', !controller.compact && 'assistant-composer-wide-footer')
                         )}>
                             <button
                                 type="button"

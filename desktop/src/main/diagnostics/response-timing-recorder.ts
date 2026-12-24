@@ -2,7 +2,7 @@ import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { AssistantRuntimeEvent } from '../../shared/assistant/contracts'
 import type { AnalyticsEventInput } from '../../shared/analytics/contracts'
-import { responseTimingModel, responseTimingEffort, responseTimingNow, type ResponseTimingRecord, type ResponseTimingOutcome } from '../../shared/response-timing'
+import { localResponseTimingModel, responseTimingModel, responseTimingEffort, responseTimingNow, type ResponseTimingRecord, type ResponseTimingOutcome } from '../../shared/response-timing'
 import { writeBytesAtomically } from '../setup/atomic-json'
 
 export const RESPONSE_TIMING_STORAGE_LIMIT = 2 * 1024 * 1024
@@ -37,7 +37,7 @@ export class ResponseTimingRecorder {
             && input.submittedAt <= input.receivedAt && input.receivedAt - input.submittedAt < 30 * 60_000
             ? input.submittedAt : input.receivedAt
         const row: ResponseTimingRecord = { turnId: input.turnId, startedAt: submitted,
-            model: responseTimingModel(input.model), effort: responseTimingEffort(input.effort), outcome: 'running',
+            model: localResponseTimingModel(input.model), effort: responseTimingEffort(input.effort), outcome: 'running',
             mainReceivedMs: duration(input.receivedAt - submitted), dispatchMs: null, acceptedMs: null,
             firstEventMs: null, firstTextMs: null, firstTextReceivedMs: null, firstDisplayMs: null, completedMs: null,
             requestCount: 0, retryCount: 0, compactionCount: 0, compactionMs: 0, maxStreamingGapMs: null,
@@ -57,7 +57,7 @@ export class ResponseTimingRecorder {
         const state = this.active.get(turnId)
         if (!state) return
         state.threadId = threadId
-        state.row.model = responseTimingModel(model)
+        state.row.model = localResponseTimingModel(model)
         state.row.effort = responseTimingEffort(effort)
     }
 
@@ -68,7 +68,7 @@ export class ResponseTimingRecorder {
         const at = this.now()
         const elapsed = duration(at - row.startedAt)
         if (event.type === 'turn.started') {
-            if (event.payload.model) row.model = responseTimingModel(event.payload.model)
+            if (event.payload.model) row.model = localResponseTimingModel(event.payload.model)
             if (event.payload.effort) row.effort = responseTimingEffort(event.payload.effort)
         }
         if (event.type === 'turn.accepted') row.acceptedMs ??= elapsed
@@ -191,7 +191,7 @@ export class ResponseTimingRecorder {
     }
 
     private captureSummary(row: ResponseTimingRecord): void {
-        const properties = { model_name: row.model, effort: row.effort,
+        const properties = { model_name: responseTimingModel(row.model), effort: row.effort,
             outcome: row.outcome as Exclude<ResponseTimingOutcome, 'running'>, request_count: row.requestCount, retry_count: row.retryCount,
             compaction_count: row.compactionCount, compaction_ms: row.compactionMs,
             stall_count: row.stallCount, main_stall_ms: row.mainStallMs, renderer_stall_ms: row.rendererStallMs, max_stall_ms: row.maxStallMs,
@@ -241,7 +241,7 @@ export class ResponseTimingRecorder {
 function sanitizeStoredRecord(input: ResponseTimingRecord): ResponseTimingRecord {
     const number = (value: unknown): number | null => typeof value === 'number' && Number.isFinite(value) ? duration(value) : null
     return {
-        turnId: input.turnId, startedAt: input.startedAt, model: responseTimingModel(input.model), effort: responseTimingEffort(input.effort),
+        turnId: input.turnId, startedAt: input.startedAt, model: localResponseTimingModel(input.model), effort: responseTimingEffort(input.effort),
         outcome: input.outcome === 'completed' || input.outcome === 'failed' || input.outcome === 'cancelled' ? input.outcome : 'unfinished',
         mainReceivedMs: number(input.mainReceivedMs) ?? 0, dispatchMs: number(input.dispatchMs), acceptedMs: number(input.acceptedMs),
         firstEventMs: number(input.firstEventMs), firstTextMs: number(input.firstTextMs), firstTextReceivedMs: number(input.firstTextReceivedMs),

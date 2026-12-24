@@ -1,4 +1,5 @@
 import path from "node:path";
+import { createCommandGrants } from './permission-command-grants.mjs';
 import { realpathSync, statSync } from "node:fs";
 import { canonicalPermissionPath, resolvePermissionPath } from "./permission-paths.mjs";
 import { createFilesystemAccessController, FILESYSTEM_ACCESS_TOOL } from "./filesystem-access-tool.mjs";
@@ -249,7 +250,7 @@ function describeToolPermission(event, options, scopedRoots) {
     scopeViolation: explicitFilesystemScope && outsideProject,
     readOnlyViolation: explicitFilesystemScope && readOnlyViolation,
     grantKey: `${requestType}:${toolName}:${scopeKey}`,
-    grantLabel: `Allow ${scopeLabel} for this chat`,
+    grantLabel: command ? 'Allow this exact command for this chat' : `Allow ${scopeLabel} for this chat`,
   };
 }
 
@@ -280,8 +281,22 @@ function isLoadedSkillRead(event, options) {
   }
 }
 
+// The chat picker on a worker never changes the owner's grants. Edits-only
+// permits ordinary file operations, while auto review still evaluates those
+// files if either policy requires it.
+function workerPermissionMode(parent, child, tool) {
+  if (!child || parent === child || child === 'full-access') return parent;
+  if (parent === 'full-access') return child;
+  if (parent === 'approval-required' || child === 'approval-required') return 'approval-required';
+  if (parent === 'edits-only' || child === 'edits-only') {
+    return tool === 'write' || tool === 'edit' ? 'auto-review' : 'approval-required';
+  }
+  return 'approval-required';
+}
+
 export function createZyraPermissionGateExtension(options = {}) {
   const sessionGrants = new Set();
+  const commandGrants = createCommandGrants();
   const scopedRoots = Array.isArray(asRecord(options.filesystemScope).roots)
     ? normalizeFilesystemRoots(options, path.resolve(options.project || process.cwd()))
     : undefined;
@@ -299,13 +314,15 @@ export function createZyraPermissionGateExtension(options = {}) {
     access?.consume([...collectPaths(input, true), ...collectCommandPathHints(input.command || input.cmd || input.script)], normalizeToolName(event?.toolName || event?.name));
   };
   const handleToolCall = async (event) => {
+    const tool = normalizeToolName(event?.toolName || event?.name);
+    const actor = event?.childAgent;
+    const permissionMode = workerPermissionMode(getPermissionMode(), actor?.chatRuntimeMode, tool);
     // The saved-resource tool authorizes its trusted store destination from its
     // executor. Caller arguments cannot supply that path or bypass this check.
     if (['visualization', 'set_work_context'].includes(normalizeToolName(event?.toolName || event?.name))) return undefined;
     // App operations are authorized at the canonical server and owning service,
     // against the exact action/patch. Do not request a second generic tool grant.
     if (['settings', 'settings_action', 'app', 'usage'].includes(normalizeToolName(event?.toolName || event?.name))) return undefined;
-    const permissionMode = getPermissionMode();
     if (permissionMode === "full-access") {
       consumeAccess(event);
       return undefined;
@@ -327,7 +344,9 @@ export function createZyraPermissionGateExtension(options = {}) {
       };
     }
     consumeAccess(event);
-    if (sessionGrants.has(request.grantKey)
+    const commandGrant = request.command ? commandGrants.prepare(request, event.input, actor, permissionMode) : null;
+    const grantKey = actor?.id ? JSON.stringify([actor.id, actor.chatRevision, permissionMode, request.grantKey]) : request.grantKey;
+    if ((commandGrant ? commandGrant.allowed : sessionGrants.has(grantKey))
       && (permissionMode !== "auto-review" || !isPotentiallyCriticalZyraToolPermission(request))) return undefined;
 
     let approvalRequest = request;
@@ -354,12 +373,12 @@ export function createZyraPermissionGateExtension(options = {}) {
       };
     }
 
-    const actor = event?.childAgent;
     const decision = await requestPermission({ ...approvalRequest, toolCallId: event?.toolCallId,
       ...(actor ? { title: actor.label + ' · ' + approvalRequest.title, agentRunId: actor.id, signal:event.signal } : {}),
     });
     if (decision === "acceptForSession") {
-      sessionGrants.add(request.grantKey);
+      if (commandGrant) commandGrant.remember();
+      else sessionGrants.add(grantKey);
       return undefined;
     }
     if (decision === "acceptOnce") return undefined;
@@ -372,6 +391,7 @@ export function createZyraPermissionGateExtension(options = {}) {
   const workRoots = scopedRoots || normalizeFilesystemRoots(options, path.resolve(options.project || process.cwd()))
     .map(root => ({ ...root, realPath: canonicalPermissionPath(root.path) }));
   return {
+    commandGrants,
     // The metadata executor may inspect an existing readable directory, but it
     // cannot prompt for or consume a grant just to decorate the sidebar.
     canReadWorkFolder(folderPath) {
@@ -385,7 +405,6 @@ export function createZyraPermissionGateExtension(options = {}) {
       const destination = path.join(path.resolve(context.cwd), '.zyra', 'visualizations');
       const roots = access?.currentRoots() || scopedRoots;
       const mode = getPermissionMode();
-      if (mutation && mode === 'read-only') throw new Error('Visualization revisions cannot be saved in read-only mode.');
       if (roots) {
         const matched = filesystemRootForPath(destination, options.project || process.cwd(), roots, true, mutation ? 'write' : 'read');
         if (!matched) throw new Error('Visualization store is outside this chat\'s filesystem scope.');

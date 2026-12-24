@@ -1,3 +1,4 @@
+import { assignedChatMode, savedWorkerMode, setWorkerChatMode, workerChatPolicy } from './worker-chat-permissions.mjs';
 import { assertManagedBashCleanup } from "../../managed-bash-tool.mjs";
 import { resolveDelegation, assertDelegationReady, childOutcome } from "../delegated-task.mjs";
 import { ResidentSessions } from "./residency.mjs";
@@ -23,6 +24,10 @@ import { ChildTranscriptStore } from "./transcript-store.mjs";
 import { WorkspaceGuard } from "./workspace-guard.mjs";
 import { WorktreeManager } from "./worktree-manager.mjs";
 import { isSupportingAgentMessage } from '../../threads/message-origin.mjs';
+
+// Only direct composer input can mark a resumed turn as user-authored.
+// Agent tool arguments and serialized fleet snapshots cannot supply this key.
+const directUserInput = Symbol('directUserInput');
 
 export class AgentFleetController {
   constructor(options = {}) {
@@ -71,6 +76,7 @@ export class AgentFleetController {
     this.workspaceGuard = new WorkspaceGuard({ project: this.project });
     this.worktreeManager = new WorktreeManager({ project: this.project });
     this.transcripts = new ChildTranscriptStore();
+    this.chatPermissionRevision = 0;
     this.eventStore = options.eventStore ?? new FleetEventStore({
       project: this.project,
       rootSessionId: this.rootSessionId,
@@ -600,17 +606,45 @@ export class AgentFleetController {
     return this.transcripts.page(run.sessionFile, options);
   }
 
+  configureWorkerChat(agentRunId, sessionId, runtimeMode) {
+    this.assertUsable();
+    const run = this.status(agentRunId);
+    if (!sessionId || sessionId !== run.providerSessionId) throw new Error('This worker changed. Reopen this chat.');
+    const host = this.active.get(agentRunId)?.host || this.completedHosts.get(agentRunId);
+    // The live writer owns the chat even when its turn is still running.
+    // Resume a saved writer only for a fully detached, finished attempt.
+    const manager = host?.sessionResult?.session?.sessionManager
+      ?? (run.sessionFile && TERMINAL_AGENT_STATES.has(run.status) && !this.launching.has(agentRunId)
+        && !this.active.has(agentRunId) && !this.followUps.has(agentRunId)
+        ? this.sessionFactory.savedChat?.(run.sessionFile) : null);
+    if (!manager) throw new Error('This worker is reconnecting. Retry the permission change in this chat.');
+    const result = setWorkerChatMode(run, manager, runtimeMode);
+    this.chatPermissionRevision++;
+    return result;
+  }
+
   async inspectSession(agentRunId) {
     const run = this.status(agentRunId);
     const host = this.active.get(agentRunId)?.host || this.completedHosts.get(agentRunId);
     let messages;
+    let savedMode;
+    const revision = this.chatPermissionRevision;
     if (host?.sessionResult?.session) messages = host.requireSession().messages.slice(-500);
     else {
-      const page = await this.getTranscript(agentRunId, { limit: 200 });
+      if (!run.sessionFile) throw new Error("Child transcript is not available yet.");
+      // Pick up settings during the same read, even if they predate the visible page.
+      const page = await this.transcripts.page(run.sessionFile, { limit: 200 }, entry => {
+        const mode = savedWorkerMode(entry, agentRunId);
+        if (mode !== undefined) savedMode = mode;
+      });
       messages = page.entries.flatMap(entry => entry.type === 'message' ? [entry.message]
         : entry.type === 'custom_message' ? [{ role: 'custom', customType: entry.customType, content: entry.content, details: entry.details, display: entry.display, timestamp: Date.parse(entry.timestamp) }] : []);
     }
-    const runtimeMode = run.permissionMode === 'full-access' ? 'full-access' : run.permissionMode === 'writer' ? 'edits-only' : 'approval-required';
+    const liveHost = this.active.get(agentRunId)?.host || this.completedHosts.get(agentRunId);
+    const manager = liveHost?.sessionResult?.session?.sessionManager
+      ?? (revision !== this.chatPermissionRevision && run.sessionFile && TERMINAL_AGENT_STATES.has(run.status)
+        ? this.sessionFactory.savedChat?.(run.sessionFile) : null);
+    const runtimeMode = (manager ? workerChatPolicy(manager, agentRunId)?.mode : savedMode) || assignedChatMode(run);
     return { threadId: run.providerSessionId, providerThreadId: run.providerSessionId, sessionFile: run.sessionFile,
       sessionName: run.label, cwd: run.cwd, model: run.selectedModel, thinking: run.effort,
       profile: 'default', runtimeMode, agentPermissionMode: run.permissionMode, webSearch: false, webFetch: false, messages,
@@ -622,7 +656,7 @@ export class AgentFleetController {
     const active = this.active.get(agentRunId);
     if (active || this.launching.has(agentRunId) || this.followUps.has(agentRunId)) throw new Error('This agent is already working. Send a follow-up or interrupt it first.');
     if (this.completedHosts.has(agentRunId)) return this.send(agentRunId, prompt);
-    await this.resume(agentRunId, prompt);
+    await this.resume(agentRunId, prompt, { [directUserInput]: String(prompt) });
     const run = await this.wait(agentRunId);
     if (run.status !== 'completed') throw new Error(run.error?.message || `The agent finished with state ${run.status}.`);
     return { agentRunId, delivered: true };
@@ -721,6 +755,7 @@ export class AgentFleetController {
         model: route.selectedModel,
         instructions: item.instructions,
         threadMessage: request.threadMessage,
+        directUserInput: request[directUserInput],
         sessionFile: request.sessionFile,
         signal: this.cancellation.signal(agentRunId),
         controlClient: controlSession?.client,

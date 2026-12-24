@@ -9,7 +9,7 @@ export class ThreadBridgeClient {
     const requestId = randomUUID();
     // Named actions perform an owner preview, wait for a permission decision (up to
     // ten minutes), then deliver to the owner. Each owner call has a 30s deadline.
-    const timeoutMs = input?.action === 'app' && input.domain === 'settings_action' && input.operation === 'run'
+    const timeoutMs = input?.action === 'configure' || input?.action === 'app' && input.domain === 'settings_action' && input.operation === 'run'
       ? 12 * 60_000 : 30_000;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => { this.pending.delete(requestId); reject(new Error('Thread messaging timed out.')); }, timeoutMs);

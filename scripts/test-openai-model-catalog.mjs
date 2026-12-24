@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readSubscriptionCatalogStatus, syncOpenAIModelCatalog, applyOpenAIModelCatalog, normalizeOpenAIManifest, resolveOpenAITransportCompat } from '../src/openai-model-catalog.mjs';
+import { readRecentCodexModel, readSubscriptionCatalogStatus, syncOpenAIModelCatalog, applyOpenAIModelCatalog, normalizeOpenAIManifest, resolveOpenAITransportCompat } from '../src/openai-model-catalog.mjs';
 assert.equal(resolveOpenAITransportCompat('openai-codex', { id: 'gpt-6.1-sol' }).supportsAdditionalTools, true);
 assert.equal(resolveOpenAITransportCompat('openai-codex', { id: 'gpt-unknown', compat: { supportsAdditionalTools: true } }).supportsAdditionalTools, true);
 assert.equal(resolveOpenAITransportCompat('openai-codex', { id: 'gpt-6.1-sol', compat: { supportsAdditionalTools: false } }).supportsAdditionalTools, false, 'explicit provider capability wins');
@@ -127,6 +127,51 @@ try {
   const tiers = await syncOpenAIModelCatalog(checkOptions);
   assert.deepEqual(consulted, ['openai-codex']);
   assert.deepEqual(tiers.get('openai-codex')[0].serviceTiers, catalog.get('openai-codex')[0].serviceTiers);
+
+  {
+    // Neither an expired catalog for another login nor a newly removed tier
+    // can enter the short grace period for a known model.
+    const probe = join(stateDirectory, 'prompt');
+    const probePath = join(probe, 'model-catalog', 'openai-codex.json');
+    const access = { ...options, stateDirectory: probe, codexCapabilitiesOnly: true };
+    await syncOpenAIModelCatalog({ ...access, forceRefresh: true });
+    const persisted = JSON.parse(await readFile(probePath, 'utf8'));
+    const chosen = persisted.models[0];
+    chosen.serviceTiers = ['fast', 'ultrafast'];
+    const setAge = minutes => writeFile(probePath, JSON.stringify({ ...persisted, updatedAt: Date.now() - minutes * 60_000 }));
+    const started = Promise.withResolvers();
+    const unblock = Promise.withResolvers();
+    let checks = 0;
+    const promptOptions = { ...access, fetchImpl: async (url, init) => {
+      if (url.includes('/codex/models')) {
+        checks++;
+        started.resolve();
+        await unblock.promise;
+      }
+      return fetchImpl(url, init);
+    } };
+    const readTier = () => readRecentCodexModel(promptOptions, chosen.id, 'ultrafast');
+    await setAge(31);
+    assert.equal(await readTier(), undefined, 'old data must use normal discovery');
+    await setAge(17);
+    account = 'different-account';
+    assert.equal(await readTier(), undefined);
+    account = 'account-one';
+    assert.equal(await readRecentCodexModel(promptOptions, 'unlisted', 'ultrafast'), undefined);
+    assert.equal(await readRecentCodexModel(promptOptions, chosen.id, 'unlisted'), undefined);
+    assert.equal(checks, 0);
+    try {
+      assert.equal((await readTier()).id, chosen.id);
+      await started.promise;
+      assert.equal((await readTier()).id, chosen.id);
+      assert.equal(checks, 1, 'one pending refresh per account and catalog');
+    } finally {
+      unblock.resolve();
+    }
+    for (let i = 0; i < 100 && (await readTier()); i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(await readTier(), undefined, 'the refreshed tier list wins on the next Send');
+    assert.equal(checks, 1);
+  }
   account = 'different-account';
   assert.deepEqual((await syncOpenAIModelCatalog({ ...checkOptions, cacheOnly: true })).get('openai-codex'), []);
   account = 'account-one';

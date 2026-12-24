@@ -34,6 +34,7 @@ export class CanonicalChatCatalog {
     this.index = options.index || new CanonicalChatIndex(options);
     this.record = readCatalog(this.paths.catalogFile);
     this.legacyAgentKinds = new Map();
+    this.aliasesByChat = groupAliases(this.record.aliases);
     this.workContextUpdates = new Map();
   }
 
@@ -42,6 +43,8 @@ export class CanonicalChatCatalog {
     const key = pathKey(project);
     const existing = this.record.projects.find((entry) => pathKey(entry.path) === key);
     if (existing) {
+      // Listing and attaching can hit the same project many times per second.
+      if (Date.now() - Date.parse(existing.lastSeenAt) < 60_000) return project;
       existing.lastSeenAt = new Date().toISOString();
     } else {
       this.record.projects.push({ path: project, registeredAt: new Date().toISOString(), lastSeenAt: new Date().toISOString() });
@@ -65,6 +68,7 @@ export class CanonicalChatCatalog {
     if (input.surface) surfaces.push(String(input.surface).slice(0, 64));
     this.record.surfaces[canonicalChatId] = [...new Set(surfaces)].slice(-8);
     trimRecord(this.record);
+    this.aliasesByChat = groupAliases(this.record.aliases);
     this.persist();
   }
 
@@ -138,7 +142,7 @@ export class CanonicalChatCatalog {
       } catch { this.legacyAgentKinds.delete(file); /* Missing private fleet state never promotes a worker into a chat. */ }
       kind = kinds.get(chat.canonicalChatId);
     }
-    return applyMetadata(chat, { ...metadata, agentConversationKind: kind || (chat.agentThread || metadata.agentCreatedBy ? 'subagent' : null) }, this.record);
+    return applyMetadata(chat, { ...metadata, agentConversationKind: kind || (chat.agentThread || metadata.agentCreatedBy ? 'subagent' : null) }, this.record, this.aliasesByChat);
   }
 
   async history(selector, options = {}) {
@@ -350,9 +354,11 @@ export class CanonicalChatCatalog {
       updatedAt: new Date().toISOString()
     };
     this.record.metadata[canonicalChatId] = next;
-    this.index.update(canonicalChatId, next);
+    if (patch.title !== undefined || patch.project !== undefined || patch.cwd !== undefined) {
+      this.index.update(canonicalChatId, next);
+    }
     this.persist();
-    return applyMetadata(chat || this.index.get(canonicalChatId) || { canonicalChatId }, next, this.record);
+    return applyMetadata(chat || this.index.get(canonicalChatId) || { canonicalChatId }, next, this.record, this.aliasesByChat);
   }
 
   snapshot() {
@@ -411,7 +417,17 @@ function projectInjectedSession(project, session) {
   };
 }
 
-function applyMetadata(chat, metadata = {}, record = {}) {
+function groupAliases(aliases) {
+  const byChat = new Map();
+  for (const [alias, id] of Object.entries(aliases)) {
+    let names = byChat.get(id);
+    if (!names) byChat.set(id, names = []);
+    if (names.length < 32) names.push(alias);
+  }
+  return byChat;
+}
+
+function applyMetadata(chat, metadata, record, aliasesByChat) {
   const canonicalChatId = String(chat.canonicalChatId || "");
   return {
     ...chat,
@@ -432,7 +448,7 @@ function applyMetadata(chat, metadata = {}, record = {}) {
     archivedAt: metadata.archivedAt || null,
     deleted: metadata.deleted === true,
     deletedAt: metadata.deletedAt || null,
-    aliases: Object.entries(record.aliases || {}).filter(([, id]) => id === canonicalChatId).map(([alias]) => alias).slice(0, 32),
+    aliases: aliasesByChat.get(canonicalChatId)?.slice() || [],
     surfaces: [...new Set(record.surfaces?.[canonicalChatId] || [])],
     lastSeenCompletedTurnId: metadata.lastSeenCompletedTurnId || null
   };

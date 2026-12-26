@@ -83,10 +83,12 @@ function checkStreamingReplay(db: Database, backend: string) {
     const exec = db.exec.bind(db)
     const replayReads: string[][] = []
     let idGuards = 0
+    let countReads = 0
     db.exec = (...args: Parameters<typeof exec>) => {
         const result = exec(...args)
         if (/FROM assistant_messages\b/i.test(args[0])) {
-            if (/^\s*SELECT 1 FROM assistant_messages\b/i.test(args[0])) {
+            if (/^\s*SELECT COUNT\(\*\) AS actual_count/i.test(args[0])) countReads++
+            else if (/^\s*SELECT 1 FROM assistant_messages\b/i.test(args[0])) {
                 assert.deepEqual(args[1], [thread.id])
                 assert.deepEqual(result, [], 'the validation scan should find no unsafe ID')
                 idGuards++
@@ -107,6 +109,7 @@ function checkStreamingReplay(db: Database, backend: string) {
     assert.deepEqual(replayReads, [replayColumns, replayColumns],
         backend + ': confirm the proposed replay removal against byte-exact identity and boundary fields')
     assert.equal(idGuards, 1, backend + ': verify stored IDs once before removing a confirmed duplicate')
+    assert.equal(countReads, 1, backend + ': recount the thread once after replay removal')
 }
 
 function checkReplayBoundaries(db: Database, backend: string) {
@@ -252,7 +255,15 @@ function checkTimelineBatches(db: Database, backend: string) {
         const sameActivity = { ...activity, payload, turnTerminalOutcome: 'failed' as const }
         const save = (row: typeof message, item: typeof sameActivity) =>
             upsertAssistantCanonicalTimelineProjection(db, { threadId, messages: [row], activities: [item] })
+        const total = () => Number(db.exec('SELECT total_changes()')[0]!.values[0]![0])
+        const before = total()
         save(same, sameActivity)
+        assert.equal(total(), before, backend + ': a partial unchanged projection does not rewrite the thread count')
+        db.run('UPDATE assistant_threads SET message_count = 0 WHERE id = ?', [threadId])
+        const stale = total()
+        save(same, sameActivity)
+        assert.equal(total(), stale + 1, backend + ': an otherwise identical projection repairs a stale count')
+        assert.equal(db.exec('SELECT message_count FROM assistant_threads WHERE id = ?', [threadId])[0]?.values[0]?.[0], 2)
         assert.equal(db.exec('SELECT COUNT(*) FROM replay_writes')[0]?.values[0]?.[0], 0, backend + ': unchanged rows skip UPDATE')
         const changed = { ...same, timelineSequence: 7 }
         const changedActivity = { ...sameActivity, payload: { ...payload, detail: 'new' } }
@@ -263,6 +274,9 @@ function checkTimelineBatches(db: Database, backend: string) {
             [['activity', 2], ['message', 2]], backend + ': changes and resets to null each apply exactly once')
         assert.deepEqual(db.exec("SELECT provider_item_id, modality, phase FROM assistant_messages WHERE id = 'm1'")[0]?.values,
             [['provider', 'voice', 'final_answer']])
+        upsertAssistantCanonicalTimelineProjection(db, { threadId, messages: [], activities: [], removedMessageIds: ['m1', 'm2'] })
+        assert.equal(db.exec('SELECT message_count FROM assistant_threads WHERE id = ?', [threadId])[0]?.values[0]?.[0], 0,
+            backend + ': deleting the last rows repairs the count to zero')
     } finally {
         db.run('DROP TRIGGER count_replayed_messages; DROP TRIGGER count_replayed_activities; DROP TABLE temp.replay_writes')
     }

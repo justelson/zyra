@@ -452,8 +452,15 @@ export class AssistantPersistence {
         this.clearPendingEventTimer()
         await this.processPendingEvents()
         await this.enqueue(() => {
-            upsertAssistantCanonicalTimelineProjection(this.requireDb(), input)
-            this.scheduleFlush()
+            const db = this.requireDb()
+            // This synchronous queue slot includes any replay deletions, turn
+            // repairs and triggers. A no-op leaves existing flush and retry
+            // deadlines alone, including writes deferred during a stream.
+            const revision = () => db.exec('SELECT CAST(total_changes() AS TEXT)')[0]?.values[0]?.[0]
+            const before = revision()
+            upsertAssistantCanonicalTimelineProjection(db, input)
+            if (typeof before !== 'string' || before !== revision()) this.scheduleFlush()
+            else this.scheduleSearchBackfill()
         })
     }
 

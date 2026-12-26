@@ -386,20 +386,80 @@ try {
     assert.deepEqual(jump().messages.map(item => item.id), ['user-1'], 'an oversized search target keeps only the anchor')
     assert.deepEqual(charged, ['Response 1'], 'the anchor guard stops before reading later responses')
 
-    // SQLite sorts a corrupt TEXT sequence after numbers, but the cursor
-    // decoder treats it as null. That boundary must not charge earlier rows twice.
-    replaceAssistantSnapshot(forwardDb, snapshot)
-    for (const table of ['assistant_messages', 'assistant_activities', 'assistant_proposed_plans']) {
-        forwardDb.run(`UPDATE ${table} SET created_at = ?`, [at(1)])
-    }
-    forwardDb.run("UPDATE assistant_messages SET timeline_sequence = 'invalid' WHERE id = 'user-4'")
+    // SQL.js normalizes some damaged keys differently from SQLite's ORDER BY.
+    // In the unsafe pair, the reply sorts between the rounded IDs, before both prompts.
+    const damagedKeys = [
+        "UPDATE assistant_messages SET timeline_sequence = 'invalid' WHERE id = 'user-4'",
+        "UPDATE assistant_messages SET created_at = created_at || char(0) || 'x', timeline_sequence = 1 WHERE id = 'user-4'",
+        `UPDATE assistant_messages SET timeline_sequence = 9007199254740992 WHERE id = 'user-4';
+         UPDATE assistant_messages SET timeline_sequence = 9007199254740993 WHERE id = 'user-3';
+         UPDATE assistant_messages SET timeline_sequence = 9007199254740992, id = 'user-3a' WHERE id = 'assistant-4'`
+    ]
     const records = messages.length + activities.length + proposedPlans.length
-    for (let i = records; i < ASSISTANT_HISTORY_PAGE_MAX_RECORDS; i++) addTiedActivity(i)
-    for (const page of [jump(), readForward()]) {
-        assert.equal(page.pageInfo.turnCount, 4, 'malformed ordering still permits an exact full page')
-        assert.equal(page.messages.length + page.activities.length + page.proposedPlans.length, ASSISTANT_HISTORY_PAGE_MAX_RECORDS)
-        assert.equal(page.pageInfo.newestCursor, null, 'forward cursor must terminate at the last stored turn')
+    const ids = (page: ReturnType<typeof readForward>) =>
+        [...page.messages, ...page.activities, ...page.proposedPlans].map(item => item.id).sort()
+    for (const damage of damagedKeys) {
+        replaceAssistantSnapshot(forwardDb, snapshot)
+        for (let i = records; i < ASSISTANT_HISTORY_PAGE_MAX_RECORDS; i++) addTiedActivity(i)
+        for (const table of ['assistant_messages', 'assistant_activities', 'assistant_proposed_plans']) {
+            forwardDb.run(`UPDATE ${table} SET created_at = ?`, [at(1)])
+        }
+        forwardDb.exec(damage)
+        const full = readForward()
+        for (const page of [jump(), full]) {
+            assert.equal(page.pageInfo.turnCount, 4, 'malformed ordering still permits an exact full page')
+            assert.equal(ids(page).length, ASSISTANT_HISTORY_PAGE_MAX_RECORDS)
+            assert.equal(page.pageInfo.newestCursor, null, 'forward cursor must terminate at the last stored turn')
+        }
+        addTiedActivity(ASSISTANT_HISTORY_PAGE_MAX_RECORDS)
+        const expected = [...ids(full), `tied-${ASSISTANT_HISTORY_PAGE_MAX_RECORDS}`].sort()
+        for (const page of [jump(), readForward()]) {
+            assert.equal(page.pageInfo.turnCount, 3)
+            assert.ok(page.pageInfo.newestCursor && page.pageInfo.newestCursor !== page.pageInfo.oldestCursor)
+            assert.ok(ids(page).length > 0 && ids(page).length <= ASSISTANT_HISTORY_PAGE_MAX_RECORDS)
+            const tail = readAssistantHistoryPage(forwardDb, { threadId: thread.id, after: page.pageInfo.newestCursor, turnLimit: 4 })
+            assert.equal(tail.pageInfo.turnCount, 1)
+            assert.equal(tail.pageInfo.hasNewer, false)
+            assert.deepEqual([...ids(page), ...ids(tail)].sort(), expected, 'a corrupt boundary cannot repeat or drop rows')
+            const target = tail.messages.find(item => item.role === 'user')!
+            assert.deepEqual(ids(readAssistantHistoryAroundMessage(forwardDb, { threadId: thread.id, messageId: target.id }).page), ids(tail))
+        }
+        const last = readAssistantHistoryPage(forwardDb, { threadId: thread.id, turnLimit: 4 })
+        assert.ok(last.pageInfo.hasOlder && ids(last).length <= INITIAL_ASSISTANT_HISTORY_PAGE_MAX_RECORDS)
+        const previous = readAssistantHistoryPage(forwardDb, { threadId: thread.id, before: last.pageInfo.oldestCursor, turnLimit: 4 })
+        assert.deepEqual([...ids(previous), ...ids(last)].sort(), expected, 'reverse budget checks use stored prompt order too')
+        for (const direction of ['before', 'after'] as const) {
+            let cursor = direction === 'before' ? null : all.pageInfo.oldestCursor
+            const seen: string[] = []
+            for (let index = 0; index < 4; index++) {
+                const page = readAssistantHistoryPage(forwardDb, { threadId: thread.id, [direction]: cursor, turnLimit: 1 })
+                assert.equal(page.messages.filter(item => item.role === 'user').length, 1)
+                seen.push(...ids(page))
+                cursor = direction === 'before' ? page.pageInfo.oldestCursor : page.pageInfo.newestCursor
+                assert.equal(direction === 'before' ? page.pageInfo.hasOlder : page.pageInfo.hasNewer, index < 3)
+            }
+            assert.deepEqual(seen.sort(), expected, `one-turn ${direction} cursors must cross every damaged key`)
+        }
     }
+
+    replaceAssistantSnapshot(forwardDb, snapshot)
+    forwardDb.run("UPDATE assistant_messages SET created_at = ?, text = CASE WHEN id = 'user-4' THEN ? ELSE 'a' END", [
+        at(1), 'x'.repeat(ASSISTANT_HISTORY_PAGE_MAX_CHARACTERS - messages.length + 1)
+    ])
+    forwardDb.run("UPDATE assistant_activities SET summary = '', detail = NULL, payload_json = NULL")
+    forwardDb.run("UPDATE assistant_proposed_plans SET plan_markdown = ''")
+    forwardDb.exec(damagedKeys[0]!)
+    assert.equal(readForward().pageInfo.turnCount, 4, 'a damaged key still fits at the exact character budget')
+    assert.deepEqual(jump().messages.map(item => item.id), ['user-1'], 'search enforces its serialized response guard')
+    forwardDb.run("UPDATE assistant_messages SET text = text || 'x' WHERE id = 'user-4'")
+    const beforeDamaged = readForward()
+    assert.equal(beforeDamaged.pageInfo.turnCount, 3)
+    assert.deepEqual(ids(jump()), ids(beforeDamaged), 'search keeps the anchor while excluding an oversized later prompt')
+    assert.ok(beforeDamaged.pageInfo.newestCursor)
+    const remaining = readAssistantHistoryPage(forwardDb, { threadId: thread.id, after: beforeDamaged.pageInfo.newestCursor })
+    assert.equal(remaining.pageInfo.hasNewer, false)
+    assert.equal(ids(beforeDamaged).length + ids(remaining).length, records)
+    assert.deepEqual(remaining.messages.map(item => item.id), ['user-4'])
 } finally {
     forwardDb.close()
 }

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import fs, { appendFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { CanonicalChatCatalog } from "../src/agent-server/catalog.mjs";
@@ -121,6 +122,7 @@ try {
   await checkSessionReplacement();
   await checkCheckpointIsolation();
   await checkAppendBoundaries();
+  await checkFragmentedRecords();
   await checkSettingsRewrite();
 
   const catalog = new CanonicalChatCatalog({ stateDirectory });
@@ -392,6 +394,71 @@ async function checkAppendBoundaries() {
     assert.deepEqual(current.fileRevision, fresh.record.chats.growing.fileRevision, 'incremental boundaries match a fresh scan');
     await fresh.closeModelBackfill();
   }
+  await index.closeModelBackfill();
+}
+
+async function checkFragmentedRecords() {
+  const project = path.join(root, 'fragmented-rows');
+  const directory = getProjectSessionsDir(project);
+  const file = path.join(directory, 'session.jsonl');
+  const index = new CanonicalChatIndex({ stateDirectory: path.join(root, 'fragmented-state') });
+  const header = JSON.stringify({ type: 'session', id: 'fragmented', cwd: project }) + '\r\n';
+  const tool = content => JSON.stringify({
+    type: 'message', id: 'result', message: { role: 'toolResult', toolName: 'read', toolCallId: 'call', content }
+  });
+  // Split a UTF-8 character across the first page and CRLF across the second.
+  const page = 1024 * 1024;
+  const marker = '\u{1f33b}';
+  const left = 'x'.repeat(page - 1 - Buffer.from(header + tool(marker)).indexOf(marker));
+  const right = 'y'.repeat(2 * page - 1 - Buffer.byteLength(header + tool(left + marker)));
+  const line = tool(left + marker + right) + '\r\n';
+  const tail = JSON.stringify({ type: 'message', id: 'later', message: { role: 'assistant', content: 'ready' } });
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(file, header + line + tail.slice(0, -2));
+
+  // Count bytes instead of timing the runner. Force short reads so repeatedly
+  // copying a growing record would exceed the input size many times over.
+  const { readSync } = fs;
+  const { concat, from, alloc, allocUnsafe } = Buffer;
+  let joined = 0;
+  let allocated = 0;
+  const track = allocate => (...args) => {
+    const result = allocate(...args);
+    if (result.length >= 128 * 1024) allocated += result.length;
+    return result;
+  };
+  try {
+    fs.readSync = (fd, buffer, offset, length, position) => readSync(fd, buffer, offset, Math.min(length, 128 * 1024), position);
+    syncBuiltinESMExports();
+    Buffer.from = track(from);
+    Buffer.alloc = track(alloc);
+    Buffer.allocUnsafe = track(allocUnsafe);
+    Buffer.concat = (...args) => {
+      const bytes = concat(...args);
+      joined += bytes.length;
+      return bytes;
+    };
+    await index.listProjects([project]);
+  } finally {
+    fs.readSync = readSync;
+    syncBuiltinESMExports();
+    Object.assign(Buffer, { concat, from, alloc, allocUnsafe });
+  }
+  assert.ok(joined <= Buffer.byteLength(line), 'join a fragmented record at most once');
+  // Allow page storage, the joined record, and a spare page for hashing or
+  // decoding. Reallocating the growing prefix at each short read exceeds this.
+  assert.ok(allocated <= 3 * Buffer.byteLength(line), 'large buffer allocations stay linear in the record length');
+  const current = index.record.chats.fragmented;
+  assert.deepEqual(current.entryOffsets, [[Buffer.byteLength(header), Buffer.byteLength(line) - 1]]);
+  assert.equal(current.scanOffset, Buffer.byteLength(header + line), 'an invalid tail stays pending');
+  const ref = index.history('fragmented', { toolResultBodies: 'lazy-desktop-v2' }).entries[0].historyBodyRef;
+  assert.equal(index.entryBody('fragmented', ref).entry.message.content, left + marker + right);
+  appendFileSync(file, tail.slice(-2));
+  assert.equal(index.history('fragmented', { limit: 1 }).entries[0].id, 'later');
+  const updated = index.record.chats.fragmented;
+  assert.equal(updated.entryOffsets[0], current.entryOffsets[0], 'the completed prefix survives append');
+  assert.deepEqual(updated.entryOffsets[1], [current.scanOffset, Buffer.byteLength(tail)]);
+  assert.equal(updated.scanOffset, updated.fileSize, 'a valid tail without LF is indexed');
   await index.closeModelBackfill();
 }
 

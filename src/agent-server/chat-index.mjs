@@ -388,32 +388,59 @@ function scanSessionDescriptor(fd, file, storageProject, current, stats) {
   const start = canAppend ? record.scanOffset : 0;
   const questionCallIds = new Set(canAppend ? record.questionCallIds : []);
   const decoder = new StringDecoder("utf8");
-  const buffer = Buffer.allocUnsafe(Math.min(READ_BUFFER_SIZE, stats.size - start));
-  let pending = Buffer.alloc(0);
+  let buffer;
+  let parts = [];
+  let pendingLength = 0;
   let absoluteOffset = start;
   let position = start;
   let suffix;
 
   while (position < stats.size) {
-    const bytesRead = readSync(fd, buffer, 0, Math.min(buffer.length, stats.size - position), position);
-    if (!bytesRead) break;
-    if (canAppend && position === start && position + bytesRead === stats.size) suffix = buffer.subarray(0, bytesRead);
-    position += bytesRead;
-    pending = pending.length ? Buffer.concat([pending, buffer.subarray(0, bytesRead)]) : Buffer.from(buffer.subarray(0, bytesRead));
+    // Fill short reads in place so one large record keeps at most one slice
+    // per page, even when the filesystem returns only a few bytes at a time.
+    const requested = Math.min(READ_BUFFER_SIZE, stats.size - position);
+    buffer ??= Buffer.allocUnsafe(requested);
+    let filled = 0;
+    while (filled < requested) {
+      const count = readSync(fd, buffer, filled, requested - filled, position + filled);
+      if (!count) break;
+      if (canAppend && position === start && count === stats.size - start) suffix = buffer.subarray(0, count);
+      filled += count;
+    }
+    if (!filled) break;
+    position += filled;
+    const bytes = buffer.subarray(0, filled);
     let lineStart = 0;
     while (true) {
-      const newline = pending.indexOf(10, lineStart);
+      const newline = bytes.indexOf(10, lineStart);
       if (newline < 0) break;
-      const lineBuffer = pending.subarray(lineStart, newline);
-      consumeLine(record, decoder.write(lineBuffer), absoluteOffset + lineStart, lineBuffer.length, questionCallIds);
+      let lineBuffer = bytes.subarray(lineStart, newline);
+      if (pendingLength) {
+        parts.push(lineBuffer);
+        lineBuffer = Buffer.concat(parts, pendingLength + lineBuffer.length);
+        parts = [];
+        pendingLength = 0;
+      }
+      consumeLine(record, decoder.write(lineBuffer), absoluteOffset, lineBuffer.length, questionCallIds);
+      absoluteOffset += lineBuffer.length + 1;
       lineStart = newline + 1;
     }
-    absoluteOffset += lineStart;
-    pending = Buffer.from(pending.subarray(lineStart));
+    if (filled < requested) break;
+    if (lineStart < filled) {
+      const part = bytes.subarray(lineStart);
+      pendingLength += part.length;
+      // A small remainder should not pin an entire page. Reuse it on the
+      // next read, or transfer ownership for a mostly unfinished page.
+      if (part.length < buffer.length / 2 && position < stats.size) parts.push(Buffer.from(part));
+      else {
+        parts.push(part);
+        buffer = undefined;
+      }
+    }
   }
-  if (pending.length > 0 && position >= stats.size) {
-    const tail = decoder.end(pending);
-    if (consumeLine(record, tail, absoluteOffset, pending.length, questionCallIds)) absoluteOffset += pending.length;
+  if (pendingLength && position >= stats.size) {
+    const tail = decoder.end(parts.length === 1 ? parts[0] : Buffer.concat(parts, pendingLength));
+    if (consumeLine(record, tail, absoluteOffset, pendingLength, questionCallIds)) absoluteOffset += pendingLength;
   }
 
   record.sessionPath = path.resolve(file);

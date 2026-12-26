@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { getPricingSnapshot, installModelCatalogPricing } from '../../src/model-pricing/index.mjs'
+import { initialParserState, parseHarnessRecord } from '../src/main/assistant/usage/harness-parsers'
 import { buildUsageSummary, usageWindow } from '../src/shared/assistant/usage-summary'
 import type { AssistantSessionTurnUsageEntry } from '../src/shared/assistant/contracts'
 const now = new Date('2026-09-17T12:00:00Z')
@@ -33,4 +35,39 @@ assert.equal(summarize([turn({model:'legacy-unknown'})]).models[0].provider,'unk
 assert.throws(()=>usageWindow({days:100 as any},now))
 assert.throws(()=>usageWindow({timeZone:'not/a-zone'},now))
 assert.equal(buildUsageSummary([],{days:90,timeZone:'America/New_York'},new Date('2026-11-05T12:00:00Z')).daily.length,90,'DST preserves calendar days')
-console.log('Usage aggregation: 23 assertions passed.')
+
+// Count real price calculations without replacing the pricing implementation.
+const model = 'openai/gpt-usage-fixture'
+let rateReads = 0
+const short = { get input() { rateReads++; return 2 }, output: 0, cacheRead: 0, cacheWrite: 0 }
+installModelCatalogPricing([{
+    id: model, pricingFetchedAt: getPricingSnapshot().fetchedAt,
+    pricing: { tiers: { standard: { short, long: null, inputTokensAbove: 10000 } } },
+}])
+rateReads = 0
+const response = parseHarnessRecord('pi', {
+    timestamp: now.toISOString(),
+    message: { role: 'assistant', provider: 'openai', model: 'gpt-usage-fixture', usage: { input: 5000 } },
+}, initialParserState('fixture'))!
+assert.equal(response.usage?.costSource, 'api-equivalent')
+assert.equal(response.usage?.costUsd, .01)
+assert.equal(rateReads, 1, 'parsing needs a single estimate for both total and source')
+const recorded = buildUsageSummary([
+    response,
+    turn({ id: 'reported', model, usage: { inputTokens: 5000, costUsd: 0, costSource: 'reported' } }),
+    turn({ id: 'historical', model, usage: { inputTokens: 5000, costUsd: .25 } }),
+], {}, now)
+assert.equal(recorded.totals.costUsd, .26)
+assert.equal(recorded.totals.pricedTurns, 3)
+assert.equal(rateReads, 1, 'aggregation reuses recorded prices, including reported zero')
+for (const usage of [
+    { costUsd: 0 }, { costUsd: -1 }, { costUsd: Infinity }, { costUsd: .25, costSource: 'unpriced' as const },
+]) {
+    const fallback = summarize([turn({ model, usage: { inputTokens: 5000, ...usage } })])
+    assert.equal(fallback.totals.costUsd, .01)
+    assert.equal(fallback.totals.pricedTurns, 1)
+}
+const zeroRate = summarize([turn({ model, usage: { outputTokens: 100, costUsd: 0 } })])
+assert.equal(zeroRate.totals.costUsd, 0)
+assert.equal(zeroRate.totals.pricedTurns, 1, 'an actual zero estimate still counts as priced')
+console.log('Usage aggregation and recorded price reuse passed.')

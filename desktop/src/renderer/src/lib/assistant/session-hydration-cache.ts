@@ -70,6 +70,12 @@ export function estimateAssistantTimelineCollectionsCharacters(input: {
 }
 
 export function boundCachedHydratedThreadState(state: CachedHydratedThreadState): CachedHydratedThreadState {
+    const count = state.messages.length + state.activities.length + state.proposedPlans.length
+    if (count <= HYDRATED_THREAD_CACHE_MAX_TIMELINE_RECORDS
+        && estimateAssistantTimelineCollectionsCharacters(state, HYDRATED_THREAD_CACHE_MAX_TIMELINE_CHARACTERS + 1) <= HYDRATED_THREAD_CACHE_MAX_TIMELINE_CHARACTERS) {
+        return state
+    }
+
     const records: CachedTimelineRecord[] = [
         ...state.messages.map((record) => ({ kind: 'message' as const, record })),
         ...state.activities.map((record) => ({ kind: 'activity' as const, record })),
@@ -78,10 +84,6 @@ export function boundCachedHydratedThreadState(state: CachedHydratedThreadState)
         getAssistantTimelineOrderKey(left.kind as AssistantTimelineRecordKind, left.record as never),
         getAssistantTimelineOrderKey(right.kind as AssistantTimelineRecordKind, right.record as never)
     ))
-    if (records.length <= HYDRATED_THREAD_CACHE_MAX_TIMELINE_RECORDS && estimateAssistantTimelineCollectionsCharacters(state, HYDRATED_THREAD_CACHE_MAX_TIMELINE_CHARACTERS + 1) <= HYDRATED_THREAD_CACHE_MAX_TIMELINE_CHARACTERS) {
-        return state
-    }
-
     const selected = new Set<string>()
     let characters = 0
     for (let index = records.length - 1; index >= 0; index -= 1) {

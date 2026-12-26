@@ -8,6 +8,7 @@ import {
 import { selectAssistantStoreSession, yieldForSelectedComposer } from '../src/renderer/src/lib/assistant/assistant-store-session-selection'
 import {
     applyCachedSessionSelection,
+    boundCachedHydratedThreadState,
     cacheHydratedThreads,
     estimateAssistantTimelineCollectionsCharacters,
     hasCachedSessionSelection,
@@ -665,6 +666,19 @@ try {
     cacheHydratedThreads(oversizedCache, oversizedSnapshot)
     const cachedOversizedThread = oversizedCache.get(oversizedThread.id)!
     assert.ok(cachedOversizedThread, 'the newest bounded shell remains available for an oversized chat')
+    const smallPreview = {
+        ...cachedOversizedThread,
+        messages: oversizedThread.messages.slice(2, 5),
+        activities: [],
+        proposedPlans: []
+    }
+    assert.ok(boundCachedHydratedThreadState(smallPreview) === smallPreview, 'a preview within both budgets keeps its references')
+    const shortButHeavy = { ...smallPreview, messages: [
+        { ...smallPreview.messages[0]!, text: 'x'.repeat(HYDRATED_THREAD_CACHE_MAX_TIMELINE_CHARACTERS) },
+        ...smallPreview.messages.slice(1)
+    ] }
+    assert.deepEqual(boundCachedHydratedThreadState(shortButHeavy).messages, smallPreview.messages.slice(1),
+        'few rows cannot bypass the content budget')
     assert.equal(
         cachedOversizedThread.messages.length + cachedOversizedThread.activities.length + cachedOversizedThread.proposedPlans.length <= HYDRATED_THREAD_CACHE_MAX_TIMELINE_RECORDS + 2,
         true,
@@ -797,7 +811,7 @@ try {
         }
     })
     try {
-        const retainedSwitch = selectAssistantStoreSession({
+        const retainedContext = (): Parameters<typeof selectAssistantStoreSession>[0] => ({
             state: retainedSwitchState,
             hydratedThreadCache: new Map(),
             getState: () => retainedSwitchState,
@@ -811,7 +825,8 @@ try {
                     resetLoadedRange: options?.resetLoadedRange === true
                 })
             }
-        }, oversizedSession.id)
+        })
+        const retainedSwitch = selectAssistantStoreSession(retainedContext(), oversizedSession.id)
         const immediateRetainedThread = retainedSwitchState.snapshot.sessions
             .find((entry) => entry.id === oversizedSession.id)!.threads[0]!
         assert.equal(immediateRetainedThread.messages, oversizedRetainedHistory.messages, 'the click task paints the retained timeline without shrinking it first')
@@ -821,6 +836,42 @@ try {
             [{ force: false, resetLoadedRange: false }],
             'a revision-matched retained timeline cannot trigger a forced newest-page replacement'
         )
+        const host = (globalThis as any).window.devscope.assistant
+        host.selectSession = async (sessionId: string, sequence: number) => ({
+            success: true, sessionId, selectionEvents: [{
+                type: 'session.selected', sessionId, payload: { sessionId },
+                sequence: sequence + 1, occurredAt: '2026-10-02T10:00:00.000Z'
+            }]
+        })
+        for (const change of ['unchanged', 'history', 'revision'] as const) {
+            retainedSwitchState = {
+                ...retainedSwitchState, snapshot: { ...oversizedShell, selectedSessionId: 'a', snapshotSequence: 50 },
+                historyByThreadId: { [oversizedThread.id]: oversizedRetainedHistory }
+            }
+            const context = retainedContext()
+            context.hydratedThreadCache = new Map(oversizedCache)
+            const pending = selectAssistantStoreSession(context, oversizedSession.id)
+            const prepared = retainedSwitchState
+            await Promise.resolve()
+            if (change === 'history') {
+                const older = { ...oversizedRetainedHistory, pageInfo: { ...oversizedRetainedHistory.pageInfo, hasNewer: true } }
+                context.setState({ historyByThreadId: { [oversizedThread.id]: older } })
+            } else if (change === 'revision') {
+                context.setState({ snapshot: { ...revisionChangedShell, selectedSessionId: oversizedSession.id, snapshotSequence: 50 } })
+            }
+            assert.equal((await pending).success, true)
+            const after = context.getState()
+            assert.equal(after.snapshot.snapshotSequence, 51, 'the compact acknowledgement still advances the ordered snapshot')
+            assert.equal(after.selectionShellRequestId, after.selectionRequestId)
+            assert.equal(retainedSwitchHydrationCalls.at(-1)?.force, change !== 'unchanged')
+            if (change === 'unchanged') {
+                assert.ok(after.snapshot.sessions === prepared.snapshot.sessions, 'a compact acknowledgement preserves the prepared timeline')
+                assert.ok(after.historyByThreadId === prepared.historyByThreadId, 'no second warm-up of a retained window')
+            } else if (change === 'history') {
+                const active = after.snapshot.sessions.find(entry => entry.id === oversizedSession.id)!
+                assert.equal(active.threads[0]!.messages.length, 0, 'an older page that arrived during navigation must not replace the newest page')
+            }
+        }
     } finally {
         ;(globalThis as any).window.devscope.assistant.selectSession = originalSelectSession
     }

@@ -2,7 +2,7 @@ import { watchChatSettlement } from "./tui-settlement.mjs";
 import { createTuiModelCatalog, createTuiModelRefresher, resolveTuiModel } from './tui-model-catalog.mjs';
 import { responseSpeeds } from "../terminal-speeds.mjs";
 import { createTuiPredictions } from './tui-predictions.mjs';
-import { readComposerDefaults, newChatDefaults, writeComposerDefaults } from './composer-defaults.mjs';
+import { readComposerDefault, newChatDefaults, writeComposerDefaults } from './composer-defaults.mjs';
 import { normalizeCodexServiceTierPreference } from '../codex-service-tier-preference.mjs';
 import { tuiHistoryCoverage, isCoveredTuiEvent, normalizeTuiQueue, tuiSnapshotEvents } from './tui-recovery.mjs';
 import { TuiApprovals } from './tui-approvals.mjs';
@@ -773,7 +773,7 @@ export async function createZyraTuiClientRuntime(options = {}) {
         const predictPrompts = promptOptions.source !== "print" && predictions.enabled();
         const result = await request("prompt", {
           ...(predictPrompts ? { predictPrompts } : {}),
-          ...(sharedRoot ? { reasoningSummary: readComposerDefaults(sharedRoot).assistantReasoningSummary } : {}),
+          ...(sharedRoot ? { reasoningSummary: readComposerDefault(sharedRoot, 'assistantReasoningSummary') } : {}),
           prompt,
           images: promptOptions.images,
           model: `${currentModel.provider}/${currentModel.id}`,
@@ -934,7 +934,7 @@ export async function createZyraTuiClientRuntime(options = {}) {
     statusLine: preferences.statusLine,
     notifications: preferences.notifications,
     get interruptMode() {
-      return interruptMode ?? (sharedRoot && readComposerDefaults(sharedRoot).assistantBusyMessageMode || preferences.interruptMode);
+      return interruptMode ?? (sharedRoot && readComposerDefault(sharedRoot, 'assistantBusyMessageMode') || preferences.interruptMode);
     },
     set interruptMode(value) {
       interruptMode = value;

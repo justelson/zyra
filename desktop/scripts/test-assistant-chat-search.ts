@@ -24,6 +24,11 @@ assert.equal(searchIndexSource.includes('bucket_id INTEGER PRIMARY KEY'), true, 
 assert.equal(searchIndexSource.includes('session_id TEXT PRIMARY KEY'), true, 'archive maintenance must queue each dirty session once')
 assert.equal(persistenceSource.includes("throw new Error('Indexed chat search is unavailable.')"), true, 'native FTS initialization failure must never fall through to an Electron-main compatibility scan')
 assert.equal(persistenceHistorySource.includes('remainingRecordBudget + 1'), true, 'exact navigation must stop sizing an oversized turn after its bounded record budget')
+assert.match(
+    searchWorkerSource,
+    /FROM assistant_search_dirty_sessions\b[^;]*CROSS JOIN assistant_threads\b[^;]*CROSS JOIN assistant_messages\b/,
+    'SQLite must start with the dirty session queue even when it is empty'
+)
 assert.equal(searchWorkerSource.includes('const MAX_CANONICAL_CANDIDATE_ROWS = 300'), true, 'worker-owned search must cap canonical candidate hydration')
 assert.equal(searchWorkerSource.includes('archive_scope : (${quoteFtsValue(scope)})'), true, 'archive scope must be applied inside FTS before each shard limit')
 assert.equal(searchWorkerSource.includes('isMultiTokenQuery && hasCrossMessageOnlyBucket'), true, 'multi-token samples with any cross-message-only bucket must merge exact message documents')
@@ -272,6 +277,16 @@ try {
         ])
     }
     refreshProjection()
+    // Move one complete nonzero bucket between scopes, leaving adjacent buckets active.
+    const bucketScopes = () => db.exec(`SELECT rowid, archive_scope FROM assistant_search_bucket_search WHERE bucket_id BETWEEN 1 AND 3 ORDER BY rowid`)[0]?.values
+    const activeScopes = [[3, 'active'], [5, 'active'], [7, 'active']]
+    assert.deepEqual(bucketScopes(), activeScopes)
+    db.run(`UPDATE assistant_messages SET thread_id = 'thread-archived' WHERE rowid BETWEEN 257 AND 384`)
+    refreshProjection()
+    assert.deepEqual(bucketScopes(), [[3, 'active'], [6, 'archived'], [7, 'active']], 'main backfill must retire the empty active scope only')
+    db.run(`UPDATE assistant_messages SET thread_id = 'thread-active' WHERE rowid BETWEEN 257 AND 384`)
+    await runWorkerOperation(databasePath, 'backfill')
+    assert.deepEqual(bucketScopes(), activeScopes, 'worker backfill must retire the empty archived scope without disturbing neighboring buckets')
     const legacyFinalId = 'assistant-message-pi-message:assistant:1790723517628'
     const canonicalFinalId = 'assistant-message-zyra-message:assistant:1790723517628'
     db.run(`INSERT INTO assistant_messages (id, thread_id, role, text, turn_id, streaming, created_at, updated_at) VALUES (?, 'thread-active', 'assistant', 'Alias repaired final answer', 'turn-alias', 0, '2026-08-06T00:00:01Z', '2026-08-06T00:00:01Z')`, [legacyFinalId])
@@ -333,6 +348,44 @@ try {
     assert.equal(interimResult.result.matches.length, 0)
     const archivedResult = await runWorker(databasePath, 'archived needle', 'archived')
     assert.equal(archivedResult.result.matches[0]?.sessionId, 'session-archived')
+
+    const boundaryDb = compatibleDatabase(new Database(databasePath))
+    try {
+        boundaryDb.run(`INSERT INTO assistant_messages (rowid, id, thread_id, role, text, streaming, created_at, updated_at)
+            VALUES (1281, 'tenth-bucket', 'thread-active', 'user', 'tenth bucket', 0, '2026-08-07', '2026-08-07')`)
+        const refreshBoundaries = () => { while (!backfillAssistantSearchIndexBatch(boundaryDb).complete) {} }
+        const projectedIds = () => boundaryDb.exec('SELECT rowid FROM assistant_message_search WHERE rowid IN (128, 129, 256, 257, 1281) ORDER BY rowid')[0]?.values.flat()
+        refreshBoundaries()
+        for (const writer of ['main', 'worker']) {
+            assert.deepEqual(projectedIds(), [128, 129, 256, 257, 1281])
+            // SQLite can concatenate either integer or real bound parameters into bucket keys.
+            boundaryDb.run(`UPDATE assistant_message_search SET bucket_key = CASE rowid WHEN 129 THEN 'b1' ELSE 'b1.0' END WHERE rowid IN (129, 256)`)
+            boundaryDb.run('UPDATE assistant_messages SET streaming = 1 WHERE rowid IN (129, 256)')
+            if (writer === 'main') refreshBoundaries()
+            else await runWorkerOperation(databasePath, 'backfill')
+            assert.deepEqual(projectedIds(), [128, 257, 1281], `${writer} must retire both boundaries of b1 without affecting neighbors or b10`)
+            boundaryDb.run('UPDATE assistant_messages SET streaming = 0 WHERE rowid IN (129, 256)')
+            refreshBoundaries()
+        }
+
+        // A refresh of the active session must not expand the unrelated archive.
+        // This catches joins that preserve the result but visit every session.
+        boundaryDb.run(`INSERT INTO assistant_messages (rowid, id, thread_id, role, text, streaming, created_at, updated_at)
+            VALUES (2561, 'unrelated-archive', 'thread-archived', 'user', 'unrelated archive', 0, '2026-08-07', '2026-08-07')`)
+        refreshBoundaries()
+        boundaryDb.run(`CREATE TRIGGER reject_unrelated_refresh BEFORE INSERT ON assistant_search_dirty_buckets
+            WHEN NEW.bucket_id = 20 BEGIN SELECT RAISE(ABORT, 'unrelated session was reindexed'); END`)
+
+        // Mix a session spanning several buckets with a stale queue entry and a pending deletion.
+        boundaryDb.run(`UPDATE assistant_sessions SET archived = 1 WHERE id = 'session-active'`)
+        boundaryDb.run(`INSERT INTO assistant_search_dirty_sessions(session_id) VALUES ('missing-session')`)
+        boundaryDb.run(`DELETE FROM assistant_messages WHERE id = 'tenth-bucket'`)
+        const archived = await runWorker(databasePath, 'voice transcript', 'archived')
+        assert.equal(archived.result.matches[0]?.messageId, 'message-user')
+        assert.deepEqual(boundaryDb.exec('SELECT session_id FROM assistant_search_dirty_sessions'), [])
+        assert.deepEqual(projectedIds(), [128, 129, 256, 257], 'the worker must also process independently queued deletions')
+        assert.deepEqual(boundaryDb.exec(`SELECT rowid FROM assistant_message_search WHERE thread_id = 'thread-active' AND archive_scope = 'active'`), [])
+    } finally { boundaryDb.close() }
 
     console.log('assistant scalable chat search: ok')
 } finally {

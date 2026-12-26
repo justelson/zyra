@@ -14,6 +14,7 @@ export type AssistantStoreState = {
     selectionTransitionKey: string | null
     selectionRequestId: number
     selectionShellRequestId?: number
+    selectionConfiguration?: { requestId: number; sessionId: string; threadId: string; sequence: number }
     selectionRequestSessionId: string | null
     error: string | null
 }

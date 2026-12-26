@@ -1887,7 +1887,7 @@ function runEditorFirstInstallPlaceholderRegression() {
   }
 }
 
-function runEditorMaturePlaceholderDiversityRegression() {
+async function runEditorMaturePlaceholderDiversityRegression() {
   const project = mkdtempSync(path.join(os.tmpdir(), "zyra-placeholder-"));
   try {
     mkdirSync(path.join(project, ".zyra"), { recursive: true });
@@ -1899,7 +1899,14 @@ function runEditorMaturePlaceholderDiversityRegression() {
       suggestions: () => [],
       theme: {},
     });
-    assert.notEqual(editor.placeholderText, "...noted, type it", "mature installs should rotate into the varied placeholder set");
+    const { placeholders } = JSON.parse(readFileSync(new URL("../src/input-placeholders.json", import.meta.url), "utf8"));
+    const first = editor.placeholderText;
+    assert.notEqual(first, "...noted, type it", "mature installs should rotate into the varied placeholder set");
+    assert.ok(placeholders.includes(first), "mature installs use the configured list");
+    editor.setText("check the next prompt");
+    await editor.submit(editor.buffer);
+    assert.ok(placeholders.includes(editor.placeholderText));
+    assert.notEqual(editor.placeholderText, first, "submitting rotates past the previous prompt");
   } finally {
     rmSync(project, { recursive: true, force: true });
   }
@@ -2950,7 +2957,7 @@ runRepairPromptVarietyRegression();
 runUserMessageHangingIndentRegression();
 runEditorPlaceholderSpacingRegression();
 runEditorFirstInstallPlaceholderRegression();
-runEditorMaturePlaceholderDiversityRegression();
+await runEditorMaturePlaceholderDiversityRegression();
 runEditorSpaceKeyPreservesTrailingSpaceRegression();
 await runEditorRestartSubmitPreservesRestartSignalRegression();
 await runEditorBracketedPasteNewlineRegression();

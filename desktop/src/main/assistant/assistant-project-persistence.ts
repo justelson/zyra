@@ -498,6 +498,16 @@ export function detectAssistantProjectCandidates(
     now?: () => Date,
     excludedPaths: readonly string[] = []
 ): AssistantProjectMigrationCandidate[] {
+    refreshAssistantProjectCandidates(db, rootPaths, now, excludedPaths)
+    return readProjectCandidates(db).filter((candidate) => candidate.status === 'pending')
+}
+
+export function refreshAssistantProjectCandidates(
+    db: SqlDatabase,
+    rootPaths: readonly string[],
+    now?: () => Date,
+    excludedPaths: readonly string[] = []
+): void {
     initializeAssistantProjectSchema(db)
     const occurredAt = nowIso(now)
     const excludedPathKeys = new Set(excludedPaths.map(canonicalAssistantFolderKey))
@@ -542,7 +552,6 @@ export function detectAssistantProjectCandidates(
             `, [candidate.id, canonicalPath, candidate.path, candidate.suggestedName, occurredAt, occurredAt])
         }
     })
-    return readProjectCandidates(db).filter((candidate) => candidate.status === 'pending')
 }
 
 export function findAssistantProjectByFolderPath(db: SqlDatabase, folderPath: string): AssistantProject | null {

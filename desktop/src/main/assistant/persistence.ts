@@ -1,4 +1,5 @@
 import { withSqliteContentionRetry } from './sqlite-contention'
+import { exportAssistantDatabase } from './assistant-sqljs-export'
 import { app } from 'electron'
 import { parseAssistantCanonicalHistoryWindow, type AssistantCanonicalHistoryWindow } from './canonical-history-window'
 import { parseJson, readAssistantMetaValue } from './persistence-utils'
@@ -48,7 +49,6 @@ import {
     canonicalAssistantFolderKey,
     createAssistantChatScopeForProject,
     createAssistantProject,
-    detectAssistantProjectCandidates,
     dismissAssistantProjectCandidate,
     ensureAssistantProjectHomeDirectories,
     ensureLegacyAssistantProjectForFolder,
@@ -56,10 +56,12 @@ import {
     isAssistantPathInsideRoot,
     migrateLegacyAssistantProjects,
     readAssistantProjectCatalog,
+    refreshAssistantProjectCandidates,
     removeAssistantProjectFolder,
     updateAssistantProject
 } from './assistant-project-persistence'
 import {
+    loadAssistantPersistenceRecord,
     readHydratedThreadDetails,
     readAssistantFirstUserMessageText,
     readAssistantLatestUserMessageText,
@@ -179,8 +181,8 @@ export class AssistantPersistence {
 
     async load(): Promise<{ version: number; snapshot: AssistantSnapshot; events: AssistantDomainEvent[] }> {
         await this.ensureInitialized()
-        return this.enqueue(() => {
-            const record = readAssistantPersistenceRecord(this.requireDb())
+        return this.enqueue(async () => {
+            const record = await loadAssistantPersistenceRecord(this.requireDb())
             recoverLegacyAssistantInterruptions(record.snapshot, join(process.env.ZYRA_STATE_DIR || join(dirname(this.filePath), 'agent-server'), 'agent-events'))
             this.fallbackSnapshotSource = record.snapshot
             return record
@@ -240,7 +242,7 @@ export class AssistantPersistence {
         await this.ensureInitialized()
         return this.enqueue(() => {
             if (discoveryRoots.length > 0) {
-                detectAssistantProjectCandidates(
+                refreshAssistantProjectCandidates(
                     this.requireDb(),
                     discoveryRoots,
                     undefined,
@@ -452,8 +454,15 @@ export class AssistantPersistence {
         this.clearPendingEventTimer()
         await this.processPendingEvents()
         await this.enqueue(() => {
-            upsertAssistantCanonicalTimelineProjection(this.requireDb(), input)
-            this.scheduleFlush()
+            const db = this.requireDb()
+            // This synchronous queue slot includes any replay deletions, turn
+            // repairs and triggers. A no-op leaves existing flush and retry
+            // deadlines alone, including writes deferred during a stream.
+            const revision = () => db.exec('SELECT CAST(total_changes() AS TEXT)')[0]?.values[0]?.[0]
+            const before = revision()
+            upsertAssistantCanonicalTimelineProjection(db, input)
+            if (typeof before !== 'string' || before !== revision()) this.scheduleFlush()
+            else this.scheduleSearchBackfill()
         })
     }
 
@@ -532,8 +541,7 @@ export class AssistantPersistence {
 
     projectFleet(threadId: string, snapshot: FleetSnapshot): void {
         void this.enqueue(() => {
-            projectFleetSnapshot(this.requireDb(), threadId, snapshot)
-            this.scheduleFlush()
+            if (projectFleetSnapshot(this.requireDb(), threadId, snapshot)) this.scheduleFlush()
         }).catch((error) => {
             log.error('[AssistantPersistence] Failed to project fleet snapshot.', error)
         })
@@ -581,7 +589,7 @@ export class AssistantPersistence {
                 this.writeTimer = null
             }
             this.diskFlushDeferred = false
-            await this.flushNow()
+            await this.flushPendingWrites()
         })
     }
 
@@ -844,8 +852,8 @@ export class AssistantPersistence {
         return pending
     }
 
-    private scheduleFlush(): void {
-        if (this.searchIndexAvailable && !this.closing) this.scheduleSearchBackfill(25)
+    private scheduleFlush(retryDelayMs = 0): void {
+        if (!retryDelayMs && this.searchIndexAvailable && !this.closing) this.scheduleSearchBackfill(25)
         if (this.activeStreamingThreadIds.size > 0) {
             if (this.writeTimer) {
                 clearTimeout(this.writeTimer)
@@ -861,20 +869,31 @@ export class AssistantPersistence {
         }
         this.writeTimer = setTimeout(() => {
             this.writeTimer = null
-            void this.enqueue(async () => {
-                await this.flushNow()
-            })
-        }, PERSISTENCE_FLUSH_DEBOUNCE_MS)
+            void this.enqueue(() => this.flushPendingWrites(retryDelayMs))
+        }, retryDelayMs || PERSISTENCE_FLUSH_DEBOUNCE_MS)
         this.writeTimer.unref?.()
     }
 
-    private async flushNow(): Promise<void> {
+    private async flushPendingWrites(previousDelayMs = 0): Promise<void> {
+        let persisted = false
+        try {
+            persisted = await this.flushNow()
+        } finally {
+            // A duplicate projection need not arrive to retry a failed disk replacement.
+            if (!persisted && !this.closing && !this.writeTimer) {
+                this.scheduleFlush(Math.min(30_000, previousDelayMs * 2 || PERSISTENCE_FLUSH_DEBOUNCE_MS))
+            }
+        }
+    }
+
+    private async flushNow(): Promise<boolean> {
         const db = this.requireDb()
         let databaseWriteError: unknown = null
+        let backupSaved = true
 
         if (this.databaseBackend === 'sqljs') {
             try {
-                const bytes = Buffer.from(db.export())
+                const bytes = Buffer.from(exportAssistantDatabase(db))
                 await writeFileAtomically(this.filePath, bytes)
             } catch (error) {
                 databaseWriteError = error
@@ -885,9 +904,12 @@ export class AssistantPersistence {
         try {
             await this.writeFallbackSnapshot()
         } catch (error) {
+            // A failed backup should be retried without blocking a valid database on startup or close.
+            backupSaved = false
             log.error('[AssistantPersistence] Failed to write JSON assistant fallback state.', error)
         }
         if (databaseWriteError) throw databaseWriteError
+        return backupSaved
     }
 
     private async writeFallbackSnapshot(): Promise<void> {

@@ -111,7 +111,7 @@ import type { AnalyticsEventInput, AnalyticsEventName } from '../../shared/analy
 import { responseTimingNow } from '../../shared/response-timing'
 import { inspectProjectAnalyticsCapabilities } from '../analytics/project-capabilities'
 import { classifyAnalyticsErrorCode as classifyAnalyticsError } from '../../shared/analytics/error-code'
-import { findAssistantMessageReplayDuplicateIds, preserveCanonicalUserReplayBoundaries } from '../../shared/assistant/message-reconciliation'
+import { findAssistantMessageReplayDuplicateIds, isCanonicalProjectedMessage, preserveCanonicalUserReplayBoundaries, USER_REPLAY_WINDOW_MS } from '../../shared/assistant/message-reconciliation'
 import type { ReplayEntry } from './agent-server-attachment-recovery'
 import { canonicalDesktopMessageId, canonicalPiMessageSourceId, remoteAssistantPromptMessageId } from './canonical-message-identity'
 import { preserveAssistantMessagePhases } from '../../shared/assistant/message-phase'
@@ -2610,19 +2610,21 @@ export class AssistantService {
             (conversationId) => this.readCanonicalVoiceContinuity(conversationId)
         )
 
-        routes.initializeChats(this.state.snapshot.sessions.flatMap(session => session.threads
+        const inputs = this.state.snapshot.sessions.flatMap(session => session.threads
             .filter(thread => Boolean(thread.providerThreadId))
             .map(thread => ({
                 conversationId: thread.providerThreadId!,
                 contextVersion: this.voiceContextVersion(thread),
                 activationReason: 'migration' as const,
                 attachedTaskIds: this.attachedTaskIds(thread.id)
-            }))))
+            })))
+        const restored = persistence.restoredChatIds(inputs.map(input => input.conversationId))
+        routes.initializeChats(inputs.filter(input => !restored.has(input.conversationId)))
 
         for (const session of this.state.snapshot.sessions) {
             for (const thread of session.threads) {
                 const conversationId = thread.providerThreadId
-                if (!conversationId) continue
+                if (!conversationId || restored.has(conversationId)) continue
                 const route = routes.initializeChat({
                     conversationId,
                     contextVersion: this.voiceContextVersion(thread),
@@ -2630,6 +2632,9 @@ export class AssistantService {
                     attachedTaskIds: this.attachedTaskIds(thread.id)
                 })
                 if (persistence.pendingCanonicalMessageOperations(route.foreground_route_id).length > 0) {
+                    // Reconciliation can yield to a route change in another chat.
+                    // Never use the synchronous startup snapshot after that point.
+                    restored.clear()
                     try {
                         await gateway.reconcilePendingOperations(conversationId)
                     } catch (error) {
@@ -3813,7 +3818,7 @@ export class AssistantService {
                 }
                 const canonicalActivities = reconcileCanonicalFileChangeActivities(persistedTimeline.activities, projection.activities)
                 const removedMessageIds = [...new Set([
-                    ...projection.legacyMessageIds,
+                    ...unambiguousMessageRemovals(persistedTimeline.messages, projection.legacyMessageIds),
                     ...findDuplicateProjectedMessageIds(persistedTimeline.messages),
                     ...findSupersededCanonicalMessageIds(
                         persistedTimeline.messages,
@@ -3981,7 +3986,7 @@ export class AssistantService {
         }
         const canonicalActivities = reconcileCanonicalFileChangeActivities(persistedTimeline.activities, projection.activities)
         const removedMessageIds = [...new Set([
-            ...projection.legacyMessageIds,
+            ...unambiguousMessageRemovals(persistedTimeline.messages, projection.legacyMessageIds),
             ...findDuplicateProjectedMessageIds(persistedTimeline.messages),
             ...findSupersededCanonicalMessageIds(
                 persistedTimeline.messages,
@@ -4935,26 +4940,66 @@ function canonicalMessageSignature(message: Pick<AssistantMessage, 'role' | 'tex
     return `${message.role}\u0000${message.text}`
 }
 
+// SQLite adapters can decode two different stored IDs to the same string.
+// A deletion by that string cannot safely select just one of those rows.
+function unambiguousMessageRemovals(messages: AssistantMessage[], ids: string[]): string[] {
+    if (!ids.length) return ids
+    const pending = new Set(ids)
+    const seen = new Set<string>()
+    for (const { id } of messages) {
+        if (!id || id !== id.trim() || id.includes('\0')) return []
+        if (!pending.has(id)) continue
+        if (seen.has(id)) pending.delete(id)
+        seen.add(id)
+    }
+    return [...pending]
+}
+
+function projectedReplayIds(messages: AssistantMessage[]): Set<string> {
+    const removed = new Set(findAssistantMessageReplayDuplicateIds(messages))
+    // Legacy transcripts used the session manager's eight-hex entry ID.
+    // A delayed remote echo used the turn as its ID. Only pair isolated
+    // neighbors within the same window used by the shared matcher.
+    const isLegacyEcho = (message: AssistantMessage) => message.role === 'user'
+        && message.turnId?.startsWith('turn:') && message.id === `assistant-message-user-${message.turnId}`
+    if (!messages.some(isLegacyEcho)) return removed
+    const users = messages.filter(message => message.role === 'user')
+        .map(message => ({ message, at: Date.parse(message.createdAt) }))
+    if (users.some(user => !Number.isFinite(user.at))) return removed
+    users.sort((a, b) => a.at - b.at)
+    for (let i = 1; i < users.length; i++) {
+        const { message, at } = users[i]!
+        if (!isLegacyEcho(message)) continue
+        const previous = users[i - 1]!
+        if (!/^[a-f0-9]{8}$/i.test(previous.message.id) || previous.message.text !== message.text) continue
+        if (previous.at >= at || at - previous.at > USER_REPLAY_WINDOW_MS) continue
+        const before = users[i - 2]
+        const next = users[i + 1]
+        if (before?.at === previous.at || next?.at === at) continue
+        // Never consume the same source again on the next reconciliation.
+        if (before && before.message.text === message.text && previous.at - before.at <= USER_REPLAY_WINDOW_MS) continue
+        if (next && next.message.text === message.text && next.at - at <= USER_REPLAY_WINDOW_MS) continue
+        removed.add(message.id)
+    }
+    return removed
+}
+
 export function findDuplicateProjectedMessageIds(messages: AssistantMessage[]): string[] {
     const groups = new Map<string, AssistantMessage[]>()
     for (const message of messages) {
+        // Distinct user sends can share a turn, especially while steering.
+        if (message.role === 'user') continue
         const signature = canonicalMessageSignature(message)
         const group = groups.get(signature)
         if (group) group.push(message)
         else groups.set(signature, [message])
     }
-    const removed = new Set(findAssistantMessageReplayDuplicateIds(messages))
+    const removed = projectedReplayIds(messages)
     for (const group of groups.values()) {
         if (group.length < 2) continue
-        const isCanonicalMessageId = (id: string) => !id.startsWith('assistant-message-') || id.includes('pi-message:') || id.includes('zyra-message:')
-        const canonical = group.filter((message) => isCanonicalMessageId(message.id))
-        const generated = group.filter((message) => !isCanonicalMessageId(message.id))
-        for (const message of generated) {
-            const timestamp = Date.parse(message.createdAt)
-            if (canonical.some((candidate) => Math.abs(Date.parse(candidate.createdAt) - timestamp) <= CANONICAL_REPLAY_RECONCILIATION_WINDOW_MS)) {
-                removed.add(message.id)
-            }
-        }
+        // Canonical matches were checked by the shared matcher. A second
+        // text-and-time pass here would bypass its turn and boundary checks.
+        const generated = group.filter(message => !isCanonicalProjectedMessage(message))
         const generatedByTurn = new Map<string, AssistantMessage[]>()
         for (const message of generated) {
             if (!message.turnId || removed.has(message.id)) continue
@@ -4967,7 +5012,7 @@ export function findDuplicateProjectedMessageIds(messages: AssistantMessage[]): 
             for (const duplicate of sameTurn.slice(1)) removed.add(duplicate.id)
         }
     }
-    return [...removed]
+    return unambiguousMessageRemovals(messages, [...removed])
 }
 
 export function findSupersededCanonicalMessageIds(
@@ -4976,25 +5021,15 @@ export function findSupersededCanonicalMessageIds(
     legacyIds: string[]
 ): string[] {
     const canonicalIds = new Set(canonical.map((message) => message.id))
-    const legacyIdSet = new Set(legacyIds)
-    const replayDuplicateIds = new Set(findAssistantMessageReplayDuplicateIds([...existing, ...canonical]))
-    const canonicalBySignature = new Map<string, number[]>()
-    for (const message of canonical) {
-        const timestamp = Date.parse(message.createdAt)
-        const timestamps = canonicalBySignature.get(canonicalMessageSignature(message)) || []
-        if (Number.isFinite(timestamp)) timestamps.push(timestamp)
-        canonicalBySignature.set(canonicalMessageSignature(message), timestamps)
-    }
-    return existing.flatMap((message) => {
-        if (canonicalIds.has(message.id)) return []
-        if (legacyIdSet.has(message.id) || replayDuplicateIds.has(message.id)) return [message.id]
-        if (!message.id.startsWith('assistant-message-')) return []
-        const canonicalTimestamps = canonicalBySignature.get(canonicalMessageSignature(message)) || []
-        const timestamp = Date.parse(message.createdAt)
-        return canonicalTimestamps.some((candidate) => Math.abs(candidate - timestamp) <= CANONICAL_REPLAY_RECONCILIATION_WINDOW_MS)
-            ? [message.id]
-            : []
-    })
+    const legacyIdSet = new Set(unambiguousMessageRemovals(existing, legacyIds))
+    // A confirmed legacy entry ID and its replacement describe a single
+    // reply. Do not count the obsolete ID as a competing same-tick answer.
+    const retained = existing.filter(message => message.role !== 'assistant'
+        || !legacyIdSet.has(message.id) || canonicalIds.has(message.id))
+    const replayDuplicateIds = projectedReplayIds([...retained, ...canonical])
+    const removed = existing.flatMap(message => !canonicalIds.has(message.id) &&
+        (legacyIdSet.has(message.id) || replayDuplicateIds.has(message.id)) ? [message.id] : [])
+    return unambiguousMessageRemovals(existing, removed)
 }
 
 function canonicalActivitySignature(activity: AssistantActivity): string {

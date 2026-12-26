@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { getProjectSessionsDir } from '../src/project-paths.mjs';
 import { CanonicalChatCatalog } from '../src/agent-server/catalog.mjs';
 import { CanonicalChatIndex } from '../src/agent-server/chat-index.mjs';
+import { readIndexedHistoryRecord, searchIndexedToolResults } from '../src/agent-server/history-bodies.mjs';
 import { readSavedComposerConfiguration } from '../src/agent-server/composer-configuration.mjs';
 
 const root = mkdtempSync(join(tmpdir(), 'zyra-history-io-'));
@@ -101,6 +102,8 @@ try {
   const current = () => readSavedComposerConfiguration(file, index.record.chats.fixture);
   appendFileSync(file, lines([message('more', 'after settings')]));
   index.history('fixture', { limit: 1 });
+  // Filesystem and wall clocks may differ by a few milliseconds on a shared runner.
+  index.record.chats.fixture.indexedAt = new Date(syncFs.statSync(file).ctimeMs - 5).toISOString();
   bytes = 0;
   assert.deepEqual(await current(), safer);
   assert.equal(bytes, Buffer.byteLength(JSON.stringify(config(safer))), 'append retained the exact configuration offset');
@@ -180,10 +183,119 @@ try {
   assert.equal(new CanonicalChatIndex(options).get('fixture').title, 'Newer title');
   assert(!readdirSync(stateDirectory).some(name => name.endsWith('.tmp')), 'no superseded checkpoint leaked');
   await cold.closeModelBackfill();
+  await checkIndexedPageReads();
+  await checkRestoredSettings();
   console.log('PASS chat lookup, settings revision, body seeks, write coalescing, shutdown and atomic replacement');
 } finally {
   fs.open = originalOpen;
   syncBuiltinESMExports();
   await index.closeModelBackfill();
   rmSync(root, { recursive: true, force: true });
+}
+
+async function checkRestoredSettings() {
+  const project = join(root, 'restored-settings');
+  const folder = getProjectSessionsDir(project);
+  const file = join(folder, 'restore.jsonl');
+  const header = { type: 'session', id: 'restored', cwd: project };
+  const previous = [header, config(settings)];
+  const next = { ...settings, thinking: 'medium' };
+  const restored = lines([...previous, config(next)]);
+  const padding = Buffer.byteLength(restored) - Buffer.byteLength(lines([...previous, message('pad', '')]));
+  const stamp = new Date('2025-01-01T00:00:00Z');
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(file, lines([...previous, message('pad', 'x'.repeat(padding))]));
+  syncFs.utimesSync(file, stamp, stamp);
+  const local = new CanonicalChatIndex({ stateDirectory: join(root, 'restore-state') });
+  try {
+    await local.listProjects([project]);
+    const scanned = local.record.chats.restored;
+    assert.equal(scanned.fileSize, Buffer.byteLength(restored));
+    assert.deepEqual(await readSavedComposerConfiguration(file, scanned), settings);
+    writeFileSync(file + '.next', restored);
+    syncFs.utimesSync(file + '.next', stamp, stamp);
+    syncFs.renameSync(file + '.next', file);
+    const stats = syncFs.statSync(file);
+    assert.equal(stats.mtimeMs, scanned.fileMtimeMs);
+    const index = { ...scanned, indexedAt: new Date(stats.ctimeMs + 10).toISOString() };
+    assert.deepEqual(await readSavedComposerConfiguration(file, index), next, 'restored files invalidate the old offset');
+  } finally {
+    await local.closeModelBackfill();
+  }
+}
+
+async function checkIndexedPageReads() {
+  const project = join(root, 'page-reads');
+  const directory = getProjectSessionsDir(project);
+  const file = join(directory, 'history.jsonl');
+  const entries = Array.from({ length: 480 }, (_, i) => i % 160 === 0
+    ? { id: String(i), type: 'message', message: { role: 'user', content: 'Prompt ' + i } }
+    : message(String(i), 'café 🎵 ' + i));
+  entries[350] = { id: 'tool', type: 'message', message: { role: 'toolResult', toolCallId: 't', toolName: 'read', content: 'collapsed' } };
+  mkdirSync(directory, { recursive: true });
+  const preceding = [{ type: 'session', id: 'page-reads', cwd: project }, ...entries.slice(0, 201)].map(JSON.stringify).join('\r\n') + '\r\n';
+  const gap = 'invalid JSON\r\n';
+  writeFileSync(file, preceding + gap + entries.slice(201).map(JSON.stringify).join('\r\n'));
+  const index = new CanonicalChatIndex({ stateDirectory: join(root, 'page-index') });
+  await index.listProjects([project]);
+  const skipped = [[Buffer.byteLength(preceding), Buffer.byteLength(gap)], index.record.chats['page-reads'].entryOffsets[350]];
+  const { openSync, closeSync, readSync } = syncFs;
+  const { entryOffsets, deferredToolResults } = index.record.chats['page-reads'];
+  assert.equal(entryOffsets[1][0], entryOffsets[0][0] + entryOffsets[0][1] + 1, 'CR is included in the indexed length, only LF separates rows');
+  let opened = 0, closed = 0, reads = 0, short = false;
+  let maxRead = Infinity, failRead = false;
+  const ranges = [];
+  syncFs.openSync = (...args) => { opened++; return openSync(...args); };
+  syncFs.closeSync = fd => { closed++; return closeSync(fd); };
+  syncFs.readSync = (fd, buffer, offset, length, start) => {
+    reads++;
+    ranges.push([start, length]);
+    if (short && length > 4096) { short = false; length--; }
+    if (failRead) throw Object.assign(new Error('synthetic IO failure'), { code: 'EIO' });
+    return readSync(fd, buffer, offset, Math.min(length, maxRead), start);
+  };
+  syncBuiltinESMExports();
+  try {
+    const read = (toolResultBodies, limit) => index.history('page-reads', { toolResultBodies, limit, entryLocators: true });
+    const mobile = read('lazy-mobile-v1', 40);
+    assert.equal(mobile.entries.length, 480);
+    assert.equal(mobile.entries[350].historyBodyRef.toolCallId, 't');
+    assert.equal(mobile.entries[351].historyEntryIndex, 351);
+    assert.deepEqual(mobile.entries[351].message, entries[351].message);
+    assert.equal(opened, closed);
+    assert(opened <= 2, 'mobile prompt lookup must reuse its file descriptor, opened ' + opened);
+    opened = closed = reads = 0;
+    assert.deepEqual(read('lazy-mobile-v1', 480), mobile);
+    assert.equal(opened, 1, 'a full page needs no prompt search');
+    assert(reads <= 6, 'contiguous page rows should share reads, got ' + reads);
+    const fullReads = reads;
+    reads = 0;
+    short = true;
+    assert.deepEqual(read('lazy-desktop-v2', 480), mobile, 'a short batch must not drop valid rows');
+    assert(!short, 'test must exercise the short batch fallback');
+    assert.equal(reads, fullReads + 1, 'resume at the first missing byte');
+    maxRead = 97;
+    assert.deepEqual(read('lazy-mobile-v1', 40), mobile, 'repeated short reads retain the prompt, all rows and their UTF-8 text');
+    assert.deepEqual(readIndexedHistoryRecord(file, entryOffsets[351]).entry, entries[351]);
+    maxRead = Infinity;
+    failRead = true;
+    assert.throws(() => readIndexedHistoryRecord(file, entryOffsets[351]), { code: 'EIO' });
+    assert.throws(() => read('lazy-mobile-v1', 40), { code: 'EIO' });
+    failRead = false;
+    assert.equal(opened, closed);
+    for (const [at, size] of ranges) {
+      assert(skipped.every(([start, length]) => at + size <= start || at >= start + length), 'never read unindexed gaps or deferred tools');
+    }
+    const search = current => searchIndexedToolResults(file, deferredToolResults, entryOffsets, 'collapsed', 5, current);
+    assert.equal((await search(() => true))[0].entryId, 'tool');
+    assert.equal(await search(() => false), null, 'reject a replacement between refresh and open');
+    let validations = 0;
+    assert.equal(await search(() => ++validations === 1), null, 'reject a change during the search');
+    const altered = deferredToolResults.map(row => ({ ...row, entrySha256: 'stale' }));
+    assert.equal(await searchIndexedToolResults(file, altered, entryOffsets, 'collapsed'), null, 'do not reuse stale tool identities');
+  } finally {
+    Object.assign(syncFs, { openSync, closeSync, readSync });
+    syncBuiltinESMExports();
+    await index.closeModelBackfill();
+  }
 }

@@ -118,6 +118,8 @@ assert.equal(chat.route_epoch, 1)
 assert.equal(chat.surface_mode, 'chat')
 assert.equal(chat.response_owner, 'strong_primary')
 assert.deepEqual(chat.attached_task_ids, ['task_active'])
+assert.deepEqual(store.restoredChatIds([]), new Set())
+assert.deepEqual(store.restoredChatIds(['missing', chat.conversation_id, chat.conversation_id]), new Set([chat.conversation_id]))
 
 const chatClaim = foregroundRouteClaim(chat)
 const userReceipt = await gateway.commitMessage(commitInput({
@@ -570,6 +572,7 @@ const pendingOperation = createCanonicalMessageOperation({
     intentAt: clock.now()
 })
 store.prepareCanonicalMessageOperation(routeExpectation(blockedClaim), pendingOperation)
+assert.equal(store.restoredChatIds(['chat_quiescence']).size, 0, 'an undispatched intent still needs restart reconciliation')
 assert.throws(() => routes.activatePreparedVoice({
     conversationId: 'chat_quiescence',
     expected: routeExpectation(blockedClaim),
@@ -594,6 +597,7 @@ const unblockedVoice = routes.activatePreparedVoice({
     }
 })
 assert.equal(unblockedVoice.surface_mode, 'voice')
+assert.equal(store.restoredChatIds(['chat_quiescence']).size, 0, 'a voice route must recover even without pending operations')
 
 // Restart reconciliation cancels undispatched intents and terminalizes missing dispatched receipts.
 const reconciliationChat = routes.initializeChat({ conversationId: 'chat_reconciliation', contextVersion: 0 })
@@ -619,7 +623,9 @@ for (const [operationId, status] of [['operation_restart_intended', 'intended'],
         )
     }
 }
+assert.equal(store.restoredChatIds(['chat_reconciliation']).size, 0)
 await gateway.reconcilePendingOperations('chat_reconciliation')
+assert.deepEqual(store.restoredChatIds(['chat_reconciliation']), new Set(['chat_reconciliation']))
 assert.equal(store.canonicalMessageOperation('operation_restart_intended')?.status, 'cancelled')
 assert.equal(store.canonicalMessageOperation('operation_restart_dispatched')?.status, 'outcome_unknown')
 assert.equal(store.pendingCanonicalMessageOperations(reconciliationChat.foreground_route_id).length, 0)
@@ -743,9 +749,18 @@ const controllerPath = join(controllerDirectory, 'controller.sqlite')
 const durableStore = await ForegroundControllerPersistence.open(controllerPath)
 const durableRoutes = new ForegroundRouteController(durableStore, identities, clock)
 durableRoutes.initializeChat({ conversationId: 'chat_durable', contextVersion: 2 })
+const controllerDb = (durableStore as any).db as InstanceType<typeof SQL.Database>
+assert.throws(() => controllerDb.run(`
+    INSERT INTO controller_realtime_scope_bindings (
+        foreground_route_id, conversation_id, provider_thread_id, realtime_session_id, session_generation
+    ) VALUES ('missing-route', 'chat_durable', 'missing-provider', 'invalid-scope', 1)
+`), /FOREIGN KEY constraint failed/i, 'saving a route preserves scope binding constraints')
 durableStore.close()
 const reopenedDurableStore = await ForegroundControllerPersistence.open(controllerPath)
 assert.equal(reopenedDurableStore.activeRoute('chat_durable')?.context_version, 2)
+const unknownChats = Array.from({ length: 1024 }, (_, i) => 'missing-' + i)
+assert.deepEqual(reopenedDurableStore.restoredChatIds([...unknownChats, 'chat_durable']), new Set(['chat_durable']),
+    'startup checks every batch and ignores chats without a stored route')
 reopenedDurableStore.close()
 rmSync(controllerDirectory, { recursive: true, force: true })
 

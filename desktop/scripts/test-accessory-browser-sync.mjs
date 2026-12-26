@@ -72,6 +72,7 @@ try {
     const main = join(directory, 'main.cjs')
     await writeFile(main, `const { app, BrowserWindow } = require('electron');
 app.setPath('userData',${JSON.stringify(join(directory, 'profile'))});
+${process.argv.includes('--host-reduced-motion') ? "app.commandLine.appendSwitch('force-prefers-reduced-motion');" : ''}
 if(process.env.ZYRA_RAIL_CAPTURE) app.disableHardwareAcceleration();
 const deadline=setTimeout(()=>{console.error('Accessory Browser React synchronization test timed out');app.exit(1)},15000);
 app.whenReady().then(async()=>{
@@ -94,6 +95,10 @@ app.whenReady().then(async()=>{
    if(message.startsWith('rail-failed:'))app.exit(1);
    if(message.includes(${JSON.stringify(successMessage)})){clearTimeout(deadline);app.exit(0)}
  });
+ // Exercise the animated rail even when Windows has disabled system animations.
+ await win.loadURL('about:blank');
+ win.webContents.debugger.attach('1.3');
+ await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'no-preference'}]});
  await win.loadFile(${JSON.stringify(join(directory, 'index.html'))});
  setTimeout(async()=>{
    if (win.isDestroyed()) return;

@@ -23,6 +23,7 @@ import {
     type ForegroundControllerStore
 } from './foreground-controller-store'
 import type { ForegroundRouteTransition } from './foreground-route-reducer'
+import { exportAssistantDatabase } from '../assistant-sqljs-export'
 
 /**
  * File owner for canonical foreground controller tables. It intentionally uses
@@ -65,6 +66,10 @@ export class ForegroundControllerPersistence implements ForegroundControllerStor
 
     activeRoute(conversationId: string): ForegroundRoute | null {
         return this.store.activeRoute(conversationId)
+    }
+
+    restoredChatIds(conversationIds: readonly string[]): Set<string> {
+        return this.store.restoredChatIds(conversationIds)
     }
 
     routeHistory(conversationId: string): ForegroundRoute[] {
@@ -111,7 +116,7 @@ export class ForegroundControllerPersistence implements ForegroundControllerStor
     }
 
     flush(): void {
-        const bytes = this.db.export()
+        const bytes = exportAssistantDatabase(this.db)
         const temporaryPath = `${this.filePath}.${process.pid}.${randomUUID()}.tmp`
         let descriptor: number | null = null
         try {
@@ -134,7 +139,7 @@ export class ForegroundControllerPersistence implements ForegroundControllerStor
     }
 
     private mutate<T>(operation: () => T): T {
-        const previous = this.db.export()
+        const previous = exportAssistantDatabase(this.db)
         try {
             const result = operation()
             this.flush()

@@ -76,7 +76,13 @@ const flush=async()=>act(async()=>{await new Promise(resolve=>setTimeout(resolve
 const click=async node=>{check(node,'click target exists');await act(async()=>node.click());await flush()}
 const settle=async()=>act(async()=>{await new Promise(resolve=>setTimeout(resolve,240))})
 const button=text=>[...document.querySelectorAll('button')].find(node=>node.textContent.trim()===text)
-const trigger=()=>document.querySelector('button[title^="Model"]')
+const trigger=()=>{
+ const node=document.querySelector('button[aria-haspopup="dialog"]:has(.assistant-composer-footer-model-summary)')
+ check(node,'model and effort trigger exists')
+ const label=node.querySelector('.assistant-composer-footer-model-label').textContent.trim()
+ check(label&&node.title.includes(label)&&node.getAttribute('aria-label')===node.title,'trigger describes the selected model at either width')
+ return node
+}
 function unobscured(node,label){
  check(node,label+' exists');const r=node.getBoundingClientRect()
  check(r.width>0&&r.height>0,label+' has layout')

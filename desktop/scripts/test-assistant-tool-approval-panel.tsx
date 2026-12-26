@@ -19,12 +19,14 @@ assert.ok(html.includes('Deny'))
 assert.ok(html.includes('Allow once'))
 assert.ok(!html.includes('request-fixture'), 'internal request IDs are not visible copy')
 const busy = render([approval], true)
-const buttons = busy.match(/<button\b[^>]*>/g) || []
-assert.equal(buttons.length, 1)
+const disabled: boolean[] = []
+new HTMLRewriter().on('button', {
+    element(button) { disabled.push(button.hasAttribute('disabled')) }
+}).transform(busy)
+assert.deepEqual(disabled, [true], 'expect one disabled button while responding')
 const choices = busy.match(/<div[^>]*role="radio"[^>]*>/g) || []
 assert.equal(choices.length, 3)
 assert.ok(choices.every(option => option.includes('aria-disabled="true"') && option.includes('aria-checked="false"')))
-assert.ok(buttons.every(button => button.includes('disabled')), 'duplicate clicks are disabled while responding')
 assert.equal(approval.status, 'pending', 'rendering cannot mutate the pending decision')
 
 assert.ok(html.includes('Leave this action unexecuted.'))

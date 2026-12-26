@@ -3,6 +3,7 @@ import { normalizeReasoningChoice } from '../reasoning-choices.mjs';
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { getProjectSessionsDir } from '../project-paths.mjs';
+import { normalizeLegacySession } from '../runtime/engine/src/core/session-compat.js';
 import { normalizeChatModel } from './chat-model.mjs';
 import { normalizeCanonicalMessageSourceId } from '../message-identity.mjs';
 
@@ -12,8 +13,8 @@ const digest = value => createHash('sha256').update(value).digest('hex');
 function fail(message, code = 'CHAT_FORK_INVALID') { throw Object.assign(new Error(message), { code, retryable: false }); }
 
 /**
- * Offline canonical fork. Does not open a SessionManager (opening legacy sources
- * can migrate/rewrite them), attach a provider, prompt, or restore any files.
+ * Offline canonical fork. Does not open a SessionManager, attach a provider,
+ * prompt, or restore any files.
  * input: { operationId, entryId, title?, model?, effort?, profile?, worktree? }
  * model uses the normal provider/model string. worktree is omitted or 'shared'.
  * A durable pending receipt deliberately blocks automatic recovery after a crash
@@ -63,7 +64,7 @@ export async function forkCanonicalChat(server, sourceChat, input = {}, ownerCon
   // Strict, bounded, read-only snapshot. No lenient JSONL parser or SDK migration.
   const storageProject = path.resolve(sourceChat.storageProject || sourceChat.project);
   assertWithin(storageProject, sourcePath);
-  const snapshot = readSnapshot(sourcePath);
+  const snapshot = readSnapshot(sourcePath, { normalizeSource: true });
   if (snapshot.header.id !== sourceChat.canonicalChatId) fail('Source chat identity changed.');
   entryId = resolvePersistedEntryId(snapshot.entries, entryId);
   const branch = selectedBranch(snapshot.entries, entryId);
@@ -161,7 +162,7 @@ function durableCreate(file, value) {
     fsyncSync(descriptor);
   } finally { closeSync(descriptor); }
 }
-function readSnapshot(file) {
+function readSnapshot(file, { normalizeSource = false } = {}) {
   if (statSync(file).size > MAX_SESSION_BYTES) fail('Source chat exceeds the 64 MiB offline fork limit.');
   const descriptor = openSync(file, 'r');
   const chunks = [];
@@ -179,10 +180,19 @@ function readSnapshot(file) {
   const bytes = Buffer.concat(chunks);
   let records;
   try {
-    records = bytes.toString('utf8').replace(/^\uFEFF/, '').split(/\r?\n/).filter(line => line.trim()).map(line => JSON.parse(line));
+    records = new TextDecoder('utf-8', { fatal: true }).decode(bytes).split(/\r?\n/).filter(line => line.trim()).map(line => JSON.parse(line));
   } catch { fail('Source chat contains incomplete or invalid persisted entries.'); }
   const [header, ...entries] = records;
-  if (header?.type !== 'session' || typeof header.id !== 'string' || !header.id || Number(header.version || 1) < 2 || Number(header.version) > 3) fail('Source chat needs stable persisted entry identities before it can be forked.');
+  const versions = normalizeSource ? [undefined, 1, 2, 3] : [2, 3];
+  if (header?.type !== 'session' || typeof header.id !== 'string' || !header.id || !versions.includes(header.version)) fail('Source chat needs stable persisted entry identities before it can be forked.');
+  if (normalizeSource) {
+    for (const entry of entries) {
+      if (!entry?.type || typeof entry.type !== 'string' || entry.type === 'session') fail('Source chat contains incomplete or invalid persisted entries.');
+      // Only an omitted v1 ID can be synthesized. Never repair an explicitly invalid ID.
+      if (own(entry, 'id') && (typeof entry.id !== 'string' || !entry.id)) fail('Source chat contains missing or duplicate persisted entry identities.');
+    }
+    normalizeLegacySession(header, entries);
+  }
   return { header, entries, sha256: digest(bytes) };
 }
 function desktopMessageReference(entry) {

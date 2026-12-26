@@ -2,7 +2,8 @@ import { stripSidebarBrowserContext } from "../browser-context.mjs";
 import { getAgentConversationKind } from '../agents/contracts.mjs';
 import { mobileHistoryStart } from './mobile-history-window.mjs';
 import { normalizeChatModel } from './chat-model.mjs';
-import { mkdirSync, readFileSync, writeFileSync, statSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { replaceFileWithRetry } from '../file-replacement.mjs';
 import path from "node:path";
 import { getProjectSessionsDir } from "../project-paths.mjs";
@@ -32,19 +33,37 @@ export class CanonicalChatCatalog {
     this.paths = getAgentServerPaths(options);
     this.loadSessionManager = options.loadSessionManager || null;
     this.index = options.index || new CanonicalChatIndex(options);
-    this.record = readCatalog(this.paths.catalogFile);
+    this.catalogRevision = null;
+    this.record = emptyCatalog();
+    this.catalogWritePending = false;
     this.legacyAgentKinds = new Map();
-    this.aliasesByChat = groupAliases(this.record.aliases);
+    this.aliasesByChat = new Map();
+    try { this.refreshCatalog(); }
+    catch { /* Startup can still load indexed chats. Retry before registering a project or attachment. */ }
     this.workContextUpdates = new Map();
+  }
+
+  // Channels sharing a state directory may replace the catalog between
+  // attachments. Reparse only when the durable revision actually changes.
+  refreshCatalog() {
+    const file = this.paths.catalogFile;
+    const revision = revisionOf(statSync(file, { bigint: true, throwIfNoEntry: false }));
+    if (revision && revision !== this.catalogRevision) {
+      this.record = readCatalog(file);
+      this.aliasesByChat = groupAliases(this.record.aliases);
+      this.catalogWritePending = false;
+    }
+    this.catalogRevision = revision;
   }
 
   registerProject(projectValue) {
     const project = normalizeProject(projectValue);
+    this.refreshCatalog();
     const key = pathKey(project);
     const existing = this.record.projects.find((entry) => pathKey(entry.path) === key);
     if (existing) {
       // Listing and attaching can hit the same project many times per second.
-      if (Date.now() - Date.parse(existing.lastSeenAt) < 60_000) return project;
+      if (this.catalogRevision && !this.catalogWritePending && Date.now() - Date.parse(existing.lastSeenAt) < 60_000) return project;
       existing.lastSeenAt = new Date().toISOString();
     } else {
       this.record.projects.push({ path: project, registeredAt: new Date().toISOString(), lastSeenAt: new Date().toISOString() });
@@ -58,15 +77,23 @@ export class CanonicalChatCatalog {
     const canonicalChatId = String(input.canonicalChatId || "").trim();
     if (!canonicalChatId) return;
     if (input.project) this.registerProject(input.project);
+    else this.refreshCatalog();
     const aliases = [input.localThreadId, ...(Array.isArray(input.aliases) ? input.aliases : [])]
       .map((value) => String(value || "").trim())
       .filter(Boolean);
+    const previous = this.record.surfaces[canonicalChatId];
+    const surfaces = new Set(Array.isArray(previous) ? previous : []);
+    if (input.surface) surfaces.add(String(input.surface).slice(0, 64));
+    const next = [...surfaces].slice(-8);
+    // A reconnect should only pay for new catalog data. Check the stored
+    // aliases directly so a first explicit self-alias is still persisted.
+    if (this.catalogRevision && !this.catalogWritePending && Array.isArray(previous)
+      && previous.length === next.length && previous.every((value, i) => value === next[i])
+      && aliases.every(alias => this.record.aliases[alias] === canonicalChatId)) return;
     for (const alias of aliases) {
       this.record.aliases[alias] = canonicalChatId;
     }
-    const surfaces = this.record.surfaces[canonicalChatId] || [];
-    if (input.surface) surfaces.push(String(input.surface).slice(0, 64));
-    this.record.surfaces[canonicalChatId] = [...new Set(surfaces)].slice(-8);
+    this.record.surfaces[canonicalChatId] = next;
     trimRecord(this.record);
     this.aliasesByChat = groupAliases(this.record.aliases);
     this.persist();
@@ -384,8 +411,12 @@ export class CanonicalChatCatalog {
   }
 
   persist() {
+    // If replacement throws, memory can be ahead of the durable mapping.
+    // Retried registrations and attachments must still reach the writer.
+    this.catalogWritePending = true;
     trimRecord(this.record);
-    writeCatalog(this.paths.catalogFile, this.record);
+    this.catalogRevision = writeCatalog(this.paths.catalogFile, this.record);
+    this.catalogWritePending = false;
   }
 }
 
@@ -478,21 +509,21 @@ function emptyCatalog() {
   return { version: CATALOG_VERSION, projects: [], aliases: {}, surfaces: {}, metadata: {}, updatedAt: new Date().toISOString() };
 }
 
+function revisionOf(stat) {
+  return stat ? `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}` : null;
+}
+
 function readCatalog(file) {
-  try {
-    const parsed = JSON.parse(readFileSync(file, "utf8"));
-    if (parsed?.version !== CATALOG_VERSION) return emptyCatalog();
-    return {
-      version: CATALOG_VERSION,
-      projects: Array.isArray(parsed.projects) ? parsed.projects.filter((entry) => entry?.path).slice(-MAX_KNOWN_PROJECTS) : [],
-      aliases: parsed.aliases && typeof parsed.aliases === "object" ? parsed.aliases : {},
-      surfaces: parsed.surfaces && typeof parsed.surfaces === "object" ? parsed.surfaces : {},
-      metadata: parsed.metadata && typeof parsed.metadata === "object" ? parsed.metadata : {},
-      updatedAt: String(parsed.updatedAt || new Date().toISOString())
-    };
-  } catch {
-    return emptyCatalog();
-  }
+  const parsed = JSON.parse(readFileSync(file, "utf8"));
+  if (parsed?.version !== CATALOG_VERSION) throw new Error("Unrecognized chat catalog version.");
+  return {
+    version: CATALOG_VERSION,
+    projects: Array.isArray(parsed.projects) ? parsed.projects.filter((entry) => entry?.path).slice(-MAX_KNOWN_PROJECTS) : [],
+    aliases: parsed.aliases && typeof parsed.aliases === "object" ? parsed.aliases : {},
+    surfaces: parsed.surfaces && typeof parsed.surfaces === "object" ? parsed.surfaces : {},
+    metadata: parsed.metadata && typeof parsed.metadata === "object" ? parsed.metadata : {},
+    updatedAt: String(parsed.updatedAt || new Date().toISOString())
+  };
 }
 
 function trimRecord(record) {
@@ -506,7 +537,20 @@ function trimRecord(record) {
 
 function writeCatalog(file, record) {
   mkdirSync(path.dirname(file), { recursive: true });
-  const temporary = `${file}.tmp`;
-  writeFileSync(temporary, JSON.stringify(record, null, 2), { encoding: "utf8", mode: 0o600 });
-  replaceFileWithRetry(temporary, file);
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  const descriptor = openSync(temporary, "wx", 0o600);
+  let published = false;
+  try {
+    writeFileSync(descriptor, JSON.stringify(record, null, 2), "utf8");
+    replaceFileWithRetry(temporary, file);
+    published = true;
+    // Stamp our own file even if another writer replaces the path immediately.
+    return revisionOf(fstatSync(descriptor, { bigint: true }));
+  } finally {
+    closeSync(descriptor);
+    if (!published) {
+      try { unlinkSync(temporary); }
+      catch { /* Preserve the original write error if the temporary file is also locked. */ }
+    }
+  }
 }

@@ -552,6 +552,7 @@ class FileIndexService {
         directChildrenOnly = false
     ): Promise<void> {
         const stack: Array<{ path: string; parentPath: string | null; depth: number }> = [{ path: directoryPath, parentPath, depth }]
+        let roots: FileIndexRootRow[] | undefined
         let processedEntries = 0
         let lastYieldAt = 0
 
@@ -563,7 +564,12 @@ class FileIndexService {
                 const currentStats = await stat(current.path)
                 const entries = await readdir(current.path, { withFileTypes: true })
                 const metadata = await this.inspectDirectory(current.path, entries)
-                const entryRoot = directChildrenOnly ? this.findCoveringRoot(current.path)?.rootPath || rootPath : rootPath
+                // This refresh holds the write transaction. Reuse the post-delete roots
+                // across siblings unless insert triggers could change ownership.
+                if (directChildrenOnly && current.path === directoryPath && entries.length > 1 && this.canShareDeletionRoots()) {
+                    roots = this.readIndexedRoots()
+                }
+                const entryRoot = directChildrenOnly ? this.findCoveringRoot(current.path, roots)?.rootPath || rootPath : rootPath
                 this.insertEntry({
                     rootPath: entryRoot,
                     parentPath: normalizePathKey(current.path) === normalizePathKey(entryRoot) ? null : current.parentPath,
@@ -934,13 +940,6 @@ class FileIndexService {
             const matchFilter = `(name_lower LIKE ? ESCAPE '^' OR relative_path_lower LIKE ? ESCAPE '^')`
             const matchArgs = [containsPattern, containsPattern]
             const whereClause = [...baseFilters, matchFilter].join(' AND ')
-            const countRow = db.exec(`
-                SELECT COUNT(*)
-                FROM file_index_entries
-                WHERE ${whereClause}
-            `, [...args, ...matchArgs])[0]?.values?.[0]
-            totalMatched = typeof countRow?.[0] === 'number' ? countRow[0] : 0
-
             const rows = db.exec(`
                 ${selectColumns}
                 WHERE ${whereClause}
@@ -964,6 +963,16 @@ class FileIndexService {
                 containsPattern,
                 candidateLimit
             ])[0]?.values || []
+            // A short candidate page contains every match, before ranking slices it for display.
+            totalMatched = rows.length
+            if (rows.length === candidateLimit) {
+                const countRow = db.exec(`
+                    SELECT COUNT(*)
+                    FROM file_index_entries
+                    WHERE ${whereClause}
+                `, [...args, ...matchArgs])[0]?.values?.[0]
+                totalMatched = typeof countRow?.[0] === 'number' ? countRow[0] : 0
+            }
             scoredEntries = rows
                 .map((row) => {
                     const entry = mapIndexedEntry(row)
@@ -1044,9 +1053,23 @@ class FileIndexService {
         }))
     }
 
-    private findCoveringRoot(pathValue: string): FileIndexRootRow | null {
+    private canShareDeletionRoots(): boolean {
+        try {
+            return this.requireDb().exec(`
+                SELECT 1 FROM (
+                    SELECT type, tbl_name FROM sqlite_schema
+                    UNION ALL SELECT type, tbl_name FROM sqlite_temp_schema
+                ) WHERE type = 'trigger' AND tbl_name = 'file_index_entries' COLLATE NOCASE
+                LIMIT 1
+            `).length === 0
+        } catch {
+            return false
+        }
+    }
+
+    private findCoveringRoot(pathValue: string, indexedRoots = this.readIndexedRoots()): FileIndexRootRow | null {
         const normalizedPath = normalizePathKey(pathValue)
-        const roots = this.readIndexedRoots()
+        const roots = indexedRoots
             .filter((row) => normalizedPath === row.normalizedRootPath || normalizedPath.startsWith(`${row.normalizedRootPath}/`))
             .sort((left, right) => right.normalizedRootPath.length - left.normalizedRootPath.length)
         return roots[0] || null

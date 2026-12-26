@@ -10,10 +10,12 @@ import { openSyntheticChats } from './fixtures/synthetic-chats.mjs';
 
 const command = 'echo ZYRA_LOCAL_SHELL_OK';
 const prompt = 'local-fixture-check-approved Repeat these exact words';
+const receipts = { 'Allow once': 'acceptOnce', 'Allow for this chat': 'acceptForSession', Deny: 'decline' };
 const cases = [
   { name: 'deny edit, remember shell', edit: 'Deny', bash: 'Allow for this chat' },
   { name: 'reuse only the shell grant', edit: 'Allow once', bash: null },
   { name: 'another chat must ask', edit: 'Allow once', bash: 'Deny', peer: true },
+  { name: 'a different argument must ask', edit: 'Deny', bash: 'Deny', changed: true },
   { name: 'forgotten grant must ask again', edit: 'Deny', bash: 'Deny', forget: true },
 ];
 
@@ -33,7 +35,9 @@ async function replay(fixture, sessionKey, scenario, index) {
   const asked = [];
   let done = false;
   let deadline = Date.now() + 45_000;
-  const pending = request('prompt', { prompt, memoryEnabled: false });
+  const submitted = scenario.changed ? prompt + ' using the other echo' : prompt;
+  const expectedCommand = scenario.changed ? command + ' second' : command;
+  const pending = request('prompt', { prompt: submitted, memoryEnabled: false });
   pending.then(() => { done = true; }, () => { done = true; });
   while (!done) {
     if (Date.now() >= deadline) {
@@ -50,35 +54,58 @@ async function replay(fixture, sessionKey, scenario, index) {
     const detail = options.find(option => option.label === 'Allow once')?.description;
     const tool = detail?.includes(command) ? 'bash' : 'edit';
     if (tool === 'edit') assert.match(detail, /fixture-approved\.txt/);
+    else assert.ok(detail.includes(expectedCommand), 'permission shows the requested command');
     assert.ok(!asked.includes(tool), 'one approval per tool');
     const decision = scenario[tool];
     assert.ok(decision && options.some(option => option.label === decision), 'unexpected approval for ' + tool);
     handled.add(requestId);
     asked.push(tool);
-    await request('user_input.respond', { requestId, answers: { decision }, deferContinuation: true });
+    const receipt = await request('user_input.respond', { requestId, answers: { decision }, deferContinuation: true });
+    assert.equal(receipt.permissionDecision, receipts[decision], 'bridge receipt for ' + tool);
     deadline = Date.now() + 45_000;
   }
   await pending;
   assert.deepEqual(asked.sort(), scenario.bash ? ['bash', 'edit'] : ['edit']);
   assert.equal(session.connectedResult.runtimeMode, 'approval-required');
-  const turn = messages().slice(previous);
-  assert.equal(turn.filter(row => row.role === 'user').length, 1);
+  assert.equal(readFileSync(file, 'utf8'), scenario.edit === 'Deny' ? 'before' : 'after');
+  assert.ok(![...session.pendingAttentionEvents.keys()].some(id => id.startsWith('permission:')), 'all approvals settled');
+  assertReplay(messages().slice(previous), events().slice(start), scenario, submitted, expectedCommand);
+  return asked;
+}
+
+function assertReplay(turn, frames, scenario, submitted, expectedCommand) {
+  const wire = frames.filter(row => row.kind === 'permission-wire');
+  assert.deepEqual(wire.map(row => row.prompts), [[scenario.changed ? 'changed' : 'original'], []],
+    'only the exact prompt reaches the provider, once');
+  assert.equal(frames.filter(row => row.kind === 'shell-start').length, scenario.bash === 'Deny' ? 0 : 1,
+    'actual shell starts must match the decision, independently of reported output');
+  assert.deepEqual(turn.filter(row => row.role === 'user').map(row => row.content.map(part => part.text)), [[submitted]]);
+  const calls = turn.filter(row => row.role === 'assistant').flatMap(row => row.content.filter(part => part.type === 'toolCall'));
+  const callId = index => `call_${wire[0].id}_${index}|fc_${wire[0].id}_${index}`;
+  assert.deepEqual(calls.map(call => [call.name, call.id, call.arguments]), [
+    ['edit', callId(0), { path: 'fixture-approved.txt', edits: [{ oldText: 'before', newText: 'after' }] }],
+    ['bash', callId(1), { command: expectedCommand }],
+  ]);
   assert.equal(turn.filter(row => row.role === 'assistant' && row.content.some(part => part.text === 'Hello')).length, 1);
   const results = turn.filter(row => row.role === 'toolResult');
   assert.deepEqual(results.map(result => result.toolName).sort(), ['bash', 'edit']);
+  assert.equal(wire[1].outputs.length, calls.length, 'one output per tool on the continuation');
   for (const result of results) {
+    const call = calls.find(entry => entry.name === result.toolName);
+    assert.equal(result.toolCallId, call.id, 'persisted result belongs to its call');
+    const output = wire[1].outputs.find(row => row.id === call.id.split('|')[0]);
+    assert.ok(output, 'outbound result belongs to ' + result.toolName);
     const denied = scenario[result.toolName] === 'Deny';
     assert.equal(Boolean(result.isError), denied, result.toolName);
-    if (denied) assert.match(JSON.stringify(result.content), /declined/i);
+    assert.equal(output.denied, denied, 'outbound status for ' + result.toolName);
+    if (!denied) assert.equal(output.echo, result.toolName === 'bash');
+    if (denied) assert.match(JSON.stringify(result.content), /declined|denied/i);
     else if (result.toolName === 'bash') assert.match(JSON.stringify(result.content), /ZYRA_LOCAL_SHELL_OK/);
   }
-  assert.equal(readFileSync(file, 'utf8'), scenario.edit === 'Deny' ? 'before' : 'after');
-  const frames = events().slice(start);
   assert.deepEqual(frames.filter(row => row.kind === 'inputs').map(row => row.repeats), [1, 0],
     'one prompt followed by one tool continuation, including intentional repeats');
   assert.deepEqual(frames.filter(row => row.kind === 'send').map(row => [row.model, row.effort, row.tier]),
     Array(2).fill(['fixture-sol', 'high', 'ultrafast']));
-  return asked;
 }
 
 const directory = mkdtempSync(join(tmpdir(), 'zyra-permission-replay-'));
@@ -88,6 +115,7 @@ let isolation, fixture;
 try {
   isolation = isolateBridgeEnvironment(directory);
   process.env.ZYRA_TEST_SIDE_CHAT = '1';
+  process.env.ZYRA_TEST_PERMISSION_REPLAY = '1';
   fixture = await openSyntheticChats(directory, exits);
   const { project, desktop } = fixture;
   const open = localThreadId => desktop.attach({

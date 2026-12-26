@@ -64,12 +64,20 @@ Object.assign(globalThis, { window: {
 } })
 internal.requestSessionHydration = async () => {
     assert.equal(confirmations, reads, 'confirm settings before the history read can delay the toolbar')
+    if (reads === 1) assert.equal(store.getState().snapshot.snapshotSequence, 51, 'the selection event precedes confirmation')
 }
+const frames: Array<[number, number | undefined]> = []
+const unsubscribe = store.subscribe(() => {
+    const { snapshot, selectionConfiguration } = store.getState()
+    frames.push([snapshot.snapshotSequence, selectionConfiguration?.sequence])
+})
 await store.selectSession(target.id)
+unsubscribe()
 assert.equal(reads, 1)
 assert.equal(confirmations, 1)
 assert.equal(store.getState().snapshot.selectedSessionId, target.id)
-assert.equal(store.getState().snapshot.snapshotSequence, 51)
+assert.deepEqual(frames.find(([revision]) => revision === 52), [52, 52],
+    'the first store notification with confirmed settings also unlocks the composer before mount')
 assert.equal(store.getState().selectionShellRequestId, store.getState().selectionRequestId)
 assert.equal(await store.confirmSelectedConfiguration(target.id, threadId), 52)
 assert.equal(confirmations, 1, 'the mounted composer reuses the selection request')
@@ -81,6 +89,35 @@ Object.assign(host, { selectSession: async () => { reads++; return { success: tr
 await store.selectSession(target.id, { force: true })
 assert.equal(current().runtimeMode, 'edits-only', 'a late shell cannot replace a newer permission')
 assert.equal(store.getState().snapshot.snapshotSequence, 52)
+
+// An A → A re-selection can have two replies for exactly the same IDs.
+// The second confirmation can also reach the renderer before its event.
+{
+    const delayed = new AssistantStore()
+    const impl = delayed as any
+    impl.state = { ...delayed.getState(), snapshot: initial, loading: false }
+    impl.requestSessionHydration = async () => undefined
+    const old = Promise.withResolvers<number>()
+    const latest = Promise.withResolvers<number>()
+    const requests = [old, latest]
+    Object.assign(host, { selectedConfigurationSequence: () => requests.shift()!.promise })
+    await delayed.selectSession(target.id)
+    await delayed.selectSession(target.id, { force: true })
+    old.resolve(51)
+    await old.promise
+    await Promise.resolve()
+    assert.equal(delayed.getState().selectionConfiguration, undefined, 'an earlier request cannot unlock a return visit')
+    const confirmation = delayed.confirmSelectedConfiguration(target.id, threadId)
+    latest.resolve(52)
+    assert.equal(await confirmation, 52)
+    assert.equal(delayed.getState().snapshot.snapshotSequence, 51, 'acknowledgement does not advance the snapshot')
+    assert.deepEqual(delayed.getState().selectionConfiguration,
+        { sessionId: target.id, threadId, requestId: delayed.getState().selectionRequestId, sequence: 52 })
+    impl.queueAssistantEvent(patch)
+    assert.equal(delayed.getState().snapshot.snapshotSequence, 52, 'the acknowledged event need not wait another frame')
+    delayed.release()
+    assert.equal(delayed.getState().selectionConfiguration, undefined, 'closing the workspace drops the acknowledgement')
+}
 
 const connections: Array<{ sessionId: string; voicePreparation?: { serviceTier?: string } }> = []
 internal.state.status.available = true

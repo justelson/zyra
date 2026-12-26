@@ -164,6 +164,7 @@ export class AssistantStore {
         if (this.retainCount === 0) {
             this.selectedConfiguration = undefined
             this.clearPendingAssistantEvents()
+            this.setState({ selectionConfiguration: undefined })
         }
     }
 
@@ -494,7 +495,23 @@ export class AssistantStore {
     private primeSelectedConfiguration = (sessionId: string, threadId: string, requestId: number) => {
         if (!window.devscope.assistant.selectedConfigurationSequence) return
         const ready = this.readSelectedConfiguration(sessionId, threadId)
-        this.selectedConfiguration = { requestId, sessionId, threadId, ready }
+        const pending = { requestId, sessionId, threadId, ready }
+        this.selectedConfiguration = pending
+        // Publish the host's acknowledgement with its queued settings patch.
+        // A mounting composer can consume that same snapshot without waiting
+        // for its layout effect, including when bootstrap won the race.
+        void ready.then(sequence => {
+            const { snapshot, selectionRequestId } = this.state
+            if (sequence === null || pending !== this.selectedConfiguration || requestId !== selectionRequestId
+                || snapshot.selectedSessionId !== sessionId
+                || snapshot.sessions.find(session => session.id === sessionId)?.activeThreadId !== threadId) return
+            const selectionConfiguration = { requestId, sessionId, threadId, sequence }
+            if (sequence > snapshot.snapshotSequence && this.pendingAssistantEvents.length) {
+                this.flushPendingAssistantEvents(selectionConfiguration)
+            } else {
+                this.setState({ selectionConfiguration })
+            }
+        })
     }
 
     private async readSelectedConfiguration(sessionId: string, threadId: string) {
@@ -1299,7 +1316,8 @@ export class AssistantStore {
         this.historyReads.record(event)
         const streamRecordProjected = this.isStreamRecordProjected(event)
         this.pendingAssistantEvents.push(event)
-        if (isAssistantToolLifecycleStartEvent(event) || event.type === 'thread.latest-turn.updated') {
+        if (this.state.selectionConfiguration?.sequence === event.sequence
+            || isAssistantToolLifecycleStartEvent(event) || event.type === 'thread.latest-turn.updated') {
             this.flushPendingAssistantEvents()
             return
         }
@@ -1336,7 +1354,7 @@ export class AssistantStore {
         })
     }
 
-    private flushPendingAssistantEvents() {
+    private flushPendingAssistantEvents(selectionConfiguration?: AssistantStoreState['selectionConfiguration']) {
         if (this.pendingAssistantEventFlushFrame !== null) {
             window.cancelAnimationFrame(this.pendingAssistantEventFlushFrame)
             this.pendingAssistantEventFlushFrame = null
@@ -1405,6 +1423,7 @@ export class AssistantStore {
             return {
                 snapshot,
                 historyByThreadId,
+                ...(selectionConfiguration ? { selectionConfiguration } : {}),
                 status: deriveAssistantRuntimeStatus(snapshot, current.status)
             }
         })
@@ -1714,6 +1733,13 @@ export class AssistantStore {
             ;(mergedState as Record<keyof AssistantStoreState, AssistantStoreState[keyof AssistantStoreState]>)[key] = nextValue as AssistantStoreState[keyof AssistantStoreState]
         }
         if (!changed) return
+        const confirmed = mergedState.selectionConfiguration
+        if (confirmed && (confirmed.requestId !== mergedState.selectionRequestId
+            || confirmed.sessionId !== mergedState.snapshot.selectedSessionId
+            || (previousState.status.activeThreadId !== mergedState.status.activeThreadId
+                && confirmed.threadId !== mergedState.status.activeThreadId))) {
+            mergedState.selectionConfiguration = undefined
+        }
         this.state = mergedState
         if (
             !Object.is(previousState.snapshot, mergedState.snapshot)

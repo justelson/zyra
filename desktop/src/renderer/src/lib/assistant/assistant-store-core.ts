@@ -130,6 +130,7 @@ export class AssistantStore {
     private readonly pendingHistoryLoads = new Map<string, Promise<boolean>>()
     private readonly pendingHistoryAnchors = new Map<string, {
         messageId: string; navigation: number; signal?: AbortSignal; promise: Promise<boolean>
+        cancelRepair?: () => void
     }>()
     private readonly historyReads = new AssistantHistoryReadJournal()
     private readonly pendingLatestHistoryLoads = new Map<string, Promise<boolean>>()
@@ -662,16 +663,29 @@ export class AssistantStore {
         this.historyNavigationRevisions.set(normalizedThreadId, navigation)
         this.pendingLatestHistoryLoads.delete(normalizedThreadId)
         this.pendingHistoryLoads.delete(normalizedThreadId)
+        // Retired page requests cannot update this thread again. Release their
+        // spinners now, even if the new visit is cancelled before it gets a page.
+        const history = this.state.historyByThreadId[normalizedThreadId]
+        if (history?.loadingOlder || history?.loadingNewer) {
+            this.setState(current => ({
+                historyByThreadId: {
+                    ...current.historyByThreadId,
+                    [normalizedThreadId]: { ...history, loadingOlder: false, loadingNewer: false }
+                }
+            }))
+        }
         const promise = (async () => {
             const targetSessionId = this.state.snapshot.sessions
                 .find((session) => session.threads.some((thread) => thread.id === normalizedThreadId))?.id || null
             if (!targetSessionId) return false
+            let pagedAway = false
             try {
                 const applyAnchor = async () => {
                     // Route selection may still have a cached or in-flight detail hydration. Force
                     // that authoritative bootstrap to settle before applying the centered page.
                     await this.requestSessionHydration(targetSessionId, normalizedThreadId, 0, true)
                     if (!isCurrent()) return false
+                    if (pagedAway) return true
                     const currentHistory = this.state.historyByThreadId[normalizedThreadId]
                     if (!currentHistory) return false
                     const result = await window.devscope.assistant.getHistoryAroundMessage({
@@ -681,6 +695,7 @@ export class AssistantStore {
                     })
                     if (!result.success) throw new Error(result.error)
                     if (!isCurrent()) return false
+                    if (pagedAway) return true
                     let applied = false
                     this.setState((current) => {
                         const latest = current.historyByThreadId[normalizedThreadId]
@@ -699,16 +714,22 @@ export class AssistantStore {
                     return applied
                 }
                 if (!await applyAnchor()) return false
+                // A successful page merge owns the new range, even if it trims the
+                // target while the repair timer or the repair read is in flight.
+                const visit = this.pendingHistoryAnchors.get(normalizedThreadId)
+                if (visit?.navigation === navigation) visit.cancelRepair = () => { pagedAway = true }
                 // A route-triggered connection can begin one final detail hydration immediately
                 // after selection. Verify that it did not replace the anchor, and repair once if it did.
                 await new Promise((resolve) => window.setTimeout(resolve, 180))
                 if (!isCurrent()) return false
+                if (pagedAway) return true
                 const anchoredHistory = this.state.historyByThreadId[normalizedThreadId]
                 const stillAnchored = Boolean(anchoredHistory?.messages.some((message) => message.id === normalizedMessageId)
                     || anchoredHistory?.activities.some((activity) => activity.kind === 'thread-message' && activity.id === normalizedMessageId))
                 return stillAnchored || await applyAnchor()
             } catch (error) {
                 if (!isCurrent()) return false
+                if (pagedAway) return true
                 const message = formatAssistantHistoryLoadError(error)
                 this.setState((current) => {
                     const latest = current.historyByThreadId[normalizedThreadId]
@@ -841,6 +862,8 @@ export class AssistantStore {
                         } }
                     }
                     const applied = applyAssistantHistoryPage(current.snapshot, latest, page, direction, viewport)
+                    const visit = this.pendingHistoryAnchors.get(targetThreadId)
+                    if (visit?.navigation === requestedNavigation && applied.history !== latest) visit.cancelRepair?.()
                     return {
                         snapshot: applied.snapshot,
                         historyByThreadId: { ...current.historyByThreadId, [targetThreadId]: applied.history }

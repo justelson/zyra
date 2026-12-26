@@ -26,6 +26,10 @@ try {
   const success = batch(...good);
   assert.equal(success.status, 0, success.stderr);
   assert.equal(run(checker, ...good).status, 0, "native fallback without vm modules");
+  const invalid = run(checker, "broken.mjs");
+  assert.notEqual(invalid.status, 0, "the native fallback must also reject invalid modules");
+  assert.match(invalid.stderr, /broken\.mjs/);
+  assert.match(invalid.stderr, /SyntaxError/);
   for (const [path] of cases.slice(4)) {
     const native = run("--check", path);
     assert.notEqual(native.status, 0);

@@ -102,11 +102,20 @@ try {
     const deletionReads = reads.length
     const rootSearch = () => index.searchIndexedPaths({ roots: [project], includeFiles: true, includeDirectories: true, showHidden: true, limit: 500 })
     assert.equal((await rootSearch()).entries.find(entry => resolve(entry.path) === resolve(project))?.isProject, true)
+    // Register a child separately between refreshes. It must keep ownership of its subtree.
+    assert.equal((await index.indexFilesAcrossFolders([similar])).success, true)
     reads.length = 0
-    assert.equal((await handler.handleDeleteFileSystemItem({} as never, join(project, 'package.json'))).success, true)
-    await Bun.sleep(750)
-    const rootAfterMarkerDelete = (await rootSearch()).entries.find(entry => resolve(entry.path) === resolve(project))
-    assert.equal(rootAfterMarkerDelete?.isProject, false, 'deleting a marker refreshes immediate parent project metadata')
+    const refresh = spyOn(SQL.Database.prototype, 'exec')
+    try {
+        assert.equal((await handler.handleDeleteFileSystemItem({} as never, join(project, 'package.json'))).success, true)
+        await Bun.sleep(750)
+        const rootAfterMarkerDelete = (await rootSearch()).entries.find(entry => resolve(entry.path) === resolve(project))
+        assert.equal(rootAfterMarkerDelete?.isProject, false, 'deleting a marker refreshes immediate parent project metadata')
+        const rootReads = refresh.mock.calls.filter(([sql]) => /FROM file_index_roots\b/i.test(sql)).length
+        assert.ok(rootReads > 0 && rootReads <= 3, `expected at most two refresh lookups and one search lookup, got ${rootReads}`)
+    } finally {
+        refresh.mockRestore()
+    }
     assert.equal(warnings.length, 0, JSON.stringify(warnings))
     // Let the fallback SQLite export timer finish inside the fixture before cleanup.
     await Bun.sleep(1300)
@@ -114,6 +123,8 @@ try {
     assert.ok(heartbeatCount > 20, 'the main-loop analogue keeps servicing timers through deletion and export')
     const database = new SQL.Database(await fs.readFile(join(temporary, 'profile', 'file-index', 'file-index.sqlite')))
     try {
+        const ownership = database.exec('SELECT root_path, parent_path, depth FROM file_index_entries WHERE path = ?', [similar])
+        assert.deepEqual(ownership[0]?.values, [[similar, null, 0]], 'the longest matching root still owns a direct child')
         const target = resolve(deleted).replace(/\\/g, '/').toLowerCase()
         const plan = database.exec('EXPLAIN QUERY PLAN DELETE FROM file_index_entries WHERE normalized_path = ? OR (normalized_path >= ? AND normalized_path < ?)', [target, target + '/', target + '0'])
         console.log('INFO: literal subtree DELETE plan:', JSON.stringify(plan[0]?.values))

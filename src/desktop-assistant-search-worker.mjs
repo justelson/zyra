@@ -183,9 +183,10 @@ function backfill(path, dirtyBucketLimit = 64) {
     db.exec(`
       INSERT INTO assistant_search_dirty_buckets(bucket_id)
       SELECT DISTINCT CAST((messages.rowid - 1) / ${SEARCH_BUCKET_MESSAGE_SPAN} AS INTEGER)
+      -- CROSS JOIN keeps SQLite from scanning all messages when few or no sessions are dirty.
       FROM assistant_search_dirty_sessions AS dirty_sessions
-      INNER JOIN assistant_threads AS threads ON threads.session_id = dirty_sessions.session_id
-      INNER JOIN assistant_messages AS messages ON messages.thread_id = threads.id
+      CROSS JOIN assistant_threads AS threads ON threads.session_id = dirty_sessions.session_id
+      CROSS JOIN assistant_messages AS messages ON messages.thread_id = threads.id
       WHERE NOT EXISTS (
         SELECT 1 FROM assistant_search_dirty_buckets AS dirty_buckets
         WHERE dirty_buckets.bucket_id = CAST((messages.rowid - 1) / ${SEARCH_BUCKET_MESSAGE_SPAN} AS INTEGER)

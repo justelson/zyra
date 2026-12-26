@@ -68,6 +68,10 @@ export class ForegroundControllerPersistence implements ForegroundControllerStor
         return this.store.activeRoute(conversationId)
     }
 
+    restoredChatIds(conversationIds: readonly string[]): Set<string> {
+        return this.store.restoredChatIds(conversationIds)
+    }
+
     routeHistory(conversationId: string): ForegroundRoute[] {
         return this.store.routeHistory(conversationId)
     }

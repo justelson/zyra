@@ -2610,19 +2610,21 @@ export class AssistantService {
             (conversationId) => this.readCanonicalVoiceContinuity(conversationId)
         )
 
-        routes.initializeChats(this.state.snapshot.sessions.flatMap(session => session.threads
+        const inputs = this.state.snapshot.sessions.flatMap(session => session.threads
             .filter(thread => Boolean(thread.providerThreadId))
             .map(thread => ({
                 conversationId: thread.providerThreadId!,
                 contextVersion: this.voiceContextVersion(thread),
                 activationReason: 'migration' as const,
                 attachedTaskIds: this.attachedTaskIds(thread.id)
-            }))))
+            })))
+        const restored = persistence.restoredChatIds(inputs.map(input => input.conversationId))
+        routes.initializeChats(inputs.filter(input => !restored.has(input.conversationId)))
 
         for (const session of this.state.snapshot.sessions) {
             for (const thread of session.threads) {
                 const conversationId = thread.providerThreadId
-                if (!conversationId) continue
+                if (!conversationId || restored.has(conversationId)) continue
                 const route = routes.initializeChat({
                     conversationId,
                     contextVersion: this.voiceContextVersion(thread),
@@ -2630,6 +2632,9 @@ export class AssistantService {
                     attachedTaskIds: this.attachedTaskIds(thread.id)
                 })
                 if (persistence.pendingCanonicalMessageOperations(route.foreground_route_id).length > 0) {
+                    // Reconciliation can yield to a route change in another chat.
+                    // Never use the synchronous startup snapshot after that point.
+                    restored.clear()
                     try {
                         await gateway.reconcilePendingOperations(conversationId)
                     } catch (error) {

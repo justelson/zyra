@@ -46,6 +46,10 @@ try {
   await testImmediateOptOut();
   await testOptOutDoesNotBlockOnQueueCleanup();
   await testReenableAfterFailedQueueCleanup();
+  await testConsentAcrossClients();
+  await testOptInLosesToNewOptOut();
+  await testMissedConsentCycle();
+  await testOptOutBetweenReadAndPublish();
   await testSharedConsentChangesDuringQueueCleanup();
   await testOptOutWhileCaptureWaitsForQueueLock();
   await testPersistedToggleAndRedactedStatus();
@@ -580,7 +584,8 @@ async function testOptOutDoesNotBlockOnQueueCleanup() {
   await writeFile(path.join(storageDirectory, "config.json"), `${JSON.stringify({ schemaVersion: 1, enabled: true, projectKey: VALID_KEY, host: "https://us.i.posthog.com" })}\n`, "utf8");
   const client = createProductAnalytics(clientOptions(storageDirectory, { env: {} }));
   await client.initialize();
-  await client.capture("zyra_v1_cli", { action: "startup", outcome: "started" });
+  assert.equal(await client.capture("zyra_v1_cli", { action: "startup", outcome: "started" }), true);
+  assert.equal((await queuedEvents(client)).length, 1);
   await writeFile(path.join(storageDirectory, "queue.lock"), "held", "utf8");
   const startedAt = performance.now();
   const status = await client.updateEnabled(false);
@@ -611,6 +616,7 @@ async function testReenableAfterFailedQueueCleanup() {
   await writeFile(queueLockPath, "held", "utf8");
   try {
     assert.equal((await client.updateEnabled(false)).enabled, false);
+    assert.equal((await queuedEvents(client)).length, 1);
     await assert.rejects(client.updateEnabled(true), { code: "LOCK_TIMEOUT" });
     assert.equal(client.status().enabled, false);
     assert.equal(JSON.parse(await readFile(configPath, "utf8")).enabled, false);
@@ -622,6 +628,120 @@ async function testReenableAfterFailedQueueCleanup() {
   assert.equal(await client.capture("zyra_v1_cli", { action: "startup", outcome: "completed" }), true);
   assert.equal(await client.flush(), true);
   assert.deepEqual(sent, ["completed"], "only events captured after re-enable may be sent");
+}
+
+async function queuedEvents(client) {
+  return JSON.parse(await readFile(client.queuePath, "utf8")).events;
+}
+
+async function consentFixture(overrides = {}) {
+  const storageDirectory = await temporaryDirectory("consent-race");
+  const sent = [];
+  const create = (options) => createProductAnalytics(clientOptions(storageDirectory, {
+    env: VALID_ENV,
+    preferencePath: path.join(storageDirectory, "consent.json"),
+    requireExplicitPreference: true,
+    sleep: async () => { throw Object.assign(new Error("Busy queue"), { code: "LOCK_TIMEOUT" }); },
+    transport: async ({ payload }) => {
+      sent.push(...payload.batch.map((entry) => entry.properties.outcome));
+      return { ok: true };
+    },
+    ...options,
+  }));
+  const client = create(overrides);
+  assert.equal((await client.updateEnabled(true)).enabled, true);
+  assert.equal(await client.capture("zyra_v1_cli", { action: "startup", outcome: "started" }), true);
+  assert.equal((await queuedEvents(client)).length, 1);
+  return { client, create, sent };
+}
+
+async function testConsentAcrossClients() {
+  for (const scenario of ["restart", "sibling", "delayed purge"]) {
+    const release = Promise.withResolvers();
+    const delayed = scenario === "delayed purge";
+    const { client, create, sent } = await consentFixture(delayed ? { sleep: () => release.promise } : {});
+    const sibling = create();
+    assert.equal((await sibling.refreshStatus()).enabled, true);
+    await writeFile(client.queueLockPath, "held");
+    const keepAlive = setTimeout(() => {}, 1_000);
+    try {
+      assert.equal((await client.updateEnabled(false)).enabled, false);
+      assert.equal((await queuedEvents(client)).length, 1, "cleanup has not run");
+      const next = scenario === "restart" ? create() : sibling;
+      if (scenario === "restart") await next.initialize(); // Startup cleanup also fails.
+      await rm(client.queueLockPath);
+      assert.equal((await next.updateEnabled(true)).enabled, true);
+      assert.equal(await next.capture("zyra_v1_cli", { action: "startup", outcome: "completed" }), true);
+      release.resolve();
+      await client.optOutCleanup;
+      assert.equal((await client.refreshStatus()).enabled, true);
+      assert.deepEqual((await queuedEvents(client)).map((entry) => entry.properties.outcome), ["completed"], scenario);
+      await client.flush();
+      assert.deepEqual(sent, ["completed"], scenario);
+    } finally {
+      release.resolve();
+      clearTimeout(keepAlive);
+    }
+  }
+}
+
+async function testOptInLosesToNewOptOut() {
+  const { client, create } = await consentFixture();
+  const sibling = create({ sleep: async () => {
+    await client.updateEnabled(false); // A second false write must invalidate the waiting opt-in.
+    await rm(client.queueLockPath);
+  } });
+  await sibling.initialize();
+  await writeFile(client.queueLockPath, "held");
+  await client.updateEnabled(false);
+  assert.equal((await queuedEvents(client)).length, 1);
+  assert.equal((await sibling.updateEnabled(true)).enabled, false);
+  assert.equal(JSON.parse(await readFile(client.preferencePath, "utf8")).enabled, false);
+}
+
+async function testOptOutBetweenReadAndPublish() {
+  const { client, create, sent } = await consentFixture();
+  const sibling = create({ storageDirectory: path.join(client.storageDirectory, "peer") });
+  const readQueue = client.readQueueUnlocked.bind(client);
+  let interrupted = false;
+  client.readQueueUnlocked = async () => {
+    const queue = await readQueue();
+    client.readQueueUnlocked = readQueue;
+    interrupted = true;
+    await sibling.updateEnabled(false);
+    await sibling.updateEnabled(true);
+    return queue;
+  };
+  const accepted = await client.capture("zyra_v1_cli", { action: "startup", outcome: "completed" });
+  assert.equal(interrupted, true);
+  assert.equal(accepted, false, "the old capture cannot refresh the queue timestamp after an opt-out");
+  await create().flush();
+  assert.deepEqual(sent, []);
+}
+
+async function testMissedConsentCycle() {
+  const { client, create, sent } = await consentFixture();
+  const sibling = create({ storageDirectory: path.join(client.storageDirectory, "other") });
+  await sibling.updateEnabled(true);
+  assert.equal((await create().refreshStatus()).queueSize, 1, "redundant opt-in preserves pending events");
+  await sibling.updateEnabled(false);
+  await sibling.updateEnabled(true);
+  assert.equal((await queuedEvents(client)).length, 1);
+  await create().flush();
+  assert.deepEqual(sent, [], "a dormant queue cannot miss an entire consent cycle");
+
+  let attempts = 0;
+  const retrying = create({
+    transport: async () => { attempts += 1; return { ok: false, retryable: true }; },
+    sleep: async () => {
+      await sibling.updateEnabled(false);
+      await sibling.updateEnabled(true);
+    },
+  });
+  assert.equal(await retrying.capture("zyra_v1_cli", { action: "startup" }), true);
+  assert.equal((await queuedEvents(retrying)).length, 1);
+  await retrying.flush({ maxAttempts: 2 });
+  assert.equal(attempts, 1, "a claimed batch cannot cross an opt-out");
 }
 
 async function testSharedConsentChangesDuringQueueCleanup() {
@@ -641,11 +761,14 @@ async function testSharedConsentChangesDuringQueueCleanup() {
     },
   }));
   assert.equal((await client.updateEnabled(true)).enabled, true);
+  assert.equal(await client.capture("zyra_v1_cli", { action: "startup" }), true);
   await writeFile(queueLockPath, "held", "utf8");
   assert.equal((await client.updateEnabled(false)).enabled, false);
+  assert.equal((await queuedEvents(client)).length, 1);
   await writePreference(true);
   revokeOnRetry = true;
   assert.equal((await client.refreshStatus()).enabled, false, "a sibling's later opt-out during cleanup takes precedence");
+  assert.equal(JSON.parse(await readFile(preferencePath, "utf8")).enabled, false);
   await assert.rejects(stat(path.join(storageDirectory, "queue.json")), { code: "ENOENT" });
 }
 

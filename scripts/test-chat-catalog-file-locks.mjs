@@ -43,7 +43,8 @@ try {
     if (file === active.paths.catalogFile) reads++;
     return originalRead(file, ...args);
   };
-  fs.renameSync = (...args) => { writes++; return originalRename(...args); };
+  const countWrite = (...args) => { writes++; return originalRename(...args); };
+  fs.renameSync = countWrite;
   syncBuiltinESMExports();
   active.recordAttachment(attachment);
   assert.equal(writes, 1);
@@ -84,7 +85,8 @@ try {
   assert.equal(reopened().resolveAlias('creation'), 'phone', 'project registration preserves a newer creation alias');
   assert.equal(reopened().resolveAlias('ui'), 'current', 'a stale peer does not overwrite unrelated aliases');
   const failed = { ...attachment, localThreadId: 'unconfirmed', surface: 'mobile' };
-  fs.renameSync = () => { throw Object.assign(new Error('No space'), { code: 'ENOSPC' }); };
+  const noSpace = () => { throw Object.assign(new Error('No space'), { code: 'ENOSPC' }); };
+  fs.renameSync = noSpace;
   syncBuiltinESMExports();
   assert.throws(() => active.recordAttachment(failed), { code: 'ENOSPC' });
   assert.equal(Object.hasOwn(reopened().record.aliases, 'unconfirmed'), false);
@@ -92,6 +94,19 @@ try {
   syncBuiltinESMExports();
   active.recordAttachment(failed);
   assert.equal(reopened().resolveAlias('unconfirmed'), 'current', 'a failed persist must retry even if memory already contains the attachment');
+  const pendingProject = path.join(directory, 'pending-project');
+  fs.renameSync = noSpace;
+  syncBuiltinESMExports();
+  assert.throws(() => active.registerProject(pendingProject), { code: 'ENOSPC' });
+  assert.throws(() => active.registerProject(pendingProject), { code: 'ENOSPC' }, 'a recent in-memory timestamp must not mask another failure');
+  assert.equal(reopened().projectPaths().includes(pendingProject), false);
+  const beforeRetry = writes;
+  fs.renameSync = countWrite;
+  syncBuiltinESMExports();
+  active.registerProject(pendingProject);
+  assert.ok(reopened().projectPaths().includes(pendingProject), 'retry immediately persists a failed registration');
+  active.registerProject(pendingProject);
+  assert.equal(writes - beforeRetry, 1, 'only durable registrations receive the timestamp cooldown');
   console.log('Chat catalog file locks: atomic retry, bounded failure and preserved prior bytes passed.');
 } finally {
   fs.renameSync = originalRename;

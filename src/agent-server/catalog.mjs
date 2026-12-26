@@ -63,7 +63,7 @@ export class CanonicalChatCatalog {
     const existing = this.record.projects.find((entry) => pathKey(entry.path) === key);
     if (existing) {
       // Listing and attaching can hit the same project many times per second.
-      if (Date.now() - Date.parse(existing.lastSeenAt) < 60_000) return project;
+      if (this.catalogRevision && !this.catalogWritePending && Date.now() - Date.parse(existing.lastSeenAt) < 60_000) return project;
       existing.lastSeenAt = new Date().toISOString();
     } else {
       this.record.projects.push({ path: project, registeredAt: new Date().toISOString(), lastSeenAt: new Date().toISOString() });
@@ -412,7 +412,7 @@ export class CanonicalChatCatalog {
 
   persist() {
     // If replacement throws, memory can be ahead of the durable mapping.
-    // A retry of the same attachment must still reach the writer.
+    // Retried registrations and attachments must still reach the writer.
     this.catalogWritePending = true;
     trimRecord(this.record);
     this.catalogRevision = writeCatalog(this.paths.catalogFile, this.record);

@@ -1,5 +1,5 @@
 const { app, safeStorage } = require('electron')
-const { readFileSync, writeFileSync, writeSync } = require('node:fs')
+const { readFileSync, renameSync, writeFileSync, writeSync } = require('node:fs')
 const { setImmediate: nextTurn } = require('node:timers/promises')
 const { join } = require('node:path')
 
@@ -18,7 +18,9 @@ app.whenReady().then(async () => {
         writeFileSync(file, safeStorage.encryptString('synthetic-public-registration'))
         if (interrupt) {
             // Standard streams can be buffered until ready returns on Windows.
-            writeFileSync(join(process.env.ZYRA_CREDENTIAL_TEST_PROFILE, 'written'), 'ENCRYPTED', { flag: 'wx' })
+            const marker = join(process.env.ZYRA_CREDENTIAL_TEST_PROFILE, 'written')
+            writeFileSync(marker + '.tmp', 'ENCRYPTED', { flag: 'wx' })
+            renameSync(marker + '.tmp', marker)
             // Keep the flush pending until the parent observes the write. Calling
             // app.exit() during ready can itself crash the native message loop.
             Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10_000)

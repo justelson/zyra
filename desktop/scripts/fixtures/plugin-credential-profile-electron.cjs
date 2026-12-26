@@ -16,13 +16,15 @@ app.whenReady().then(async () => {
     const file = process.env.ZYRA_CREDENTIAL_TEST_FILE
     if (process.env.ZYRA_CREDENTIAL_TEST_MODE.startsWith('write')) {
         writeFileSync(file, safeStorage.encryptString('synthetic-public-registration'))
-        writeSync(1, 'ENCRYPTED\n')
         if (interrupt) {
+            // Standard streams can be buffered until ready returns on Windows.
+            writeFileSync(join(process.env.ZYRA_CREDENTIAL_TEST_PROFILE, 'written'), 'ENCRYPTED', { flag: 'wx' })
             // Keep the flush pending until the parent observes the write. Calling
             // app.exit() during ready can itself crash the native message loop.
             Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10_000)
             throw new Error('Parent did not interrupt the synthetic writer.')
         }
+        writeSync(1, 'ENCRYPTED\n')
     } else {
         const registration = readFileSync(file)
         let readable = false

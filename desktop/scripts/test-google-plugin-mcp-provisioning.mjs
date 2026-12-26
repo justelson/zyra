@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -17,12 +18,11 @@ async function run(profile, mode) {
         let output = ''
         let diagnosticOutput = ''
         let interrupted = false
-        child.stdout.on('data', chunk => {
-            output += chunk
-            if (mode === 'write-abrupt' && !interrupted && /^ENCRYPTED\r?\n$/.test(output)) {
-                interrupted = child.kill('SIGTERM')
-            }
-        })
+        const marker = join(env.ZYRA_CREDENTIAL_TEST_PROFILE, 'written')
+        const watch = mode === 'write-abrupt' ? setInterval(() => {
+            if (!interrupted && existsSync(marker)) interrupted = child.kill('SIGTERM')
+        }, 10) : undefined
+        child.stdout.on('data', chunk => { output += chunk })
         child.stderr.on('data', chunk => { diagnosticOutput = (diagnosticOutput + chunk).slice(-4_000) })
         let timedOut = false
         let processError = false
@@ -37,6 +37,7 @@ async function run(profile, mode) {
         // or letting the finally block remove the temporary test directory.
         child.once('close', (code, signal) => {
             clearTimeout(timer)
+            clearInterval(watch)
             const value = output.trim()
             const valid = ['ENCRYPTED', 'READABLE', 'UNREADABLE'].includes(value)
             const phase = valid ? 'shutdown' : diagnosticOutput.includes('PROFILE_STORAGE') ? 'storage'
@@ -45,7 +46,7 @@ async function run(profile, mode) {
             if (timedOut) return reject(new Error(`${where} timed out.`))
             if (processError) return reject(new Error(`${where} process error.`))
             if (mode === 'write-abrupt') {
-                if (interrupted && code === null && signal === 'SIGTERM' && value === 'ENCRYPTED') return resolve(value)
+                if (interrupted && code === null && signal === 'SIGTERM') return resolve(readFile(marker, 'utf8'))
                 return reject(new Error(`${where} did not interrupt the completed write (${signal || code}).`))
             }
             if (code !== 0) {

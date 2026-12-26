@@ -47,7 +47,7 @@ try {
       UPDATE assistant_meta SET value = '${sequence}' WHERE key = 'snapshotSequence';
       INSERT INTO assistant_sessions (id, title, mode, project_path, archived, created_at, updated_at)
         VALUES ('project', 'Version ${sequence}', 'work', '/fixture', 0, 'a', 'a')
-        ON CONFLICT (id) DO UPDATE SET title = excluded.title;
+        ON CONFLICT (id) DO UPDATE SET title = excluded.title, project_path = excluded.project_path;
       COMMIT;
     `);
   }
@@ -103,21 +103,86 @@ try {
   // its project while startup is still reading. Never delete that newer row.
   blocker.exec("UPDATE assistant_sessions SET project_path = NULL WHERE id = 'project'");
   let attemptedRepairs = 0;
+  let staleCode;
+  let rollbacks = 0;
+  cleanups = 0;
   try {
     db.run = (sql, ...params) => {
+      if (sql === 'BEGIN IMMEDIATE') cleanups++;
+      if (sql === 'ROLLBACK') rollbacks++;
       if (/DELETE FROM assistant_sessions WHERE id =/.test(sql) && ++attemptedRepairs === 1) {
-        blocker.exec("UPDATE assistant_sessions SET project_path = '/restored' WHERE id = 'project'");
+        commitGeneration(45);
+        try {
+          return run(sql, ...params);
+        } catch (error) {
+          staleCode = error.errcode;
+          throw error;
+        }
       }
       return run(sql, ...params);
     };
-    await assert.rejects(loadAssistantPersistenceRecord(db), /database is locked/);
+    const repaired = await loadAssistantPersistenceRecord(db);
+    assert.equal(staleCode, 517, 'the WAL peer forced SQLITE_BUSY_SNAPSHOT');
+    assert.equal(rollbacks, 1);
     assert.equal(attemptedRepairs, 1);
+    assert.equal(cleanups, 1, 're-read the snapshot without repeating committed cleanup');
+    assert.deepEqual(generation(repaired), [45, 'Version 45']);
+    assert.equal(repaired.snapshot.sessions[0].projectPath, '/fixture');
   } finally {
     db.run = run;
   }
-  assert.equal(readAssistantPersistenceRecord(db).snapshot.sessions[0].projectPath, '/restored');
+  assert.deepEqual(generation(readAssistantPersistenceRecord(db)), [45, 'Version 45']);
 
-  // Once cleanup has committed, later repairs must not cause it to run again.
+  // A native constraint can have exactly the text matched by the generic
+  // contention retry helper. The result code must take precedence.
+  blocker.exec("UPDATE assistant_sessions SET project_path = NULL WHERE id = 'project'");
+  db.run(`CREATE TEMP TRIGGER refuse_repair BEFORE DELETE ON assistant_sessions
+    BEGIN SELECT RAISE(ABORT, 'database is locked'); END`);
+  let rejectedRepairs = 0;
+  try {
+    db.run = (sql, ...params) => {
+      if (/DELETE FROM assistant_sessions WHERE id =/.test(sql)) assert.equal(++rejectedRepairs, 1);
+      return run(sql, ...params);
+    };
+    await assert.rejects(loadAssistantPersistenceRecord(db), { errcode: 1811, message: 'database is locked' });
+    assert.equal(rejectedRepairs, 1);
+  } finally {
+    db.run = run;
+    db.run('DROP TRIGGER refuse_repair');
+    commitGeneration(46);
+  }
+
+  // Ambiguous outcomes never enter the retry loop, even when the injected
+  // fault carries a genuine contention code. The real peer observes commits.
+  for (const fault of ['rollback', 'cleanup-committed', 'snapshot-committed']) {
+    const busy = Object.assign(new Error('database is locked'), { errcode: 5 });
+    const failedRollback = Object.assign(new Error('database is locked'), { errcode: 5 });
+    let starts = 0;
+    let commits = 0;
+    try {
+      db.run = (sql, ...params) => {
+        if (sql.startsWith('BEGIN')) assert.ok(++starts <= (fault === 'cleanup-committed' ? 1 : 2));
+        if (sql === 'ROLLBACK' && fault === 'rollback') throw failedRollback;
+        const result = run(sql, ...params);
+        if (sql === 'COMMIT' && ++commits === (fault === 'cleanup-committed' ? 1 : 2)) throw busy;
+        return result;
+      };
+      db.exec = (sql, ...params) => {
+        if (fault === 'rollback' && /FROM assistant_meta\b/.test(sql)) throw busy;
+        return query(sql, ...params);
+      };
+      await assert.rejects(loadAssistantPersistenceRecord(db), error =>
+        error instanceof AggregateError && error.errors[0] === busy &&
+        (fault !== 'rollback' || error.errors[1] === failedRollback));
+      assert.equal(commits, fault === 'snapshot-committed' ? 2 : 1);
+    } finally {
+      db.run = run;
+      db.exec = query;
+      if (fault === 'rollback') run('ROLLBACK');
+    }
+  }
+
+  // A late message-only error is not evidence of a stale SQLite snapshot.
   let lateReads = 0;
   db.exec = (sql, ...params) => {
     if (/FROM assistant_sessions\s+ORDER BY/.test(sql) && ++lateReads === 1) throw new Error('database is locked');

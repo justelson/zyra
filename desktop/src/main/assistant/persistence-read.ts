@@ -30,7 +30,6 @@ import {
     type AssistantPersistenceRecord,
     PERSISTENCE_VERSION,
     parseJson,
-    runSqlTransaction,
     shouldDeleteInvalidSession,
     toNullableString,
     toNumber,
@@ -72,46 +71,69 @@ export function readAssistantPersistenceRecord(db: SqlDatabase): AssistantPersis
 export async function loadAssistantPersistenceRecord(db: SqlDatabase): Promise<AssistantPersistenceRecord> {
     let cleaned = false
     const result = await withSqliteContentionRetry(() => {
-        if (!cleaned) {
-            pruneOrphanedAssistantThreadRows(db)
-            cleaned = true
+        let readingSessions = false
+        try {
+            if (!cleaned) {
+                pruneOrphanedAssistantThreadRows(db)
+                cleaned = true
+            }
+            const snapshot = readConsistentSnapshot(db, () => { readingSessions = true })
+            return { snapshot }
+        } catch (error) {
+            // The shared retry helper matches text. A constraint or trigger can
+            // say "database is locked" too, so prefer the native result code.
+            if (canRetryStartup(error, readingSessions)) throw error
+            return { error }
         }
-        return readConsistentSnapshot(db)
     })
-    return snapshotRecord(unwrapSnapshot(result))
+    if ('error' in result) throw result.error
+    return snapshotRecord(result.snapshot)
+}
+
+function canRetryStartup(error: unknown, readingSessions: boolean): boolean {
+    if (!(error instanceof Error) || error instanceof AggregateError) return false
+    if ('errcode' in error) {
+        if (typeof error.errcode !== 'number') return false
+        // SQLite's low byte is the primary code, including BUSY_SNAPSHOT (517).
+        const primary = error.errcode & 0xff
+        return primary === 5 || primary === 6
+    }
+    // Only the early reads and cleanup historically accepted message-only errors.
+    return !readingSessions && /^(?:database (?:table )?is (?:locked|busy)|SQLITE_BUSY|SQLITE_LOCKED)$/i.test(error.message)
 }
 
 export function readAssistantSnapshot(db: SqlDatabase): AssistantSnapshot {
     pruneOrphanedAssistantThreadRows(db)
-    return unwrapSnapshot(readConsistentSnapshot(db))
+    return readConsistentSnapshot(db)
 }
 
-type SnapshotRead = { snapshot: AssistantSnapshot } | { error: unknown }
-
-function unwrapSnapshot(result: SnapshotRead): AssistantSnapshot {
-    if ('error' in result) throw result.error
-    return result.snapshot
+function startupTransaction<T>(db: SqlDatabase, begin: 'BEGIN' | 'BEGIN IMMEDIATE', work: () => T): T {
+    db.run(begin)
+    try {
+        const value = work()
+        db.run('COMMIT')
+        return value
+    } catch (error) {
+        try {
+            db.run('ROLLBACK')
+        } catch (rollbackError) {
+            // An interrupted rollback or a COMMIT that actually landed is not
+            // safe to replay, even if either error looks like contention.
+            throw new AggregateError([error, rollbackError], 'Assistant startup rollback failed')
+        }
+        throw error
+    }
 }
 
-function readConsistentSnapshot(db: SqlDatabase): SnapshotRead {
+function readConsistentSnapshot(db: SqlDatabase, onSessionRead?: () => void): AssistantSnapshot {
     // BEGIN is deferred. WAL writers can commit during the bulk reads, but
     // metadata and sessions see a single revision. A stale repair rolls back.
-    let readingSessions = false
-    let snapshot!: AssistantSnapshot
-    try {
-        runSqlTransaction(db, () => {
-            const meta = readAssistantMeta(db)
-            const playground = readAssistantPlaygroundState(db, meta.playgroundRootPath)
-            readingSessions = true
-            snapshot = finishAssistantSnapshot(db, meta, playground)
-        })
-        return { snapshot }
-    } catch (error) {
-        // Only the initial metadata reads can be retried after cleanup. Propagate
-        // errors from session hydration and repairs outside the retry loop.
-        if (!readingSessions) throw error
-        return { error }
-    }
+    return startupTransaction(db, 'BEGIN', () => {
+        const meta = readAssistantMeta(db)
+        const playground = readAssistantPlaygroundState(db, meta.playgroundRootPath)
+        onSessionRead?.()
+        return finishAssistantSnapshot(db, meta, playground)
+    })
 }
 
 function finishAssistantSnapshot(db: SqlDatabase, meta: SnapshotMeta, playground: AssistantSnapshot['playground']): AssistantSnapshot {
@@ -660,17 +682,12 @@ function pruneOrphanedAssistantThreadRows(db: SqlDatabase): void {
     }
     // Reserve the writer before the first read so another connection cannot change
     // the set of orphaned children between the probe and the cleanup.
-    db.run('BEGIN IMMEDIATE')
-    try {
+    startupTransaction(db, 'BEGIN IMMEDIATE', () => {
         if (db.exec(hasOrphanedChildrenSql)[0]?.values[0]?.[0] !== 0) removeChildren()
         db.run('DELETE FROM assistant_threads WHERE session_id NOT IN (SELECT id FROM assistant_sessions)')
         // Legacy stores may not cascade the thread deletion to its children.
         if (db.exec('SELECT changes()')[0]?.values[0]?.[0] !== 0) removeChildren()
-        db.run('COMMIT')
-    } catch (error) {
-        db.run('ROLLBACK')
-        throw error
-    }
+    })
 }
 
 function readAssistantPlaygroundState(db: SqlDatabase, rootPath: string | null): AssistantSnapshot['playground'] {

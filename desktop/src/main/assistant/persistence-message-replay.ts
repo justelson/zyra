@@ -135,6 +135,10 @@ function readReplayCandidates(db: SqlDatabase, threadId: string, loaded: readonl
     return windowedCandidates(db, threadId, unusual.find(([id]) => local[0] === id)?.[1])
 }
 
+// Sort the small keys using the history index. Qualify the source columns
+// so a byte-exact read cannot order by its projected BLOB aliases instead.
+const replayOrder = 'ORDER BY assistant_messages.created_at, COALESCE(assistant_messages.timeline_sequence, -1), assistant_messages.id'
+
 function windowedCandidates(db: SqlDatabase, threadId: string, hint: SqlValue | undefined): Candidates | null {
     // Use a dense-window hint only to opt into the full matcher. Its ordering
     // need not agree with parsed timestamps in legacy offset formats.
@@ -157,6 +161,7 @@ function windowedCandidates(db: SqlDatabase, threadId: string, hint: SqlValue | 
     // before binding. Decoded text IDs (e.g. a leading BOM) may not round-trip.
     const keys = db.exec(`
         SELECT CAST(rowid AS REAL), id, created_at FROM assistant_messages WHERE thread_id = ?
+        ${replayOrder}
     `, [threadId])[0]?.values || []
     const seen = new Set<string>()
     const local = new Set<number>()
@@ -191,6 +196,19 @@ function windowedCandidates(db: SqlDatabase, threadId: string, hint: SqlValue | 
     return { rowIds, expected }
 }
 
+// Sorting candidate bodies in a SQLite temporary B-tree can exhaust
+// SQL.js memory even for two rows. Fetch by rowid and restore key order.
+function inKeyOrder(expected: Set<string>, rows: SqlValue[][]): SqlValue[][] | null {
+    if (rows.length !== expected.size) return null
+    const byId = new Map<string, SqlValue[]>()
+    for (const row of rows) {
+        const id = row[0]
+        if (typeof id !== 'string' || !expected.has(id) || byId.has(id)) return null
+        byId.set(id, row)
+    }
+    return Array.from(expected, id => byId.get(id)!)
+}
+
 export function readAssistantMessageReplayDuplicateIds(db: SqlDatabase, thread: Pick<AssistantThread, 'id' | 'messages'>): string[] {
     const candidates = readReplayCandidates(db, thread.id, thread.messages)
     if (candidates?.rowIds.length === 0) return []
@@ -200,8 +218,7 @@ export function readAssistantMessageReplayDuplicateIds(db: SqlDatabase, thread: 
             messageBytesSql('turn_id'), messageStreamingSql, messageBytesSql('phase')
         ].join(', ') : `id, role, text, created_at, turn_id, ${messageStreamingSql}, phase`}
         FROM assistant_messages ${rowIds ? 'NOT INDEXED' : ''}
-        WHERE thread_id = ? ${rowIds ? `AND rowid IN (${rowIds.map(() => '?').join(', ')})` : ''}
-        ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, assistant_messages.id ASC
+        WHERE thread_id = ? ${rowIds ? `AND rowid IN (${rowIds.map(() => '?').join(', ')})` : replayOrder}
     `, [thread.id, ...(rowIds || [])])[0]?.values || []
     const match = (rows: SqlValue[][]) => findAssistantMessageReplayDuplicateIds(rows.map(row => ({
         id: logicalTimelineId(thread.id, String(row[0] || '')),
@@ -215,10 +232,8 @@ export function readAssistantMessageReplayDuplicateIds(db: SqlDatabase, thread: 
     // The subset can prove there is nothing to remove. Always verify a
     // positive result against the complete ordered thread in this transaction.
     if (candidates) {
-        const subset = read(candidates.rowIds)
-        if (subset.length === candidates.rowIds.length &&
-            subset.every(([id]) => typeof id === 'string' && candidates.expected.delete(id)) &&
-            !match(subset).length) return []
+        const subset = inKeyOrder(candidates.expected, read(candidates.rowIds))
+        if (subset && !match(subset).length) return []
     } else if (!match(read(null)).length) return []
     const rows = read(null, true)
     // The speculative read may miss a match. Only byte-exact values may

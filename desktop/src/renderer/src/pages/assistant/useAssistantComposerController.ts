@@ -221,7 +221,8 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
     const [selectedInteractionMode, setSelectedInteractionMode] = useState<AssistantInteractionMode>(initialComposerSessionState.interactionMode || baseInteractionMode)
     const canonicalConfigurationRef = useRef<{ sessionId: string | null; threadId?: string | null; configuration: AssistantComposerCanonicalConfiguration } | null>(null)
     const configurationPublisher = useMemo(() => createAssistantComposerConfigurationPublisher(
-        input => window.devscope.assistant.updateSessionConfiguration(input)
+        input => window.devscope.assistant.updateSessionConfiguration(input),
+        setFastModeEnabled
     ), [])
     const publishConfiguration = useCallback((patch: Pick<AssistantUpdateSessionConfigurationInput, 'model' | 'runtimeMode' | 'effort' | 'codexServiceTier'>) => {
         // New/unconnected chats retain their local launch choices until Send.
@@ -519,7 +520,9 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
     }, [activeModel, runtimeMode, interactionMode, activeEffort, normalizedSessionId, configurationThreadId, configurationPublisher, isConnected, useSettingsDefaults, configurationLoading])
     useLayoutEffect(() => {
         if (configurationLoading || useSettingsDefaults || !normalizedSessionId || !configurationThreadId || activeFastModeEnabled === undefined) return
+        configurationPublisher.observeSpeed(normalizedSessionId, configurationThreadId, activeFastModeEnabled)
         if (!configurationPublisher.pending(normalizedSessionId, configurationThreadId).codexServiceTier) setFastModeEnabled(activeFastModeEnabled)
+        return () => configurationPublisher.observeSpeed(null)
     }, [activeFastModeEnabled, normalizedSessionId, configurationThreadId, configurationPublisher, useSettingsDefaults, configurationLoading])
 
     const updateContextFileText = useCallback(

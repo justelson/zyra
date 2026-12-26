@@ -43,6 +43,7 @@ import {
     ASSISTANT_ACTIVITY_PAYLOAD_MAX_CHARACTERS,
     ASSISTANT_TRUNCATED_ACTIVITY_PAYLOAD_ESTIMATED_CHARACTERS,
     assistantActivityPayloadColumns,
+    assistantActivityPayloadFits,
     assistantActivityTerminalOutcomeColumn,
     parseAssistantActivityPayload,
     parseAssistantActivityTerminalOutcome
@@ -62,21 +63,47 @@ function clampTurnLimit(value: number | undefined, fallback: number): number {
     return Math.max(1, Math.min(50, Math.floor(value!)))
 }
 
-function tupleValues(key: AssistantTimelineOrderKey): SqlValue[] {
-    return [key.createdAt, normalizeAssistantTimelineSequence(key.timelineSequence), key.kindRank, key.id]
+type HistoryBoundary = AssistantTimelineOrderKey & { storedMessageOrder?: true }
+
+// Receipt cursors can carry the same stored-order flag for an activity or
+// plan. Resolve the kind from the fixed table list for both reads and checks.
+function storedHistoryTable(key: HistoryBoundary) {
+    if (key.storedMessageOrder !== true) return null
+    const source = HISTORY_COST_COLUMNS.find(([, kind]) => ASSISTANT_TIMELINE_KIND_RANK[kind] === key.kindRank)
+    if (!source) throw new Error('Assistant history cursor is malformed or stale. Reload the newest page.')
+    return source[0]
 }
 
-function keyRangeSql(kind: AssistantTimelineRecordKind, lower: AssistantTimelineOrderKey | null, upper: AssistantTimelineOrderKey | null): { sql: string; params: SqlValue[] } {
+// SQL.js can truncate a timestamp at NUL or round an integer. A text sequence
+// also becomes null in a cursor. Keep only a flag on affected cursors and let
+// SQLite compare the original tuple by primary key, scoped to this thread.
+function historyTuple(threadId: string, key: HistoryBoundary): { sql: string; params: SqlValue[] } {
+    const table = storedHistoryTable(key)
+    if (table) {
+        return {
+            sql: `(SELECT created_at, COALESCE(timeline_sequence, -1), ?, id FROM ${table} WHERE thread_id = ? AND id = ?)`,
+            params: [key.kindRank, threadId, key.id]
+        }
+    }
+    return {
+        sql: '(?, ?, ?, ?)',
+        params: [key.createdAt, normalizeAssistantTimelineSequence(key.timelineSequence), key.kindRank, key.id]
+    }
+}
+
+function keyRangeSql(threadId: string, kind: AssistantTimelineRecordKind, lower: AssistantTimelineOrderKey | null, upper: AssistantTimelineOrderKey | null): { sql: string; params: SqlValue[] } {
     const rank = ASSISTANT_TIMELINE_KIND_RANK[kind]
     const clauses: string[] = []
     const params: SqlValue[] = []
     if (lower) {
-        clauses.push('(created_at, COALESCE(timeline_sequence, -1), ?, id) >= (?, ?, ?, ?)')
-        params.push(rank, ...tupleValues(lower))
+        const start = historyTuple(threadId, lower)
+        clauses.push(`(created_at, COALESCE(timeline_sequence, -1), ?, id) >= ${start.sql}`)
+        params.push(rank, ...start.params)
     }
     if (upper) {
-        clauses.push('(created_at, COALESCE(timeline_sequence, -1), ?, id) < (?, ?, ?, ?)')
-        params.push(rank, ...tupleValues(upper))
+        const end = historyTuple(threadId, upper)
+        clauses.push(`(created_at, COALESCE(timeline_sequence, -1), ?, id) < ${end.sql}`)
+        params.push(rank, ...end.params)
     }
     return { sql: clauses.length ? ` AND ${clauses.join(' AND ')}` : '', params }
 }
@@ -128,7 +155,7 @@ function mapPlan(row: SqlValue[]): AssistantProposedPlan {
 }
 
 function readMessages(db: SqlDatabase, threadId: string, lower: AssistantTimelineOrderKey | null, upper: AssistantTimelineOrderKey | null, limit?: number): AssistantMessage[] {
-    const range = keyRangeSql('message', lower, upper)
+    const range = keyRangeSql(threadId, 'message', lower, upper)
     const descending = typeof limit === 'number'
     const rows = db.exec(`SELECT id, role, text, turn_id, streaming, timeline_sequence, created_at, updated_at, provider_item_id, modality, phase FROM assistant_messages WHERE thread_id = ?${range.sql} ORDER BY created_at ${descending ? 'DESC' : 'ASC'}, COALESCE(timeline_sequence, -1) ${descending ? 'DESC' : 'ASC'}, id ${descending ? 'DESC' : 'ASC'}${descending ? ' LIMIT ?' : ''}`, [threadId, ...range.params, ...(descending ? [limit!] : [])])[0]?.values || []
     const records = rows.map(mapMessage)
@@ -141,7 +168,7 @@ function readMessageById(db: SqlDatabase, threadId: string, messageId: string): 
 }
 
 function readActivities(db: SqlDatabase, threadId: string, lower: AssistantTimelineOrderKey | null, upper: AssistantTimelineOrderKey | null, limit?: number): AssistantActivity[] {
-    const range = keyRangeSql('activity', lower, upper)
+    const range = keyRangeSql(threadId, 'activity', lower, upper)
     const descending = typeof limit === 'number'
     const rows = db.exec(`SELECT id, kind, tone, summary, detail, turn_id, ${assistantActivityTerminalOutcomeColumn()}, timeline_sequence, created_at, ${assistantActivityPayloadColumns()} FROM assistant_activities WHERE thread_id = ?${range.sql} ORDER BY created_at ${descending ? 'DESC' : 'ASC'}, COALESCE(timeline_sequence, -1) ${descending ? 'DESC' : 'ASC'}, id ${descending ? 'DESC' : 'ASC'}${descending ? ' LIMIT ?' : ''}`, [threadId, ...range.params, ...(descending ? [limit!] : [])])[0]?.values || []
     const records = rows.map(mapActivity)
@@ -160,7 +187,7 @@ export function readAssistantActivity(db: SqlDatabase, threadId: string, activit
 }
 
 function readPlans(db: SqlDatabase, threadId: string, lower: AssistantTimelineOrderKey | null, upper: AssistantTimelineOrderKey | null, limit?: number): AssistantProposedPlan[] {
-    const range = keyRangeSql('plan', lower, upper)
+    const range = keyRangeSql(threadId, 'plan', lower, upper)
     const descending = typeof limit === 'number'
     const rows = db.exec(`SELECT id, turn_id, plan_markdown, timeline_sequence, created_at, updated_at FROM assistant_proposed_plans WHERE thread_id = ?${range.sql} ORDER BY created_at ${descending ? 'DESC' : 'ASC'}, COALESCE(timeline_sequence, -1) ${descending ? 'DESC' : 'ASC'}, id ${descending ? 'DESC' : 'ASC'}${descending ? ' LIMIT ?' : ''}`, [threadId, ...range.params, ...(descending ? [limit!] : [])])[0]?.values || []
     const records = rows.map(mapPlan)
@@ -169,7 +196,7 @@ function readPlans(db: SqlDatabase, threadId: string, lower: AssistantTimelineOr
 
 const HISTORY_COST_COLUMNS = [
     ['assistant_messages', 'message', "LENGTH(COALESCE(text, ''))"],
-    ['assistant_activities', 'activity', `LENGTH(COALESCE(summary, '')) + LENGTH(COALESCE(detail, '')) + CASE WHEN LENGTH(COALESCE(payload_json, '')) <= ${ASSISTANT_ACTIVITY_PAYLOAD_MAX_CHARACTERS} THEN LENGTH(COALESCE(payload_json, '')) ELSE ${ASSISTANT_TRUNCATED_ACTIVITY_PAYLOAD_ESTIMATED_CHARACTERS} END`],
+    ['assistant_activities', 'activity', `LENGTH(COALESCE(summary, '')) + LENGTH(COALESCE(detail, '')) + CASE WHEN ${assistantActivityPayloadFits()} THEN LENGTH(COALESCE(payload_json, '')) ELSE ${ASSISTANT_TRUNCATED_ACTIVITY_PAYLOAD_ESTIMATED_CHARACTERS} END`],
     ['assistant_proposed_plans', 'plan', "LENGTH(COALESCE(plan_markdown, ''))"]
 ] as const
 
@@ -179,37 +206,37 @@ function historyRangeExceedsBudget(
     lower: AssistantTimelineOrderKey,
     upper: AssistantTimelineOrderKey | null,
     maxRecords: number,
-    maxCharacters: number
+    maxCharacters: number,
+    used = { records: 0, characters: 0 }
 ): boolean {
-    let records = 0
-    let characters = 0
     for (const [table, kind, characterExpression] of HISTORY_COST_COLUMNS) {
-        const remainingRecordBudget = maxRecords - records
+        const remainingRecordBudget = maxRecords - used.records
         if (remainingRecordBudget < 0) return true
-        const range = keyRangeSql(kind, lower, upper)
+        const range = keyRangeSql(threadId, kind, lower, upper)
         const rows = db.exec(`SELECT ${characterExpression} FROM ${table} WHERE thread_id = ?${range.sql} LIMIT ?`, [
             threadId,
             ...range.params,
             remainingRecordBudget + 1
         ])[0]?.values || []
-        records += rows.length
-        if (records > maxRecords) return true
+        used.records += rows.length
+        if (used.records > maxRecords) return true
         for (const row of rows) {
-            characters += toNumber(row[0])
-            if (characters > maxCharacters) return true
+            used.characters += toNumber(row[0])
+            if (used.characters > maxCharacters) return true
         }
     }
     return false
 }
 
 function hasRecordBefore(db: SqlDatabase, threadId: string, key: AssistantTimelineOrderKey): boolean {
+    const end = historyTuple(threadId, key)
     for (const [table, kind] of [
         ['assistant_messages', 'message'],
         ['assistant_activities', 'activity'],
         ['assistant_proposed_plans', 'plan']
     ] as const) {
         const rank = ASSISTANT_TIMELINE_KIND_RANK[kind]
-        const row = db.exec(`SELECT 1 FROM ${table} WHERE thread_id = ? AND (created_at, COALESCE(timeline_sequence, -1), ?, id) < (?, ?, ?, ?) LIMIT 1`, [threadId, rank, ...tupleValues(key)])[0]?.values?.[0]
+        const row = db.exec(`SELECT 1 FROM ${table} WHERE thread_id = ? AND (created_at, COALESCE(timeline_sequence, -1), ?, id) < ${end.sql} LIMIT 1`, [threadId, rank, ...end.params])[0]?.values?.[0]
         if (row) return true
     }
     return false
@@ -247,12 +274,19 @@ function readLegacyFallbackPage(db: SqlDatabase, threadId: string, upper: Assist
     }
 }
 
-function historyBoundaryKey(row: SqlValue[]): AssistantTimelineOrderKey {
+const HISTORY_BOUNDARY_COLUMNS = 'id, timeline_sequence, created_at, instr(created_at, char(0))'
+
+function historyBoundaryKey(row: SqlValue[]): HistoryBoundary {
+    const [id, sequence, createdAt, nul] = row
+    const exact = typeof id === 'string' && (sequence === null
+        || (typeof sequence === 'number' && Math.abs(sequence) <= Number.MAX_SAFE_INTEGER))
+        && typeof createdAt === 'string' && createdAt.length > 0 && !nul
     return {
-        id: String(row[0] || ''),
-        timelineSequence: typeof row[1] === 'number' ? row[1] : null,
-        createdAt: String(row[2] || new Date(0).toISOString()),
-        kindRank: ASSISTANT_TIMELINE_KIND_RANK.message
+        id: String(id || ''),
+        timelineSequence: typeof sequence === 'number' ? sequence : null,
+        createdAt: String(createdAt || new Date(0).toISOString()),
+        kindRank: ASSISTANT_TIMELINE_KIND_RANK.message,
+        ...(exact ? {} : { storedMessageOrder: true })
     }
 }
 
@@ -269,18 +303,21 @@ const USER_TURN_BOUNDARY_SQL = `(turn_id IS NULL OR turn_id = '' OR NOT EXISTS (
 function readForwardAssistantHistoryPage(
     db: SqlDatabase,
     threadId: string,
-    lower: AssistantTimelineOrderKey,
+    lower: HistoryBoundary,
     turnLimit: number,
     maxRecords: number,
-    maxCharacters: number
+    maxCharacters: number,
+    checkedFirstTurn?: { upper: AssistantTimelineOrderKey | null; records: number; characters: number }
 ): AssistantHistoryPage {
-    const boundaryRows = db.exec(`SELECT id, timeline_sequence, created_at FROM assistant_messages WHERE thread_id = ? AND role = 'user' AND ${USER_TURN_BOUNDARY_SQL} AND (created_at, COALESCE(timeline_sequence, -1), 0, id) >= (?, ?, ?, ?) ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC LIMIT ?`, [threadId, ...tupleValues(lower), turnLimit + 1])[0]?.values || []
+    const start = historyTuple(threadId, lower)
+    const boundaryRows = db.exec(`SELECT ${HISTORY_BOUNDARY_COLUMNS} FROM assistant_messages WHERE thread_id = ? AND role = 'user' AND ${USER_TURN_BOUNDARY_SQL} AND (created_at, COALESCE(timeline_sequence, -1), 0, id) >= ${start.sql} ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC LIMIT ?`, [threadId, ...start.params, turnLimit + 1])[0]?.values || []
     const boundaries = boundaryRows.map(historyBoundaryKey)
     // The renderer may evict a task suffix at a steering bubble. Preserve that
     // inclusive cursor instead of jumping to the following task's root.
-    if (!boundaries[0] || compareAssistantTimelineOrderKeys(lower, boundaries[0]) < 0) {
+    const first = boundaries[0]
+    if (!first || first.storedMessageOrder !== lower.storedMessageOrder || compareAssistantTimelineOrderKeys(lower, first) !== 0) {
         const hasSuffix = ([['assistant_messages', 'message'], ['assistant_activities', 'activity'], ['assistant_proposed_plans', 'plan']] as const).some(([table, kind]) => {
-            const range = keyRangeSql(kind, lower, boundaries[0] ?? null)
+            const range = keyRangeSql(threadId, kind, lower, first ?? null)
             return Boolean(db.exec(`SELECT 1 FROM ${table} WHERE thread_id = ?${range.sql} LIMIT 1`, [threadId, ...range.params])[0]?.values?.[0])
         })
         if (hasSuffix) boundaries.unshift(lower)
@@ -304,10 +341,20 @@ function readForwardAssistantHistoryPage(
     const pageLower = boundaries[0]!
     let selectedTurnCount = 1
     const availableTurns = Math.min(turnLimit, boundaries.length)
+    // Charge adjacent ranges once. Reuse a search preflight only if its next
+    // boundary is still current. Ordinary paging keeps its first turn whole.
+    // Recheck the complete prefix when a normalized key cannot establish equality.
+    const incremental = !boundaries.some(key => key.storedMessageOrder)
+    const checked = incremental && checkedFirstTurn?.upper && boundaries[1]
+        && compareAssistantTimelineOrderKeys(checkedFirstTurn.upper, boundaries[1]) === 0 ? checkedFirstTurn : null
+    const used = checked ?? { records: 0, characters: 0 }
+    let probeLower = checked?.upper ?? pageLower
     for (let count = 2; count <= availableTurns; count += 1) {
         const candidateUpper = boundaries[count] ?? null
-        if (historyRangeExceedsBudget(db, threadId, pageLower, candidateUpper, maxRecords, maxCharacters)) break
+        if (historyRangeExceedsBudget(db, threadId, probeLower, candidateUpper, maxRecords, maxCharacters, incremental ? used : undefined)) break
         selectedTurnCount = count
+        if (!candidateUpper) break
+        if (incremental) probeLower = candidateUpper
     }
     const pageUpper = boundaries[selectedTurnCount] ?? null
     return {
@@ -343,7 +390,7 @@ function lastAffordableHistoryBoundary(
     const keys = boundaries.map(historyBoundaryKey)
     // Most opens fit all three turns. Check just their costs, avoiding the
     // extra sort and copying ids and timestamps out of SQL.js for each row.
-    if (keys.length <= INITIAL_ASSISTANT_HISTORY_TURN_LIMIT) {
+    if (keys.length <= INITIAL_ASSISTANT_HISTORY_TURN_LIMIT || keys.some(key => key.storedMessageOrder)) {
         for (let index = keys.length - 1; index > 0; index--) {
             if (!historyRangeExceedsBudget(db, threadId, keys[index]!, upper, maxRecords, maxCharacters)) return index
         }
@@ -351,7 +398,7 @@ function lastAffordableHistoryBoundary(
     }
     // For deeper reads, walk one ordered prefix per table with a sentinel.
     const sources = HISTORY_COST_COLUMNS.map(([table, kind, cost]) => {
-        const range = keyRangeSql(kind, keys[keys.length - 1]!, upper)
+        const range = keyRangeSql(threadId, kind, keys[keys.length - 1]!, upper)
         const rows = db.exec(`SELECT created_at, COALESCE(timeline_sequence, -1), id, ${cost}
             FROM ${table} WHERE thread_id = ?${range.sql}
             ORDER BY created_at DESC, COALESCE(timeline_sequence, -1) DESC, id DESC LIMIT ?`,
@@ -386,6 +433,15 @@ function readAssistantHistoryPageRows(db: SqlDatabase, input: AssistantGetHistor
     if (input.before && input.after) throw new Error('Assistant history accepts either a before or after cursor, not both.')
     const upper = decodeAssistantHistoryCursor(threadId, input.before)
     const forwardLower = decodeAssistantHistoryCursor(threadId, input.after)
+    const anchor: HistoryBoundary | null = upper ?? forwardLower
+    // A damaged key needs the stored row for its exact ordering. Once that
+    // row is gone, a null SQL tuple would incorrectly report an empty page.
+    const anchorTable = anchor && storedHistoryTable(anchor)
+    if (anchor && anchorTable && !db.exec(
+        `SELECT 1 FROM ${anchorTable} WHERE thread_id = ? AND id = ? LIMIT 1`, [threadId, anchor.id]
+    )[0]?.values[0]) {
+        throw new Error('Assistant history cursor is malformed or stale. Reload the newest page.')
+    }
     const maxRecords = input.before ? ASSISTANT_HISTORY_PAGE_MAX_RECORDS : INITIAL_ASSISTANT_HISTORY_PAGE_MAX_RECORDS
     const maxCharacters = input.before ? ASSISTANT_HISTORY_PAGE_MAX_CHARACTERS : INITIAL_ASSISTANT_HISTORY_PAGE_MAX_CHARACTERS
     const turnLimit = clampTurnLimit(input.turnLimit, input.before || input.after ? OLDER_ASSISTANT_HISTORY_TURN_LIMIT : INITIAL_ASSISTANT_HISTORY_TURN_LIMIT)
@@ -399,10 +455,9 @@ function readAssistantHistoryPageRows(db: SqlDatabase, input: AssistantGetHistor
             ASSISTANT_HISTORY_PAGE_MAX_CHARACTERS
         )
     }
-    const beforeClause = upper
-        ? ' AND (created_at, COALESCE(timeline_sequence, -1), 0, id) < (?, ?, ?, ?)'
-        : ''
-    const boundaryRows = db.exec(`SELECT id, timeline_sequence, created_at FROM assistant_messages WHERE thread_id = ? AND role = 'user' AND ${USER_TURN_BOUNDARY_SQL}${beforeClause} ORDER BY created_at DESC, COALESCE(timeline_sequence, -1) DESC, id DESC LIMIT ?`, [threadId, ...(upper ? tupleValues(upper) : []), turnLimit])[0]?.values || []
+    const end = upper ? historyTuple(threadId, upper) : null
+    const beforeClause = end ? ` AND (created_at, COALESCE(timeline_sequence, -1), 0, id) < ${end.sql}` : ''
+    const boundaryRows = db.exec(`SELECT ${HISTORY_BOUNDARY_COLUMNS} FROM assistant_messages WHERE thread_id = ? AND role = 'user' AND ${USER_TURN_BOUNDARY_SQL}${beforeClause} ORDER BY created_at DESC, COALESCE(timeline_sequence, -1) DESC, id DESC LIMIT ?`, [threadId, ...(end?.params ?? []), turnLimit])[0]?.values || []
 
     if (boundaryRows.length === 0) return readLegacyFallbackPage(db, threadId, upper, turnLimit)
 
@@ -487,14 +542,22 @@ export function readAssistantHistoryAroundMessage(
         const activity = readAssistantActivity(db, threadId, requestedMessageId)
         if (!activity || activity.kind !== 'thread-message') throw new Error('Assistant thread message was not found.')
         const targetKey = getAssistantTimelineOrderKey('activity', activity)
-        // Use the next indexed record as the upper cursor. This keeps the normal
-        // bounded page reader centered on the receipt even in long legacy tasks.
-        const nextKeys = (['assistant_messages', 'assistant_activities', 'assistant_proposed_plans'] as const).flatMap((table, index) => {
-            const rank = index === 0 ? ASSISTANT_TIMELINE_KIND_RANK.message : index === 1 ? ASSISTANT_TIMELINE_KIND_RANK.activity : ASSISTANT_TIMELINE_KIND_RANK.plan
-            const row = db.exec(`SELECT id, timeline_sequence, created_at FROM ${table} WHERE thread_id = ? AND (created_at, COALESCE(timeline_sequence, -1), ?, id) > (?, ?, ?, ?) ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC LIMIT 1`, [threadId, rank, ...tupleValues(targetKey)])[0]?.values?.[0]
-            return row ? [{ ...historyBoundaryKey(row), kindRank: rank }] : []
-        }).sort(compareAssistantTimelineOrderKeys)
-        const upper = nextKeys[0] || null
+        const target = historyTuple(threadId, targetKey)
+        // Compare the three indexed successors in SQLite, before a damaged key
+        // can lose its ordering in JavaScript and hide an earlier successor.
+        const params: SqlValue[] = []
+        const successors = HISTORY_COST_COLUMNS.map(([table, kind]) => {
+            const rank = ASSISTANT_TIMELINE_KIND_RANK[kind]
+            params.push(rank, threadId, rank, ...target.params)
+            return `SELECT * FROM (
+                SELECT id, timeline_sequence, created_at, ? AS kind_rank FROM ${table}
+                WHERE thread_id = ? AND (created_at, COALESCE(timeline_sequence, -1), ?, id) > ${target.sql}
+                ORDER BY created_at, COALESCE(timeline_sequence, -1), id LIMIT 1
+            )`
+        })
+        const row = db.exec(`SELECT ${HISTORY_BOUNDARY_COLUMNS}, kind_rank FROM (${successors.join(' UNION ALL ')})
+            ORDER BY created_at, COALESCE(timeline_sequence, -1), kind_rank, id LIMIT 1`, params)[0]?.values?.[0]
+        const upper = row ? { ...historyBoundaryKey(row), kindRank: Number(row[4]) } : null
         const page = readAssistantHistoryPage(db, { threadId, before: upper ? encodeAssistantHistoryCursor(threadId, upper) : undefined, turnLimit: input.turnLimit })
         if (page.activities.some(item => item.id === activity.id)) return { messageId: activity.id, page }
         return { messageId: activity.id, page: {
@@ -505,7 +568,7 @@ export function readAssistantHistoryAroundMessage(
     }
     const canonicalMessageId = normalizeAssistantMessageReferenceId(requestedMessageId) || requestedMessageId
     const targetRow = db.exec(`
-        SELECT id, timeline_sequence, created_at
+        SELECT ${HISTORY_BOUNDARY_COLUMNS}
         FROM assistant_messages
         WHERE thread_id = ? AND id IN (?, ?) AND streaming = 0
           AND length(text) <= ${ASSISTANT_CHAT_SEARCH_MAX_INDEXED_MESSAGE_CHARACTERS}
@@ -526,37 +589,41 @@ export function readAssistantHistoryAroundMessage(
     if (!targetRow) throw new Error('Assistant search message was not found.')
     const messageId = String(targetRow[0])
     const targetKey = historyBoundaryKey(targetRow)
+    const target = historyTuple(threadId, targetKey)
     const boundaryRow = db.exec(`
-        SELECT id, timeline_sequence, created_at
+        SELECT ${HISTORY_BOUNDARY_COLUMNS}
         FROM assistant_messages
         WHERE thread_id = ?
           AND role = 'user'
           AND ${USER_TURN_BOUNDARY_SQL}
-          AND (created_at, COALESCE(timeline_sequence, -1), 0, id) <= (?, ?, ?, ?)
+          AND (created_at, COALESCE(timeline_sequence, -1), 0, id) <= ${target.sql}
         ORDER BY created_at DESC, COALESCE(timeline_sequence, -1) DESC, id DESC
         LIMIT 1
-    `, [threadId, ...tupleValues(targetKey)])[0]?.values?.[0]
+    `, [threadId, ...target.params])[0]?.values?.[0]
     const turnLimit = clampTurnLimit(input.turnLimit, 4)
     if (boundaryRow) {
         const lower = historyBoundaryKey(boundaryRow)
+        const start = historyTuple(threadId, lower)
         const nextBoundaryRow = db.exec(`
-            SELECT id, timeline_sequence, created_at
+            SELECT ${HISTORY_BOUNDARY_COLUMNS}
             FROM assistant_messages
             WHERE thread_id = ?
               AND role = 'user'
               AND ${USER_TURN_BOUNDARY_SQL}
-              AND (created_at, COALESCE(timeline_sequence, -1), 0, id) > (?, ?, ?, ?)
+              AND (created_at, COALESCE(timeline_sequence, -1), 0, id) > ${start.sql}
             ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC
             LIMIT 1
-        `, [threadId, ...tupleValues(lower)])[0]?.values?.[0]
+        `, [threadId, ...start.params])[0]?.values?.[0]
         const firstUpper = nextBoundaryRow ? historyBoundaryKey(nextBoundaryRow) : null
+        const checkedFirstTurn = { upper: firstUpper, records: 0, characters: 0 }
         if (historyRangeExceedsBudget(
             db,
             threadId,
             lower,
             firstUpper,
             ASSISTANT_HISTORY_PAGE_MAX_RECORDS,
-            ASSISTANT_HISTORY_PAGE_MAX_CHARACTERS
+            ASSISTANT_HISTORY_PAGE_MAX_CHARACTERS,
+            checkedFirstTurn
         )) {
             return { messageId, page: readAssistantTargetOnlyPage(db, threadId, messageId, lower, firstUpper) }
         }
@@ -566,7 +633,8 @@ export function readAssistantHistoryAroundMessage(
             lower,
             turnLimit,
             ASSISTANT_HISTORY_PAGE_MAX_RECORDS,
-            ASSISTANT_HISTORY_PAGE_MAX_CHARACTERS
+            ASSISTANT_HISTORY_PAGE_MAX_CHARACTERS,
+            checkedFirstTurn
         )
         return {
             messageId,
@@ -575,15 +643,15 @@ export function readAssistantHistoryAroundMessage(
     }
 
     const nextBoundaryRow = db.exec(`
-        SELECT id, timeline_sequence, created_at
+        SELECT ${HISTORY_BOUNDARY_COLUMNS}
         FROM assistant_messages
         WHERE thread_id = ?
           AND role = 'user'
           AND ${USER_TURN_BOUNDARY_SQL}
-          AND (created_at, COALESCE(timeline_sequence, -1), 0, id) > (?, ?, ?, ?)
+          AND (created_at, COALESCE(timeline_sequence, -1), 0, id) > ${target.sql}
         ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC
         LIMIT 1
-    `, [threadId, ...tupleValues(targetKey)])[0]?.values?.[0]
+    `, [threadId, ...target.params])[0]?.values?.[0]
     const upper = nextBoundaryRow ? historyBoundaryKey(nextBoundaryRow) : null
     if (historyRangeExceedsBudget(
         db,

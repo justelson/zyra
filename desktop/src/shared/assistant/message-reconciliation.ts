@@ -8,6 +8,8 @@ import {
 
 const USER_REPLAY_WINDOW_MS = 5 * 60_000
 const ASSISTANT_REPLAY_WINDOW_MS = 10 * 60_000
+const USER_REPLAY_SKEW_MS = 1_000
+export const MAX_MESSAGE_REPLAY_WINDOW_MS = Math.max(USER_REPLAY_WINDOW_MS, ASSISTANT_REPLAY_WINDOW_MS, USER_REPLAY_SKEW_MS)
 
 export function isCanonicalProjectedMessage(message: Pick<AssistantMessage, 'id'>): boolean {
     return !message.id.startsWith('assistant-message-')
@@ -75,7 +77,8 @@ function messageReplayTextIdentity(text: string): string {
     return `${parsed.body}\u0000${attachmentIdentity.join('\u0001')}`
 }
 
-type TimedMessage = { message: AssistantMessage; at: number }
+type ReplayMessage = Pick<AssistantMessage, 'id' | 'role' | 'text' | 'createdAt'>
+type TimedMessage = { message: ReplayMessage; at: number }
 type ReplayIndex = Map<string, TimedMessage[]>
 
 function timeOrder(a: TimedMessage, b: TimedMessage) {
@@ -92,7 +95,7 @@ function lowerBound(rows: TimedMessage[], at: number): number {
     return low
 }
 
-function replayKey(message: AssistantMessage, identity: string | undefined) {
+function replayKey(message: ReplayMessage, identity: string | undefined) {
     return message.role + '\u0000' + identity
 }
 
@@ -121,7 +124,7 @@ function hasInterveningUser(users: TimedMessage[], local: TimedMessage, canonica
     return false
 }
 
-export function findAssistantMessageReplayDuplicateIds(messages: AssistantMessage[]): string[] {
+export function findAssistantMessageReplayDuplicateIds(messages: readonly ReplayMessage[]): string[] {
     const canonicalMessages = messages.filter(isCanonicalProjectedMessage)
     if (canonicalMessages.length === 0) return []
     const textIdentityById = new Map(messages.map((message) => [message.id, messageReplayTextIdentity(message.text)]))
@@ -148,7 +151,7 @@ export function findAssistantMessageReplayDuplicateIds(messages: AssistantMessag
         if (!matches) continue
         const user = message.role === 'user'
         const window = replayWindowMs(message.role)
-        for (let i = lowerBound(matches, at - (user ? 1_000 : window)); i < matches.length; i++) {
+        for (let i = lowerBound(matches, at - (user ? USER_REPLAY_SKEW_MS : window)); i < matches.length; i++) {
             const candidate = matches[i]!
             if (candidate.at > at + window) break
             if (user && hasInterveningUser(users, local, candidate)) continue
@@ -190,7 +193,7 @@ export function preserveCanonicalUserReplayBoundaries(
         const matches = grouped.get(replayKey(message, messageReplayTextIdentity(message.text)))
         if (!matches) return message
         const row = { message, at }
-        let optimistic: AssistantMessage | undefined
+        let optimistic: ReplayMessage | undefined
         for (let i = lowerBound(matches, at - USER_REPLAY_WINDOW_MS); i < matches.length; i++) {
             const candidate = matches[i]!
             if (candidate.at > at + 1_000) break

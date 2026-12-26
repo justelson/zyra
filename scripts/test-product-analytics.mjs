@@ -50,6 +50,7 @@ try {
   await testOptInLosesToNewOptOut();
   await testMissedConsentCycle();
   await testOptOutBetweenReadAndPublish();
+  await testEnvironmentOptOutPurgesQueue();
   await testSharedConsentChangesDuringQueueCleanup();
   await testOptOutWhileCaptureWaitsForQueueLock();
   await testPersistedToggleAndRedactedStatus();
@@ -697,6 +698,18 @@ async function testOptInLosesToNewOptOut() {
   assert.equal((await queuedEvents(client)).length, 1);
   assert.equal((await sibling.updateEnabled(true)).enabled, false);
   assert.equal(JSON.parse(await readFile(client.preferencePath, "utf8")).enabled, false);
+}
+
+async function testEnvironmentOptOutPurgesQueue() {
+  const { client, create, sent } = await consentFixture();
+  const disabled = create({ env: { ...VALID_ENV, ZYRA_ANALYTICS_ENABLED: "0" } });
+  await disabled.initialize();
+  assert.equal(disabled.status().enabled, false);
+  assert.equal(JSON.parse(await readFile(client.preferencePath, "utf8")).enabled, true,
+    "the environment override must leave the saved choice intact");
+  await assert.rejects(stat(client.queuePath), { code: "ENOENT" });
+  await create().flush();
+  assert.deepEqual(sent, [], "lifting the override cannot send old events");
 }
 
 async function testOptOutBetweenReadAndPublish() {

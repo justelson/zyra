@@ -346,7 +346,8 @@ export class ProductAnalyticsClient {
     await this.withQueueLock(async () => {
       // A sibling may already have purged the queue and accepted new events.
       const current = await this.readResolvedPersistedConfiguration();
-      if (current.value?.enabled !== true) await rm(this.queuePath, { force: true });
+      const forcedOff = parseEnabled(this.configurationEnvironment().ZYRA_ANALYTICS_ENABLED) === false;
+      if (forcedOff || current.value?.enabled !== true) await rm(this.queuePath, { force: true });
     });
   }
 

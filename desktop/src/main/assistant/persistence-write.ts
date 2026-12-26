@@ -517,9 +517,9 @@ function readReplayCandidates(db: SqlDatabase, threadId: string, loaded: readonl
         if (!Number.isSafeInteger(rowId) || typeof id !== 'string') return null
         if (seen.has(id) || normalizeAssistantMessageReferenceId(id) !== id) return null
         seen.add(id)
-        if (isCanonicalProjectedMessage({ id })) continue
         const at = bucket(date)
-        if (!Number.isFinite(at)) continue
+        if (!Number.isFinite(at)) return null
+        if (isCanonicalProjectedMessage({ id })) continue
         windows.add(at - 1)
         windows.add(at)
         windows.add(at + 1)
@@ -543,7 +543,7 @@ function readAssistantMessageReplayDuplicateIds(db: SqlDatabase, thread: Pick<As
     const candidates = readReplayCandidates(db, thread.id, thread.messages)
     if (candidates?.rowIds.length === 0) return []
     const read = (rowIds: number[] | null) => db.exec(`
-        SELECT id, role, text, created_at
+        SELECT id, role, text, created_at, turn_id, streaming, phase
         FROM assistant_messages ${rowIds ? 'NOT INDEXED' : ''}
         WHERE thread_id = ? ${rowIds ? `AND rowid IN (${rowIds.map(() => '?').join(', ')})` : ''}
         ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC
@@ -552,7 +552,10 @@ function readAssistantMessageReplayDuplicateIds(db: SqlDatabase, thread: Pick<As
         id: String(row[0] || ''),
         role: String(row[1] || 'assistant') as AssistantMessage['role'],
         text: String(row[2] || ''),
-        createdAt: String(row[3] || '')
+        createdAt: String(row[3] || ''),
+        turnId: typeof row[4] === 'string' ? row[4] : null,
+        streaming: Number(row[5]) === 1,
+        phase: (row[6] || undefined) as AssistantMessage['phase']
     })))
     // The subset can prove there is nothing to remove. Always verify a
     // positive result against the complete ordered thread in this transaction.

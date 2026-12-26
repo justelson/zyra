@@ -900,6 +900,18 @@ assert.deepEqual(
     [replayedAssistantMessage.id],
     'legacy cleanup must prefer a timestamp-stable Pi message over a fallback replay ID'
 )
+{
+    const actual = canonicalProjection.messages[1]!
+    const first = { ...replayedAssistantMessage, turnId: 'turn-a' }
+    const second = { ...actual, turnId: 'turn-b' }
+    const prompt = { ...canonicalProjection.messages[0]!, id: 'another-user', text: 'Repeat that',
+        createdAt: new Date(canonicalAssistantTimestamp + 60_000).toISOString() }
+    assert.deepEqual(findDuplicateProjectedMessageIds([second, first]), [], 'identical responses from different turns stay separate')
+    assert.deepEqual(findSupersededCanonicalMessageIds([first], [second], []), [], 'refresh preserves another turn’s identical response')
+    assert.deepEqual(findDuplicateProjectedMessageIds([actual, prompt, replayedAssistantMessage]), [], 'an intervening prompt protects both responses')
+    assert.deepEqual(findSupersededCanonicalMessageIds([prompt, replayedAssistantMessage], [actual], []), [],
+        'canonical imports cannot apply a second text-only cleanup')
+}
 const replayedThought: AssistantThread['activities'][number] = {
     ...canonicalProjection.activities.find((activity) => activity.detail === 'same thought')!,
     id: 'assistant-internal-zyra-assistant-turn:test-2',

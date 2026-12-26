@@ -111,7 +111,7 @@ import type { AnalyticsEventInput, AnalyticsEventName } from '../../shared/analy
 import { responseTimingNow } from '../../shared/response-timing'
 import { inspectProjectAnalyticsCapabilities } from '../analytics/project-capabilities'
 import { classifyAnalyticsErrorCode as classifyAnalyticsError } from '../../shared/analytics/error-code'
-import { findAssistantMessageReplayDuplicateIds, preserveCanonicalUserReplayBoundaries, USER_REPLAY_WINDOW_MS } from '../../shared/assistant/message-reconciliation'
+import { findAssistantMessageReplayDuplicateIds, isCanonicalProjectedMessage, preserveCanonicalUserReplayBoundaries, USER_REPLAY_WINDOW_MS } from '../../shared/assistant/message-reconciliation'
 import type { ReplayEntry } from './agent-server-attachment-recovery'
 import { canonicalDesktopMessageId, canonicalPiMessageSourceId, remoteAssistantPromptMessageId } from './canonical-message-identity'
 import { preserveAssistantMessagePhases } from '../../shared/assistant/message-phase'
@@ -4942,6 +4942,7 @@ function unambiguousMessageRemovals(messages: AssistantMessage[], ids: string[])
     const pending = new Set(ids)
     const seen = new Set<string>()
     for (const { id } of messages) {
+        if (!id || id !== id.trim() || id.includes('\0')) return []
         if (!pending.has(id)) continue
         if (seen.has(id)) pending.delete(id)
         seen.add(id)
@@ -4991,15 +4992,9 @@ export function findDuplicateProjectedMessageIds(messages: AssistantMessage[]): 
     const removed = projectedReplayIds(messages)
     for (const group of groups.values()) {
         if (group.length < 2) continue
-        const isCanonicalMessageId = (id: string) => !id.startsWith('assistant-message-') || id.includes('pi-message:') || id.includes('zyra-message:')
-        const canonical = group.filter((message) => isCanonicalMessageId(message.id))
-        const generated = group.filter((message) => !isCanonicalMessageId(message.id))
-        for (const message of generated) {
-            const timestamp = Date.parse(message.createdAt)
-            if (canonical.some((candidate) => Math.abs(Date.parse(candidate.createdAt) - timestamp) <= CANONICAL_REPLAY_RECONCILIATION_WINDOW_MS)) {
-                removed.add(message.id)
-            }
-        }
+        // Canonical matches were checked by the shared matcher. A second
+        // text-and-time pass here would bypass its turn and boundary checks.
+        const generated = group.filter(message => !isCanonicalProjectedMessage(message))
         const generatedByTurn = new Map<string, AssistantMessage[]>()
         for (const message of generated) {
             if (!message.turnId || removed.has(message.id)) continue
@@ -5023,24 +5018,8 @@ export function findSupersededCanonicalMessageIds(
     const canonicalIds = new Set(canonical.map((message) => message.id))
     const legacyIdSet = new Set(legacyIds)
     const replayDuplicateIds = projectedReplayIds([...existing, ...canonical])
-    const canonicalBySignature = new Map<string, number[]>()
-    for (const message of canonical) {
-        if (message.role === 'user') continue
-        const timestamp = Date.parse(message.createdAt)
-        const timestamps = canonicalBySignature.get(canonicalMessageSignature(message)) || []
-        if (Number.isFinite(timestamp)) timestamps.push(timestamp)
-        canonicalBySignature.set(canonicalMessageSignature(message), timestamps)
-    }
-    const removed = existing.flatMap((message) => {
-        if (canonicalIds.has(message.id)) return []
-        if (legacyIdSet.has(message.id) || replayDuplicateIds.has(message.id)) return [message.id]
-        if (message.role === 'user' || !message.id.startsWith('assistant-message-')) return []
-        const canonicalTimestamps = canonicalBySignature.get(canonicalMessageSignature(message)) || []
-        const timestamp = Date.parse(message.createdAt)
-        return canonicalTimestamps.some((candidate) => Math.abs(candidate - timestamp) <= CANONICAL_REPLAY_RECONCILIATION_WINDOW_MS)
-            ? [message.id]
-            : []
-    })
+    const removed = existing.flatMap(message => !canonicalIds.has(message.id) &&
+        (legacyIdSet.has(message.id) || replayDuplicateIds.has(message.id)) ? [message.id] : [])
     return unambiguousMessageRemovals(existing, removed)
 }
 

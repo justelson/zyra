@@ -35,7 +35,7 @@ const delayedReplayMessages = reconcileAssistantMessageReplays([
         id: 'assistant-message-optimistic-delayed',
         role: 'user',
         text: 'same delayed prompt',
-        turnId: 'local-turn-2',
+        turnId: 'assistant-turn-2',
         createdAt: '2026-08-19T19:01:00.493Z',
         updatedAt: '2026-08-19T19:01:00.493Z'
     },
@@ -43,7 +43,7 @@ const delayedReplayMessages = reconcileAssistantMessageReplays([
         id: 'assistant-message-user-zyra-message:user:delayed',
         role: 'user',
         text: 'same delayed prompt',
-        turnId: 'canonical-turn-2',
+        turnId: 'shared-turn:chat:zyra-message:user:delayed',
         createdAt: '2026-08-19T19:02:03.300Z',
         updatedAt: '2026-08-19T19:02:03.300Z'
     }
@@ -54,7 +54,7 @@ const preservedBoundary = preserveCanonicalUserReplayBoundaries([
         id: 'assistant-message-optimistic-delayed',
         role: 'user',
         text: 'same delayed prompt',
-        turnId: 'local-turn-2',
+        turnId: 'assistant-turn-2',
         createdAt: '2026-08-19T19:01:00.493Z',
         updatedAt: '2026-08-19T19:01:00.493Z'
     }
@@ -62,8 +62,8 @@ const preservedBoundary = preserveCanonicalUserReplayBoundaries([
 assert.equal(preservedBoundary[0]?.createdAt, '2026-08-19T19:01:00.493Z', 'canonical replacement preserves the real send boundary so work stays below its user prompt')
 const repeatedPromptMessages = reconcileAssistantMessageReplays([
     { id: 'assistant-message-user-pi-message:user:first', role: 'user', text: 'repeat me', turnId: 'first', createdAt: '2026-08-19T19:00:00.000Z', updatedAt: '2026-08-19T19:00:00.000Z' },
-    { id: 'assistant-message-local-second', role: 'user', text: 'repeat me', turnId: 'second-local', createdAt: '2026-08-19T19:02:00.000Z', updatedAt: '2026-08-19T19:02:00.000Z' },
-    { id: 'assistant-message-user-pi-message:user:second', role: 'user', text: 'repeat me', turnId: 'second', createdAt: '2026-08-19T19:02:30.000Z', updatedAt: '2026-08-19T19:02:30.000Z' }
+    { id: 'assistant-message-local-second', role: 'user', text: 'repeat me', turnId: 'turn:second', createdAt: '2026-08-19T19:02:00.000Z', updatedAt: '2026-08-19T19:02:00.000Z' },
+    { id: 'assistant-message-user-pi-message:user:second', role: 'user', text: 'repeat me', turnId: 'shared-turn:chat:pi-message:user:second', createdAt: '2026-08-19T19:02:30.000Z', updatedAt: '2026-08-19T19:02:30.000Z' }
 ] as AssistantMessage[])
 assert.deepEqual(repeatedPromptMessages.map((message) => message.id), [
     'assistant-message-user-pi-message:user:first',
@@ -97,7 +97,7 @@ assert.equal(
 // A timing window alone does not establish which of several identical sends
 // a canonical row acknowledges. The same history is reconciled at several layers.
 const sent = (id: string, ms: number, text = 'repeat') => ({
-    ...repeatedPromptMessages[0]!, id, text, turnId: 'same-turn',
+    ...repeatedPromptMessages[0]!, id, text, turnId: 'turn:a',
     createdAt: new Date(Date.UTC(2026, 7, 19) + ms).toISOString()
 })
 const localA = sent('assistant-message-local-a', 0)
@@ -120,6 +120,86 @@ assertUserReplays([localA, localB, firstAck, secondAck], [firstAck, secondAck], 
 assertUserReplays([localA, firstAck], [firstAck], 'one real acknowledgement')
 assertUserReplays([localB, firstAck], [firstAck], 'same tick acknowledgement')
 assertUserReplays([localA, localB, secondAck, secondAck], [localA, localB, secondAck, secondAck], 'overlap is one acknowledgement')
+assertUserReplays([localA, firstAck, { ...firstAck }], [firstAck, firstAck], 'one send with overlapping canonical snapshots')
+assertUserReplays([localA, firstAck, secondAck], [localA, firstAck, secondAck], 'two possible later acknowledgements')
+const earlierAck = sent('previous-canonical', -1)
+assertUserReplays([earlierAck, localA, firstAck], [earlierAck, firstAck], 'a prior canonical send remains separate')
+const outsideAck = sent('future-canonical', 300_001)
+assertUserReplays([localA, firstAck, outsideAck], [firstAck, outsideAck], 'an out-of-window send cannot be a second acknowledgement')
+const undated = { ...sent('damaged', 250, 'different'), createdAt: 'invalid' }
+assertUserReplays([localA, undated, firstAck], [localA, undated, firstAck], 'an undated user is still a boundary')
+const legacyAck = { ...firstAck, id: 'assistant-message-user-pi-message:user:1' }
+assertUserReplays([legacyAck, firstAck], [firstAck], 'a unique legacy alias still resolves')
+for (const id of ['', ' ', '\ufeff' + legacyAck.id, legacyAck.id + ' ', legacyAck.id + '\u0000suffix']) {
+    const malformed = { ...legacyAck, id }
+    const rows = [localA, malformed, firstAck]
+    assertUserReplays(rows, rows, 'a damaged ID cannot authorize removal or be normalized into an alias')
+    assert.deepEqual(preserveCanonicalUserReplayBoundaries([localA, malformed], [firstAck]), [firstAck])
+}
+for (const marker of ['\u0000', '\ufeff']) {
+    const malformed = { ...legacyAck, text: marker + legacyAck.text }
+    assertUserReplays([malformed, firstAck], [malformed, firstAck], 'raw user text survives alias normalization')
+}
+const literal = { ...localA, text: 'Screenshot prompt\u0000image:image/png:330091' }
+const image = { ...firstAck, text: replayImageText('image.png') }
+assertUserReplays([literal, image], [literal, image], 'literal text cannot impersonate an attachment signature')
+for (const conflict of [
+    [localA, sent(localA.id, -1), firstAck],
+    [localA, sent(firstAck.id, -1), firstAck],
+    [localA, { ...firstAck, turnId: 'other' }, firstAck],
+    [legacyAck, { ...legacyAck }, firstAck],
+    [legacyAck, sent(legacyAck.id, 250), firstAck]
+]) assertUserReplays(conflict, conflict, 'a decoded ID collision cannot erase multiple rows')
+for (const [left, right] of [
+    ['turn:a', 'turn:b'], ['assistant-turn-a', 'assistant-turn-b'], ['shared-turn:chat:a', 'shared-turn:chat:b'],
+    ['unknown', 'shared-turn:chat:b']
+] as const) {
+    const rows = [{ ...localA, turnId: left }, { ...firstAck, turnId: right }]
+    assertUserReplays(rows, rows, 'distinct assigned turns remain separate')
+}
+const answer: AssistantMessage = { ...sent('final', 200, 'done'), role: 'assistant', phase: 'final_answer', turnId: 'other' }
+const sameTurnAnswer = { ...answer, id: 'second-final', turnId: localA.turnId, createdAt: sent('later', 300).createdAt }
+for (const boundary of [
+    answer, { ...answer, phase: undefined }, { ...answer, turnId: null },
+    { ...answer, createdAt: localA.createdAt }, { ...answer, createdAt: firstAck.createdAt }
+]) {
+    const rows = [localA, boundary, firstAck]
+    assertUserReplays(rows, rows, 'an answer separates identical prompts without one established turn')
+}
+const twoAnswers = [localA, answer, sameTurnAnswer, firstAck]
+assertUserReplays(twoAnswers, twoAnswers, 'a same-turn response cannot hide an intervening answer from another turn')
+// Removing a completed reply on the first pass must not let its replacement
+// consume a separate user send on the next hydration.
+const localReply = { ...answer, id: 'assistant-message-reply', turnId: 'turn:b' }
+const storedReply = { ...sameTurnAnswer, turnId: localReply.turnId }
+for (const [live, stored] of [
+    [{ ...localReply, createdAt: firstAck.createdAt }, { ...storedReply, createdAt: secondAck.createdAt }],
+    [localReply, { ...storedReply, createdAt: localA.createdAt }],
+    [{ ...localReply, turnId: null }, sameTurnAnswer],
+    [{ ...localReply, turnId: 'shared-turn:chat:root' }, sameTurnAnswer],
+    [localReply, { ...storedReply, streaming: true }],
+    [localReply, { ...storedReply, phase: 'commentary' as const }]
+] as const) {
+    const rows = [localA, live, stored, firstAck]
+    assertUserReplays(rows, rows, 'a response replay cannot erase an intervening answer')
+}
+const tiedReplies = [localA, localReply, { ...storedReply, id: 'another-final', turnId: 'turn:c' }, storedReply, firstAck]
+assertUserReplays(tiedReplies, tiedReplies, 'equal-time canonical replies are independent of page order')
+const uncertainSend = [
+    { ...localA, turnId: null }, firstAck, { ...localReply, turnId: firstAck.turnId, createdAt: firstAck.createdAt },
+    { ...sameTurnAnswer, createdAt: secondAck.createdAt }
+]
+assertUserReplays(uncertainSend, uncertainSend, 'a tied answer cannot disappear when the original send has no known turn')
+for (const progress of [sameTurnAnswer, { ...answer, streaming: true }, { ...answer, phase: 'commentary' as const }]) {
+    assertUserReplays([localA, progress, firstAck], [progress, firstAck], 'a delayed acknowledgement survives same-turn work and progress')
+}
+for (const boundary of [undated, answer, sent(firstAck.id, -1), sent(localA.id, -1), secondAck]) {
+    assert.deepEqual(preserveCanonicalUserReplayBoundaries([localA, boundary], [firstAck]), [firstAck],
+        'an ambiguous acknowledgement cannot move across a history boundary')
+}
+const shifted = preserveCanonicalUserReplayBoundaries([localA], [firstAck])
+assert.equal(shifted[0]?.createdAt, localA.createdAt)
+assert.deepEqual(preserveCanonicalUserReplayBoundaries([localA], shifted), shifted, 'reapplying a preserved boundary is stable')
 for (const t of [0, 250, 500]) {
     const boundary = sent('other-send', t, 'change direction')
     assertUserReplays([localA, boundary, firstAck], [localA, boundary, firstAck], 'intervening user including endpoint ties')
@@ -149,6 +229,10 @@ for (const messages of [[terminalGreeting, canonicalGreeting], [canonicalGreetin
     assert.equal(resolveAssistantMessageReferenceId(result, 'pi-message:assistant:1790723517628'), canonicalGreeting.id)
 }
 assert.equal(reconcileAssistantMessageReplays([canonicalGreeting, { ...canonicalGreeting, id: 'assistant-message-zyra-message:assistant:1790723517999' }]).length, 2, 'equal text in different actual responses remains separate')
+for (const marker of ['\u0000', '\ufeff']) {
+    const raw = { ...terminalGreeting, text: marker + canonicalGreeting.text }
+    assert.deepEqual(reconcileAssistantMessageReplays([raw, canonicalGreeting]), [raw, canonicalGreeting], 'a raw reply remains distinct from its normalized alias')
+}
 
 const usageEntry = {
     id: 'local-turn-2',

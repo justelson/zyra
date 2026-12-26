@@ -80,9 +80,16 @@ function checkStreamingReplay(db: Database, backend: string) {
     thread.messages.push(incoming)
     const exec = db.exec.bind(db)
     const replayReads: string[][] = []
+    let idGuards = 0
     db.exec = (...args: Parameters<typeof exec>) => {
         const result = exec(...args)
-        if (/FROM assistant_messages\b/i.test(args[0])) replayReads.push(result[0]?.columns ?? [])
+        if (/FROM assistant_messages\b/i.test(args[0])) {
+            if (/^\s*SELECT 1 FROM assistant_messages\b/i.test(args[0])) {
+                assert.deepEqual(args[1], [thread.id])
+                assert.deepEqual(result, [], 'the validation scan should find no unsafe ID')
+                idGuards++
+            } else replayReads.push(result[0]?.columns ?? [])
+        }
         return result
     }
     try {
@@ -94,7 +101,44 @@ function checkStreamingReplay(db: Database, backend: string) {
     assert.deepEqual(exec('SELECT id FROM assistant_messages ORDER BY id')[0]!.values, [
         ['assistant-message-earlier'], ['assistant-message-other'], ['assistant-message-user'], [incoming.id]
     ], backend + ': only the historic alias and matching local replay are removed')
-    assert.deepEqual(replayReads, [['id', 'role', 'text', 'created_at']], backend + ': read only replay identity fields on a delta')
+    assert.deepEqual(replayReads, [['id', 'role', 'text', 'created_at', 'turn_id', 'streaming', 'phase']],
+        backend + ': read only replay identity and user/response boundary fields on a delta')
+    assert.equal(idGuards, 1, backend + ': verify stored IDs once before removing a confirmed duplicate')
+}
+
+function checkReplayBoundaries(db: Database, backend: string) {
+    const thread = createAssistantThread(at)
+    const snapshot = createDefaultAssistantSnapshot()
+    snapshot.sessions = [createAssistantSessionRecord({ sessionId: 'boundary', title: 'Boundary', projectPath: null, createdAt: at, thread })]
+    const local = { id: 'assistant-message-local', role: 'assistant' as const, text: 'Done', turnId: 'turn-a',
+        streaming: false, createdAt: at, updatedAt: at }
+    const midway = new Date(Date.parse(at) + 100).toISOString()
+    const reply = { ...local, id: 'assistant-message-zyra-message:assistant:123', createdAt: new Date(Date.parse(at) + 200).toISOString() }
+    const prompt = { ...local, role: 'user' as const, id: 'prompt', text: 'Again', createdAt: midway }
+    const verify = (label: string, rows: typeof thread.messages, expected = rows.map(row => row.id)) => {
+        thread.messages = rows
+        replaceAssistantSnapshot(db, snapshot)
+        for (let i = 0; i < 2; i++) {
+            upsertAssistantCanonicalTimelineProjection(db, { threadId: thread.id, messages: [], activities: [] })
+            assert.deepEqual(db.exec('SELECT id FROM assistant_messages ORDER BY rowid')[0]?.values,
+                expected.map(id => [id]), backend + ': ' + label)
+        }
+        assert.deepEqual(readAssistantTimelineProjectionRows(db, thread.id).messages.map(row => row.id).sort(),
+            [...expected].sort(), backend + ': ' + label + ' after hydration')
+    }
+    verify('different assigned turns', [local, { ...reply, turnId: 'turn-b' }])
+    verify('different phases', [{ ...local, phase: 'commentary' }, { ...reply, phase: 'final_answer' }])
+    verify('user separates answers', [local, prompt, reply])
+    verify('invalid timestamp cannot be skipped', [local, { ...prompt, createdAt: 'broken' }, reply])
+    verify('same-turn replay', [local, reply], [reply.id])
+    verify('local and projected identities', [{ ...local, turnId: 'assistant-turn-uuid' },
+        { ...reply, turnId: 'shared-turn:fixture:source' }], [reply.id])
+    const send = { ...local, role: 'user' as const, turnId: null }
+    const ack = { ...reply, id: 'assistant-message-user-zyra-message:user:123', role: 'user' as const }
+    const intervening = { ...local, id: 'answer', createdAt: midway, text: 'Okay' }
+    verify('answer separates prompts', [send, intervening, ack])
+    verify('commentary is not a finished answer', [send, { ...intervening, phase: 'commentary' }, ack], [intervening.id, ack.id])
+    verify('streaming is not a finished answer', [send, { ...intervening, streaming: true }, ack], [intervening.id, ack.id])
 }
 
 function checkTimelineBatches(db: Database, backend: string) {
@@ -154,6 +198,7 @@ function checkPersistence(db: Database, backend: string) {
     initializeAssistantPersistenceSchema(db)
     checkTimelineBatches(db, backend)
     checkStreamingReplay(db, backend)
+    checkReplayBoundaries(db, backend)
     checkMetadataWrites(db, backend)
     const thread = createAssistantThread(at)
     thread.id = 'request-thread'

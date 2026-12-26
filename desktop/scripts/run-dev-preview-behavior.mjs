@@ -6,13 +6,14 @@ const desktop = fileURLToPath(new URL('../', import.meta.url))
 const { scripts } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url)))
 const hosted = process.env.GITHUB_ACTIONS === 'true'
 const checks = scripts['test:dev-preview-behavior:serial'].split(' && ')
+export const previewShards = ['checks-1', 'checks-2', 'checks-3', 'checks-4']
 
 // Keep a single source of truth. Unknown checks stay on the UI lane, and
 // focus, scroll benchmarks and process probes get the runner to themselves.
-function previewPlan(hosted) {
-    if (!hosted) return [[checks]]
+export function previewPlan(hosted, shard, commands = checks) {
+    if (!hosted) return [[commands]]
     const ui = [], headless = [], exclusive = []
-    for (const check of checks) {
+    for (const check of commands) {
         if (/focus|markdown-scroll|mobile-startup|test-chat-display|manual-update-latency/.test(check)) {
             exclusive.push(check)
         } else if (/^(bun scripts\/|node \.\.\/scripts\/)|test:(agent-app|assistant-agent-directory|assistant-workflow-execution|voice-review|assistant-steering|composer-presentation)$/.test(check)) {
@@ -21,7 +22,24 @@ function previewPlan(hosted) {
             ui.push(check)
         }
     }
-    return [[ui, headless], [exclusive]]
+    if (shard === undefined) return [[ui, headless], [exclusive]]
+    const index = previewShards.indexOf(shard)
+    if (index < 0) throw new Error('Invalid Preview behavior shard')
+
+    // Split the ordered UI lane at measured suite boundaries. New commands
+    // follow their neighbors. A renamed or reordered boundary requires review.
+    const offsets = [0,
+        ui.indexOf('bun run test:assistant-agent-transcript'),
+        ui.indexOf('npm run test:assistant-toast'),
+        ui.indexOf('node scripts/test-assistant-sidebar-continuity.mjs --row-hover-actions'),
+        ui.length]
+    if (new Set(ui).size !== ui.length || offsets.some((offset, i) => i > 0 && offset <= offsets[i - 1])) {
+        throw new Error('Review Preview behavior shard boundaries against the serial suite')
+    }
+    const lane = ui.slice(offsets[index], offsets[index + 1])
+    if (index === 0) return [[lane, headless]]
+    if (index === previewShards.length - 1) return [[lane], [exclusive]]
+    return [[lane]]
 }
 
 function run(check) {
@@ -35,7 +53,7 @@ function run(check) {
 }
 
 async function runPlan(plan) {
-    for (const lanes of plan) {
+    for (const [index, lanes] of plan.entries()) {
         const phaseStart = performance.now()
         let failed = false
         const results = await Promise.allSettled(lanes.map(async lane => {
@@ -50,7 +68,7 @@ async function runPlan(plan) {
             }
         }))
         if (hosted) {
-            const phase = lanes.length === 1 ? 'exclusive' : 'parallel'
+            const phase = lanes.length > 1 ? 'parallel' : index === 0 ? 'serial' : 'exclusive'
             console.log(`Preview timing: ${phase} behavior checks - ${Math.round(performance.now() - phaseStart)} ms`)
         }
         const failure = results.find(result => result.status === 'rejected')
@@ -58,4 +76,8 @@ async function runPlan(plan) {
     }
 }
 
-await runPlan(previewPlan(hosted))
+if (import.meta.main) {
+    const shard = hosted ? process.env.ZYRA_PREVIEW_BEHAVIOR_SHARD : undefined
+    await runPlan(previewPlan(hosted, shard))
+    if (shard) console.log(`Preview shard complete: ${shard}`)
+}

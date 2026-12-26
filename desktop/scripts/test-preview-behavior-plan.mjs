@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { previewPlan, previewShards } from './run-dev-preview-behavior.mjs'
 
 const { scripts } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 
@@ -25,4 +26,26 @@ for (const suite of ['test:chat-interactions', 'test:assistant-steering', 'test:
     'test:assistant-agent-chat', 'test:assistant-sidebar-stability', 'test:tool-disclosure', 'test:ui-repair']) {
     for (const check of commands(suite)) assert.ok(seen.has(check), `Preview lost ${suite} check: ${check}`)
 }
-console.log(`Verified ${checks.length} distinct Preview behavior checks.`)
+
+const serial = scripts['test:dev-preview-behavior:serial'].split(' && ')
+assert.equal(scripts['test:dev-preview-behavior'], 'node scripts/run-dev-preview-behavior.mjs')
+assert.deepEqual(previewPlan(false), [[serial]], 'Local behavior stays serial')
+assert.deepEqual(previewPlan(false, 'checks-1'), [[serial]], 'A local environment variable must never reduce coverage')
+const [[ui, headless], [exclusive]] = previewPlan(true)
+const plans = previewShards.map(shard => previewPlan(true, shard))
+assert.deepEqual(plans.flat(3).sort(), [...serial].sort(), 'All fixed commands and modes must run exactly once')
+assert.deepEqual(plans.map(plan => plan[0][0]).flat(), ui, 'UI commands remain in order, one UI lane per runner')
+assert.deepEqual(plans[0][0][1], headless)
+assert.deepEqual(plans.at(-1)[1], [exclusive], 'Focus, latency, motion and process probes must run alone')
+assert.deepEqual(exclusive, serial.filter(check => /focus|markdown-scroll|mobile-startup|test-chat-display|manual-update-latency/.test(check)))
+for (const shard of ['', 'package', 'checks-0', 'checks-5', 'checks-1 extra']) {
+    assert.throws(() => previewPlan(true, shard), /Invalid Preview behavior shard/)
+}
+const [first, second] = plans.slice(1).map(plan => plan[0][0][0])
+for (const changed of [serial.filter(check => check !== first), [...serial, first],
+    serial.map(check => check === first ? second : check === second ? first : check)]) {
+    assert.throws(() => previewPlan(true, 'checks-1', changed), /Preview behavior shard boundaries/)
+}
+const unknown = 'npm run test:future-ui-surface'
+assert.equal(previewPlan(true, 'checks-1', [unknown, ...serial])[0][0][0], unknown)
+console.log(`Verified ${checks.length} distinct Preview behavior checks across ${plans.length} hosted shards.`)

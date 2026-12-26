@@ -410,6 +410,11 @@ function readAssistantMeta(db: SqlDatabase): SnapshotMeta {
     }
 }
 
+// The same whitespace as String.trim(). SQLite's default TRIM only strips
+// ASCII spaces. GLOB stops at the first visible character without making a
+// trimmed copy of a potentially multi-megabyte message in SQLite's heap.
+const NONBLANK_TITLE_PROMPT = '*[^\t-\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*'
+
 function readTitlePrompts(db: SqlDatabase, sessions: AssistantSession[]): Map<string, string> {
     const titles = new Map<string, string>()
     const ids = sessions.filter(session => isDefaultSessionTitle(session.title)).map(session => session.id)
@@ -417,13 +422,29 @@ function readTitlePrompts(db: SqlDatabase, sessions: AssistantSession[]): Map<st
     const batchSize = 500
     for (let start = 0; start < ids.length; start += batchSize) {
         const batch = ids.slice(start, start + batchSize)
+        // Seek the first usable prompt on each thread. Compare only those
+        // keys across the session, then fetch the winning body without a
+        // text-bearing sort. Keep the whole prompt for attachment-only titles.
         const rows = db.exec(`
-            SELECT assistant_threads.session_id, assistant_messages.text
-            FROM assistant_messages
-            INNER JOIN assistant_threads ON assistant_threads.id = assistant_messages.thread_id
-            WHERE assistant_messages.role = 'user'
-              AND assistant_threads.session_id IN (${batch.map(() => '?').join(',')})
-            ORDER BY assistant_threads.session_id ASC, assistant_messages.created_at ASC, assistant_messages.id ASC
+            SELECT sessions.id, assistant_messages.text
+            FROM assistant_sessions AS sessions
+            JOIN assistant_messages ON assistant_messages.rowid = (
+                SELECT candidate.rowid
+                FROM assistant_threads AS threads
+                JOIN assistant_messages AS candidate ON candidate.rowid = (
+                    SELECT prompt.rowid
+                    FROM assistant_messages AS prompt
+                    WHERE prompt.thread_id = threads.id
+                      AND prompt.role = 'user'
+                      AND prompt.text GLOB '${NONBLANK_TITLE_PROMPT}'
+                    ORDER BY prompt.created_at, prompt.id
+                    LIMIT 1
+                )
+                WHERE threads.session_id = sessions.id
+                ORDER BY candidate.created_at, candidate.id
+                LIMIT 1
+            )
+            WHERE sessions.id IN (${batch.map(() => '?').join(',')})
         `, batch)[0]?.values || []
 
         for (const row of rows) {

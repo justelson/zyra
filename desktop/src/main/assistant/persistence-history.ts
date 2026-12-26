@@ -180,12 +180,11 @@ function historyRangeExceedsBudget(
     lower: AssistantTimelineOrderKey,
     upper: AssistantTimelineOrderKey | null,
     maxRecords: number,
-    maxCharacters: number
+    maxCharacters: number,
+    used = { records: 0, characters: 0 }
 ): boolean {
-    let records = 0
-    let characters = 0
     for (const [table, kind, characterExpression] of HISTORY_COST_COLUMNS) {
-        const remainingRecordBudget = maxRecords - records
+        const remainingRecordBudget = maxRecords - used.records
         if (remainingRecordBudget < 0) return true
         const range = keyRangeSql(kind, lower, upper)
         const rows = db.exec(`SELECT ${characterExpression} FROM ${table} WHERE thread_id = ?${range.sql} LIMIT ?`, [
@@ -193,11 +192,11 @@ function historyRangeExceedsBudget(
             ...range.params,
             remainingRecordBudget + 1
         ])[0]?.values || []
-        records += rows.length
-        if (records > maxRecords) return true
+        used.records += rows.length
+        if (used.records > maxRecords) return true
         for (const row of rows) {
-            characters += toNumber(row[0])
-            if (characters > maxCharacters) return true
+            used.characters += toNumber(row[0])
+            if (used.characters > maxCharacters) return true
         }
     }
     return false
@@ -273,7 +272,8 @@ function readForwardAssistantHistoryPage(
     lower: AssistantTimelineOrderKey,
     turnLimit: number,
     maxRecords: number,
-    maxCharacters: number
+    maxCharacters: number,
+    checkedFirstTurn?: { upper: AssistantTimelineOrderKey | null; records: number; characters: number }
 ): AssistantHistoryPage {
     const boundaryRows = db.exec(`SELECT id, timeline_sequence, created_at FROM assistant_messages WHERE thread_id = ? AND role = 'user' AND ${USER_TURN_BOUNDARY_SQL} AND (created_at, COALESCE(timeline_sequence, -1), 0, id) >= (?, ?, ?, ?) ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC LIMIT ?`, [threadId, ...tupleValues(lower), turnLimit + 1])[0]?.values || []
     const boundaries = boundaryRows.map(historyBoundaryKey)
@@ -305,10 +305,18 @@ function readForwardAssistantHistoryPage(
     const pageLower = boundaries[0]!
     let selectedTurnCount = 1
     const availableTurns = Math.min(turnLimit, boundaries.length)
+    // Charge adjacent ranges once. Reuse a search preflight only if its next
+    // boundary is still current. Ordinary paging keeps its first turn whole.
+    const checked = checkedFirstTurn?.upper && boundaries[1]
+        && compareAssistantTimelineOrderKeys(checkedFirstTurn.upper, boundaries[1]) === 0 ? checkedFirstTurn : null
+    const used = checked ?? { records: 0, characters: 0 }
+    let probeLower = checked?.upper ?? pageLower
     for (let count = 2; count <= availableTurns; count += 1) {
         const candidateUpper = boundaries[count] ?? null
-        if (historyRangeExceedsBudget(db, threadId, pageLower, candidateUpper, maxRecords, maxCharacters)) break
+        if (historyRangeExceedsBudget(db, threadId, probeLower, candidateUpper, maxRecords, maxCharacters, used)) break
         selectedTurnCount = count
+        if (!candidateUpper) break
+        probeLower = candidateUpper
     }
     const pageUpper = boundaries[selectedTurnCount] ?? null
     return {
@@ -551,13 +559,15 @@ export function readAssistantHistoryAroundMessage(
             LIMIT 1
         `, [threadId, ...tupleValues(lower)])[0]?.values?.[0]
         const firstUpper = nextBoundaryRow ? historyBoundaryKey(nextBoundaryRow) : null
+        const checkedFirstTurn = { upper: firstUpper, records: 0, characters: 0 }
         if (historyRangeExceedsBudget(
             db,
             threadId,
             lower,
             firstUpper,
             ASSISTANT_HISTORY_PAGE_MAX_RECORDS,
-            ASSISTANT_HISTORY_PAGE_MAX_CHARACTERS
+            ASSISTANT_HISTORY_PAGE_MAX_CHARACTERS,
+            checkedFirstTurn
         )) {
             return { messageId, page: readAssistantTargetOnlyPage(db, threadId, messageId, lower, firstUpper) }
         }
@@ -567,7 +577,8 @@ export function readAssistantHistoryAroundMessage(
             lower,
             turnLimit,
             ASSISTANT_HISTORY_PAGE_MAX_RECORDS,
-            ASSISTANT_HISTORY_PAGE_MAX_CHARACTERS
+            ASSISTANT_HISTORY_PAGE_MAX_CHARACTERS,
+            checkedFirstTurn
         )
         return {
             messageId,

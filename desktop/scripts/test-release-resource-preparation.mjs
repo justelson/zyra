@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import fs, { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -78,7 +79,34 @@ test('concurrent source staging preserves metadata, file contents and empty fold
     for (let index = 0; index < 9; index++) {
         await writeFile(path.join(source, 'src', 'nested', index + '.mjs'), String(index), { mode: 0o755 })
     }
-    for (const entry of [...directories, ...RUNTIME_METADATA_FILES]) await copyRuntimeTree(source, output, entry, 4)
+    // Hold the first group at the copy boundary. A serial implementation
+    // cannot release the barrier, even on a fast local filesystem.
+    const copy = fs.copyFile
+    const barrier = Promise.withResolvers()
+    let active = 0, peak = 0
+    const timeout = setTimeout(() => barrier.resolve(), 3000)
+    const mock = t.mock.method(fs, 'copyFile', async (...args) => {
+        peak = Math.max(peak, ++active)
+        if (active === 4) barrier.resolve()
+        try {
+            await barrier.promise
+            return await copy(...args)
+        } finally {
+            active--
+        }
+    })
+    syncBuiltinESMExports()
+    try {
+        await copyRuntimeTree(source, output, 'src', 4)
+    } finally {
+        clearTimeout(timeout)
+        mock.mock.restore()
+        syncBuiltinESMExports()
+    }
+    assert.equal(peak, 4, 'the source copy obeys the requested parallelism')
+    for (const entry of [...directories, ...RUNTIME_METADATA_FILES]) {
+        if (entry !== 'src') await copyRuntimeTree(source, output, entry, 4)
+    }
     const original = await buildRuntimeManifest(source, 1)
     assert.equal(original.sourceFiles.length, RUNTIME_METADATA_FILES.length + 9)
     assert.deepEqual(await buildRuntimeManifest(output, 4), original)

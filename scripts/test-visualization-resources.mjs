@@ -231,16 +231,24 @@ try {
   check(() => assert.equal(afterProcessRace.latestVersion, 5));
   check(() => assert.ok(!rootEntries.includes('.write-lock')));
   check(() => assert.ok(!resourceEntries.some(name => name.endsWith('.tmp'))));
-  // A known dead owner is recoverable after the grace period; only uncommitted artifacts are removed.
-  const deadPid = await new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ['-e', 'console.log(process.pid)'], { stdio: ['ignore', 'pipe', 'pipe'] });
-    let output = ''; child.stdout.on('data', data => { output += data; }); child.on('error', reject);
-    child.on('exit', code => code === 0 ? resolve(Number(output.trim())) : reject(new Error('PID fixture failed')));
-  });
   const crashedLock = path.join(cwd, '.zyra', 'visualizations', '.write-lock'); await mkdir(crashedLock);
-  // Inject failures only at lock acquisition or the contested owner read.
   const ownerFile = path.join(crashedLock, 'owner.json');
   const liveOwner = JSON.stringify({ pid: process.pid, token: randomUUID(), createdAt: '2020-01-01T00:00:00.000Z' });
+  // A terminated child's PID can be recycled before the store probes it.
+  // Stub only the synthetic owner's liveness check, never a live writer's.
+  async function withDeadOwner(run) {
+    const pid = Number.MAX_SAFE_INTEGER;
+    await writeFile(ownerFile, JSON.stringify({ pid, token: randomUUID(), createdAt: '2020-01-01T00:00:00.000Z' }));
+    const original = process.kill;
+    process.kill = (target, signal) => {
+      if (target !== pid) return original.call(process, target, signal);
+      assert.equal(signal, 0);
+      throw Object.assign(new Error('No such fixture process'), { code: 'ESRCH' });
+    };
+    try { return await run(); }
+    finally { process.kill = original; syncBuiltinESMExports(); }
+  }
+  // Inject failures only at lock acquisition or the contested owner read.
   const denied = Object.assign(new Error('Windows delete-pending owner'), { code: 'EPERM', errno: -4048, syscall: 'open', path: ownerFile });
   const ioError = Object.assign(new Error('Owner read failed'), { code: 'EIO', syscall: 'open', path: ownerFile });
   async function withLockFault(operation, inject) {
@@ -262,6 +270,22 @@ try {
     check(() => assert.equal(attempts, fault.code === 'EPERM' ? 6 : 1, 'only temporary access failures get bounded retries'));
     assert.equal(await readFile(ownerFile, 'utf8'), liveOwner);
   }
+  // Swap one checked path during the failed open. Both entries must be
+  // validated again before retrying, even if owner.json is still reachable.
+  for (const entry of [crashedLock, ownerFile]) {
+    const originalEntry = path.join(temporary, 'parked-' + path.basename(entry));
+    await rejection(() => withLockFault('open', async attempt => {
+      assert.equal(attempt, 1, 'an unsafe replacement must never be opened');
+      await rename(entry, originalEntry);
+      if (entry === crashedLock) await symlink(originalEntry, entry, process.platform === 'win32' ? 'junction' : 'dir');
+      else await mkdir(entry);
+      throw denied;
+    }), error => error.message === `Unsafe visualization path: ${entry}`);
+    if (entry === crashedLock) await fs.unlink(entry);
+    else await fs.rmdir(entry);
+    await rename(originalEntry, entry);
+    assert.equal(await readFile(ownerFile, 'utf8'), liveOwner);
+  }
   // The holder releases between lstat and open. The next writer must acquire a fresh lock.
   const retry = await withLockFault('open', async attempt => {
     assert.equal(attempt, 1);
@@ -273,20 +297,23 @@ try {
   check(() => assert.equal(acquired.latestVersion, 1));
   await mkdir(crashedLock);
   // A new owner appears during the second probe of a stale lock. Never reap it.
-  await writeFile(ownerFile, JSON.stringify({ pid: deadPid, token: randomUUID(), createdAt: '2020-01-01T00:00:00.000Z' }));
-  await rejection(() => withLockFault('open', async attempt => {
-    if (attempt === 2) { await writeFile(ownerFile, liveOwner); throw denied; }
+  await rejection(() => withDeadOwner(() => withLockFault('open', async attempt => {
+    if (attempt === 2) {
+      assert.ok((await readdir(crashedLock)).includes('.reaping'), 'the first probe claimed the dead owner');
+      await writeFile(ownerFile, liveOwner);
+      throw denied;
+    }
     if (attempt === 4) throw ioError;
-  }), error => error === ioError);
+  })), error => error === ioError);
   assert.equal(await readFile(ownerFile, 'utf8'), liveOwner);
   const remainingLockEntries = await readdir(crashedLock);
   check(() => assert.deepEqual(remainingLockEntries, ['owner.json'], 'losing reaper drops its claim and preserves the new writer'));
-  await writeFile(path.join(crashedLock, 'owner.json'), JSON.stringify({ pid: deadPid, token: randomUUID(), createdAt: '2020-01-01T00:00:00.000Z' }));
+  // A known dead owner is recoverable after the grace period; only uncommitted artifacts are removed.
   const orphanSource = path.join(path.dirname(sourcePath), 'v6.html'); await writeFile(orphanSource, '<p>Uncommitted</p>');
   const orphanTemporary = path.join(path.dirname(sourcePath), `.resource-${randomUUID()}.tmp`); await writeFile(orphanTemporary, '{}');
   const incompleteId = randomUUID(), incompleteDirectory = path.join(cwd, '.zyra', 'visualizations', incompleteId);
   await mkdir(incompleteDirectory); await writeFile(path.join(incompleteDirectory, 'v1.html'), '<p>Uncommitted create</p>');
-  await store.create({ ...input, title: 'After crash' });
+  await withDeadOwner(() => store.create({ ...input, title: 'After crash' }));
   await rejection(() => readFile(orphanSource), /ENOENT/);
   await rejection(() => readFile(orphanTemporary), /ENOENT/);
   await rejection(() => readFile(path.join(incompleteDirectory, 'v1.html')), /ENOENT/);

@@ -1,4 +1,4 @@
-import { randomUUID as nodeRandomUUID } from "node:crypto";
+import { createHash, randomUUID as nodeRandomUUID } from "node:crypto";
 import { mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import {
@@ -219,19 +219,31 @@ export class ProductAnalyticsClient {
     }
   }
 
+  usesSharedConsent() {
+    return this.preferencePath !== this.configPath && this.config.enabledSource !== "environment";
+  }
+
   capture(event, properties = {}) {
     if (!this.acceptingCaptures) return Promise.resolve(false);
+    const capturedAt = this.now();
+    if (this.hasFreshInactiveConfig(capturedAt.getTime())) return Promise.resolve(false);
+    // A flush can hold the operation queue across an entire consent cycle.
+    // Start the revision read at submission, before waiting for that flush.
+    const revision = this.config.enabledSource === "environment" ? null : fileRevision(this.preferencePath).catch(() => undefined);
     return this.runExclusive(async () => {
+      const expected = await revision;
       await this.initialize();
       await this.refreshPersistedConfiguration();
       if (!this.config.active || !this.installationId) return false;
+      if (this.config.enabledSource !== "environment" && expected !== this.preferenceRevision) return false;
       const sanitized = sanitizeAnalyticsEvent({ event, properties }, this.commonProperties());
       if (!sanitized) return false;
+      const scope = this.usesSharedConsent() && this.preferenceRevision ? consentScope(this.preferenceRevision) : "";
       const entry = {
-        id: `${this.clientId}:${++this.eventSequence}`,
+        id: `${scope}${this.clientId}:${++this.eventSequence}`,
         event: sanitized.event,
         properties: sanitized.properties,
-        timestamp: this.now().toISOString(),
+        timestamp: capturedAt.toISOString(),
       };
       const captureGeneration = this.cancellationGeneration;
       const persisted = await this.withQueueLock(async () => {
@@ -296,10 +308,15 @@ export class ProductAnalyticsClient {
     }
   }
 
+  hasFreshInactiveConfig(nowMs) {
+    return !this.config.active && this.config.reason !== "not_initialized"
+      && nowMs - this.lastConfigurationRefreshAtMs < this.inactiveRefreshIntervalMs;
+  }
+
   async refreshPersistedConfiguration({ queueLockHeld = false, force = false } = {}) {
     if (this.config.enabledSource === "environment") return;
     const nowMs = this.now().getTime();
-    if (!force && !this.config.active && nowMs - this.lastConfigurationRefreshAtMs < this.inactiveRefreshIntervalMs) return;
+    if (!force && this.hasFreshInactiveConfig(nowMs)) return;
     this.lastConfigurationRefreshAtMs = nowMs;
     const refreshGeneration = this.cancellationGeneration;
     const persistedConfig = await this.readResolvedPersistedConfiguration();
@@ -308,7 +325,8 @@ export class ProductAnalyticsClient {
     const next = persistedConfig.invalid
       ? disabledConfig("config_invalid", "persisted")
       : resolveAnalyticsConfig({ env: this.configurationEnvironment(), persisted: persistedConfig.value });
-    const changed = !this.config.active || this.preferenceRevision !== revision;
+    const wasActive = this.config.active;
+    const changed = !wasActive || this.preferenceRevision !== revision;
     if (next.active && changed && !queueLockHeld) {
       if (!this.installationId) this.installationId = await this.readOrCreateInstallationId();
       // Re-read after acquiring the lock. Consent may have changed again.
@@ -320,7 +338,9 @@ export class ProductAnalyticsClient {
       this.cancellationGeneration += 1;
       this.activeFlushController?.abort();
       this.clearScheduledFlush();
-      await this.clearInactiveQueue({ queueLockHeld, forceLock: !queueLockHeld });
+      // A transition off must wait for prior writers. An already inactive
+      // client can skip lock creation when there is no queue to clean up.
+      await this.clearInactiveQueue({ queueLockHeld, forceLock: wasActive });
       return;
     }
     if (changed) {
@@ -427,12 +447,18 @@ export class ProductAnalyticsClient {
   async readQueueUnlocked() {
     // Desktop and CLI can share consent without sharing a queue. A dormant
     // queue predating the current opt-in must never be hydrated or re-claimed.
-    if (this.preferencePath !== this.configPath && this.config.enabledSource !== "environment") {
+    let scope;
+    let ambiguousLegacy = false;
+    if (this.usesSharedConsent()) {
       const preference = await fileStats(this.preferencePath);
       const queue = await fileStats(this.queuePath);
-      if (preference && queue && queue.mtimeNs <= preference.mtimeNs) {
-        await rm(this.queuePath, { force: true });
-        return [];
+      if (preference && queue) {
+        if (queue.mtimeNs < preference.mtimeNs) {
+          await rm(this.queuePath, { force: true });
+          return [];
+        }
+        scope = consentScope(statRevision(preference));
+        ambiguousLegacy = queue.mtimeNs === preference.mtimeNs;
       }
     }
     const stored = await readJsonFile(this.queuePath, MAX_QUEUE_FILE_BYTES);
@@ -440,6 +466,9 @@ export class ProductAnalyticsClient {
     const nowMs = this.now().getTime();
     return stored.events.slice(-this.maxQueueSize).flatMap((entry) => {
       if (!isRecord(entry) || typeof entry.event !== "string" || typeof entry.timestamp !== "string") return [];
+      if (typeof entry.id === "string" && entry.id.startsWith("consent:")) {
+        if (!scope || !entry.id.startsWith(scope)) return [];
+      } else if (ambiguousLegacy) return [];
       const timestampMs = Date.parse(entry.timestamp);
       if (!Number.isFinite(timestampMs) || timestampMs - nowMs > MAX_FUTURE_CLOCK_SKEW_MS || nowMs - timestampMs > this.maxEventAgeMs) return [];
       const sanitized = sanitizeAnalyticsEvent({
@@ -807,9 +836,18 @@ async function fileStats(filePath) {
   }
 }
 
-async function fileRevision(filePath) {
-  const info = await fileStats(filePath);
+function statRevision(info) {
   return info ? `${info.ino}:${info.ctimeNs}:${info.mtimeNs}` : null;
+}
+
+async function fileRevision(filePath) {
+  return statRevision(await fileStats(filePath));
+}
+
+// Queue IDs stay local. A scope lets a restarted client distinguish a new
+// event from older rows even when both files have the same timestamp.
+function consentScope(revision) {
+  return `consent:${createHash("sha256").update(revision).digest("hex")}:`;
 }
 
 async function readConfigFile(filePath) {

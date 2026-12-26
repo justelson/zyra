@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -47,10 +47,14 @@ try {
   await testOptOutDoesNotBlockOnQueueCleanup();
   await testReenableAfterFailedQueueCleanup();
   await testConsentAcrossClients();
+  await testCaptureBeforeFirstConsent();
+  await testCaptureBehindFlush();
+  await testTiedQueueAndConsentTimestamps();
   await testOptInLosesToNewOptOut();
   await testMissedConsentCycle();
   await testOptOutBetweenReadAndPublish();
   await testEnvironmentOptOutPurgesQueue();
+  await testEnvironmentOverrideDoesNotScopeNewRows();
   await testSharedConsentChangesDuringQueueCleanup();
   await testOptOutWhileCaptureWaitsForQueueLock();
   await testPersistedToggleAndRedactedStatus();
@@ -202,8 +206,10 @@ async function testDisabledIsInert() {
   const storageDirectory = path.join(parentDirectory, "analytics-state");
   let calls = 0;
   let timers = 0;
+  let now = Date.now();
   const client = createProductAnalytics(clientOptions(storageDirectory, {
     env: {},
+    now: () => new Date(now),
     setTimer: (...args) => { timers += 1; return setTimeout(...args); },
     transport: async () => { calls += 1; return { ok: true, retryable: false }; },
   }));
@@ -211,10 +217,13 @@ async function testDisabledIsInert() {
   assert.equal(client.status().enabled, false);
   assert.equal(client.status().preferenceSet, false);
   assert.equal(await client.capture("zyra_v1_cli", { action: "startup" }), false);
+  now += 1_050;
+  assert.equal(await client.capture("zyra_v1_cli", { action: "startup" }), false);
+  await client.refreshStatus();
   assert.equal(await client.flush(), true);
   assert.equal(calls, 0);
   assert.equal(timers, 0);
-  await assert.rejects(readFile(storageDirectory, "utf8"));
+  await assert.rejects(stat(storageDirectory), { code: "ENOENT" }, "refresh must not create state just to lock a missing queue");
 
   const unconfiguredDirectory = path.join(parentDirectory, "unconfigured-state");
   let unconfiguredCalls = 0;
@@ -686,6 +695,95 @@ async function testConsentAcrossClients() {
   }
 }
 
+async function testCaptureBeforeFirstConsent() {
+  const storageDirectory = await temporaryDirectory("first-consent");
+  const locked = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const sent = [];
+  let now = Date.now();
+  const client = createProductAnalytics(clientOptions(storageDirectory, {
+    env: VALID_ENV,
+    preferencePath: path.join(storageDirectory, "consent.json"),
+    requireExplicitPreference: true,
+    now: () => new Date(now),
+    sleep: () => { locked.resolve(); return release.promise; },
+    transport: async ({ payload }) => {
+      sent.push(...payload.batch.map((entry) => entry.properties.outcome));
+      return { ok: true };
+    },
+  }));
+  await client.initialize();
+  await writeFile(client.queueLockPath, "held");
+  const enabling = client.updateEnabled(true);
+  await locked.promise;
+  now += 1_050; // The inactive refresh cache has expired.
+  const before = client.capture("zyra_v1_cli", { action: "startup", outcome: "started" });
+  await rm(client.queueLockPath);
+  release.resolve();
+  assert.equal((await enabling).enabled, true);
+  const accepted = await before;
+  assert.equal(await client.capture("zyra_v1_cli", { action: "startup", outcome: "completed" }), true);
+  await client.flush();
+  assert.deepEqual(sent, ["completed"], "a delayed capture cannot borrow the first opt-in");
+  assert.equal(accepted, false);
+}
+
+async function testCaptureBehindFlush() {
+  for (const sharedQueue of [true, false]) {
+    const { client, create, sent } = await consentFixture();
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const flushing = create({ transport: async () => {
+      entered.resolve();
+      await release.promise;
+      return { ok: true };
+    } });
+    const sibling = sharedQueue ? client : create({ storageDirectory: path.join(client.storageDirectory, "other") });
+    const pending = flushing.flush();
+    await entered.promise;
+    const before = flushing.capture("zyra_v1_cli", { action: "startup", outcome: "started" });
+    assert.equal((await sibling.updateEnabled(false)).enabled, false);
+    const during = flushing.capture("zyra_v1_cli", { action: "startup", outcome: "started" });
+    assert.equal((await sibling.updateEnabled(true)).enabled, true);
+    const after = flushing.capture("zyra_v1_cli", { action: "startup", outcome: "completed" });
+    release.resolve();
+    await pending;
+    const accepted = await Promise.all([before, during, after]);
+    await client.flush();
+    assert.deepEqual(sent, ["completed"], "new consent never covers captures waiting behind an old flush");
+    assert.deepEqual(accepted, [false, false, true]);
+  }
+}
+
+async function testTiedQueueAndConsentTimestamps() {
+  const { client, create, sent } = await consentFixture();
+  // Simulate a coarse clock without relying on actual disk or timer precision.
+  const instant = new Date((Math.floor(Date.now() / 1_000) - 60) * 1_000);
+  await utimes(client.preferencePath, instant, instant);
+  await client.refreshStatus();
+  assert.equal(await client.capture("zyra_v1_cli", { action: "startup", outcome: "completed" }), true);
+  const queue = JSON.parse(await readFile(client.queuePath, "utf8"));
+  const fresh = queue.events.at(-1);
+  const legacy = { ...fresh, id: "legacy:uncertain", properties: { action: "startup", outcome: "started" } };
+  queue.events.push(legacy);
+  await writeFile(client.queuePath, JSON.stringify(queue));
+  await utimes(client.queuePath, instant, instant);
+  assert.equal((await stat(client.queuePath)).mtimeMs, (await stat(client.preferencePath)).mtimeMs);
+  let outbound;
+  await create({ transport: async ({ payload }) => { outbound = payload; return { ok: true }; } }).flush();
+  assert.deepEqual(outbound.batch.map((entry) => entry.properties.outcome), ["completed"],
+    "a tied clock can only preserve rows proven to belong to current consent");
+  assert.ok(!JSON.stringify(outbound).includes(fresh.id), "the local queue ID must stay out of requests");
+
+  // A rewrite can make a stale snapshot look newer than its consent.
+  const newer = new Date(instant.getTime() + 1_000);
+  await utimes(client.preferencePath, newer, newer);
+  const currentLegacy = { ...legacy, id: "legacy:current", timestamp: new Date().toISOString() };
+  await writeFile(client.queuePath, JSON.stringify({ schemaVersion: 1, events: [fresh, currentLegacy] }));
+  await create().flush();
+  assert.deepEqual(sent, ["started"], "legacy rows still use modification time, scoped rows must match the current consent");
+}
+
 async function testOptInLosesToNewOptOut() {
   const { client, create } = await consentFixture();
   const sibling = create({ sleep: async () => {
@@ -710,6 +808,19 @@ async function testEnvironmentOptOutPurgesQueue() {
   await assert.rejects(stat(client.queuePath), { code: "ENOENT" });
   await create().flush();
   assert.deepEqual(sent, [], "lifting the override cannot send old events");
+}
+
+async function testEnvironmentOverrideDoesNotScopeNewRows() {
+  const { client, create, sent } = await consentFixture();
+  const env = { ...VALID_ENV, ZYRA_ANALYTICS_ENABLED: undefined };
+  const options = { storageDirectory: path.join(client.storageDirectory, "environment"), env, requireExplicitPreference: false };
+  const overridden = create(options);
+  assert.equal((await overridden.refreshStatus()).enabledSource, "persisted");
+  env.ZYRA_ANALYTICS_ENABLED = "1";
+  assert.equal(await overridden.capture("zyra_v1_cli", { action: "startup", outcome: "completed" }), true);
+  assert.equal(overridden.status().enabledSource, "environment");
+  await create(options).flush();
+  assert.deepEqual(sent, ["completed"], "environment captures must survive a restart without depending on a local preference");
 }
 
 async function testOptOutBetweenReadAndPublish() {

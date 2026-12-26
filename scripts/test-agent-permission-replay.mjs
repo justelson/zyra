@@ -62,6 +62,8 @@ async function replay(fixture, sessionKey, scenario, index) {
     asked.push(tool);
     const receipt = await request('user_input.respond', { requestId, answers: { decision }, deferContinuation: true });
     assert.equal(receipt.permissionDecision, receipts[decision], 'bridge receipt for ' + tool);
+    assert.equal(receipt.cancelled, false, 'an explicit answer is not a cancellation');
+    assert.equal(receipt.answers?.decision, decision, 'the receipt echoes the submitted answer');
     deadline = Date.now() + 45_000;
   }
   await pending;
@@ -89,7 +91,8 @@ function assertReplay(turn, frames, scenario, submitted, expectedCommand) {
   assert.equal(turn.filter(row => row.role === 'assistant' && row.content.some(part => part.text === 'Hello')).length, 1);
   const results = turn.filter(row => row.role === 'toolResult');
   assert.deepEqual(results.map(result => result.toolName).sort(), ['bash', 'edit']);
-  assert.equal(wire[1].outputs.length, calls.length, 'one output per tool on the continuation');
+  assert.deepEqual(wire[1].outputs.map(row => row.id), results.map(row => row.toolCallId.split('|')[0]),
+    'the continuation preserves persisted output identities even when both decisions match');
   for (const result of results) {
     const call = calls.find(entry => entry.name === result.toolName);
     assert.equal(result.toolCallId, call.id, 'persisted result belongs to its call');

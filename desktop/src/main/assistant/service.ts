@@ -5016,8 +5016,12 @@ export function findSupersededCanonicalMessageIds(
     legacyIds: string[]
 ): string[] {
     const canonicalIds = new Set(canonical.map((message) => message.id))
-    const legacyIdSet = new Set(legacyIds)
-    const replayDuplicateIds = projectedReplayIds([...existing, ...canonical])
+    const legacyIdSet = new Set(unambiguousMessageRemovals(existing, legacyIds))
+    // A confirmed legacy entry ID and its replacement describe a single
+    // reply. Do not count the obsolete ID as a competing same-tick answer.
+    const retained = existing.filter(message => message.role !== 'assistant'
+        || !legacyIdSet.has(message.id) || canonicalIds.has(message.id))
+    const replayDuplicateIds = projectedReplayIds([...retained, ...canonical])
     const removed = existing.flatMap(message => !canonicalIds.has(message.id) &&
         (legacyIdSet.has(message.id) || replayDuplicateIds.has(message.id)) ? [message.id] : [])
     return unambiguousMessageRemovals(existing, removed)

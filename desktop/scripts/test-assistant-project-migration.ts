@@ -318,6 +318,40 @@ async function testInitialFolderFacadeGuards(): Promise<void> {
         assert.equal(created.folders.length, 2, 'a sibling sharing an internal path prefix is still a valid user folder')
         assert.equal((await persistence.listProjects()).candidates.find((candidate) => candidate.id === safeCandidate.id)?.projectId, created.id)
         projectId = created.id
+
+        const discovery = join(fixtureRoot, 'facade-discovery')
+        const first = join(discovery, 'first')
+        mkdirSync(first, { recursive: true })
+        const db = (persistence as unknown as { db: SqlDatabase }).db
+        const exec = db.exec
+        let candidateReads = 0
+        db.exec = (sql, params) => {
+            if (/FROM\s+assistant_project_candidates\b/i.test(sql)) candidateReads += 1
+            return exec.call(db, sql, params)
+        }
+        try {
+            const initial = await persistence.listProjects([discovery])
+            assert.equal(candidateReads, 1, 'discovery maps its candidate list only once')
+            const found = initial.candidates.find(candidate => candidate.path === first)
+            assert.ok(found)
+            await persistence.dismissProjectCandidate({ candidateId: found.id })
+            const second = join(discovery, 'second')
+            mkdirSync(second)
+            const refreshed = await persistence.listProjects([discovery])
+            assert.equal(candidateReads, 2)
+            assert.equal(refreshed.candidates.find(candidate => candidate.path === first)?.status, 'dismissed')
+            assert.equal(refreshed.candidates.find(candidate => candidate.path === second)?.status, 'pending')
+            assert.equal(refreshed.candidates.find(candidate => candidate.id === safeCandidate.id)?.projectId, created.id)
+            assert.deepEqual(await persistence.listProjects(), refreshed, 'a plain read preserves all candidates in catalog order')
+            assert.equal(candidateReads, 3)
+            db.run(`CREATE TRIGGER reject_refresh BEFORE INSERT ON assistant_project_candidates
+                BEGIN SELECT RAISE(ABORT, 'blocked refresh'); END`)
+            await assert.rejects(persistence.listProjects([discovery]), /blocked refresh/)
+            db.run('DROP TRIGGER reject_refresh')
+            assert.deepEqual(await persistence.listProjects(), refreshed, 'a failed refresh leaves the catalog intact')
+        } finally {
+            db.exec = exec
+        }
     } finally {
         await persistence.close()
     }

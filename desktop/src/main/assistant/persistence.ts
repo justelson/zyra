@@ -48,7 +48,6 @@ import {
     canonicalAssistantFolderKey,
     createAssistantChatScopeForProject,
     createAssistantProject,
-    detectAssistantProjectCandidates,
     dismissAssistantProjectCandidate,
     ensureAssistantProjectHomeDirectories,
     ensureLegacyAssistantProjectForFolder,
@@ -56,6 +55,7 @@ import {
     isAssistantPathInsideRoot,
     migrateLegacyAssistantProjects,
     readAssistantProjectCatalog,
+    refreshAssistantProjectCandidates,
     removeAssistantProjectFolder,
     updateAssistantProject
 } from './assistant-project-persistence'
@@ -240,7 +240,7 @@ export class AssistantPersistence {
         await this.ensureInitialized()
         return this.enqueue(() => {
             if (discoveryRoots.length > 0) {
-                detectAssistantProjectCandidates(
+                refreshAssistantProjectCandidates(
                     this.requireDb(),
                     discoveryRoots,
                     undefined,

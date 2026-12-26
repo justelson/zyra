@@ -307,16 +307,22 @@ function readForwardAssistantHistoryPage(
     const availableTurns = Math.min(turnLimit, boundaries.length)
     // Charge adjacent ranges once. Reuse a search preflight only if its next
     // boundary is still current. Ordinary paging keeps its first turn whole.
-    const checked = checkedFirstTurn?.upper && boundaries[1]
+    // SQLite can sort malformed legacy values differently from their normalized
+    // cursor keys. Overlapping ranges would double-charge those rows and can
+    // leave the next cursor pointing back into the page. Retain full probes then.
+    const incremental = boundaryRows.every(([id, sequence, createdAt]) =>
+        typeof id === 'string' && (sequence === null || Number.isFinite(sequence))
+        && typeof createdAt === 'string' && createdAt.length > 0)
+    const checked = incremental && checkedFirstTurn?.upper && boundaries[1]
         && compareAssistantTimelineOrderKeys(checkedFirstTurn.upper, boundaries[1]) === 0 ? checkedFirstTurn : null
     const used = checked ?? { records: 0, characters: 0 }
     let probeLower = checked?.upper ?? pageLower
     for (let count = 2; count <= availableTurns; count += 1) {
         const candidateUpper = boundaries[count] ?? null
-        if (historyRangeExceedsBudget(db, threadId, probeLower, candidateUpper, maxRecords, maxCharacters, used)) break
+        if (historyRangeExceedsBudget(db, threadId, probeLower, candidateUpper, maxRecords, maxCharacters, incremental ? used : undefined)) break
         selectedTurnCount = count
         if (!candidateUpper) break
-        probeLower = candidateUpper
+        if (incremental) probeLower = candidateUpper
     }
     const pageUpper = boundaries[selectedTurnCount] ?? null
     return {

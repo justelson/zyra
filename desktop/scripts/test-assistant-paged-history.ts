@@ -385,6 +385,21 @@ try {
     charged.length = 0
     assert.deepEqual(jump().messages.map(item => item.id), ['user-1'], 'an oversized search target keeps only the anchor')
     assert.deepEqual(charged, ['Response 1'], 'the anchor guard stops before reading later responses')
+
+    // SQLite sorts a corrupt TEXT sequence after numbers, but the cursor
+    // decoder treats it as null. That boundary must not charge earlier rows twice.
+    replaceAssistantSnapshot(forwardDb, snapshot)
+    for (const table of ['assistant_messages', 'assistant_activities', 'assistant_proposed_plans']) {
+        forwardDb.run(`UPDATE ${table} SET created_at = ?`, [at(1)])
+    }
+    forwardDb.run("UPDATE assistant_messages SET timeline_sequence = 'invalid' WHERE id = 'user-4'")
+    const records = messages.length + activities.length + proposedPlans.length
+    for (let i = records; i < ASSISTANT_HISTORY_PAGE_MAX_RECORDS; i++) addTiedActivity(i)
+    for (const page of [jump(), readForward()]) {
+        assert.equal(page.pageInfo.turnCount, 4, 'malformed ordering still permits an exact full page')
+        assert.equal(page.messages.length + page.activities.length + page.proposedPlans.length, ASSISTANT_HISTORY_PAGE_MAX_RECORDS)
+        assert.equal(page.pageInfo.newestCursor, null, 'forward cursor must terminate at the last stored turn')
+    }
 } finally {
     forwardDb.close()
 }

@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { getProjectSessionsDir } from '../src/project-paths.mjs';
 import { CanonicalChatCatalog } from '../src/agent-server/catalog.mjs';
 import { CanonicalChatIndex } from '../src/agent-server/chat-index.mjs';
+import { readIndexedHistoryRecord, searchIndexedToolResults } from '../src/agent-server/history-bodies.mjs';
 import { readSavedComposerConfiguration } from '../src/agent-server/composer-configuration.mjs';
 
 const root = mkdtempSync(join(tmpdir(), 'zyra-history-io-'));
@@ -205,7 +206,10 @@ async function checkIndexedPageReads() {
   await index.listProjects([project]);
   const skipped = [[Buffer.byteLength(preceding), Buffer.byteLength(gap)], index.record.chats['page-reads'].entryOffsets[350]];
   const { openSync, closeSync, readSync } = syncFs;
+  const { entryOffsets, deferredToolResults } = index.record.chats['page-reads'];
+  assert.equal(entryOffsets[1][0], entryOffsets[0][0] + entryOffsets[0][1] + 1, 'CR is included in the indexed length, only LF separates rows');
   let opened = 0, closed = 0, reads = 0, short = false;
+  let maxRead = Infinity, failRead = false;
   const ranges = [];
   syncFs.openSync = (...args) => { opened++; return openSync(...args); };
   syncFs.closeSync = fd => { closed++; return closeSync(fd); };
@@ -213,7 +217,8 @@ async function checkIndexedPageReads() {
     reads++;
     ranges.push([start, length]);
     if (short && length > 4096) { short = false; length--; }
-    return readSync(fd, buffer, offset, length, start);
+    if (failRead) throw Object.assign(new Error('synthetic IO failure'), { code: 'EIO' });
+    return readSync(fd, buffer, offset, Math.min(length, maxRead), start);
   };
   syncBuiltinESMExports();
   try {
@@ -234,11 +239,26 @@ async function checkIndexedPageReads() {
     short = true;
     assert.deepEqual(read('lazy-desktop-v2', 480), mobile, 'a short batch must not drop valid rows');
     assert(!short, 'test must exercise the short batch fallback');
-    assert.equal(reads, fullReads + 1, 'retry only the incomplete row');
+    assert.equal(reads, fullReads + 1, 'resume at the first missing byte');
+    maxRead = 97;
+    assert.deepEqual(read('lazy-mobile-v1', 40), mobile, 'repeated short reads retain the prompt, all rows and their UTF-8 text');
+    assert.deepEqual(readIndexedHistoryRecord(file, entryOffsets[351]).entry, entries[351]);
+    maxRead = Infinity;
+    failRead = true;
+    assert.throws(() => readIndexedHistoryRecord(file, entryOffsets[351]), { code: 'EIO' });
+    assert.throws(() => read('lazy-mobile-v1', 40), { code: 'EIO' });
+    failRead = false;
     assert.equal(opened, closed);
     for (const [at, size] of ranges) {
       assert(skipped.every(([start, length]) => at + size <= start || at >= start + length), 'never read unindexed gaps or deferred tools');
     }
+    const search = current => searchIndexedToolResults(file, deferredToolResults, entryOffsets, 'collapsed', 5, current);
+    assert.equal((await search(() => true))[0].entryId, 'tool');
+    assert.equal(await search(() => false), null, 'reject a replacement between refresh and open');
+    let validations = 0;
+    assert.equal(await search(() => ++validations === 1), null, 'reject a change during the search');
+    const altered = deferredToolResults.map(row => ({ ...row, entrySha256: 'stale' }));
+    assert.equal(await searchIndexedToolResults(file, altered, entryOffsets, 'collapsed'), null, 'do not reuse stale tool identities');
   } finally {
     Object.assign(syncFs, { openSync, closeSync, readSync });
     syncBuiltinESMExports();

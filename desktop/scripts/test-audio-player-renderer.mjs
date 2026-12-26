@@ -16,6 +16,9 @@ try {
             configFile: join(desktop, 'scripts/audio-player-preview.config.ts'),
             cacheDir: join(desktop, 'node_modules/.cache/vite-audio-player-test'),
             logLevel: process.env.CI ? 'info' : 'error',
+            // The shared viewer imports Office parsers lazily. Discovering them
+            // mid-load replaces the chunk the cold audio document is still fetching.
+            optimizeDeps: { exclude: ['@silurus/ooxml'] },
             // Vite 5 can broadcast a cold dependency optimizer reload even with
             // HMR off. Keep this one-shot player session on the same document.
             server: { port: 38148, host: '127.0.0.1', strictPort: false, watch: null, hmr: false, ws: false }

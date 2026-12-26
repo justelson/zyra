@@ -272,6 +272,16 @@ try {
         ])
     }
     refreshProjection()
+    // Move one complete nonzero bucket between scopes, leaving adjacent buckets active.
+    const bucketScopes = () => db.exec(`SELECT rowid, archive_scope FROM assistant_search_bucket_search WHERE bucket_id BETWEEN 1 AND 3 ORDER BY rowid`)[0]?.values
+    const activeScopes = [[3, 'active'], [5, 'active'], [7, 'active']]
+    assert.deepEqual(bucketScopes(), activeScopes)
+    db.run(`UPDATE assistant_messages SET thread_id = 'thread-archived' WHERE rowid BETWEEN 257 AND 384`)
+    refreshProjection()
+    assert.deepEqual(bucketScopes(), [[3, 'active'], [6, 'archived'], [7, 'active']], 'main backfill must retire the empty active scope only')
+    db.run(`UPDATE assistant_messages SET thread_id = 'thread-active' WHERE rowid BETWEEN 257 AND 384`)
+    await runWorkerOperation(databasePath, 'backfill')
+    assert.deepEqual(bucketScopes(), activeScopes, 'worker backfill must retire the empty archived scope without disturbing neighboring buckets')
     const legacyFinalId = 'assistant-message-pi-message:assistant:1790723517628'
     const canonicalFinalId = 'assistant-message-zyra-message:assistant:1790723517628'
     db.run(`INSERT INTO assistant_messages (id, thread_id, role, text, turn_id, streaming, created_at, updated_at) VALUES (?, 'thread-active', 'assistant', 'Alias repaired final answer', 'turn-alias', 0, '2026-08-06T00:00:01Z', '2026-08-06T00:00:01Z')`, [legacyFinalId])

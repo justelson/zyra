@@ -454,12 +454,55 @@ function checkDenseReplay(db: Database, backend: string) {
     } finally { db.exec = exec }
 }
 
+function checkLargeReplay(db: Database, backend: string) {
+    const thread = createAssistantThread(at)
+    const snapshot = createDefaultAssistantSnapshot()
+    snapshot.sessions = [createAssistantSessionRecord({ sessionId: 'large-replay', title: 'Replay', projectPath: null, createdAt: at, thread })]
+    // Only the last local and first projected message overlap. Insert in
+    // reverse order so the physical keys differ from transcript order.
+    const rows = Array.from({ length: 68 }, (_, i) => ({
+        id: 'assistant-message-' + (i < 34 ? 'old-' : 'zyra-message:assistant:') + i,
+        role: 'assistant' as const, text: 'body ' + i, turnId: 'one', streaming: false,
+        createdAt: new Date(Date.parse(at) + (i < 34 ? i : i - 1) * 3_600_000 + (i === 34 ? 1000 : 0)).toISOString(),
+        updatedAt: at
+    }))
+    thread.messages = [...rows].reverse()
+    replaceAssistantSnapshot(db, snapshot)
+    const large = (i: number) => db.run("UPDATE assistant_messages SET text = printf('%.*c', ?, 'x') WHERE id = ?", [2 * 1024 * 1024, rows[i]!.id])
+    const save = (text: string) => upsertAssistantCanonicalTimelineProjection(db, {
+        threadId: thread.id, messages: [{ ...rows[67]!, text }], activities: []
+    })
+    const exec = db.exec.bind(db)
+    const sizes: number[] = []
+    db.exec = (...args: Parameters<typeof exec>) => {
+        const result = exec(...args)
+        if (/FROM assistant_messages\b/i.test(args[0]) && result[0]?.columns.includes('text')) {
+            const plan = exec('EXPLAIN QUERY PLAN ' + args[0], args[1])[0]!.values.map(row => row[3]).join(' ')
+            assert.doesNotMatch(plan, /TEMP B-TREE/i, backend + ': never sort the message bodies in temporary storage')
+            sizes.push(result[0].values.length)
+        }
+        return result
+    }
+    try {
+        large(33)
+        save('unrelated edit')
+        assert.deepEqual(sizes, [2], backend + ': read only two candidates with a 2 MiB body')
+        large(34)
+        save('another edit')
+        assert.deepEqual(sizes, [2, 2, 68], backend + ': verify the match against the complete thread')
+        assert.deepEqual(exec('SELECT id, OCTET_LENGTH(text) FROM assistant_messages WHERE id IN (?, ?)', [rows[33]!.id, rows[34]!.id])[0]!.values,
+            [[rows[34]!.id, 2 * 1024 * 1024]], backend + ': preserve the complete projected answer')
+        assert.equal(exec('SELECT text FROM assistant_messages WHERE id = ?', [rows[67]!.id])[0]?.values[0]?.[0], 'another edit')
+    } finally { db.exec = exec }
+}
+
 function checkPersistence(db: Database, backend: string) {
     initializeAssistantPersistenceSchema(db)
     checkTimelineBatches(db, backend)
     checkStreamingReplay(db, backend)
     checkReplayBoundaries(db, backend)
     checkDenseReplay(db, backend)
+    checkLargeReplay(db, backend)
     checkLosslessMessageUpdates(db, backend)
     checkMetadataWrites(db, backend)
     const thread = createAssistantThread(at)

@@ -1,3 +1,4 @@
+import { decodeMessageBytes, messageBytesSql } from './persistence-message-fields'
 import { decodeApprovalScope } from './approval-persistence'
 import { readChatWorkContext } from '../../shared/assistant/work-context'
 import type { Database as SqlDatabase, SqlValue } from 'sql.js/dist/sql-asm.js'
@@ -145,12 +146,13 @@ export function readAssistantTimelineProjectionRows(
 
 function readAssistantMessages(db: SqlDatabase, threadId: string): AssistantMessage[] {
     return reconcileAssistantMessageReplays(readThreadRows<AssistantMessage>(db, 'assistant_messages', threadId, [
-        'id', 'role', 'text', 'turn_id', 'streaming', 'timeline_sequence', 'created_at', 'updated_at', 'provider_item_id', 'modality', 'phase'
+        messageBytesSql('id'), 'role', messageBytesSql('text'), messageBytesSql('turn_id'), 'streaming', 'timeline_sequence',
+        'created_at', 'updated_at', 'provider_item_id', 'modality', 'phase'
     ], (row) => ({
-        id: String(row[0] || ''),
+        id: decodeMessageBytes(row[0]),
         role: String(row[1] || 'assistant') as AssistantMessage['role'],
-        text: String(row[2] || ''),
-        turnId: toNullableString(row[3]),
+        text: decodeMessageBytes(row[2]),
+        turnId: row[3] === null ? null : decodeMessageBytes(row[3]),
         streaming: toNumber(row[4]) === 1,
         timelineSequence: typeof row[5] === 'number' ? row[5] : undefined,
         createdAt: String(row[6] || new Date(0).toISOString()),
@@ -635,7 +637,7 @@ function readThreadRows<T>(db: SqlDatabase, tableName: string, threadId: string,
         SELECT ${columns.join(', ')}
         FROM ${tableName}
         WHERE thread_id = ?
-        ORDER BY created_at ASC, id ASC
+        ORDER BY created_at ASC, ${tableName}.id ASC
     `, [threadId])[0]?.values || []
     return result.map((row) => mapRow(row))
 }

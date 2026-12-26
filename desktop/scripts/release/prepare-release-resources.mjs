@@ -4,6 +4,7 @@ import { access, copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promis
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { normalizeReleasePlatform } from './release-contract.mjs'
+import { runResourceStages } from './resource-work.mjs'
 import { NODE_RELEASE_RUNTIME_VERSION } from './runtime-contract.mjs'
 
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url))
@@ -60,34 +61,35 @@ if (platform !== hostPlatform) {
     throw new Error(`Release resources for ${platform} must be prepared on a native ${platform} host (current: ${hostPlatform}).`)
 }
 
-await run(process.execPath, [path.join(scriptDirectory, 'stage-desktop-tui.mjs'), `--platform=${platform}`], repositoryRoot)
-
-const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm'
-const extensionRoot = path.join(repositoryRoot, 'extensions', 'zyra-browser-control')
-await run(npm, ['--prefix', extensionRoot, 'ci', '--no-audit', '--no-fund'], repositoryRoot)
-await run(npm, ['--prefix', extensionRoot, 'run', 'package'], repositoryRoot)
-await requireFile(path.join(extensionRoot, 'dist', 'unpacked', 'manifest.json'), 'Packaged browser extension')
-await requireFile(path.join(extensionRoot, 'dist', 'zyra-browser-control.zip'), 'Browser extension ZIP')
-
-await run(process.execPath, [path.join(scriptDirectory, 'stage-zyra-runtime.mjs')], desktopRoot)
-
-const nodeRuntimeDirectory = path.join(desktopRoot, '.release', 'zyra-node')
-await rm(nodeRuntimeDirectory, { recursive: true, force: true })
-await mkdir(nodeRuntimeDirectory, { recursive: true })
-if (process.platform === 'win32') {
-    if (process.versions.node !== NODE_RELEASE_RUNTIME_VERSION) {
-        throw new Error(`Windows releases must package Node.js ${NODE_RELEASE_RUNTIME_VERSION}; got ${process.versions.node}.`)
-    }
-    const nodeRuntimePath = path.join(nodeRuntimeDirectory, 'node.exe')
-    await copyFile(process.execPath, nodeRuntimePath)
-    await requireFile(nodeRuntimePath, 'Pinned Windows Node runtime')
-} else {
-    await writeFile(path.join(nodeRuntimeDirectory, 'electron-run-as-node.txt'), 'Unix packages use the signed Electron executable with ELECTRON_RUN_AS_NODE=1.\n', 'utf8')
+async function prepareExtension() {
+    const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm'
+    const extensionRoot = path.join(repositoryRoot, 'extensions', 'zyra-browser-control')
+    await run(npm, ['--prefix', extensionRoot, 'ci', '--no-audit', '--no-fund'], repositoryRoot)
+    await run(npm, ['--prefix', extensionRoot, 'run', 'package'], repositoryRoot)
+    await requireFile(path.join(extensionRoot, 'dist', 'unpacked', 'manifest.json'), 'Packaged browser extension')
+    await requireFile(path.join(extensionRoot, 'dist', 'zyra-browser-control.zip'), 'Browser extension ZIP')
 }
 
-const sidecarOutput = path.join(desktopRoot, '.release', 'zyra-computer-use', 'win-x64')
-await rm(path.join(desktopRoot, '.release', 'zyra-computer-use'), { recursive: true, force: true })
-if (platform === 'windows') {
+async function prepareNode() {
+    const nodeRuntimeDirectory = path.join(desktopRoot, '.release', 'zyra-node')
+    await rm(nodeRuntimeDirectory, { recursive: true, force: true })
+    await mkdir(nodeRuntimeDirectory, { recursive: true })
+    if (process.platform === 'win32') {
+        if (process.versions.node !== NODE_RELEASE_RUNTIME_VERSION) {
+            throw new Error(`Windows releases must package Node.js ${NODE_RELEASE_RUNTIME_VERSION}; got ${process.versions.node}.`)
+        }
+        const nodeRuntimePath = path.join(nodeRuntimeDirectory, 'node.exe')
+        await copyFile(process.execPath, nodeRuntimePath)
+        await requireFile(nodeRuntimePath, 'Pinned Windows Node runtime')
+    } else {
+        await writeFile(path.join(nodeRuntimeDirectory, 'electron-run-as-node.txt'), 'Unix packages use the signed Electron executable with ELECTRON_RUN_AS_NODE=1.\n', 'utf8')
+    }
+}
+
+async function prepareSidecar() {
+    const sidecarOutput = path.join(desktopRoot, '.release', 'zyra-computer-use', 'win-x64')
+    await rm(path.join(desktopRoot, '.release', 'zyra-computer-use'), { recursive: true, force: true })
+    if (platform !== 'windows') return
     const sidecarProject = path.join(
         repositoryRoot,
         'native',
@@ -124,6 +126,14 @@ if (platform === 'windows') {
         await requireFile(path.join(sidecarOutput, fileName), 'Self-contained Windows computer-use sidecar')
     }
 }
+
+await runResourceStages(platform, process.env.ZYRA_BUILD_DISTRIBUTION, {
+    tui: () => run(process.execPath, [path.join(scriptDirectory, 'stage-desktop-tui.mjs'), `--platform=${platform}`], repositoryRoot),
+    extension: prepareExtension,
+    runtime: () => run(process.execPath, [path.join(scriptDirectory, 'stage-zyra-runtime.mjs')], desktopRoot),
+    node: prepareNode,
+    sidecar: prepareSidecar
+})
 
 const rootPackage = JSON.parse(await readFile(path.join(repositoryRoot, 'package.json'), 'utf8'))
 console.log(`Prepared Zyra ${rootPackage.version} release resources for ${platform}.`)

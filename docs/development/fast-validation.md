@@ -292,7 +292,7 @@ Use the full graph after changing shared contracts because a scoped check cannot
 - `desktop`: heavyweight desktop suites
 - `full`: core, desktop, and doctor; this is the default behind `npm run check`
 
-Syntax and independent core tests use bounded concurrency. Desktop suites stay serial because they can share Electron, browser, process, port, and profile resources.
+Syntax targets share one parser process. Native Node checks handle unsupported formats, parse errors and unavailable VM modules. Independent core tests use bounded concurrency. Desktop suites stay serial because they can share Electron, browser, process, port, and profile resources.
 
 For order-sensitive debugging, force serial core execution:
 
@@ -361,7 +361,7 @@ When adding tests:
 
 When adding a new desktop source surface, add or update its scoped `tsconfig.*.json` and verify both the scope and the full graph.
 
-Requested Dev previews run `npm --prefix desktop run test:dev-preview-behavior` before packaging. It covers initial selection, saved first-send models, Agent Inbox defaults and settlement across canonical history/navigation, Dev labels, foreground-owned initial titles, independent refresh wiring and canonical commit ordering, final-only replies and Work disclosure, optional projectless workspace setup, stale snapshot/send acknowledgement recovery and streaming Markdown structure. Live Markdown geometry and 80ms parse coalescing run in both motion modes. Desktop/Browser visualization checks verify actual chart pixels, narrow layouts and decoded app fonts in previews/exports. Electron fixtures use isolated temporary profiles; they do not prove live-provider behavior.
+Requested Dev previews run `npm --prefix desktop run test:dev-preview-behavior` alongside packaging. The hosted plan divides the work among four isolated Windows runners. All four must succeed on the same attempt before upload. Local execution stays serial. It covers initial selection, saved first-send models, Agent Inbox defaults and settlement across canonical history/navigation, Dev labels, foreground-owned initial titles, independent refresh wiring and canonical commit ordering, final-only replies and Work disclosure, optional projectless workspace setup, stale snapshot/send acknowledgement recovery and streaming Markdown structure. Live Markdown geometry and 80ms parse coalescing run in both motion modes. Desktop/Browser visualization checks verify actual chart pixels, narrow layouts and decoded app fonts in previews/exports. Electron fixtures use isolated temporary profiles; they do not prove live-provider behavior.
 
 The phase-history regression includes a fresh process reconstructed from real SQLite rows: running-response phase is recovered from bounded canonical metadata before hydration, with concurrent reads shared and live metadata taking precedence. Rename fault checks wait for every canonical save before surfacing failure, keeping later queued names ordered and failed local titles unchanged.
 

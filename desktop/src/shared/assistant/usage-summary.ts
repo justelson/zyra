@@ -78,13 +78,16 @@ export function buildUsageSummary(turns: readonly UsageEntry[], input: UsageSumm
             // Claude Code's importer adds anthropic/ even for OpenAI models
             // behind a compatible gateway. Restrict estimates to exact GPT IDs.
             const rateId = harness === 'claude' && provider === 'anthropic' && model.startsWith('gpt-') ? model : modelId
-            const estimatedCost = estimateAssistantTurnCostUsd(rateId, { ...usage, inputIncludesCachedTokens: includesCache }, turn.serviceTier)
             // OpenCode stores a numeric zero for both unknown rates and free
             // routes. Require both the explicit free SKU and the recorded zero.
             const freeRoute = provider === 'opencode' && (model.endsWith('-free') || model === 'big-pickle') && usage.costUsd === 0
+            // Only consult current rates when the recorded amount is inconclusive.
+            // A zero returned by the estimator still counts as a priced turn.
             const cost = usage.costSource !== 'unpriced' && finite(usage.costUsd)
-                && (usage.costSource === 'reported' || freeRoute || usage.costUsd > 0 || estimatedCost === 0 || values.tokens === 0)
-                ? usage.costUsd : estimatedCost
+                && (usage.costSource === 'reported' || usage.costSource === 'api-equivalent'
+                    || freeRoute || usage.costUsd > 0 || values.tokens === 0)
+                ? usage.costUsd
+                : estimateAssistantTurnCostUsd(rateId, { ...usage, inputIncludesCachedTokens: includesCache }, turn.serviceTier)
             if (finite(cost)) { values.costUsd = cost; values.pricedTurns = 1 }
         }
         {

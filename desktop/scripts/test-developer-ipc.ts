@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { mock } from 'bun:test'
 
-const directory = await mkdtemp(join(tmpdir(), 'zyra-developer-ipc-'))
+const directory = await mkdtemp(join(await realpath(tmpdir()), 'zyra-developer-ipc-'))
 const handlers = new Map<string, (...args: any[]) => unknown>()
 const native = { handle: (name: string, handler: (...args: any[]) => unknown) => handlers.set(name, handler) }
 mock.module('electron', () => ({ app: { getPath: () => directory, isPackaged: false, once: () => undefined }, ipcMain: native }))

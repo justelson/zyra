@@ -16,7 +16,13 @@ async function run(profile, mode) {
         const child = spawn(electron, [join(desktop, 'scripts/fixtures/plugin-credential-profile-electron.cjs')], { cwd: desktop, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
         let output = ''
         let diagnosticOutput = ''
-        child.stdout.on('data', chunk => { output += chunk })
+        let interrupted = false
+        child.stdout.on('data', chunk => {
+            output += chunk
+            if (mode === 'write-abrupt' && !interrupted && /^ENCRYPTED\r?\n$/.test(output)) {
+                interrupted = child.kill('SIGTERM')
+            }
+        })
         child.stderr.on('data', chunk => { diagnosticOutput = (diagnosticOutput + chunk).slice(-4_000) })
         let timedOut = false
         let processError = false
@@ -38,6 +44,10 @@ async function run(profile, mode) {
             const where = `Credential profile fixture ${profile}/${mode} (${phase})`
             if (timedOut) return reject(new Error(`${where} timed out.`))
             if (processError) return reject(new Error(`${where} process error.`))
+            if (mode === 'write-abrupt') {
+                if (interrupted && code === null && signal === 'SIGTERM' && value === 'ENCRYPTED') return resolve(value)
+                return reject(new Error(`${where} did not interrupt the completed write (${signal || code}).`))
+            }
             if (code !== 0) {
                 const diagnostic = diagnosticOutput.match(/Synthetic credential profile fixture failed\. \{"encryptionAvailable":(?:true|false),"storageBackend":"(?:win32|darwin|basic_text|gnome_libsecret|kwallet5?|kwallet6|unknown)"\}/)?.[0] || ''
                 return reject(new Error(`${where} exited ${signal || code}. ${diagnostic}`))
@@ -50,7 +60,7 @@ async function run(profile, mode) {
 try {
     if (process.platform === 'win32') {
         assert.equal(await run('abrupt', 'write-abrupt'), 'ENCRYPTED')
-        assert.equal(await run('abrupt', 'read'), 'UNREADABLE', 'app.exit can lose a newly generated Windows profile key')
+        assert.equal(await run('abrupt', 'read'), 'UNREADABLE', 'interrupting before the first profile flush must reproduce the missing registration')
     }
     assert.equal(await run('provisioner', 'write'), 'ENCRYPTED')
     assert.equal(await run('provisioner', 'read'), 'READABLE')

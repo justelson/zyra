@@ -322,31 +322,45 @@ export function initializeAssistantPersistenceSchema(db: SqlDatabase): void {
         CREATE INDEX IF NOT EXISTS idx_assistant_artifacts_root ON assistant_agent_artifacts(root_thread_id, created_at DESC);
     `)
     initializeAssistantProjectSchema(db)
-    ensureTableColumn(db, 'assistant_sessions', 'mode', `TEXT NOT NULL DEFAULT 'work'`)
-    ensureTableColumn(db, 'assistant_sessions', 'playground_lab_id', 'TEXT')
-    ensureTableColumn(db, 'assistant_sessions', 'pending_lab_request_json', 'TEXT')
-    ensureTableColumn(db, 'assistant_threads', 'source', `TEXT NOT NULL DEFAULT 'root'`)
-    ensureTableColumn(db, 'assistant_threads', 'parent_thread_id', 'TEXT')
-    ensureTableColumn(db, 'assistant_threads', 'provider_parent_thread_id', 'TEXT')
-    ensureTableColumn(db, 'assistant_threads', 'subagent_depth', 'INTEGER')
-    ensureTableColumn(db, 'assistant_threads', 'agent_nickname', 'TEXT')
-    ensureTableColumn(db, 'assistant_threads', 'agent_role', 'TEXT')
-    ensureTableColumn(db, 'assistant_threads', 'thinking', 'TEXT')
-    ensureTableColumn(db, 'assistant_threads', 'profile', 'TEXT')
-    ensureTableColumn(db, 'assistant_threads', 'canonical_presence_json', 'TEXT')
-    ensureTableColumn(db, 'assistant_threads', 'canonical_history_modified_at', 'TEXT')
-    ensureTableColumn(db, 'assistant_threads', 'canonical_history_entry_count', 'INTEGER')
-    ensureTableColumn(db, 'assistant_threads', 'web_search', 'INTEGER')
-    ensureTableColumn(db, 'assistant_threads', 'web_fetch', 'INTEGER')
-    ensureTableColumn(db, 'assistant_messages', 'timeline_sequence', 'INTEGER')
-    ensureTableColumn(db, 'assistant_messages', 'provider_item_id', 'TEXT')
-    ensureTableColumn(db, 'assistant_messages', 'modality', 'TEXT')
-    ensureTableColumn(db, 'assistant_messages', 'phase', 'TEXT')
-    ensureTableColumn(db, 'assistant_pending_user_inputs', 'response_message_id', 'TEXT')
-    ensureTableColumn(db, 'assistant_pending_user_inputs', 'input_mode', "TEXT NOT NULL DEFAULT 'blocking'")
-    ensureTableColumn(db, 'assistant_activities', 'timeline_sequence', 'INTEGER')
-    ensureTableColumn(db, 'assistant_activities', 'turn_terminal_outcome', 'TEXT')
-    ensureTableColumn(db, 'assistant_proposed_plans', 'timeline_sequence', 'INTEGER')
+
+    // Only cache confirmed columns for this initialization. Recheck a miss before
+    // ALTER in case another connection has added that column in the meantime.
+    const columnsByTable = new Map<string, Set<string>>()
+    function ensureTableColumn(tableName: string, columnName: string, definition: string): void {
+        if (columnsByTable.get(tableName)?.has(columnName)) return
+        const rows = db.exec(`PRAGMA table_info(${tableName})`)[0]?.values || []
+        const columns = new Set(rows.map((row) => String(row[1] || '')))
+        columnsByTable.set(tableName, columns)
+        if (columns.has(columnName)) return
+        db.run(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${definition}`)
+        columns.add(columnName)
+    }
+
+    ensureTableColumn('assistant_sessions', 'mode', `TEXT NOT NULL DEFAULT 'work'`)
+    ensureTableColumn('assistant_sessions', 'playground_lab_id', 'TEXT')
+    ensureTableColumn('assistant_sessions', 'pending_lab_request_json', 'TEXT')
+    ensureTableColumn('assistant_threads', 'source', `TEXT NOT NULL DEFAULT 'root'`)
+    ensureTableColumn('assistant_threads', 'parent_thread_id', 'TEXT')
+    ensureTableColumn('assistant_threads', 'provider_parent_thread_id', 'TEXT')
+    ensureTableColumn('assistant_threads', 'subagent_depth', 'INTEGER')
+    ensureTableColumn('assistant_threads', 'agent_nickname', 'TEXT')
+    ensureTableColumn('assistant_threads', 'agent_role', 'TEXT')
+    ensureTableColumn('assistant_threads', 'thinking', 'TEXT')
+    ensureTableColumn('assistant_threads', 'profile', 'TEXT')
+    ensureTableColumn('assistant_threads', 'canonical_presence_json', 'TEXT')
+    ensureTableColumn('assistant_threads', 'canonical_history_modified_at', 'TEXT')
+    ensureTableColumn('assistant_threads', 'canonical_history_entry_count', 'INTEGER')
+    ensureTableColumn('assistant_threads', 'web_search', 'INTEGER')
+    ensureTableColumn('assistant_threads', 'web_fetch', 'INTEGER')
+    ensureTableColumn('assistant_messages', 'timeline_sequence', 'INTEGER')
+    ensureTableColumn('assistant_messages', 'provider_item_id', 'TEXT')
+    ensureTableColumn('assistant_messages', 'modality', 'TEXT')
+    ensureTableColumn('assistant_messages', 'phase', 'TEXT')
+    ensureTableColumn('assistant_pending_user_inputs', 'response_message_id', 'TEXT')
+    ensureTableColumn('assistant_pending_user_inputs', 'input_mode', "TEXT NOT NULL DEFAULT 'blocking'")
+    ensureTableColumn('assistant_activities', 'timeline_sequence', 'INTEGER')
+    ensureTableColumn('assistant_activities', 'turn_terminal_outcome', 'TEXT')
+    ensureTableColumn('assistant_proposed_plans', 'timeline_sequence', 'INTEGER')
     db.run(`
         CREATE INDEX IF NOT EXISTS idx_assistant_messages_history ON assistant_messages(thread_id, created_at DESC, timeline_sequence DESC, id DESC);
         CREATE INDEX IF NOT EXISTS idx_assistant_activities_history ON assistant_activities(thread_id, created_at DESC, timeline_sequence DESC, id DESC);
@@ -359,11 +373,4 @@ export function initializeAssistantPersistenceSchema(db: SqlDatabase): void {
         CREATE INDEX IF NOT EXISTS idx_assistant_activities_turn ON assistant_activities(thread_id, turn_id, created_at ASC, id ASC);
         CREATE INDEX IF NOT EXISTS idx_assistant_plans_turn ON assistant_proposed_plans(thread_id, turn_id, created_at ASC, id ASC);
     `)
-}
-
-function ensureTableColumn(db: SqlDatabase, tableName: string, columnName: string, definition: string): void {
-    const rows = db.exec(`PRAGMA table_info(${tableName})`)[0]?.values || []
-    const hasColumn = rows.some((row) => String(row[1] || '') === columnName)
-    if (hasColumn) return
-    db.run(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${definition}`)
 }

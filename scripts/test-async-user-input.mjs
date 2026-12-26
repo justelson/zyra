@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createPermissionQuestion } from '../src/permission-question.mjs';
 import { createRequestUserInputTool } from '../src/request-user-input-tool.mjs';
 import { formatRequestUserInputContinuationPrompt } from '../src/request-user-input.mjs';
 import { UserInputResponses } from '../src/agent-server/user-input-responses.mjs';
@@ -47,7 +48,10 @@ class FakeWorker extends EventEmitter {
   isAlive() { return !this.disposed; }
   request(type, payload = {}) {
     this.requests.push({ type, payload });
-    if (type === 'connect') return Promise.resolve({ threadId: 'chat:async-test', messages: [] });
+    if (type === 'connect') {
+      if (this.connectEvent) this.emit('event', this.connectEvent);
+      return Promise.resolve({ threadId: 'chat:async-test', messages: [] });
+    }
     if (type === 'prompt') {
       assert.equal(this.activePrompt, null, 'canonical prompts never overlap');
       return new Promise(resolve => { this.activePrompt = resolve; });
@@ -73,7 +77,7 @@ let server;
 let worker;
 const clients = new Set();
 const clientOptions = { root: path.resolve('.'), stateDirectory, channel, autoStart: false, heartbeat: false, verifyRuntimeRevision: false };
-const createCatalog = () => new CanonicalChatCatalog({ stateDirectory, channel, loadSessionManager: async () => ({
+const createCatalog = (directory = stateDirectory) => new CanonicalChatCatalog({ stateDirectory: directory, channel, loadSessionManager: async () => ({
   list: async () => [{ id: 'chat:async-test', path: sessionPath, cwd: project, name: 'Async test',
     created: new Date('2026-01-01'), modified: new Date('2026-01-02'), messageCount: 4, firstMessage: 'test' }],
   open: () => ({ getEntries: () => [] }),
@@ -112,7 +116,55 @@ async function restart() {
   return connect();
 }
 
+async function testPermissionRecovery() {
+  const directory = path.join(stateDirectory, 'permission-recovery');
+  const permission = requestId => ({ type: 'user_input_requested', requestId, mode: 'async',
+    questions: [createPermissionQuestion({ toolName: 'synthetic' })] });
+
+  async function withSession(connectEvent, check) {
+    const fake = new FakeWorker();
+    fake.connectEvent = connectEvent;
+    const host = new ZyraAgentServer({ root: clientOptions.root, stateDirectory: directory, channel, endpoint: 0,
+      catalog: createCatalog(directory), createWorker: () => fake });
+    const client = new ZyraAgentServerClient({ ...clientOptions, stateDirectory: directory, clientId: 'async:recovery', surface: 'test' });
+    try {
+      await host.start();
+      await client.connect();
+      // Omit the session selector so the worker can ask before its canonical journal opens.
+      const attachment = await client.attach({ project, cwd: project });
+      return check(host.sessions.get(attachment.sessionKey), fake, attachment);
+    } finally {
+      client.close();
+      await host.stop();
+    }
+  }
+
+  await withSession(null, (chat, fake) => {
+    fake.emit('event', { type: 'user_input_requested', requestId: 'q-ordinary', mode: 'async', questions });
+    fake.emit('event', permission('permission:dead'));
+    assert.deepEqual(chat.pendingUserInputRequestIds, new Set(['q-ordinary', 'permission:dead']));
+  });
+
+  const saved = await withSession(permission('permission:live'), (chat, fake, attachment) => {
+    const resolutions = chat.journal.replay().filter(({ event }) => event.type === 'user_input_resolved');
+    assert.deepEqual(resolutions.map(({ event }) => [event.requestId, event.cancelled, event.answers]),
+      [['permission:dead', true, {}]]);
+    assert.deepEqual(chat.pendingUserInputRequestIds, new Set(['q-ordinary', 'permission:live']));
+    assert.deepEqual(new Map(attachment.pendingAttention.map(event => [event.requestId, event.mode])),
+      new Map([['q-ordinary', 'async'], ['permission:live', 'async']]));
+
+    fake.emit('event', { type: 'user_input_resolved', requestId: 'permission:live', cancelled: true, answers: {} });
+    return chat.journal.replay();
+  });
+
+  await withSession(null, chat => {
+    assert.deepEqual(chat.pendingUserInputRequestIds, new Set(['q-ordinary']));
+    assert.deepEqual(chat.journal.replay(), saved, 'another restore must not repeat either resolution');
+  });
+}
+
 try {
+  await testPermissionRecovery();
   await start();
   let { client: owner } = await connect();
   const firstTurn = send(owner, 'prompt', { prompt: 'independent work' }, 'turn:independent');

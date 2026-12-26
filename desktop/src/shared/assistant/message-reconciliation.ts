@@ -6,8 +6,9 @@ import {
     type SerializedAssistantAttachment
 } from './message-attachments'
 
-const USER_REPLAY_WINDOW_MS = 5 * 60_000
+export const USER_REPLAY_WINDOW_MS = 5 * 60_000
 const ASSISTANT_REPLAY_WINDOW_MS = 10 * 60_000
+export const MAX_MESSAGE_REPLAY_WINDOW_MS = Math.max(USER_REPLAY_WINDOW_MS, ASSISTANT_REPLAY_WINDOW_MS)
 
 export function isCanonicalProjectedMessage(message: Pick<AssistantMessage, 'id'>): boolean {
     return !message.id.startsWith('assistant-message-')
@@ -15,9 +16,6 @@ export function isCanonicalProjectedMessage(message: Pick<AssistantMessage, 'id'
         || message.id.includes('zyra-message:')
 }
 
-function replayWindowMs(role: AssistantMessage['role']): number {
-    return role === 'user' ? USER_REPLAY_WINDOW_MS : ASSISTANT_REPLAY_WINDOW_MS
-}
 
 function isImageAttachment(attachment: SerializedAssistantAttachment): boolean {
     return String(attachment.type || '').trim().toUpperCase() === 'IMAGE'
@@ -75,7 +73,8 @@ function messageReplayTextIdentity(text: string): string {
     return `${parsed.body}\u0000${attachmentIdentity.join('\u0001')}`
 }
 
-type TimedMessage = { message: AssistantMessage; at: number }
+type ReplayMessage = Pick<AssistantMessage, 'id' | 'role' | 'text' | 'createdAt'>
+type TimedMessage = { message: ReplayMessage; at: number }
 type ReplayIndex = Map<string, TimedMessage[]>
 
 function timeOrder(a: TimedMessage, b: TimedMessage) {
@@ -92,7 +91,7 @@ function lowerBound(rows: TimedMessage[], at: number): number {
     return low
 }
 
-function replayKey(message: AssistantMessage, identity: string | undefined) {
+function replayKey(message: ReplayMessage, identity: string | undefined) {
     return message.role + '\u0000' + identity
 }
 
@@ -111,21 +110,67 @@ function indexReplayCandidates(rows: TimedMessage[], identities: Map<string, str
     return groups
 }
 
-function hasInterveningUser(users: TimedMessage[], local: TimedMessage, canonical: TimedMessage) {
-    if (local.at >= canonical.at) return false
-    for (let i = lowerBound(users, local.at + 1); i < users.length; i++) {
-        const boundary = users[i]!
-        if (boundary.at >= canonical.at) break
-        if (boundary.message.id !== local.message.id && boundary.message.id !== canonical.message.id) return true
+// A user can send identical instructions twice, even on the same turn. Only
+// match consecutive sends with enough distinct, later acknowledgements. A
+// one-use set alone is unsafe because the next projection runs the matcher again.
+function matchUserReplays(
+    messages: readonly ReplayMessage[], identities: ReadonlyMap<string, string>, aliases: ReadonlySet<string>
+): Map<string, ReplayMessage> {
+    const users = new Map<string, TimedMessage>()
+    for (const message of messages) {
+        if (message.role !== 'user' || aliases.has(message.id)) continue
+        const at = Date.parse(message.createdAt)
+        if (Number.isFinite(at)) users.set(message.id, { message, at })
     }
-    return false
+    const canonical = (row: TimedMessage) => isCanonicalProjectedMessage(row.message)
+    const rows = [...users.values()].sort((a, b) => timeOrder(a, b) || Number(canonical(a)) - Number(canonical(b)))
+    const pairs = new Map<string, ReplayMessage>()
+    for (let start = 0; start < rows.length;) {
+        const identity = identities.get(rows[start]!.message.id)
+        let end = start + 1
+        while (end < rows.length && rows[end]!.at - rows[end - 1]!.at <= USER_REPLAY_WINDOW_MS &&
+            identities.get(rows[end]!.message.id) === identity) end++
+        const pending: TimedMessage[] = []
+        const confirmed: ReplayMessage[] = []
+        // A different user message at either boundary makes the order ambiguous.
+        let valid = rows[start - 1]?.at !== rows[start]!.at && rows[end]?.at !== rows[end - 1]!.at
+        for (let i = start; valid && i < end; i++) {
+            const row = rows[i]!
+            if (!canonical(row)) {
+                pending.push(row)
+                continue
+            }
+            const local = pending[confirmed.length]
+            if (!local) continue
+            if (row.at - local.at > USER_REPLAY_WINDOW_MS) valid = false
+            else confirmed.push(row.message)
+        }
+        // Resolve the entire run or leave it intact. Removing just the last
+        // match could make its acknowledgement consume a second send on reload.
+        if (valid && confirmed.length === pending.length) {
+            confirmed.forEach((ack, i) => pairs.set(ack.id, pending[i]!.message))
+        }
+        start = end
+    }
+    return pairs
 }
 
-export function findAssistantMessageReplayDuplicateIds(messages: AssistantMessage[]): string[] {
+export function findAssistantMessageReplayDuplicateIds(messages: readonly ReplayMessage[]): string[] {
     const canonicalMessages = messages.filter(isCanonicalProjectedMessage)
     if (canonicalMessages.length === 0) return []
-    const textIdentityById = new Map(messages.map((message) => [message.id, messageReplayTextIdentity(message.text)]))
-    const currentCanonicalById = new Map(canonicalMessages.map((message) => [message.id, message]))
+    const currentCanonicalById = new Map<string, ReplayMessage>()
+    const textIdentityById = new Map<string, string>()
+    for (const message of messages) {
+        const identity = messageReplayTextIdentity(message.text)
+        if (textIdentityById.has(message.id)) {
+            // Incoming and stored pages can overlap. Conflicting or unconfirmed
+            // identities cannot safely authorize removal by ID.
+            const other = currentCanonicalById.get(message.id)
+            if (!other || other.role !== message.role || textIdentityById.get(message.id) !== identity) return []
+        }
+        if (isCanonicalProjectedMessage(message)) currentCanonicalById.set(message.id, message)
+        textIdentityById.set(message.id, identity)
+    }
     const legacyCanonicalAliases = canonicalMessages.flatMap((message) => {
         const currentId = normalizeAssistantMessageReferenceId(message.id)!
         if (currentId === message.id) return []
@@ -137,24 +182,17 @@ export function findAssistantMessageReplayDuplicateIds(messages: AssistantMessag
             ? [message.id] : []
     })
     if (canonicalMessages.length === messages.length) return legacyCanonicalAliases
-    const timed = messages.map(message => ({ message, at: Date.parse(message.createdAt) }))
-    const users = timed.filter(row => row.message.role === 'user' && Number.isFinite(row.at)).sort(timeOrder)
-    const index = indexReplayCandidates(timed.filter(row => isCanonicalProjectedMessage(row.message)), textIdentityById)
-    const duplicateIds = [...legacyCanonicalAliases]
-    for (const local of timed) {
-        const { message, at } = local
+    const userPairs = matchUserReplays(messages, textIdentityById, new Set(legacyCanonicalAliases))
+    const duplicateIds = [...legacyCanonicalAliases, ...Array.from(userPairs.values(), message => message.id)]
+    const responses = messages.filter(message => message.role !== 'user')
+        .map(message => ({ message, at: Date.parse(message.createdAt) }))
+    const index = indexReplayCandidates(responses.filter(row => isCanonicalProjectedMessage(row.message)), textIdentityById)
+    for (const { message, at } of responses) {
         if (isCanonicalProjectedMessage(message) || !Number.isFinite(at)) continue
         const matches = index.get(replayKey(message, textIdentityById.get(message.id)))
         if (!matches) continue
-        const user = message.role === 'user'
-        const window = replayWindowMs(message.role)
-        for (let i = lowerBound(matches, at - (user ? 1_000 : window)); i < matches.length; i++) {
-            const candidate = matches[i]!
-            if (candidate.at > at + window) break
-            if (user && hasInterveningUser(users, local, candidate)) continue
-            duplicateIds.push(message.id)
-            break
-        }
+        const match = matches[lowerBound(matches, at - ASSISTANT_REPLAY_WINDOW_MS)]
+        if (match && match.at <= at + ASSISTANT_REPLAY_WINDOW_MS) duplicateIds.push(message.id)
     }
     return duplicateIds
 }
@@ -170,36 +208,20 @@ export function preserveCanonicalUserReplayBoundaries(
 ): AssistantMessage[] {
     const optimisticUsers = existing.filter((message) => message.role === 'user' && !isCanonicalProjectedMessage(message))
     if (optimisticUsers.length === 0) return canonical.slice()
-    const users = optimisticUsers.map(message => ({ message, at: Date.parse(message.createdAt) }))
-        .filter(row => Number.isFinite(row.at)).sort(timeOrder)
-    const identities = new Map(optimisticUsers.map(message => [message.id, messageReplayTextIdentity(message.text)]))
-    // Recovery can contain several revisions of one local ID. Matching any
-    // revision selects the newest visible timestamp for that same ID.
-    const newestById = new Map<string, AssistantMessage>()
-    if (identities.size < optimisticUsers.length) {
-        for (const value of optimisticUsers) {
-            const latest = newestById.get(value.id)
-            if (!latest || value.createdAt.localeCompare(latest.createdAt) > 0) newestById.set(value.id, value)
+    const users = new Map<string, AssistantMessage>()
+    for (const message of [...existing, ...canonical]) {
+        if (message.role !== 'user') continue
+        const other = users.get(message.id)
+        if (!other || isCanonicalProjectedMessage(message) || other.createdAt.localeCompare(message.createdAt) < 0) {
+            users.set(message.id, message)
         }
     }
-    const grouped = indexReplayCandidates(users, identities)
-    return canonical.map((message) => {
-        if (message.role !== 'user' || !isCanonicalProjectedMessage(message)) return message
-        const at = Date.parse(message.createdAt)
-        if (!Number.isFinite(at)) return message
-        const matches = grouped.get(replayKey(message, messageReplayTextIdentity(message.text)))
-        if (!matches) return message
-        const row = { message, at }
-        let optimistic: AssistantMessage | undefined
-        for (let i = lowerBound(matches, at - USER_REPLAY_WINDOW_MS); i < matches.length; i++) {
-            const candidate = matches[i]!
-            if (candidate.at > at + 1_000) break
-            if (hasInterveningUser(users, candidate, row)) continue
-            const other = newestById.get(candidate.message.id) || candidate.message
-            if (!optimistic || other.createdAt.localeCompare(optimistic.createdAt) > 0
-                || (other.createdAt === optimistic.createdAt && other.id.localeCompare(optimistic.id) > 0)) optimistic = other
-        }
-        if (!optimistic || optimistic.createdAt >= message.createdAt) return message
-        return { ...message, createdAt: optimistic.createdAt }
+    const entries = [...users.values()]
+    const identities = new Map(entries.map(message => [message.id, messageReplayTextIdentity(message.text)]))
+    const pairs = matchUserReplays(entries, identities, new Set())
+    return canonical.map(message => {
+        const original = pairs.get(message.id)
+        return original && Date.parse(original.createdAt) < Date.parse(message.createdAt)
+            ? { ...message, createdAt: original.createdAt } : message
     })
 }

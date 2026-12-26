@@ -94,6 +94,44 @@ assert.equal(
     'replayed timestamps do not change the identity of a legacy canonical message'
 )
 
+// A timing window alone does not establish which of several identical sends
+// a canonical row acknowledges. The same history is reconciled at several layers.
+const sent = (id: string, ms: number, text = 'repeat') => ({
+    ...repeatedPromptMessages[0]!, id, text, turnId: 'same-turn',
+    createdAt: new Date(Date.UTC(2026, 7, 19) + ms).toISOString()
+})
+const localA = sent('assistant-message-local-a', 0)
+const localB = sent('assistant-message-local-b', 500)
+const firstAck = sent('assistant-message-user-zyra-message:user:1', 500)
+const secondAck = sent('assistant-message-user-zyra-message:user:2', 950)
+function assertUserReplays(messages: AssistantMessage[], expected: AssistantMessage[], label: string) {
+    for (const ordered of [messages, messages.slice().reverse()]) {
+        const retained = reconcileAssistantMessageReplays(ordered)
+        assert.deepEqual(retained.map(row => row.id).sort(), expected.map(row => row.id).sort(), label)
+        assert.deepEqual(reconcileAssistantMessageReplays(retained), retained, 'second pass of ' + label)
+    }
+}
+for (const delay of [1, 500, 1_000, 1_001]) {
+    const afterReply = sent('assistant-message-later', 500 + delay)
+    assertUserReplays([firstAck, afterReply], [firstAck, afterReply], 'a prior answer cannot own the new send')
+}
+assertUserReplays([localA, localB, secondAck], [localA, localB, secondAck], 'ambiguous repeated instructions')
+assertUserReplays([localA, localB, firstAck, secondAck], [firstAck, secondAck], 'two matched sends on one turn')
+assertUserReplays([localA, firstAck], [firstAck], 'one real acknowledgement')
+assertUserReplays([localB, firstAck], [firstAck], 'same tick acknowledgement')
+assertUserReplays([localA, localB, secondAck, secondAck], [localA, localB, secondAck, secondAck], 'overlap is one acknowledgement')
+for (const t of [0, 250, 500]) {
+    const boundary = sent('other-send', t, 'change direction')
+    assertUserReplays([localA, boundary, firstAck], [localA, boundary, firstAck], 'intervening user including endpoint ties')
+}
+const interleaved = [localA, localB, secondAck, sent('assistant-message-local-c', 1_500), sent('third-ack', 2_000)]
+assertUserReplays(interleaved, interleaved, 'a later match cannot expose an earlier send to a second pass')
+const ambiguousRows = [sent(localA.id, -2000, 'different text'), localA, firstAck]
+assertUserReplays(ambiguousRows, ambiguousRows, 'ambiguous decoded IDs cannot authorize removal')
+assert.deepEqual(preserveCanonicalUserReplayBoundaries([localA, localB], [secondAck]), [secondAck], 'an ambiguous acknowledgement cannot move')
+assert.deepEqual(preserveCanonicalUserReplayBoundaries([localA, localB], [firstAck, secondAck]).map(row => row.createdAt),
+    [localA.createdAt, localB.createdAt], 'distinct sends get distinct boundaries')
+
 const terminalGreeting = {
     id: 'assistant-message-pi-message:assistant:1790723517628', role: 'assistant',
     text: 'Synthetic final answer\n', turnId: 'local-turn',

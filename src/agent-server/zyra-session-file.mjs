@@ -1,16 +1,17 @@
-import { isUtf8 } from "node:buffer";
+import { normalizeLegacySession, readSessionRecords } from "../runtime/engine/src/core/session-compat.js";
 import { randomUUID } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, fsyncSync, openSync, readFileSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, fsyncSync, openSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 export class ZyraSessionFileManager {
-  constructor(sessionFile, sessionDirectory, header, entries, hasHeaderOnDisk, revision) {
+  constructor(sessionFile, sessionDirectory, header, entries, hasHeaderOnDisk, revision, incompleteTail = false) {
     this.sessionFile = path.resolve(sessionFile);
     this.sessionDirectory = path.resolve(sessionDirectory);
     this.header = header;
     this.entries = entries;
     this.hasHeaderOnDisk = hasHeaderOnDisk;
     this.revision = revision;
+    this.incompleteTail = incompleteTail;
     this.leafId = entries.at(-1)?.id ?? null;
     this.flushed = true;
   }
@@ -20,9 +21,8 @@ export class ZyraSessionFileManager {
     const sessionDirectory = path.resolve(String(sessionDirectoryValue || ""));
     if (!sessionFile || !sessionDirectory || !existsSync(sessionFile)) throw new Error("Zyra session file was not found.");
     assertSessionFileWithinDirectory(sessionFile, sessionDirectory);
-    const revision = getFileRevision(sessionFile);
-    const content = readFileSync(sessionFile, "utf8");
-    if (!content.trim()) {
+    const { header, entries, revision, incompleteTail } = readSnapshot(sessionFile);
+    if (!header) {
       const id = String(options.sessionId || "").trim();
       const cwd = String(options.cwd || "").trim();
       if (!id || !cwd) throw new Error("An empty Zyra session file needs its session ID and working folder.");
@@ -34,8 +34,7 @@ export class ZyraSessionFileManager {
         cwd: path.resolve(cwd),
       }, [], false, revision);
     }
-    const { header, entries } = parseSessionFile(content);
-    return new ZyraSessionFileManager(sessionFile, sessionDirectory, header, entries, true, revision);
+    return new ZyraSessionFileManager(sessionFile, sessionDirectory, header, entries, true, revision, incompleteTail);
   }
 
   static create(sessionFileValue, sessionDirectoryValue, header) {
@@ -96,79 +95,14 @@ export class ZyraSessionFileManager {
     if (this.entries.some((existing) => existing.id === entry.id)) {
       throw new Error(`Zyra session entry ${entry.id} already exists.`);
     }
-    const serialized = `${JSON.stringify(entry)}\n`;
     const sessionFile = resolveSessionFileWithinDirectory(this.sessionFile, this.sessionDirectory);
-    if (this.hasHeaderOnDisk) {
-      // The revision check already reloaded any external changes. Only the
-      // final byte matters for legacy JSONL without a terminating newline.
-      // Omit O_CREAT so a concurrently removed transcript stays removed.
-      const descriptor = openSync(sessionFile, constants.O_RDWR | constants.O_APPEND);
-      try {
-        const { size } = fstatSync(descriptor);
-        const tail = Buffer.allocUnsafe(1);
-        if (!size || readSync(descriptor, tail, 0, 1, size - 1) !== 1) {
-          throw new Error("Zyra session file was cleared while open.");
-        }
-        writeFileSync(descriptor, tail[0] === 0x0a ? serialized : `\n${serialized}`, "utf8");
-        fsyncSync(descriptor);
-      } finally {
-        closeSync(descriptor);
-      }
-    } else {
-      const descriptor = openSync(sessionFile, existsSync(sessionFile) ? "w" : "wx", 0o600);
-      try {
-        writeFileSync(descriptor, `${JSON.stringify(this.header)}\n${serialized}`, "utf8");
-        fsyncSync(descriptor);
-      } finally {
-        closeSync(descriptor);
-      }
-      this.hasHeaderOnDisk = true;
-    }
+    const rows = this.hasHeaderOnDisk ? [entry] : [this.header, entry];
+    this.revision = appendRecords(sessionFile, this.revision, this.incompleteTail, rows);
+    this.hasHeaderOnDisk = true;
     this.entries.push(entry);
     this.leafId = entry.id;
-    this.revision = getFileRevision(this.sessionFile);
     this.flushed = true;
     return entry.id;
-  }
-
-  rewrite(header, entries) {
-    const sessionFile = resolveSessionFileWithinDirectory(this.sessionFile, this.sessionDirectory);
-    const expectedRevision = this.revision;
-    const assertUnchanged = () => {
-      if (!expectedRevision || getFileRevision(sessionFile) !== expectedRevision) {
-        throw new Error("Zyra session file changed during upgrade. Reopen the chat and try again.");
-      }
-    };
-    // Reads may recover intact records across a damaged line. An upgrade must
-    // never replace the original with that incomplete view of its contents.
-    assertUnchanged();
-    const original = readFileSync(sessionFile);
-    if (!isUtf8(original)) throw new Error("Cannot upgrade a Zyra session with unreadable records.");
-    parseSessionFile(original.toString("utf8"), { requireComplete: true });
-    const temporaryFile = `${sessionFile}.${randomUUID()}.tmp`;
-    const descriptor = openSync(temporaryFile, "wx", 0o600);
-    try {
-      writeFileSync(descriptor, `${[header, ...entries].map((entry) => JSON.stringify(entry)).join("\n")}\n`, "utf8");
-      fsyncSync(descriptor);
-    } catch (error) {
-      closeSync(descriptor);
-      try { unlinkSync(temporaryFile); } catch {}
-      throw error;
-    }
-    closeSync(descriptor);
-    try {
-      assertUnchanged();
-      renameSync(temporaryFile, sessionFile);
-    } catch (error) {
-      try { unlinkSync(temporaryFile); } catch {}
-      throw error;
-    }
-    this.header = header;
-    this.entries = [...entries];
-    this.leafId = this.entries.at(-1)?.id ?? null;
-    this.hasHeaderOnDisk = true;
-    this.revision = getFileRevision(sessionFile);
-    this.flushed = true;
   }
 
   refreshFromDisk() {
@@ -180,19 +114,19 @@ export class ZyraSessionFileManager {
     }
     const revision = getFileRevision(sessionFile);
     if (revision === this.revision) return false;
-    const content = readFileSync(sessionFile, "utf8");
-    if (!content.trim()) {
+    const parsed = readSnapshot(sessionFile);
+    if (!parsed.header) {
       if (this.hasHeaderOnDisk) throw new Error("Zyra session file was cleared while open.");
-      this.revision = revision;
+      this.revision = parsed.revision;
       return false;
     }
-    const parsed = parseSessionFile(content);
     if (parsed.header.id !== this.header.id) throw new Error("Zyra session file identity changed while open.");
     this.header = parsed.header;
     this.entries = parsed.entries;
     this.leafId = this.entries.at(-1)?.id ?? null;
     this.hasHeaderOnDisk = true;
-    this.revision = revision;
+    this.revision = parsed.revision;
+    this.incompleteTail = parsed.incompleteTail;
     return true;
   }
 }
@@ -215,10 +149,8 @@ export function ensureSessionManagerDurable(sessionManager) {
 
   const sessionDirectory = sessionManager.getSessionFileDirectory?.() ?? sessionManager.getSessionDir();
   const sessionFile = resolveSessionFileWithinDirectory(sessionFileValue, sessionDirectory);
-  const fileExists = existsSync(sessionFile);
-  const existingText = fileExists ? readFileSync(sessionFile, "utf8") : "";
-  const existing = existingText.trim() ? parseSessionFile(existingText) : null;
-  if (existing && JSON.stringify(existing.header) !== JSON.stringify(header)) {
+  const existing = existsSync(sessionFile) ? readSnapshot(sessionFile) : null;
+  if (existing?.header && JSON.stringify(existing.header) !== JSON.stringify(header)) {
     throw new Error("Zyra session file header changed while the session was open.");
   }
 
@@ -228,46 +160,63 @@ export function ensureSessionManagerDurable(sessionManager) {
     throw new Error("Zyra session file changed outside the active session manager.");
   }
 
-  const records = existing ? entries.slice(persistedEntries.length) : [header, ...entries];
+  const records = existing?.header ? entries.slice(persistedEntries.length) : [header, ...entries];
   if (records.length === 0) return true;
-  const serialized = `${records.map((entry) => JSON.stringify(entry)).join("\n")}\n`;
-  const descriptor = openSync(sessionFile, fileExists ? "a" : "wx", 0o600);
-  try {
-    const prefix = fileExists && existingText && !existingText.endsWith("\n") ? "\n" : "";
-    writeFileSync(descriptor, `${prefix}${serialized}`, "utf8");
-    fsyncSync(descriptor);
-  } finally {
-    closeSync(descriptor);
-  }
-
+  appendRecords(sessionFile, existing?.revision ?? null, existing?.incompleteTail, records);
   if (typeof sessionManager.setSessionFile === "function") sessionManager.setSessionFile(sessionFile);
   return true;
 }
 
-function parseSessionFile(content, { requireComplete = false } = {}) {
-  const lines = String(content).split(/\r?\n/).filter((line) => line.length > 0);
-  if (lines.length === 0) throw new Error("Zyra session file has no header.");
-  lines[0] = lines[0].replace(/^\uFEFF/, "");
-  const records = lines.flatMap((line) => {
-    try {
-      const value = JSON.parse(line);
-      return value && typeof value === "object" && !Array.isArray(value) ? [value] : [];
-    } catch {
-      return [];
+// Old rows are projected only in memory. Opening a chat never replaces a file
+// that another writer might still be appending to.
+function readSnapshot(file) {
+  const fd = openSync(file, "r");
+  try {
+    const stats = fstatSync(fd, { bigint: true });
+    const revision = fileRevision(stats);
+    const { records, incompleteTail } = readSessionRecords(fd, Number(stats.size));
+    const [header, ...entries] = records;
+    if (header) normalizeLegacySession(header, entries);
+    return { header, entries, revision, incompleteTail };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function appendRecords(file, expected, incompleteTail, rows) {
+  if (incompleteTail) throw new Error("Zyra session file has an incomplete final record. Finish writing it before appending.");
+  // Never recreate a removed session or truncate a concurrently created one.
+  const fd = openSync(file, expected === null ? "wx" : constants.O_RDWR | constants.O_APPEND, 0o600);
+  try {
+    const before = fstatSync(fd, { bigint: true });
+    if (expected !== null && fileRevision(before) !== expected) {
+      throw new Error("Zyra session file changed before appending. Reopen the chat and try again.");
     }
-  });
-  if (requireComplete && records.length !== lines.filter(line => line.trim()).length) {
-    throw new Error("Cannot upgrade a Zyra session with unreadable records.");
+    // readSnapshot validated this revision's final row. A complete, unterminated
+    // JSONL record only needs a separator, even if it spans many megabytes.
+    let prefix = "";
+    if (before.size) {
+      const tail = Buffer.allocUnsafe(1);
+      if (readSync(fd, tail, 0, 1, Number(before.size) - 1) !== 1) throw new Error("Zyra session file changed before appending.");
+      if (tail[0] !== 10) prefix = "\n";
+    }
+    const payload = prefix + rows.map(row => JSON.stringify(row)).join("\n") + "\n";
+    writeFileSync(fd, payload, "utf8");
+    fsyncSync(fd);
+    const after = fstatSync(fd, { bigint: true });
+    // A concurrent append may have landed during fsync. Invalidate the in-memory
+    // snapshot instead of marking unseen rows as already loaded.
+    return after.size === before.size + BigInt(Buffer.byteLength(payload)) ? fileRevision(after) : null;
+  } finally {
+    closeSync(fd);
   }
-  const [header, ...entries] = records;
-  if (header?.type !== "session" || typeof header.id !== "string" || !header.id) {
-    throw new Error("Zyra session file header is invalid.");
-  }
-  return { header, entries };
 }
 
 function getFileRevision(file) {
-  const stats = statSync(file, { bigint: true });
+  return fileRevision(statSync(file, { bigint: true }));
+}
+
+function fileRevision(stats) {
   if (!stats.isFile()) throw new Error("Zyra session path is not a file.");
   return `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeNs}:${stats.ctimeNs}`;
 }

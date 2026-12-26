@@ -41,17 +41,12 @@ export class ZyraSessionManager {
     const resolvedSessionDir = sessionDir ? path.resolve(sessionDir) : path.dirname(resolvedFile);
     const sessionFileManager = ZyraSessionFileManager.open(resolvedFile, path.dirname(resolvedFile));
     const header = sessionFileManager.getHeader();
-    const manager = new ZyraSessionManager({
+    return new ZyraSessionManager({
       cwd: cwdOverride ?? (typeof header.cwd === "string" && header.cwd ? header.cwd : process.cwd()),
       sessionDir: resolvedSessionDir,
       persist: true,
       sessionFileManager,
     });
-    if (migrateSessionEntries(manager.header, manager.entries)) {
-      sessionFileManager.rewrite(manager.header, manager.entries);
-      manager._buildIndex();
-    }
-    return manager;
   }
 
   static continueRecent(cwd, sessionDir) {
@@ -538,33 +533,6 @@ export function assertValidSessionId(sessionId) {
   if (typeof sessionId !== "string" || !SESSION_ID_PATTERN.test(sessionId)) {
     throw new Error("Session id must be non-empty, contain only alphanumeric characters, '-', '_', and '.', and start and end with an alphanumeric character");
   }
-}
-
-function migrateSessionEntries(header, entries) {
-  const version = Number(header.version ?? 1);
-  if (version >= CURRENT_SESSION_VERSION) return false;
-  if (version < 2) {
-    const ids = new Map();
-    let parentId = null;
-    for (const entry of entries) {
-      entry.id = createEntryId(ids);
-      entry.parentId = parentId;
-      parentId = entry.id;
-      ids.set(entry.id, entry);
-      if (entry.type === "compaction" && typeof entry.firstKeptEntryIndex === "number") {
-        const keptEntry = entries[entry.firstKeptEntryIndex - 1];
-        if (keptEntry) entry.firstKeptEntryId = keptEntry.id;
-        delete entry.firstKeptEntryIndex;
-      }
-    }
-  }
-  if (version < 3) {
-    for (const entry of entries) {
-      if (entry.type === "message" && entry.message?.role === "hookMessage") entry.message.role = "custom";
-    }
-  }
-  header.version = CURRENT_SESSION_VERSION;
-  return true;
 }
 
 function buildSessionPath(entries, leafId, byId) {

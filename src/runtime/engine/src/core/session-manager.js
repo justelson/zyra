@@ -4,8 +4,10 @@ import { randomUUID } from "crypto";
 import {
   appendFileSync,
   closeSync,
+  constants,
   createReadStream,
   existsSync,
+  fstatSync,
   mkdirSync,
   openSync,
   readdirSync,
@@ -24,6 +26,7 @@ import {
   createCompactionSummaryMessage,
   createCustomMessage
 } from "./messages.js";
+import { InvalidSessionHeaderError, normalizeLegacySession, readSessionRecords, sessionAppendPrefix } from "./session-compat.js";
 const CURRENT_SESSION_VERSION = 3;
 function createSessionId() {
   return uuidv7();
@@ -42,53 +45,10 @@ function generateId(byId) {
   }
   return randomUUID();
 }
-function migrateV1ToV2(entries) {
-  const ids = /* @__PURE__ */ new Set();
-  let prevId = null;
-  for (const entry of entries) {
-    if (entry.type === "session") {
-      entry.version = 2;
-      continue;
-    }
-    entry.id = generateId(ids);
-    entry.parentId = prevId;
-    prevId = entry.id;
-    if (entry.type === "compaction") {
-      const comp = entry;
-      if (typeof comp.firstKeptEntryIndex === "number") {
-        const targetEntry = entries[comp.firstKeptEntryIndex];
-        if (targetEntry && targetEntry.type !== "session") {
-          comp.firstKeptEntryId = targetEntry.id;
-        }
-        delete comp.firstKeptEntryIndex;
-      }
-    }
-  }
-}
-function migrateV2ToV3(entries) {
-  for (const entry of entries) {
-    if (entry.type === "session") {
-      entry.version = 3;
-      continue;
-    }
-    if (entry.type === "message") {
-      const msgEntry = entry;
-      if (msgEntry.message && msgEntry.message.role === "hookMessage") {
-        msgEntry.message.role = "custom";
-      }
-    }
-  }
-}
-function migrateToCurrentVersion(entries) {
-  const header = entries.find((e) => e.type === "session");
-  const version = header?.version ?? 1;
-  if (version >= CURRENT_SESSION_VERSION) return false;
-  if (version < 2) migrateV1ToV2(entries);
-  if (version < 3) migrateV2ToV3(entries);
-  return true;
-}
 function migrateSessionEntries(entries) {
-  migrateToCurrentVersion(entries);
+  const header = entries.find((row) => row.type === "session");
+  if ((header?.version ?? 1) >= CURRENT_SESSION_VERSION) return;
+  normalizeLegacySession(header ?? {}, entries.filter((row) => row.type !== "session"));
 }
 function parseSessionEntries(content) {
   const entries = [];
@@ -224,7 +184,6 @@ function getDefaultSessionDir(cwd, agentDir = getDefaultAgentDir()) {
   }
   return sessionDir;
 }
-const SESSION_READ_BUFFER_SIZE = 1024 * 1024;
 const SESSION_HEADER_READ_BUFFER_SIZE = 4096;
 const MAX_SESSION_HEADER_SCAN_BYTES = 1024 * 1024;
 class SessionHeaderScanLimitError extends Error {
@@ -236,7 +195,7 @@ class SessionHeaderScanLimitError extends Error {
 function parseSessionEntryLine(line) {
   if (!line.trim()) return null;
   try {
-    return JSON.parse(line);
+    return JSON.parse(line.startsWith("\uFEFF") ? line.slice(1) : line);
   } catch {
     return null;
   }
@@ -244,44 +203,20 @@ function parseSessionEntryLine(line) {
 function loadEntriesFromFile(filePath) {
   const resolvedFilePath = normalizePath(filePath);
   if (!existsSync(resolvedFilePath)) return [];
-  const entries = [];
   const fd = openSync(resolvedFilePath, "r");
   try {
-    const decoder = new StringDecoder("utf8");
-    const buffer = Buffer.allocUnsafe(SESSION_READ_BUFFER_SIZE);
-    let pending = "";
-    while (true) {
-      const bytesRead = readSync(fd, buffer, 0, buffer.length, null);
-      if (bytesRead === 0) break;
-      pending += decoder.write(buffer.subarray(0, bytesRead));
-      let lineStart = 0;
-      let newlineIndex = pending.indexOf("\n", lineStart);
-      while (newlineIndex !== -1) {
-        const entry = parseSessionEntryLine(pending.slice(lineStart, newlineIndex));
-        if (entry) entries.push(entry);
-        lineStart = newlineIndex + 1;
-        newlineIndex = pending.indexOf("\n", lineStart);
-      }
-      pending = pending.slice(lineStart);
-    }
-    pending += decoder.end();
-    const finalEntry = parseSessionEntryLine(pending);
-    if (finalEntry) entries.push(finalEntry);
+    return readSessionRecords(fd, fstatSync(fd).size).records;
+  } catch (error) {
+    if (error instanceof InvalidSessionHeaderError) return [];
+    throw error;
   } finally {
     closeSync(fd);
   }
-  if (entries.length === 0) return entries;
-  const header = entries[0];
-  if (header.type !== "session" || typeof header.id !== "string") {
-    return [];
-  }
-  return entries;
 }
 function parseSessionHeaderCandidate(line) {
   if (!line.trim()) return void 0;
   const entry = parseSessionEntryLine(line);
-  if (!entry) return void 0;
-  if (entry.type !== "session" || typeof entry.id !== "string") return null;
+  if (entry?.type !== "session" || typeof entry.id !== "string" || !entry.id) return null;
   return entry;
 }
 function readSessionHeader(filePath) {
@@ -513,32 +448,36 @@ class SessionManager {
     this._setSessionFile(sessionFile);
   }
   _setSessionFile(sessionFile, preloadedFileEntries) {
-    this.sessionFile = resolvePath(sessionFile);
-    if (existsSync(this.sessionFile)) {
-      this.fileEntries = preloadedFileEntries ?? loadEntriesFromFile(this.sessionFile);
-      if (this.fileEntries.length === 0) {
-        const explicitPath = this.sessionFile;
-        if (statSync(explicitPath).size > 0) {
-          throw new Error(`Session file is not a valid ${APP_NAME} session: ${explicitPath}`);
-        }
-        this.newSession();
-        this.sessionFile = explicitPath;
-        this._rewriteFile();
-        this.flushed = true;
-        return;
-      }
-      const header = this.fileEntries.find((e) => e.type === "session");
-      this.sessionId = header?.id ?? createSessionId();
-      if (migrateToCurrentVersion(this.fileEntries)) {
-        this._rewriteFile();
-      }
-      this._buildIndex();
-      this.flushed = true;
-    } else {
-      const explicitPath = this.sessionFile;
+    const explicitPath = resolvePath(sessionFile);
+    if (!existsSync(explicitPath)) {
       this.newSession();
       this.sessionFile = explicitPath;
+      return;
     }
+    const entries = preloadedFileEntries ?? loadEntriesFromFile(explicitPath);
+    if (entries.length === 0) {
+      if (statSync(explicitPath).size > 0) {
+        throw new Error(`Session file is not a valid ${APP_NAME} session: ${explicitPath}`);
+      }
+      const fd = openSync(explicitPath, this.persist ? constants.O_WRONLY | constants.O_APPEND : constants.O_RDONLY);
+      try {
+        if (fstatSync(fd).size !== 0) throw new Error("Session file changed while opening.");
+        this.newSession();
+        this.sessionFile = explicitPath;
+        if (this.persist) writeFileSync(fd, `${JSON.stringify(this.fileEntries[0])}
+`);
+        this.flushed = true;
+      } finally {
+        closeSync(fd);
+      }
+      return;
+    }
+    migrateSessionEntries(entries);
+    this.sessionFile = explicitPath;
+    this.fileEntries = entries;
+    this.sessionId = entries[0].id;
+    this._buildIndex();
+    this.flushed = true;
   }
   newSession(options) {
     if (options?.id !== void 0) {
@@ -586,9 +525,9 @@ class SessionManager {
       }
     }
   }
-  _rewriteFile() {
+  _writeNewFile() {
     if (!this.persist || !this.sessionFile) return;
-    const fd = openSync(this.sessionFile, "w");
+    const fd = openSync(this.sessionFile, "wx");
     try {
       for (const entry of this.fileEntries) {
         writeFileSync(fd, `${JSON.stringify(entry)}
@@ -618,37 +557,34 @@ class SessionManager {
   }
   _persist(entry) {
     if (!this.persist || !this.sessionFile) return;
-    const hasAssistant = this.fileEntries.some((e) => e.type === "message" && e.message.role === "assistant");
-    if (!hasAssistant) {
-      if (this.flushed) {
-        appendFileSync(this.sessionFile, `${JSON.stringify(entry)}
-`);
-      } else {
-        this.flushed = false;
+    if (!this.flushed) {
+      if (this.fileEntries.some((e) => e.type === "message" && e.message.role === "assistant")) {
+        this._writeNewFile();
+        this.flushed = true;
       }
       return;
     }
-    if (!this.flushed) {
-      const fd = openSync(this.sessionFile, "wx");
-      try {
-        for (const e of this.fileEntries) {
-          writeFileSync(fd, `${JSON.stringify(e)}
+    const fd = openSync(this.sessionFile, constants.O_RDWR | constants.O_APPEND);
+    try {
+      const size = fstatSync(fd).size;
+      if (!size) throw new Error("Session file was cleared while open.");
+      const prefix = sessionAppendPrefix(fd, size);
+      writeFileSync(fd, `${prefix}${JSON.stringify(entry)}
 `);
-        }
-      } finally {
-        closeSync(fd);
-      }
-      this.flushed = true;
-    } else {
-      appendFileSync(this.sessionFile, `${JSON.stringify(entry)}
-`);
+    } finally {
+      closeSync(fd);
     }
   }
   _appendEntry(entry) {
     this.fileEntries.push(entry);
+    try {
+      this._persist(entry);
+    } catch (error) {
+      this.fileEntries.pop();
+      throw error;
+    }
     this.byId.set(entry.id, entry);
     this.leafId = entry.id;
-    this._persist(entry);
   }
   /** Append a message as child of current leaf, then advance leaf. Returns entry id.
    * Does not allow writing CompactionSummaryMessage and BranchSummaryMessage directly.
@@ -1013,7 +949,7 @@ class SessionManager {
       this._buildIndex();
       const hasAssistant = this.fileEntries.some((e) => e.type === "message" && e.message.role === "assistant");
       if (hasAssistant) {
-        this._rewriteFile();
+        this._writeNewFile();
         this.flushed = true;
       } else {
         this.flushed = false;
@@ -1108,6 +1044,7 @@ class SessionManager {
     if (!sourceHeader) {
       throw new Error(`Cannot fork: source session has no header: ${resolvedSourcePath}`);
     }
+    migrateSessionEntries(sourceEntries);
     const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDir(resolvedTargetCwd);
     if (!existsSync(dir)) {
       mkdirSync(dir, { recursive: true });

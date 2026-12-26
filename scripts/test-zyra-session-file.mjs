@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { execFileSync } from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -45,7 +46,7 @@ try {
   const secondRow = JSON.stringify(entries[1]);
   writeFileSync(legacyFile, " \r\n");
   const blank = ZyraSessionFileManager.open(legacyFile, sessions, { sessionId: header.id, cwd: fixture });
-  assert.throws(() => blank.rewrite(header, entries), /header/);
+  assert.equal(blank.getEntries().length, 0);
   assert.equal(readFileSync(legacyFile, "utf8"), " \r\n");
   for (const damaged of [
     Buffer.from([legacyHeader, firstRow, "invalid", secondRow].join("\r\n")),
@@ -55,46 +56,74 @@ try {
     Buffer.concat([Buffer.from(legacyHeader + '\n{"type":"label","label":"'), Buffer.from([0xff]), Buffer.from('"}\n')]),
   ]) {
     writeFileSync(legacyFile, damaged);
-    assert.equal(ZyraSessionFileManager.open(legacyFile, sessions).getHeader().version, 2, "reading stays tolerant");
-    assert.throws(() => ZyraSessionManager.open(legacyFile, sessions), /unreadable records/);
-    assert.deepEqual(readFileSync(legacyFile), damaged, "failed upgrade must preserve every original byte");
+    const recovered = ZyraSessionManager.open(legacyFile, sessions);
+    assert.equal(recovered.getHeader().version, 3);
+    assert.deepEqual(recovered.getEntries(), damaged.includes(Buffer.from(secondRow)) ? entries : damaged.includes(Buffer.from(firstRow)) ? [entries[0]] : []);
+    assert.deepEqual(readFileSync(legacyFile), damaged, "recovery must preserve every original byte");
   }
 
   const intact = [legacyHeader, firstRow, ""].join("\n");
   const appended = secondRow + "\n";
   writeFileSync(legacyFile, intact);
-  const stale = ZyraSessionFileManager.open(legacyFile, sessions);
-  const staleEntries = stale.getEntries();
-  appendFileSync(legacyFile, appended);
-  assert.throws(() => stale.rewrite(stale.getHeader(), staleEntries), /changed/);
-  assert.equal(readFileSync(legacyFile, "utf8"), intact + appended);
-
-  writeFileSync(legacyFile, intact);
-  const originalSync = fs.fsyncSync;
+  // Race the first descriptor read with a real second process. A revision
+  // test before rename can never protect a rewrite from every writer.
+  const inode = fs.statSync(legacyFile, { bigint: true }).ino;
+  const { readSync, renameSync, fsyncSync } = fs;
   let injected = false;
-  fs.fsyncSync = descriptor => {
-    originalSync(descriptor);
+  fs.renameSync = () => assert.fail("opening must not replace any transcript");
+  fs.readSync = (...args) => {
+    const bytes = readSync(...args);
     if (!injected) {
       injected = true;
-      appendFileSync(legacyFile, appended);
+      execFileSync(process.execPath, ["--input-type=module", "-e", [
+        "const { ZyraSessionFileManager } = await import(process.argv[1]);",
+        "ZyraSessionFileManager.open(process.argv[2], process.argv[3]).appendEntry(JSON.parse(process.argv[4]));",
+      ].join("\n"), new URL("../src/agent-server/zyra-session-file.mjs", import.meta.url).href, legacyFile, sessions, secondRow],
+      { windowsHide: true, timeout: 15000 });
     }
+    return bytes;
   };
   syncBuiltinESMExports();
   try {
-    assert.throws(() => ZyraSessionManager.open(legacyFile, sessions), /changed/);
+    assert.deepEqual(ZyraSessionManager.open(legacyFile, sessions).getEntries(), entries);
   } finally {
-    fs.fsyncSync = originalSync;
+    Object.assign(fs, { readSync, renameSync });
     syncBuiltinESMExports();
   }
   assert.ok(injected);
+  assert.equal(fs.statSync(legacyFile, { bigint: true }).ino, inode);
   assert.equal(readFileSync(legacyFile, "utf8"), intact + appended);
   assert.equal(fs.readdirSync(sessions).some(name => name.endsWith(".tmp")), false);
 
-  const label = { type: "label", id: "label", targetId: entries[0].id, label: "Café ✓ \uFFFD" };
+  writeFileSync(legacyFile, intact + secondRow.slice(0, -1));
+  const partial = ZyraSessionFileManager.open(legacyFile, sessions);
+  assert.throws(() => partial.appendMessage({ role: "user", content: "wait" }), /incomplete final record/);
+  assert.equal(readFileSync(legacyFile, "utf8"), intact + secondRow.slice(0, -1));
+  appendFileSync(legacyFile, secondRow.slice(-1));
+  partial.appendMessage({ role: "user", content: "ready" });
+  assert.equal(partial.getEntries()[2].parentId, entries[1].id);
+
+  // An append that lands while fsync runs must be visible on the warm manager.
+  writeFileSync(legacyFile, intact);
+  const active = ZyraSessionFileManager.open(legacyFile, sessions);
+  fs.fsyncSync = fd => {
+    fsyncSync(fd);
+    appendFileSync(legacyFile, JSON.stringify({ type: "custom", id: "peer" }) + "\n");
+  };
+  syncBuiltinESMExports();
+  try { active.appendEntry(entries[1]); }
+  finally { fs.fsyncSync = fsyncSync; syncBuiltinESMExports(); }
+  assert.deepEqual(active.getEntries().map(row => row.id), [entries[0].id, entries[1].id, "peer"]);
+
+  const label = { type: "label", id: "label", targetId: entries[0].id, label: "CafÃ© âœ“ \uFFFD" };
   writeFileSync(legacyFile, ["\uFEFF" + legacyHeader, firstRow, " \t", JSON.stringify(label)].join("\r\n"));
   const upgraded = ZyraSessionManager.open(legacyFile, sessions);
   assert.equal(upgraded.getHeader().version, 3);
   assert.deepEqual(upgraded.getEntries().at(-1), label);
+  const beforeReceipt = readFileSync(legacyFile);
+  const receipt = appendCanonicalMessage(upgraded, input(4));
+  assert.deepEqual(readFileSync(legacyFile).subarray(0, beforeReceipt.length), beforeReceipt);
+  assert.deepEqual(findCanonicalMessageReceipt(ZyraSessionManager.open(legacyFile, sessions), "operation_4"), receipt);
   const modernWithGap = [JSON.stringify(header), firstRow, "malformed", secondRow].join("\n");
   writeFileSync(legacyFile, modernWithGap);
   assert.deepEqual(ZyraSessionManager.open(legacyFile, sessions).getEntries(), entries);
@@ -124,7 +153,7 @@ try {
   // Legacy exports may lack a trailing newline. A warm append should only
   // examine the separator, even when an earlier tool returned megabytes.
   const largeFile = path.join(sessions, "long.jsonl");
-  const largeEntry = { ...entries[0], message: { role: "user", content: "x".repeat(2 * 1024 * 1024) + "✓" } };
+  const largeEntry = { ...entries[0], message: { role: "user", content: "x".repeat(2 * 1024 * 1024) + "âœ“" } };
   writeFileSync(largeFile, [header, largeEntry].map(value => JSON.stringify(value)).join("\r\n"));
   const writer = ZyraSessionFileManager.open(largeFile, sessions);
   const reader = ZyraSessionFileManager.open(largeFile, sessions);

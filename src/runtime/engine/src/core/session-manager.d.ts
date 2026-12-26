@@ -139,7 +139,7 @@ export interface SessionInfo {
 }
 export type ReadonlySessionManager = Pick<SessionManager, "getCwd" | "getSessionDir" | "getSessionId" | "getSessionFile" | "getLeafId" | "getLeafEntry" | "getEntry" | "getLabel" | "getBranch" | "buildContextEntries" | "getHeader" | "getEntries" | "getTree" | "getSessionName">;
 export declare function assertValidSessionId(id: string): void;
-/** Exported for testing */
+/** Normalize a parsed transcript without writing to the original file. */
 export declare function migrateSessionEntries(entries: FileEntry[]): void;
 /** Exported for compaction.test.ts */
 export declare function parseSessionEntries(content: string): FileEntry[];
@@ -199,7 +199,7 @@ export declare class SessionManager {
     private _setSessionFile;
     newSession(options?: NewSessionOptions): string | undefined;
     private _buildIndex;
-    private _rewriteFile;
+    private _writeNewFile;
     isPersisted(): boolean;
     getCwd(): string;
     getSessionDir(): string;

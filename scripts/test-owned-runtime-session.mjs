@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createAgentSession, ModelRuntime, SettingsManager, DefaultResourceLoader } from '../src/runtime/engine/src/index.js';
@@ -7,10 +7,102 @@ import { AssistantMessageEventStream } from '../src/runtime/providers/src/utils/
 import { envApiKeyAuth } from '../src/runtime/providers/src/auth/helpers.js';
 import { loadExtensions } from '../src/runtime/engine/src/core/extensions/loader.js';
 import { ZyraSessionManager } from '../src/agent-server/zyra-session-manager.mjs';
+import { SessionManager, migrateSessionEntries } from '../src/runtime/engine/src/core/session-manager.js';
+
+async function checkLegacyOpen(directory) {
+  const file = path.join(directory, 'legacy.jsonl');
+  const header = { type: 'session', id: 'legacy-session', cwd: directory };
+  const entries = [
+    { type: 'message', message: { role: 'user', content: 'first ✓' } },
+    { type: 'message', message: { role: 'hookMessage', content: 'legacy' } },
+    { type: 'compaction', firstKeptEntryIndex: 2, summary: 'prior', tokensBefore: 4 },
+    { type: 'label', id: 'legacy_1', targetId: 'chosen', label: 'fixed' },
+    { type: 'custom', id: 'chosen', parentId: null, customType: 'branch-root' },
+  ];
+  const original = '\uFEFF' + [header, ...entries].map(JSON.stringify).join('\r\n');
+  await writeFile(file, original);
+  const opened = SessionManager.open(file, directory);
+  assert.equal(opened.getSessionId(), header.id);
+  assert.equal(opened.getCwd(), path.resolve(directory));
+  assert.equal(opened.getHeader().version, 3);
+  const view = opened.getEntries();
+  assert.equal(new Set(view.map(row => row.id)).size, entries.length);
+  assert.equal(view[0].parentId, null);
+  assert.equal(view[1].parentId, view[0].id);
+  assert.equal(view[1].message.role, 'custom');
+  assert.equal(view[2].firstKeptEntryId, view[1].id);
+  assert.equal(view[3].id, 'legacy_1');
+  assert.equal(view[4].id, 'chosen');
+  assert.equal(view[4].parentId, null);
+  assert.equal(await readFile(file, 'utf8'), original, 'opening a legacy chat leaves the original bytes intact');
+  const logical = structuredClone([header, ...entries]);
+  migrateSessionEntries(logical);
+  assert.deepEqual(view, logical.slice(1));
+  const id = opened.appendCustomEntry('after-legacy', {});
+  const bytes = await readFile(file, 'utf8');
+  assert.ok(bytes.startsWith(original + '\n'));
+  assert.equal(JSON.parse(bytes.slice(original.length)).parentId, 'chosen');
+  const reopened = SessionManager.open(file, directory);
+  assert.deepEqual(reopened.getEntries(), opened.getEntries());
+  assert.equal(reopened.getLeafId(), id);
+  const forked = SessionManager.forkFrom(file, directory, directory);
+  assert.deepEqual(forked.getEntries(), reopened.getEntries());
+  assert.equal(await readFile(file, 'utf8'), bytes);
+
+  const broken = path.join(directory, 'partial.jsonl');
+  const prefix = [JSON.stringify({ ...header, version: 2 }), JSON.stringify(view[0]), '{"type":"custom","id":"unfinished'].join('\n');
+  await writeFile(broken, prefix);
+  reopened.setSessionFile(broken);
+  assert.deepEqual(reopened.getEntries(), [view[0]], 'intact records in a partial file remain readable');
+  assert.throws(() => reopened.appendCustomEntry('must-not-append', {}), /incomplete/);
+  assert.deepEqual(reopened.getEntries(), [view[0]]);
+  assert.equal(await readFile(broken, 'utf8'), prefix);
+  await appendFile(broken, '","parentId":null}');
+  reopened.setSessionFile(broken);
+  const resumed = reopened.appendCustomEntry('after-completion', {});
+  assert.equal(SessionManager.open(broken, directory).getLeafId(), resumed);
+  assert.equal(reopened.getEntries().at(-1).parentId, 'unfinished');
+
+  const invalid = path.join(directory, 'invalid.jsonl');
+  const invalidText = 'invalid\n' + JSON.stringify(header);
+  await writeFile(invalid, invalidText);
+  assert.throws(() => reopened.setSessionFile(invalid), /not a valid|invalid/i);
+  assert.equal(reopened.getSessionFile(), broken, 'failed switch keeps the original session selected');
+  assert.equal(await readFile(invalid, 'utf8'), invalidText);
+  const empty = path.join(directory, 'empty.jsonl');
+  await writeFile(empty, '');
+  const initialized = SessionManager.open(empty, directory);
+  assert.ok((await stat(empty)).size > 0);
+  assert.equal(JSON.parse(await readFile(empty, 'utf8')).id, initialized.getSessionId());
+
+  // A UTF-8 character straddles two 64 KiB reads. The last row spans several more.
+  const large = path.join(directory, 'large.jsonl');
+  const start = JSON.stringify({ ...header, version: 2 }) + '\r\n' + '{"type":"custom","id":"long","data":"';
+  const payload = 'a'.repeat(65535 - Buffer.byteLength(start)) + '😀�' + 'x'.repeat(150000);
+  const largeText = start + payload + '"}';
+  await writeFile(large, largeText);
+  const longRow = SessionManager.open(large, directory);
+  assert.equal(longRow.getEntries()[0].data, payload);
+  const child = longRow.appendCustomEntry('long-child', {});
+  assert.ok((await readFile(large, 'utf8')).startsWith(largeText + '\n'));
+  assert.equal(SessionManager.open(large, directory).getLeafId(), child);
+
+  // Opening again while a UTF-8 sequence is split must not seal or replace the partial row.
+  const partial = Buffer.concat([Buffer.from(start), Buffer.from([0xf0, 0x9f])]);
+  await writeFile(large, partial);
+  longRow.setSessionFile(large);
+  assert.equal(longRow.getEntries().length, 0);
+  assert.throws(() => longRow.appendCustomEntry('too-early'), /incomplete/);
+  assert.deepEqual(await readFile(large), partial);
+  await appendFile(large, Buffer.concat([Buffer.from([0x98, 0x80]), Buffer.from('"}')]));
+  longRow.setSessionFile(large);
+  assert.equal(longRow.getEntries()[0].data, '😀');
+}
 
 const directory = await mkdtemp(path.join(tmpdir(), 'zyra-owned-session-'));
 let session;
 try {
+  await checkLegacyOpen(directory);
   const model = { id: 'fixture', name: 'Fixture', provider: 'fixture', api: 'fixture', baseUrl: 'https://fixture.invalid', reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 8192, maxTokens: 1024 };
   const usage = { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
   const message = (content, stopReason = 'stop') => ({ role: 'assistant', content, api: model.api, provider: model.provider, model: model.id, usage, stopReason, timestamp: Date.now() });

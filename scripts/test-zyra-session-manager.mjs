@@ -85,11 +85,23 @@ try {
     { type: "message", timestamp: new Date().toISOString(), message: { role: "hookMessage", content: [{ type: "text", text: "legacy hook" }] } },
   ];
   writeFileSync(legacyFile, `${[legacyHeader, ...legacyEntries].map((entry) => JSON.stringify(entry)).join("\n")}\n`, "utf8");
+  const original = readFileSync(legacyFile);
   const migrated = ZyraSessionManager.open(legacyFile, legacyDirectory);
   assert.equal(migrated.getHeader().version, 3);
   assert.ok(migrated.getEntries().every((entry) => typeof entry.id === "string" && entry.parentId !== undefined));
   assert.equal(migrated.getEntries()[1].message.role, "custom");
-  assert.equal(JSON.parse(readFileSync(legacyFile, "utf8").split(/\r?\n/)[0]).version, 3);
+  assert.deepEqual(readFileSync(legacyFile), original, "opening must never replace a legacy transcript");
+  const ids = migrated.getEntries().map(row => row.id);
+  const addition = migrated.appendMessage({ role: "assistant", content: [] });
+  assert.deepEqual(readFileSync(legacyFile).subarray(0, original.length), original);
+  for (const reader of [ZyraSessionManager, PiSessionManager]) {
+    const reopened = reader.open(legacyFile, legacyDirectory);
+    assert.deepEqual(reopened.getEntries().map(row => row.id), [...ids, addition]);
+    assert.equal(reopened.getEntries().at(-1).parentId, ids.at(-1));
+    assert.equal(reopened.getEntries()[1].message.role, "custom");
+  }
+  migrated.setSessionFile(legacyFile);
+  assert.deepEqual(migrated.getEntries().map(row => row.id), [...ids, addition]);
 } finally {
   rmSync(fixture, { recursive: true, force: true });
 }

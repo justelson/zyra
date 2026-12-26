@@ -585,15 +585,25 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
         interactionModeOverride
     })
     const selectionRequestId = useAssistantStoreSelector(state => state.selectionRequestId)
+    useLayoutEffect(() => {
+        if (!activeComposerSessionId || !activeThreadId) return
+        return () => assistantStore.releaseSelectedConfiguration(activeComposerSessionId, activeThreadId, selectionRequestId)
+    }, [activeComposerSessionId, activeThreadId, selectionRequestId])
     // An acknowledged selection owns its settings even while history is paging.
     const selectingChat = useAssistantStoreSelector(state => Boolean(activeComposerSessionId
         && state.selectionRequestSessionId === activeComposerSessionId && state.selectionShellRequestId !== state.selectionRequestId))
+    const acknowledgedSequence = useAssistantStoreSelector(state => {
+        const confirmed = state.selectionConfiguration
+        return confirmed?.requestId === state.selectionRequestId && confirmed.sessionId === activeComposerSessionId
+            && confirmed.threadId === activeThreadId ? confirmed.sequence : undefined
+    })
     const configurationSequence = useComposerConfigurationSequence(
         // Warm the acknowledgement during drafting. First Send does not
         // navigate, so it must not restart this request or blank the toolbar.
         activeComposerSessionId,
         activeThreadId || null, selectionRequestId, selectingChat,
-        window.devscope.assistant.selectedConfigurationSequence && assistantStore.confirmSelectedConfiguration
+        window.devscope.assistant.selectedConfigurationSequence && assistantStore.confirmSelectedConfiguration,
+        acknowledgedSequence
     )
     const awaitingConfiguration = useAssistantStoreSelector(state => !(selectedSessionIsDraft && !selectingChat)
         && (configurationSequence === null || state.snapshot.snapshotSequence < configurationSequence))

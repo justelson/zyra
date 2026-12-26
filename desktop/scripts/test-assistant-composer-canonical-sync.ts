@@ -65,4 +65,55 @@ assert.deepEqual(reconcile(original, { ...original, model: 'older' }, {}, modelQ
 releaseNewer?.()
 await newer
 assert.deepEqual(modelQueue.pending(owner.sessionId, owner.threadId), {})
-console.log('Composer canonical synchronization: 31 assertions passed')
+// Speed is optimistic in the picker, but a rejected write must return to
+// this thread's confirmed tier, including Standard (false).
+{
+    let selected: boolean | 'ultrafast' = true
+    const speed = publisher(async () => ({ success: false, error: 'Owner only' }), update => { selected = update(selected) })
+    speed.observeSpeed(owner.sessionId, owner.threadId, false)
+    await assert.rejects(speed({ ...owner, codexServiceTier: 'priority' }), /Owner only/)
+    assert.equal(selected, false)
+    speed.observeSpeed(owner.sessionId, owner.threadId, 'ultrafast')
+    await assert.rejects(speed({ ...owner, codexServiceTier: 'default' }))
+    assert.equal(selected, 'ultrafast')
+}
+{
+    let selected: boolean | 'ultrafast' = 'ultrafast'
+    const speed = publisher(async input => {
+        if (input.codexServiceTier === 'priority') return { success: true }
+        throw new Error('Offline')
+    }, update => { selected = update(selected) })
+    speed.observeSpeed(owner.sessionId, owner.threadId, false)
+    const fast = speed({ ...owner, codexServiceTier: 'priority' })
+    const ultra = speed({ ...owner, codexServiceTier: 'ultrafast' })
+    await fast
+    await assert.rejects(ultra, /Offline/)
+    assert.equal(selected, true, 'the previous accepted choice counts before its broadcast arrives')
+}
+{
+    let selected: boolean | 'ultrafast' = true
+    let restores = 0
+    const speed = publisher(async () => ({ success: false }), update => { restores++; selected = update(selected) })
+    speed.observeSpeed(owner.sessionId, owner.threadId, false)
+    const earlier = speed({ ...owner, codexServiceTier: 'priority' })
+    const latest = speed({ ...owner, codexServiceTier: 'priority' })
+    speed.observeSpeed(owner.sessionId, owner.threadId, 'ultrafast')
+    await Promise.all([assert.rejects(earlier), assert.rejects(latest)])
+    assert.equal(restores, 1, 'a later edit owns the rollback even for identical tiers')
+    assert.equal(selected, 'ultrafast', 'a terminal update while pending becomes the new baseline')
+    const moved = speed({ ...owner, codexServiceTier: 'ultrafast' })
+    speed.observeSpeed(owner.sessionId, 'thread-b', true)
+    await assert.rejects(moved)
+    assert.equal(restores, 1, 'a rejected update cannot reach another thread in the same session')
+    speed.observeSpeed(owner.sessionId, owner.threadId, false)
+    const changed = speed({ ...owner, codexServiceTier: 'ultrafast' })
+    selected = true
+    await assert.rejects(changed)
+    assert.equal(selected, true, 'a later local choice survives the previous failure')
+    const beforeClose = restores
+    const closed = speed({ ...owner, codexServiceTier: 'priority' })
+    speed.observeSpeed(null)
+    await assert.rejects(closed)
+    assert.equal(restores, beforeClose, 'closing the composer releases the rollback target')
+}
+console.log('Composer canonical synchronization and rejected speed changes passed')

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mock } from 'bun:test'
+import { mock, spyOn } from 'bun:test'
 import { basename, dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import * as filesystem from 'node:fs/promises'
@@ -27,6 +27,10 @@ mock.module('node:fs/promises', () => ({ ...fs, readdir: async (...args: Paramet
     return fs.readdir(...args)
 } }))
 mock.module('../src/main/services/project-discovery-service', () => ({ invalidateScanProjectsCache() {} }))
+// Exercise the export path even on Bun versions that now provide node:sqlite.
+mock.module('../src/main/assistant/native-sqlite-adapter', () => ({
+    async openNativeSqliteDatabase() { throw new Error('node:sqlite unavailable in the export fixture') }
+}))
 
 try {
     await fs.mkdir(join(temporary, 'profile'), { recursive: true })
@@ -49,6 +53,32 @@ try {
     assert.equal((await search('obsolete')).entries.length, 1)
     assert.equal((await search('kept-')).entries.length, 288)
     const retained = await search('preserved')
+    const SQL = await initSqlJs()
+    const queries = spyOn(SQL.Database.prototype, 'exec')
+    const counts = () => queries.mock.calls.filter(([sql]) => /SELECT COUNT\(\*\)\s+FROM file_index_entries/i.test(sql)).length
+    try {
+        const find = (term: string, limit: number) => index.searchIndexedPaths({
+            scopePath: project, term, limit, includeDirectories: false, extensionFilters: ['.TS']
+        })
+        const short = await find('kept-0-', 5) // 24 matches for 30 SQL candidates.
+        assert.equal(short.entries.length, 5)
+        assert.equal(short.totalMatched, 24, 'report all matches before the visible slice')
+        assert.ok(short.ancestors.some(entry => resolve(entry.path) === resolve(deepSiblings[0]!)))
+        assert.equal((await find('absent', 5)).totalMatched, 0)
+        assert.equal((await find('removed_%folder', 5)).totalMatched, 1, 'underscores and percent signs are literal')
+        assert.equal((await find('', 5)).totalMatched, 5, 'an empty term only counts the visible page')
+        assert.equal(counts(), 0, 'partial SQL pages do not need a second scan')
+        for (const [limit, expectedCounts] of [[4, 1], [3, 2]] as const) {
+            const full = await find('kept-0-', limit)
+            assert.deepEqual(full.entries, short.entries.slice(0, limit))
+            assert.equal(full.totalMatched, 24)
+            assert.equal(counts(), expectedCounts, 'an exact or exceeded candidate cap requires a full count')
+            assert.deepEqual(await find('kept-0-', limit), full)
+            assert.equal(counts(), expectedCounts, 'cache hits do not recount')
+        }
+    } finally {
+        queries.mockRestore()
+    }
     reads.length = 0
     const started = performance.now()
     let previousHeartbeat = started
@@ -72,19 +102,29 @@ try {
     const deletionReads = reads.length
     const rootSearch = () => index.searchIndexedPaths({ roots: [project], includeFiles: true, includeDirectories: true, showHidden: true, limit: 500 })
     assert.equal((await rootSearch()).entries.find(entry => resolve(entry.path) === resolve(project))?.isProject, true)
+    // Register a child separately between refreshes. It must keep ownership of its subtree.
+    assert.equal((await index.indexFilesAcrossFolders([similar])).success, true)
     reads.length = 0
-    assert.equal((await handler.handleDeleteFileSystemItem({} as never, join(project, 'package.json'))).success, true)
-    await Bun.sleep(750)
-    const rootAfterMarkerDelete = (await rootSearch()).entries.find(entry => resolve(entry.path) === resolve(project))
-    assert.equal(rootAfterMarkerDelete?.isProject, false, 'deleting a marker refreshes immediate parent project metadata')
+    const refresh = spyOn(SQL.Database.prototype, 'exec')
+    try {
+        assert.equal((await handler.handleDeleteFileSystemItem({} as never, join(project, 'package.json'))).success, true)
+        await Bun.sleep(750)
+        const rootAfterMarkerDelete = (await rootSearch()).entries.find(entry => resolve(entry.path) === resolve(project))
+        assert.equal(rootAfterMarkerDelete?.isProject, false, 'deleting a marker refreshes immediate parent project metadata')
+        const rootReads = refresh.mock.calls.filter(([sql]) => /FROM file_index_roots\b/i.test(sql)).length
+        assert.ok(rootReads > 0 && rootReads <= 3, `expected at most two refresh lookups and one search lookup, got ${rootReads}`)
+    } finally {
+        refresh.mockRestore()
+    }
     assert.equal(warnings.length, 0, JSON.stringify(warnings))
     // Let the fallback SQLite export timer finish inside the fixture before cleanup.
     await Bun.sleep(1300)
     clearInterval(heartbeat)
     assert.ok(heartbeatCount > 20, 'the main-loop analogue keeps servicing timers through deletion and export')
-    const SQL = await initSqlJs()
     const database = new SQL.Database(await fs.readFile(join(temporary, 'profile', 'file-index', 'file-index.sqlite')))
     try {
+        const ownership = database.exec('SELECT root_path, parent_path, depth FROM file_index_entries WHERE path = ?', [similar])
+        assert.deepEqual(ownership[0]?.values, [[similar, null, 0]], 'the longest matching root still owns a direct child')
         const target = resolve(deleted).replace(/\\/g, '/').toLowerCase()
         const plan = database.exec('EXPLAIN QUERY PLAN DELETE FROM file_index_entries WHERE normalized_path = ? OR (normalized_path >= ? AND normalized_path < ?)', [target, target + '/', target + '0'])
         console.log('INFO: literal subtree DELETE plan:', JSON.stringify(plan[0]?.values))

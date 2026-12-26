@@ -10,6 +10,8 @@ export const CURRENT_SESSION_VERSION = 3;
 const SESSION_ID_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
 
 export class ZyraSessionManager {
+  #explicitLeaf = false;
+
   constructor(options = {}) {
     this.cwd = path.resolve(options.cwd || process.cwd());
     this.persist = options.persist === true;
@@ -41,17 +43,12 @@ export class ZyraSessionManager {
     const resolvedSessionDir = sessionDir ? path.resolve(sessionDir) : path.dirname(resolvedFile);
     const sessionFileManager = ZyraSessionFileManager.open(resolvedFile, path.dirname(resolvedFile));
     const header = sessionFileManager.getHeader();
-    const manager = new ZyraSessionManager({
+    return new ZyraSessionManager({
       cwd: cwdOverride ?? (typeof header.cwd === "string" && header.cwd ? header.cwd : process.cwd()),
       sessionDir: resolvedSessionDir,
       persist: true,
       sessionFileManager,
     });
-    if (migrateSessionEntries(manager.header, manager.entries)) {
-      sessionFileManager.rewrite(manager.header, manager.entries);
-      manager._buildIndex();
-    }
-    return manager;
   }
 
   static continueRecent(cwd, sessionDir) {
@@ -132,6 +129,7 @@ export class ZyraSessionManager {
     this.labelsById.clear();
     this.labelTimestampsById.clear();
     this.leafId = null;
+    this.#explicitLeaf = false;
     this.flushed = false;
     if (this.persist) {
       const fileTimestamp = timestamp.replace(/[:.]/g, "-");
@@ -229,11 +227,13 @@ export class ZyraSessionManager {
   }
 
   getLeafId() {
+    this._refreshFromDisk();
     return this.leafId;
   }
 
   getLeafEntry() {
-    return this.leafId ? this.getEntry(this.leafId) : undefined;
+    this._refreshFromDisk();
+    return this.leafId ? this.byId.get(this.leafId) : undefined;
   }
 
   getEntry(id) {
@@ -307,17 +307,18 @@ export class ZyraSessionManager {
     this._refreshFromDisk();
     if (!this.byId.has(branchFromId)) throw new Error(`Entry ${branchFromId} not found`);
     this.leafId = branchFromId;
+    this.#explicitLeaf = true;
   }
 
   resetLeaf() {
     this.leafId = null;
+    this.#explicitLeaf = true;
   }
 
   branchWithSummary(branchFromId, summary, details, fromHook, usage) {
     this._refreshFromDisk();
     if (branchFromId !== null && !this.byId.has(branchFromId)) throw new Error(`Entry ${branchFromId} not found`);
     const fromId = this.leafId ?? "root";
-    this.leafId = branchFromId;
     return this._appendEntry({ type: "branch_summary", parentId: branchFromId, fromId, summary, details, fromHook, usage });
   }
 
@@ -388,7 +389,12 @@ export class ZyraSessionManager {
       timestamp: entryValues.timestamp ?? new Date().toISOString(),
     };
     if (this.byId.has(entry.id)) throw new Error(`Zyra session entry ${entry.id} already exists.`);
-    this.sessionFileManager?.appendEntry(entry);
+    this.sessionFileManager?._appendEntry(entry, () => {
+      // The file manager saw a newer revision after we chose a parent.
+      this._refreshFromDisk(true);
+      if (entryValues.parentId === undefined) entry.parentId = this.leafId;
+    });
+    this.#explicitLeaf = false;
     this.entries.push(entry);
     this.byId.set(entry.id, entry);
     this.leafId = entry.id;
@@ -406,20 +412,29 @@ export class ZyraSessionManager {
   }
 
   _loadFromFileManager() {
-    this.header = this.sessionFileManager.getHeader();
     this.entries = this.sessionFileManager.getEntries();
+    this.header = this.sessionFileManager.getHeader();
     this._buildIndex();
     this.flushed = true;
   }
 
-  _refreshFromDisk() {
-    if (!this.sessionFileManager?.refreshFromDisk()) return;
-    this.header = this.sessionFileManager.getHeader();
-    this.entries = this.sessionFileManager.getEntries();
-    this._buildIndex();
+  _refreshFromDisk(alreadyRefreshed = false) {
+    if (alreadyRefreshed || this.sessionFileManager?.refreshFromDisk()) {
+      // An explicit root is null. Only undefined follows the newest disk leaf.
+      const selected = this.#explicitLeaf ? this.leafId : undefined;
+      this._loadFromFileManager();
+      if (selected !== undefined) {
+        this.leafId = selected;
+        this.#explicitLeaf = true;
+      }
+    }
+    if (this.#explicitLeaf && this.leafId !== null && !this.byId.has(this.leafId)) {
+      throw new Error("Selected branch no longer exists.");
+    }
   }
 
   _buildIndex() {
+    this.#explicitLeaf = false;
     this.byId = new Map();
     this.labelsById = new Map();
     this.labelTimestampsById = new Map();
@@ -538,33 +553,6 @@ export function assertValidSessionId(sessionId) {
   if (typeof sessionId !== "string" || !SESSION_ID_PATTERN.test(sessionId)) {
     throw new Error("Session id must be non-empty, contain only alphanumeric characters, '-', '_', and '.', and start and end with an alphanumeric character");
   }
-}
-
-function migrateSessionEntries(header, entries) {
-  const version = Number(header.version ?? 1);
-  if (version >= CURRENT_SESSION_VERSION) return false;
-  if (version < 2) {
-    const ids = new Map();
-    let parentId = null;
-    for (const entry of entries) {
-      entry.id = createEntryId(ids);
-      entry.parentId = parentId;
-      parentId = entry.id;
-      ids.set(entry.id, entry);
-      if (entry.type === "compaction" && typeof entry.firstKeptEntryIndex === "number") {
-        const keptEntry = entries[entry.firstKeptEntryIndex - 1];
-        if (keptEntry) entry.firstKeptEntryId = keptEntry.id;
-        delete entry.firstKeptEntryIndex;
-      }
-    }
-  }
-  if (version < 3) {
-    for (const entry of entries) {
-      if (entry.type === "message" && entry.message?.role === "hookMessage") entry.message.role = "custom";
-    }
-  }
-  header.version = CURRENT_SESSION_VERSION;
-  return true;
 }
 
 function buildSessionPath(entries, leafId, byId) {

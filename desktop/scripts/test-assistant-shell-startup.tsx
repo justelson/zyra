@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { AssistantRouteShell } from '../src/renderer/src/pages/assistant/AssistantRouteShell'
 import { isChatLaunch } from '../src/renderer/src/components/ui/chat-launch'
+import { createPreloadedModule } from '../src/renderer/src/lib/preloaded-module'
 import {
     ASSISTANT_MAX_LEFT_SIDEBAR_WIDTH,
     ASSISTANT_MIN_LEFT_SIDEBAR_WIDTH,
@@ -35,8 +36,29 @@ assert.match(inboxShell, /data-assistant-shell-sidebar="true"/, 'the inbox shell
 const collapsedShell = renderToStaticMarkup(<AssistantRouteShell sidebarCollapsed sidebarWidth={322} />)
 assert.match(collapsedShell, /width:0/)
 
+// A prefetched chunk must be usable in the first render, even without effects.
+const pending = Promise.withResolvers<{ label: string }>()
+let loads = 0
+const { preload, useModule: useChunk } = createPreloadedModule(() => {
+    loads++
+    return loads === 1 ? Promise.reject(new Error('interrupted preload')) : pending.promise
+})
+function Chunk() { return <span>{useChunk()?.label ?? 'loading'}</span> }
+assert.equal(loads, 0, 'declaring a preload does not request a chunk')
+await assert.rejects(preload(), /interrupted preload/)
+const retry = preload()
+assert.equal(preload(), retry, 'a mounting route shares the in-flight import')
+assert.equal(renderToStaticMarkup(<Chunk />), '<span>loading</span>')
+pending.resolve({ label: 'ready' })
+await retry
+assert.equal(renderToStaticMarkup(<Chunk />), '<span>ready</span>', 'a loaded route renders without suspending again')
+assert.equal(preload(), retry)
+assert.equal(loads, 2, 'revisiting a loaded route does not import it again')
+
 const appSource = readFileSync(new URL('../src/renderer/src/App.tsx', import.meta.url), 'utf8')
-assert.equal(appSource.includes('const loadAssistantRoute = () => import'), true, 'Assistant remains a separately cached route chunk')
+assert.ok(appSource.includes("createPreloadedModule(() => import('./pages/Assistant'))"), 'Assistant remains a separately cached route chunk')
+const timelineLoader = readFileSync(new URL('../src/renderer/src/pages/assistant/assistant-timeline-loader.ts', import.meta.url), 'utf8')
+assert.ok(timelineLoader.includes("createPreloadedModule(() => import('./AssistantTimeline'))"), 'timeline load shares its prefetched lazy chunk')
 assert.equal(appSource.includes('window.requestIdleCallback(preload'), true, 'the Assistant route preloads before navigation when the browser is idle')
 for (const hash of ['', '#/', '/', '#/assistant', '/assistant/chat/1', '#/assistant?shellLaunch=1']) assert.ok(isChatLaunch(hash), hash)
 for (const hash of ['#/assistant/instructor', '/settings', '#/assistant-utility', '#/voice-widget', '/plugins', '/browser-popup', '#/accessories']) assert.equal(isChatLaunch(hash), false, hash)

@@ -2,7 +2,7 @@ import { logicalTimelineId } from './persistence-timeline-identity'
 import type { Database as SqlDatabase } from 'sql.js/dist/sql-asm.js'
 import type { AssistantMessage } from '../../shared/assistant/contracts'
 import { reconcileAssistantMessageReplays } from '../../shared/assistant/message-reconciliation'
-import { decodeMessageBytes, messageBytesSql } from './persistence-message-fields'
+import { decodeMessageBytes, messageBytesSql, validMessageMetadataSql } from './persistence-message-fields'
 
 // A completed answer can separate two identical prompts. Review normally
 // reads just the last response per turn, which may miss that boundary.
@@ -15,13 +15,17 @@ export function reconcileAssistantReviewUsers(
     // Only pay for markers when the user-only pass would remove a prompt.
     // Never materialize the bodies of earlier replies or tool commentary.
     const rows = db.exec(`
-        SELECT ${messageBytesSql('id')}, ${messageBytesSql('turn_id')}, created_at
+        SELECT ${messageBytesSql('id')}, ${messageBytesSql('turn_id')}, created_at, ${validMessageMetadataSql}
         FROM assistant_messages
-        WHERE thread_id = ? AND role = 'assistant' AND streaming IS NOT 1 AND phase IS NOT 'commentary'
+        WHERE thread_id = ? AND (
+            (role = 'assistant' AND streaming = 0 AND phase IS NOT 'commentary')
+            OR ${validMessageMetadataSql} IS NOT 1
+        )
     `, [threadId])[0]?.values || []
     if (!rows.length) return candidates
     const answers: AssistantMessage[] = []
-    for (const [id, turnId, at] of rows) {
+    for (const [id, turnId, at, valid] of rows) {
+        if (valid !== 1) return users
         try {
             answers.push({
                 id: logicalTimelineId(threadId, decodeMessageBytes(id)),

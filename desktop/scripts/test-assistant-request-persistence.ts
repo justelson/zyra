@@ -9,6 +9,7 @@ import { createAssistantSessionRecord } from '../src/main/assistant/service-reco
 import { initializeAssistantPersistenceSchema, readAssistantMetaValue } from '../src/main/assistant/persistence-utils'
 import { persistAssistantEvent, persistAssistantSnapshotMeta, replaceAssistantSnapshot, upsertAssistantCanonicalTimelineProjection } from '../src/main/assistant/persistence-write'
 import { readAssistantPendingUserInput, readAssistantTimelineProjectionRows } from '../src/main/assistant/persistence-read'
+import { readAssistantHistoryPage } from '../src/main/assistant/persistence-history'
 import { openNativeAssistantDatabase } from '../src/main/assistant/native-sqlite-adapter'
 
 const at = '2026-10-01T19:00:00.000Z'
@@ -156,6 +157,33 @@ function checkReplayBoundaries(db: Database, backend: string) {
     verify('answer separates prompts', [send, intervening, ack])
     verify('commentary is not a finished answer', [send, { ...intervening, phase: 'commentary' }, ack], [intervening.id, ack.id])
     verify('streaming is not a finished answer', [send, { ...intervening, streaming: true }, ack], [intervening.id, ack.id])
+    verify('a valid system message is not an answer', [send, { ...intervening, role: 'system' }, ack], [intervening.id, ack.id])
+
+    // Damage only the persisted metadata. An unrelated partial save must
+    // neither trust the stale in-memory copy nor remove either side of a pair.
+    const damage = (field: 'role' | 'streaming' | 'phase', expression: string) => {
+        thread.messages = field === 'role' ? [send, intervening, ack]
+            : [local, field === 'streaming' ? { ...reply, streaming: true } : { ...reply, phase: 'commentary' }]
+        replaceAssistantSnapshot(db, snapshot)
+        db.run('UPDATE assistant_messages SET ' + field + ' = ' + expression + ' WHERE id = ?',
+            [field === 'role' ? intervening.id : reply.id])
+        const evidence = () => db.exec("SELECT id, hex(role), typeof(streaming), hex(streaming), hex(phase) FROM assistant_messages WHERE id <> 'later' ORDER BY id")
+        const original = evidence()
+        const later = { ...intervening, id: 'later', text: 'an unrelated update',
+            createdAt: new Date(Date.parse(at) + 600_000).toISOString() }
+        for (let i = 0; i < 2; i++) {
+            upsertAssistantCanonicalTimelineProjection(db, { threadId: thread.id, messages: [later], activities: [] })
+            assert.deepEqual(evidence(), original, backend + ': damaged ' + field + ' ' + expression + ' cannot authorize deletion')
+            assert.deepEqual(db.exec("SELECT text FROM assistant_messages WHERE id = 'later'")[0]?.values, [[later.text]])
+        }
+        assert.throws(() => readAssistantTimelineProjectionRows(db, thread.id), /invalid message metadata/)
+        assert.throws(() => readAssistantHistoryPage(db, { threadId: thread.id }), /invalid message metadata/)
+    }
+    for (const raw of ["'unknown'", "char(65279) || 'assistant'", "'assistant' || char(0) || 'suffix'",
+        "CAST(x'FF' AS TEXT)", "CAST('assistant' AS BLOB)"]) damage('role', raw)
+    for (const raw of ['2', '0.5', '9223372036854775807', "CAST(x'FF' AS TEXT)", "x'30'"]) damage('streaming', raw)
+    for (const raw of ["'unknown'", "char(65279) || 'commentary'", "'final_answer' || char(0) || 'suffix'",
+        "CAST(x'FF' AS TEXT)", "CAST('commentary' AS BLOB)"]) damage('phase', raw)
 }
 
 function checkTimelineBatches(db: Database, backend: string) {
@@ -318,6 +346,21 @@ function checkDenseReplay(db: Database, backend: string) {
         save([local])
         assert.equal(count(), 511)
         assert.ok(bodiesRead <= 1, backend + ': a burst with a unique local answer does not load the whole transcript')
+        const burst = [local, { ...local, id: 'assistant-message-2', text: 'second' }, { ...local, id: 'assistant-message-3', text: 'third' }]
+        bodiesRead = 0
+        save([...canonical.slice(-9), ...burst])
+        assert.equal(count(), 513)
+        assert.ok(bodiesRead <= 3, backend + ': three recent local IDs still probe only the sparse side')
+        save([...canonical.slice(-9), ...burst, { ...canonical[3]!, text: 'third' }])
+        assert.ok(!exec("SELECT 1 FROM assistant_messages WHERE id = 'assistant-message-3'").length,
+            backend + ': a real match on the sparse side still goes through full verification')
+        replaceAssistantSnapshot(db, snapshot)
+        const legacyReply = { ...canonical[3]!, id: 'assistant-message-pi-message:assistant:opaque', text: 'second' }
+        save([...canonical.slice(-9), ...burst, legacyReply])
+        assert.ok(!exec("SELECT 1 FROM assistant_messages WHERE id = 'assistant-message-2'").length,
+            backend + ': an unusual canonical ID can acknowledge a local message in the same probe')
+        assert.ok(exec('SELECT 1 FROM assistant_messages WHERE id = ?', [legacyReply.id]).length)
+        replaceAssistantSnapshot(db, snapshot)
         save([{ ...canonical[0]!, text: local.text }])
         assert.equal(count(), 510, backend + ': confirm a real replay before deleting')
         const attachment = (path: string) => 'picture\n\nAttached files (1):\n1. a.png [IMAGE]\npath: ' + path + '\nmime: image/png\nsize: 22'

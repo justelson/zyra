@@ -5,7 +5,7 @@ import {
     isCanonicalProjectedMessage, MAX_MESSAGE_REPLAY_WINDOW_MS, USER_REPLAY_WINDOW_MS
 } from '../../shared/assistant/message-reconciliation'
 import { normalizeAssistantMessageReferenceId } from '../../shared/assistant/message-identity'
-import { decodeMessageBytes, messageBytesSql } from './persistence-message-fields'
+import { decodeMessageBytes, messageBytesSql, messageStreamingSql } from './persistence-message-fields'
 import { logicalTimelineId } from './persistence-timeline-identity'
 
 function replayMetadata(row: SqlValue[], threadId: string) {
@@ -77,28 +77,41 @@ function isAlias(threadId: string, raw: SqlValue): boolean {
     return normalizeAssistantMessageReferenceId(id) !== id
 }
 
+const unusualIdsSql = "id NOT GLOB 'assistant-message-*zyra-message:*' AND id NOT GLOB 'voice_*'"
+
 // ISO-dated transcripts often contain only old entry IDs. A few canonical
 // replies may still be present after a reconnect. Prove absence symmetrically.
-function checkFewCanonical(db: SqlDatabase, threadId: string): Candidates | null {
-    const rows = db.exec(`
+function checkFewCanonical(db: SqlDatabase, threadId: string, tryLocal = false): Candidates | null {
+    let rows = db.exec(`
         SELECT id FROM assistant_messages WHERE thread_id = ?
           AND (id NOT GLOB 'assistant-message-*' OR instr(id, 'zyra-message:') > 0 OR instr(id, 'pi-message:') > 0)
         LIMIT 5
     `, [threadId])[0]?.values || []
-    if (rows.length === 0) return empty()
+    // A burst of local messages can be the only cached rows in a long
+    // canonical transcript. Probe the other side once before fetching bodies.
+    const probingLocals = tryLocal && rows.length > 4
+    if (probingLocals) {
+        rows = db.exec(`
+            SELECT id FROM assistant_messages WHERE thread_id = ? AND ${unusualIdsSql} LIMIT 5
+        `, [threadId])[0]?.values || []
+    }
     if (rows.length > 4 || rows.some(([id]) => isAlias(threadId, id))) return null
-    return noPlainReplayTargets(db, threadId, rows.map(([id]) => String(id))) ? empty() : null
+    // A non-numeric Pi ID can be canonical without being a remappable alias.
+    // Keep it on the opposite side of the comparison, even within this batch.
+    const ids = rows.map(([id]) => String(id))
+        .filter(id => !probingLocals || !isCanonicalProjectedMessage({ id }))
+    return !ids.length || noPlainReplayTargets(db, threadId, ids) ? empty() : null
 }
 
 // A partial snapshot can only choose a probe, never exclude a stored row.
 function readReplayCandidates(db: SqlDatabase, threadId: string, loaded: readonly AssistantMessage[]): Candidates | null {
     const recent = loaded.slice(-12)
     if (recent.filter(message => typeof message.id !== 'string' || !isCanonicalProjectedMessage(message)).length >= 3) {
-        return recent.length < 12 ? null : checkFewCanonical(db, threadId)
+        return recent.length < 12 ? null : checkFewCanonical(db, threadId, true)
     }
     const unusual = db.exec(`
         SELECT id, created_at FROM assistant_messages
-        WHERE thread_id = ? AND id NOT GLOB 'assistant-message-*zyra-message:*' AND id NOT GLOB 'voice_*'
+        WHERE thread_id = ? AND ${unusualIdsSql}
         ORDER BY created_at DESC LIMIT 33
     `, [threadId])[0]?.values || []
     if (unusual.length > 32) return checkFewCanonical(db, threadId)
@@ -165,8 +178,8 @@ export function readAssistantMessageReplayDuplicateIds(db: SqlDatabase, thread: 
     const read = (rowIds: number[] | null, exact = false) => db.exec(`
         SELECT ${exact ? [
             messageBytesSql('id'), messageBytesSql('role'), messageBytesSql('text'), messageBytesSql('created_at'),
-            messageBytesSql('turn_id'), 'streaming', messageBytesSql('phase')
-        ].join(', ') : 'id, role, text, created_at, turn_id, streaming, phase'}
+            messageBytesSql('turn_id'), messageStreamingSql, messageBytesSql('phase')
+        ].join(', ') : `id, role, text, created_at, turn_id, ${messageStreamingSql}, phase`}
         FROM assistant_messages ${rowIds ? 'NOT INDEXED' : ''}
         WHERE thread_id = ? ${rowIds ? `AND rowid IN (${rowIds.map(() => '?').join(', ')})` : ''}
         ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, assistant_messages.id ASC
@@ -177,7 +190,7 @@ export function readAssistantMessageReplayDuplicateIds(db: SqlDatabase, thread: 
         text: String(row[2] || ''),
         createdAt: String(row[3] || ''),
         turnId: typeof row[4] === 'string' ? row[4] : null,
-        streaming: Number(row[5]) === 1,
+        streaming: row[5] === 1,
         phase: (row[6] || undefined) as AssistantMessage['phase']
     })))
     // The subset can prove there is nothing to remove. Always verify a
@@ -192,7 +205,7 @@ export function readAssistantMessageReplayDuplicateIds(db: SqlDatabase, thread: 
     // The speculative read may miss a match. Only byte-exact values may
     // authorize deletion. A damaged record must not block unrelated saves.
     for (const row of rows) {
-        if (!Array.isArray(row) || row.length !== 7) return []
+        if (!Array.isArray(row) || row.length !== 7 || (row[5] !== 0 && row[5] !== 1)) return []
         try {
             row[0] = decodeMessageBytes(row[0])
             row[1] = decodeMessageBytes(row[1])

@@ -1,7 +1,7 @@
 import {assignUsageOwnership,usageProjectionFallback} from '../src/shared/assistant/usage-ownership'
 import {buildUsageRollup,summarizeUsageRollup} from '../src/shared/assistant/usage-rollup'
 import assert from 'node:assert/strict'
-import {mkdtemp,mkdir,writeFile,appendFile,readFile,rm,utimes} from 'node:fs/promises'
+import {mkdtemp,mkdir,writeFile,appendFile,readFile,rm,rmdir,stat,utimes} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {DatabaseSync} from 'node:sqlite'
@@ -58,12 +58,28 @@ try {
  const index=new HarnessIndex([{id:'pi',paths:[logs]},{id:'opencode',paths:[],database:dbPath},{id:'claude',paths:[join(root,'missing')]}],cache)
  await index.scan();assert.equal(index.records().length,2);assert.equal(index.sources.get('claude')!.state,'missing')
  await appendFile(path,JSON.stringify(pi('p2')).slice(30)+'\n');await index.scan();assert.equal(index.records().length,3)
+ const unchanged = new Date('2005-07-03T15:00:00Z')
+ await utimes(cache,unchanged,unchanged)
  await index.scan();assert.equal(index.records().length,3)
+ assert.equal((await stat(cache)).mtimeMs,unchanged.getTime(),'idle refresh must not rewrite the usage index')
  const restored=new HarnessIndex([{id:'pi',paths:[logs]}],cache);await restored.load();assert.equal(restored.records().length,2)
+ await restored.scan()
+ assert.equal((await stat(cache)).mtimeMs,unchanged.getTime(),'an unchanged index remains reusable across worker restarts')
+ await rm(cache)
+ await index.scan()
+ assert.equal(Object.keys(JSON.parse(await readFile(cache,'utf8')).files).length,1,'a removed cache is rebuilt from memory')
+ await mkdir(cache+'.tmp')
+ await appendFile(path,JSON.stringify(pi('p3'))+'\n')
+ await assert.rejects(index.scan(),{code:'EISDIR'})
+ await rmdir(cache+'.tmp')
+ await index.scan()
+ const retried=new HarnessIndex([{id:'pi',paths:[logs]}],cache);await retried.load()
+ assert.equal(retried.records().length,3,'a failed write is retried even with no further transcript changes')
  assert.ok(!(await readFile(cache,'utf8')).includes('DO_NOT_CACHE_MESSAGE_CONTENT'))
  await writeFile(path,JSON.stringify(pi('replacement'))+'\n');await index.scan();assert.equal(index.records().filter(row=>row.harness==='pi').length,1)
  await writeFile(path,JSON.stringify(pi('same-length'))+'\n');await utimes(path,new Date(),new Date(Date.now()+1000));await index.scan();assert.equal(index.records().find(row=>row.harness==='pi')!.id,'same-length','same-sized rewrites are re-indexed')
  await rm(path);await index.scan();assert.equal(index.records().filter(row=>row.harness==='pi').length,0)
+ assert.deepEqual(JSON.parse(await readFile(cache,'utf8')).files,{},'deleting the last transcript persists an empty index')
  const codexLogs=join(root,'codex');await mkdir(codexLogs)
  const codexFile=join(codexLogs,'large.jsonl')
  await writeFile(codexFile,JSON.stringify({type:'response_item',payload:'x'.repeat(33*1024*1024)})+'\n'+JSON.stringify(event(100,10))+'\n')

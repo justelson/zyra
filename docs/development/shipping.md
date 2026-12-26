@@ -45,7 +45,9 @@ Six workers fetch 4 MiB ranges, retry transient failures and reuse completed chu
 
 Four hosted Windows jobs share the requested source's behavior suite. A fifth packages the installer. Each job checks out the exact source, installs from both lockfiles and validates its worktree. Only npm's content-addressed download cache is reused, keyed by the original lockfiles. The first shard overlaps one UI lane with headless checks. The last runs focus, latency and process probes alone after its UI checks. The helper detects older runners in the requested commit and runs their full suite once on the first job. Local runs remain serial.
 
-Package validation, privacy, ABI checks and native fresh/repeat install probes remain mandatory. Upload waits for all four check jobs to succeed on the same run, attempt and helper commit. Rerun **all** jobs together. Compare queue, setup, behavior and package times on the first live run. Full parallelism needs five available runner slots and can consume more runner minutes.
+Package validation, privacy, ABI checks and native fresh/repeat install probes remain mandatory. By default, upload waits for all four check jobs to succeed on the same run, attempt and helper commit. Rerun **all** jobs together. Compare queue, setup, behavior and package times on the first live run. Full parallelism needs five available Windows runners and can consume more runner minutes.
+
+If only one Windows runner is available, a package waiting on queued checks can occupy that last slot. The helper repository operator can set the Actions variable `ZYRA_PREVIEW_SINGLE_RUNNER` to `true` before dispatch. This selects a single package job that runs the full behavior suite without a shard filter. Upload requires that check to succeed on the same runner. Leave the variable unset for parallel builds.
 
 ## Pre-install agent handoff
 

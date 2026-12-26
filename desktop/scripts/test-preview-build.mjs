@@ -242,7 +242,10 @@ assert.deepEqual(definition.permissions, { contents: 'read', actions: 'read' })
 assert.deepEqual(Object.keys(definition.jobs), ['preview'])
 const { strategy, steps, name } = definition.jobs.preview
 assert.deepEqual(previewShards, ['checks-1', 'checks-2', 'checks-3', 'checks-4'])
-assert.deepEqual(strategy.matrix, { lane: [...previewShards, 'package'] })
+const plans = /^\$\{\{ fromJSON\(vars\.ZYRA_PREVIEW_SINGLE_RUNNER == 'true' && '([^']+)' \|\| '([^']+)'\) \}\}$/.exec(strategy.matrix)
+assert.ok(plans, 'Only the repository operator may select the one-runner plan')
+assert.deepEqual(JSON.parse(plans[1]), { lane: ['package'], serial: [true] })
+assert.deepEqual(JSON.parse(plans[2]), { lane: [...previewShards, 'package'], serial: [false] })
 assert.equal(strategy['fail-fast'], true)
 assert.equal(name, 'Windows preview (${{ matrix.lane }})')
 const packageOnly = "matrix.lane == 'package'"
@@ -271,7 +274,12 @@ const capability = steps.find(s => s.id === 'behavior')
 assert.ok(steps.indexOf(source) < steps.indexOf(capability) && steps.indexOf(capability) < steps.indexOf(restore))
 assert.equal(capability.if, "matrix.lane != 'package'")
 assert.match(capability.run, /git grep .*'process\.env\.ZYRA_PREVIEW_BEHAVIOR_SHARD' \$env:ZYRA_BUILD_SOURCE_SHA -- desktop\/scripts\/run-dev-preview-behavior\.mjs/)
-const behavior = step('run test:dev-preview-behavior')
+const behaviorSteps = steps.filter(s => s.run === 'npm --prefix desktop run test:dev-preview-behavior')
+assert.equal(behaviorSteps.length, 2)
+const [behavior, localBehavior] = behaviorSteps
+assert.equal(localBehavior.id, 'verify-behavior')
+assert.equal(localBehavior.if, 'matrix.serial')
+assert.equal(localBehavior.env, undefined, 'The full runner must receive no shard instruction')
 assert.equal(behavior.if, "matrix.lane != 'package' && (steps.behavior.outputs.sharded == 'true' || matrix.lane == 'checks-1')")
 assert.equal(behavior.env.ZYRA_PREVIEW_BEHAVIOR_SHARD, "${{ steps.behavior.outputs.sharded == 'true' && matrix.lane || '' }}")
 assert.equal(steps.filter(s => s.env?.ZYRA_PREVIEW_BEHAVIOR_SHARD).length, 1)
@@ -280,6 +288,7 @@ for (const command of ['run test:preview-infra', 'run typecheck', 'run privacy-c
     assert.equal(step(command).if, packageOnly)
     assert.ok(steps.indexOf(step(command)) < validate)
 }
+assert.ok(steps.indexOf(localBehavior) < validate)
 assert.ok(steps.indexOf(behavior) < validate && validate < steps.indexOf(save))
 const gate = steps.find(s => s.uses?.startsWith('actions/github-script@'))
 const buildStep = step('build-preview.mjs build .')
@@ -288,6 +297,8 @@ assert.ok(validate < steps.indexOf(buildStep) && steps.indexOf(buildStep) < step
 assert.equal(gate.id, 'join')
 assert.equal(gate.if, `${packageOnly} || github.run_attempt != '1'`)
 assert.equal(gate.env.PREVIEW_LANE, '${{ matrix.lane }}')
+assert.equal(gate.env.PREVIEW_SERIAL, '${{ matrix.serial }}')
+assert.equal(gate.env.PREVIEW_LOCAL_CHECKS, '${{ steps.verify-behavior.outcome }}')
 assert.ok(gate['timeout-minutes'] > 0)
 assert.doesNotMatch(workflow, /continue-on-error/)
 const uploads = steps.filter(s => s.uses?.startsWith('actions/upload-artifact@'))
@@ -301,6 +312,12 @@ for (const upload of uploads) {
 // Exercise the actual inline join, without a token, network, runner or real timers.
 const join = new (async () => {}).constructor('github', 'context', 'process', 'setTimeout', gate.with.script)
 const context = { repo: { owner: 'example', repo: 'helper' }, runId: 123, sha: 'b'.repeat(40) }
+const singleRunner = (outcome, lane = 'package') => join({}, context, { env: {
+    GITHUB_RUN_ATTEMPT: '1', PREVIEW_LANE: lane, PREVIEW_SERIAL: 'true', PREVIEW_LOCAL_CHECKS: outcome
+} })
+await singleRunner('success')
+for (const state of [undefined, '', 'failure', 'skipped', 'cancelled']) await assert.rejects(singleRunner(state), /full local behavior suite/)
+await assert.rejects(singleRunner('success', 'checks-1'), /full local behavior suite/)
 const checks = previewShards.map(lane => ({ name: `Windows preview (${lane})`, run_id: 123, run_attempt: 2,
     head_sha: context.sha, status: 'completed', conclusion: 'success' }))
 const packageJob = { ...checks[0], name: 'Windows preview (package)', status: 'in_progress', conclusion: null }

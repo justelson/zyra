@@ -11,6 +11,7 @@ import { computeFileSets, computeNodeModuleFileSets, getDestinationPath } from '
 import { PM } from 'app-builder-lib/out/node-module-collector/index.js'
 import { Platform } from 'app-builder-lib/out/core.js'
 import { BUNDLED_RENDERER_PACKAGES } from './release/renderer-payload-contract.mjs'
+import { previewShards } from './run-dev-preview-behavior.mjs'
 assert.equal(previewVersion('0.7.0', 12), '0.7.0-dev.12')
 assert.equal(previewVersion('0.7.0-beta.3', 13), '0.7.0-dev.13')
 assert.equal(previewVersion('0.7.0-alpha.3', 14), '0.7.0-dev.14')
@@ -240,7 +241,8 @@ assert.deepEqual(Object.keys(definition.on), ['workflow_dispatch'])
 assert.deepEqual(definition.permissions, { contents: 'read', actions: 'read' })
 assert.deepEqual(Object.keys(definition.jobs), ['preview'])
 const { strategy, steps, name } = definition.jobs.preview
-assert.deepEqual(strategy.matrix, { lane: ['checks', 'package'] })
+assert.deepEqual(previewShards, ['checks-1', 'checks-2', 'checks-3', 'checks-4'])
+assert.deepEqual(strategy.matrix, { lane: [...previewShards, 'package'] })
 assert.equal(strategy['fail-fast'], true)
 assert.equal(name, 'Windows preview (${{ matrix.lane }})')
 const packageOnly = "matrix.lane == 'package'"
@@ -251,21 +253,34 @@ const step = command => {
 }
 const restore = steps.find(s => s.uses?.startsWith('actions/cache/restore@'))
 const save = steps.find(s => s.uses?.startsWith('actions/cache/save@'))
-assert.ok(steps.indexOf(steps.find(s => s.with?.path === 'source')) < steps.indexOf(restore))
+const source = steps.find(s => s.with?.path === 'source')
+const control = steps.find(s => s.with?.path === 'control')
+assert.equal(source.with.ref, '${{ inputs.source_sha }}')
+assert.equal(control.with.ref, '${{ github.sha }}')
+for (const checkout of [source, control]) assert.equal(checkout.with['persist-credentials'], false)
+assert.ok(steps.indexOf(source) < steps.indexOf(restore))
 assert.ok(steps.indexOf(restore) < steps.indexOf(step('build-preview.mjs prepare .')), 'Cache key must precede run-specific version rewrites')
 assert.match(restore.with.key, /hashFiles\('source\/package-lock.json', 'source\/desktop\/package-lock.json'\)/)
 assert.equal(restore.with['restore-keys'], undefined)
 assert.equal(save.with.key, '${{ steps.npm-cache.outputs.cache-primary-key }}')
+assert.equal(save.if, "matrix.lane == 'checks-1' && steps.npm-cache.outputs.cache-primary-key && steps.npm-cache.outputs.cache-hit != 'true'")
 for (const cache of [restore, save]) assert.equal(cache.with.path, '${{ runner.temp }}/preview-npm/_cacache')
 for (const command of ['build-preview.mjs prepare .', 'npm ci --ignore-scripts', 'npm --prefix desktop ci', 'build-preview.mjs validate .'])
-    assert.equal(step(command).if, undefined, `Both worktrees must run ${command}`)
-assert.equal(step('run test:dev-preview-behavior').if, "matrix.lane == 'checks'")
+    assert.equal(step(command).if, undefined, `Every worktree must run ${command}`)
+const capability = steps.find(s => s.id === 'behavior')
+assert.ok(steps.indexOf(source) < steps.indexOf(capability) && steps.indexOf(capability) < steps.indexOf(restore))
+assert.equal(capability.if, "matrix.lane != 'package'")
+assert.match(capability.run, /git grep .*'process\.env\.ZYRA_PREVIEW_BEHAVIOR_SHARD' \$env:ZYRA_BUILD_SOURCE_SHA -- desktop\/scripts\/run-dev-preview-behavior\.mjs/)
+const behavior = step('run test:dev-preview-behavior')
+assert.equal(behavior.if, "matrix.lane != 'package' && (steps.behavior.outputs.sharded == 'true' || matrix.lane == 'checks-1')")
+assert.equal(behavior.env.ZYRA_PREVIEW_BEHAVIOR_SHARD, "${{ steps.behavior.outputs.sharded == 'true' && matrix.lane || '' }}")
+assert.equal(steps.filter(s => s.env?.ZYRA_PREVIEW_BEHAVIOR_SHARD).length, 1)
 const validate = steps.indexOf(step('build-preview.mjs validate .'))
 for (const command of ['run test:preview-infra', 'run typecheck', 'run privacy-check', 'run test:native-abi']) {
     assert.equal(step(command).if, packageOnly)
     assert.ok(steps.indexOf(step(command)) < validate)
 }
-assert.ok(steps.indexOf(step('run test:dev-preview-behavior')) < validate)
+assert.ok(steps.indexOf(behavior) < validate && validate < steps.indexOf(save))
 const gate = steps.find(s => s.uses?.startsWith('actions/github-script@'))
 const buildStep = step('build-preview.mjs build .')
 assert.equal(buildStep.if, packageOnly)
@@ -286,8 +301,9 @@ for (const upload of uploads) {
 // Exercise the actual inline join, without a token, network, runner or real timers.
 const join = new (async () => {}).constructor('github', 'context', 'process', 'setTimeout', gate.with.script)
 const context = { repo: { owner: 'example', repo: 'helper' }, runId: 123, sha: 'b'.repeat(40) }
-const success = { name: 'Windows preview (checks)', run_id: 123, run_attempt: 2, head_sha: context.sha,
-    status: 'completed', conclusion: 'success' }
+const checks = previewShards.map(lane => ({ name: `Windows preview (${lane})`, run_id: 123, run_attempt: 2,
+    head_sha: context.sha, status: 'completed', conclusion: 'success' }))
+const packageJob = { ...checks[0], name: 'Windows preview (package)', status: 'in_progress', conclusion: null }
 async function simulateJoin(lane, ...polls) {
     const github = { request: async (route, params) => {
         assert.equal(route, 'GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}/jobs')
@@ -298,13 +314,20 @@ async function simulateJoin(lane, ...polls) {
     await join(github, context, { env: { GITHUB_RUN_ATTEMPT: '2', PREVIEW_LANE: lane } }, resolve => resolve())
     assert.equal(polls.length, 0, 'No upload while checks are pending')
 }
-await simulateJoin('package', [{ ...success, status: 'in_progress', conclusion: null }], [success])
-await simulateJoin('checks', [{ ...success, name: 'Windows preview (package)', status: 'in_progress', conclusion: null }])
-await assert.rejects(simulateJoin('checks', [success]), /Preview checks/)
-for (const jobs of [[], [success, success], ...[
-    { name: 'Other' }, { run_id: 456 }, { run_attempt: 1 }, { head_sha: 'a'.repeat(40) },
-    { conclusion: 'failure' }, { conclusion: 'cancelled' }, { conclusion: 'skipped' }, { conclusion: null }
-].map(change => [{ ...success, ...change }])]) await assert.rejects(simulateJoin('package', jobs), /Preview checks/)
+for (const [index, shard] of previewShards.entries()) {
+    const others = checks.filter((_, i) => i !== index)
+    const changed = fields => [...others, { ...checks[index], ...fields }]
+    await simulateJoin('package', changed({ status: 'in_progress', conclusion: null }), checks)
+    await simulateJoin(shard, [...others, packageJob])
+    await assert.rejects(simulateJoin(shard, checks), /Preview checks/, 'Checks-only rerun')
+    await assert.rejects(simulateJoin(shard, [packageJob]), /Preview checks/, 'Partial matrix rerun')
+    for (const jobs of [others, [...checks, checks[index]], ...[
+        { name: 'Other' }, { run_id: 456 }, { run_attempt: 1 }, { head_sha: 'a'.repeat(40) },
+        { conclusion: 'failure' }, { conclusion: 'cancelled' }, { conclusion: 'skipped' }, { conclusion: null }
+    ].map(changed)]) await assert.rejects(simulateJoin('package', jobs), /Preview checks/)
+}
+await assert.rejects(simulateJoin('package', []), /Preview checks/)
+await assert.rejects(simulateJoin('checks-5', [...checks, packageJob]), /Preview checks/)
 
 const root = await mkdtemp(path.join(tmpdir(), 'zyra-preview-contract-'))
 try {

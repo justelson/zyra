@@ -43,6 +43,7 @@ import {
     ASSISTANT_ACTIVITY_PAYLOAD_MAX_CHARACTERS,
     ASSISTANT_TRUNCATED_ACTIVITY_PAYLOAD_ESTIMATED_CHARACTERS,
     assistantActivityPayloadColumns,
+    assistantActivityPayloadFits,
     assistantActivityTerminalOutcomeColumn,
     parseAssistantActivityPayload,
     parseAssistantActivityTerminalOutcome
@@ -169,7 +170,7 @@ function readPlans(db: SqlDatabase, threadId: string, lower: AssistantTimelineOr
 
 const HISTORY_COST_COLUMNS = [
     ['assistant_messages', 'message', "LENGTH(COALESCE(text, ''))"],
-    ['assistant_activities', 'activity', `LENGTH(COALESCE(summary, '')) + LENGTH(COALESCE(detail, '')) + CASE WHEN LENGTH(COALESCE(payload_json, '')) <= ${ASSISTANT_ACTIVITY_PAYLOAD_MAX_CHARACTERS} THEN LENGTH(COALESCE(payload_json, '')) ELSE ${ASSISTANT_TRUNCATED_ACTIVITY_PAYLOAD_ESTIMATED_CHARACTERS} END`],
+    ['assistant_activities', 'activity', `LENGTH(COALESCE(summary, '')) + LENGTH(COALESCE(detail, '')) + CASE WHEN ${assistantActivityPayloadFits()} THEN LENGTH(COALESCE(payload_json, '')) ELSE ${ASSISTANT_TRUNCATED_ACTIVITY_PAYLOAD_ESTIMATED_CHARACTERS} END`],
     ['assistant_proposed_plans', 'plan', "LENGTH(COALESCE(plan_markdown, ''))"]
 ] as const
 

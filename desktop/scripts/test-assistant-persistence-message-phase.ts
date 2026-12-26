@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import initSqlJs from 'sql.js/dist/sql-asm.js'
+import initSqlJs, { type Database } from 'sql.js/dist/sql-asm.js'
+import { openNativeAssistantDatabase } from '../src/main/assistant/native-sqlite-adapter'
 import type { AssistantMessage, AssistantSession, AssistantThread } from '../src/shared/assistant/contracts'
 import { readAssistantHistoryPage } from '../src/main/assistant/persistence-history'
 import { initializeAssistantPersistenceSchema } from '../src/main/assistant/persistence-utils'
@@ -31,6 +32,56 @@ snapshot.selectedSessionId = session.id
 snapshot.sessions = [session]
 
 const SQL = await initSqlJs()
+
+function checkSchemaReads(db: Database) {
+    try {
+        db.run(`
+            CREATE TABLE assistant_threads (
+                id TEXT PRIMARY KEY, session_id TEXT, updated_at TEXT, model TEXT, thinking TEXT, runtime_mode TEXT
+            );
+            INSERT INTO assistant_threads VALUES ('t', 's', '2026-07-16', 'test-model', 'high', 'approval-required');
+            CREATE TABLE assistant_messages (
+                id TEXT PRIMARY KEY, thread_id TEXT, role TEXT, text TEXT, turn_id TEXT, created_at TEXT, timeline_sequence INTEGER
+            );
+            INSERT INTO assistant_messages VALUES ('legacy', 't', 'assistant', 'reply', 'turn', '2026-07-16', 9);
+        `)
+        const exec = db.exec.bind(db)
+        const reads: string[] = []
+        let addPhase = true
+        db.exec = (sql, params) => {
+            const result = exec(sql, params)
+            if (sql.startsWith('PRAGMA table_info(')) reads.push(sql)
+            if (addPhase && sql === 'PRAGMA table_info(assistant_messages)') {
+                // Simulate a concurrent opener adding phase after the first column check.
+                addPhase = false
+                db.run('ALTER TABLE assistant_messages ADD COLUMN phase TEXT')
+            }
+            return result
+        }
+        initializeAssistantPersistenceSchema(db)
+        assert.equal(addPhase, false)
+        assert.deepEqual(exec('SELECT model, thinking, runtime_mode, source, profile FROM assistant_threads')[0]?.values,
+            [['test-model', 'high', 'approval-required', 'root', null]], 'mixed tables retain saved thread choices and gain missing defaults')
+        const rows = () => exec('SELECT text, timeline_sequence, provider_item_id, modality, phase FROM assistant_messages')[0]?.values
+        assert.deepEqual(rows(), [['reply', 9, null, null, null]])
+        db.run("UPDATE assistant_messages SET phase = 'commentary'")
+        const schema = () => exec('SELECT type, name, sql FROM sqlite_master ORDER BY type, name')
+        const initialized = schema()
+        reads.length = 0
+        initializeAssistantPersistenceSchema(db)
+        assert.equal(reads.length, 6, 'opening an up-to-date database reads metadata once per checked table')
+        assert.equal(new Set(reads).size, 6, 'each initializer checks all six tables independently')
+        assert.deepEqual(schema(), initialized)
+        assert.deepEqual(rows(), [['reply', 9, null, null, 'commentary']])
+    } finally {
+        db.close()
+    }
+}
+
+checkSchemaReads(new SQL.Database())
+// Older Bun versions only provide the sql.js backend.
+if (process.getBuiltinModule?.('node:sqlite')?.DatabaseSync) checkSchemaReads(await openNativeAssistantDatabase(':memory:'))
+
 const firstProcessDb = new SQL.Database()
 initializeAssistantPersistenceSchema(firstProcessDb)
 replaceAssistantSnapshot(firstProcessDb, snapshot)

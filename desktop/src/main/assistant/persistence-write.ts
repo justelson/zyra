@@ -1,4 +1,5 @@
 import { encodeApprovalScope } from './approval-persistence'
+import { decodeMessageBytes, messageBytesSql } from './persistence-message-fields'
 import { readChatWorkContext } from '../../shared/assistant/work-context'
 import { reconcileAssistantPersistedRequestIdentity } from './persistence-request-identity'
 import { readFleetSnapshot, writeFleetSnapshot } from './fleet-persistence'
@@ -18,7 +19,7 @@ import type {
     AssistantThread,
     FleetSnapshot
 } from '../../shared/assistant/contracts'
-import { findAssistantMessageReplayDuplicateIds } from '../../shared/assistant/message-reconciliation'
+import { findAssistantMessageReplayDuplicateIds, isCanonicalProjectedMessage, MAX_MESSAGE_REPLAY_WINDOW_MS } from '../../shared/assistant/message-reconciliation'
 import {
     PERSISTENCE_VERSION,
     jsonStringify,
@@ -42,11 +43,12 @@ export function upsertAssistantCanonicalTimelineProjection(db: SqlDatabase, inpu
     removedActivityIds?: string[]
 }): void {
     runSqlTransaction(db, () => {
-        for (const message of input.messages) upsertAssistantMessage(db, input.threadId, message)
-        for (const activity of input.activities) upsertAssistantActivity(db, input.threadId, activity)
+        const thread = { id: input.threadId, messages: input.messages, activities: input.activities }
+        upsertAssistantMessages(db, thread)
+        upsertAssistantActivities(db, thread)
         deleteAssistantThreadRowsById(db, 'assistant_messages', input.threadId, [
             ...(input.removedMessageIds || []),
-            ...readAssistantMessageReplayDuplicateIds(db, input.threadId)
+            ...readAssistantMessageReplayDuplicateIds(db, thread)
         ])
         deleteAssistantThreadRowsById(db, 'assistant_activities', input.threadId, input.removedActivityIds || [])
         updateAssistantThreadMessageCount(db, input.threadId)
@@ -125,8 +127,8 @@ export function persistAssistantEvent(db: SqlDatabase, event: AssistantDomainEve
                 }
                 break
             case 'thread.updated': {
+                if (session && !syncAssistantSessionPersistence(db, session)) break
                 if (thread) {
-                    if (session && !syncAssistantSessionPersistence(db, session)) break
                     upsertAssistantThreadSummary(db, thread.sessionId, thread.thread)
                     const patch = (event.payload['patch'] as Record<string, unknown> | undefined) || {}
                     const readRemovedIds = (key: string) => Array.isArray(event.payload[key])
@@ -138,11 +140,20 @@ export function persistAssistantEvent(db: SqlDatabase, event: AssistantDomainEve
                     const removedProposedPlanIds = readRemovedIds('removedProposedPlanIds')
                     const removedPendingApprovalIds = readRemovedIds('removedPendingApprovalIds')
                     const removedPendingUserInputIds = readRemovedIds('removedPendingUserInputIds')
-                    if (Object.prototype.hasOwnProperty.call(patch, 'messages')) upsertAssistantMessages(db, thread.thread)
+                    if (Array.isArray(patch.messages) && patch.messages.length) {
+                        // Patches are partial. Write only the touched IDs, with their
+                        // normalized phases from the projector. An unrelated hydrated
+                        // row may be stale or may have a damaged storage key.
+                        const changed = new Set((patch.messages as AssistantMessage[]).map(message => message.id))
+                        upsertAssistantMessages(db, {
+                            id: thread.thread.id,
+                            messages: thread.thread.messages.filter(message => changed.has(message.id))
+                        })
+                    }
                     if (Object.prototype.hasOwnProperty.call(patch, 'messages') || removedMessageIds.length > 0) {
                         deleteAssistantThreadRowsById(db, 'assistant_messages', thread.thread.id, [
                             ...removedMessageIds,
-                            ...readAssistantMessageReplayDuplicateIds(db, thread.thread.id)
+                            ...readAssistantMessageReplayDuplicateIds(db, thread.thread)
                         ])
                         updateAssistantThreadMessageCount(db, thread.thread.id)
                     }
@@ -167,7 +178,6 @@ export function persistAssistantEvent(db: SqlDatabase, event: AssistantDomainEve
                         upsertAssistantTurn(db, thread.thread.id, thread.thread.model, thread.thread.latestTurn)
                     }
                 }
-                if (session) syncAssistantSessionPersistence(db, session)
                 break
             }
             case 'thread.message.user':
@@ -186,7 +196,7 @@ export function persistAssistantEvent(db: SqlDatabase, event: AssistantDomainEve
                             db,
                             'assistant_messages',
                             thread.thread.id,
-                            readAssistantMessageReplayDuplicateIds(db, thread.thread.id)
+                            readAssistantMessageReplayDuplicateIds(db, thread.thread)
                         )
                         updateAssistantThreadMessageCount(db, thread.thread.id)
                     }
@@ -253,6 +263,18 @@ export function persistAssistantEvent(db: SqlDatabase, event: AssistantDomainEve
 
 export function replaceAssistantSnapshot(db: SqlDatabase, snapshot: AssistantSnapshot): void {
     runSqlTransaction(db, () => {
+        // These primary keys are global. Ambiguous snapshots cannot safely
+        // replace history, even when the two IDs came from different threads.
+        const seenMessageIds = new Set<string>()
+        for (const session of snapshot.sessions) {
+            if (!shouldPersistAssistantSession(session)) continue
+            for (const thread of session.threads) {
+                for (const message of thread.messages) {
+                    if (!message.id || seenMessageIds.has(message.id)) throw new Error('Invalid or duplicate message ID in assistant snapshot.')
+                    seenMessageIds.add(message.id)
+                }
+            }
+        }
         db.run('DELETE FROM assistant_turns')
         db.run('DELETE FROM assistant_pending_user_inputs')
         db.run('DELETE FROM assistant_pending_approvals')
@@ -285,16 +307,29 @@ export function replaceAssistantSnapshot(db: SqlDatabase, snapshot: AssistantSna
     })
 }
 
+const UPDATE_CHANGED_META = `
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value
+    WHERE assistant_meta.value IS NOT excluded.value
+`
+
 export function persistAssistantSnapshotMeta(db: SqlDatabase, snapshot: AssistantSnapshot): void {
-    upsertAssistantMeta(db, 'persistenceVersion', String(PERSISTENCE_VERSION))
-    upsertAssistantMeta(db, 'snapshotSequence', String(snapshot.snapshotSequence))
-    upsertAssistantMeta(db, 'updatedAt', snapshot.updatedAt)
-    upsertAssistantMeta(db, 'selectedSessionId', snapshot.selectedSessionId || '')
-    upsertAssistantMeta(db, 'knownModels', jsonStringify(snapshot.knownModels))
+    // Keep the checkpoint atomic even when metadata is saved outside an event transaction.
+    db.run(`
+        INSERT INTO assistant_meta (key, value) VALUES
+            ('persistenceVersion', ?), ('snapshotSequence', ?), ('updatedAt', ?),
+            ('selectedSessionId', ?), ('knownModels', ?)
+        ${UPDATE_CHANGED_META}
+    `, [
+        String(PERSISTENCE_VERSION),
+        String(snapshot.snapshotSequence),
+        snapshot.updatedAt,
+        snapshot.selectedSessionId || '',
+        jsonStringify(snapshot.knownModels)
+    ])
 }
 
 export function upsertAssistantMeta(db: SqlDatabase, key: string, value: string): void {
-    db.run('INSERT OR REPLACE INTO assistant_meta (key, value) VALUES (?, ?)', [key, value])
+    db.run(`INSERT INTO assistant_meta (key, value) VALUES (?, ?) ${UPDATE_CHANGED_META}`, [key, value])
 }
 
 function syncAssistantSessionPersistence(db: SqlDatabase, session: AssistantSession): boolean {
@@ -460,35 +495,149 @@ function deleteAssistantThreadRowsById(db: SqlDatabase, tableName: string, threa
     db.run(`DELETE FROM ${tableName} WHERE thread_id = ? AND id IN (${placeholders})`, [threadId, ...rowIds])
 }
 
-function readAssistantMessageReplayDuplicateIds(db: SqlDatabase, threadId: string): string[] {
-    const rows = db.exec(`
-        SELECT id, role, text, turn_id, streaming, timeline_sequence, created_at, updated_at, provider_item_id, modality, phase
-        FROM assistant_messages
-        WHERE thread_id = ?
-        ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC
+// A partial snapshot can only opt into the original full scan, never exclude a row.
+function readReplayCandidates(db: SqlDatabase, threadId: string, loaded: readonly AssistantMessage[]): {
+    rowIds: number[]
+    expected: Set<string>
+} | null {
+    const recent = loaded.slice(-12)
+    if (recent.filter(message => typeof message.id !== 'string' || !isCanonicalProjectedMessage(message)).length >= 3) return null
+    const unusual = db.exec(`
+        SELECT id, created_at FROM assistant_messages
+        WHERE thread_id = ? AND instr(id, 'zyra-message:') = 0
+        ORDER BY created_at DESC LIMIT 33
     `, [threadId])[0]?.values || []
-    const messages: AssistantMessage[] = rows.map((row) => ({
+    if (unusual.length > 32 || unusual.some(([id]) =>
+        typeof id !== 'string' || normalizeAssistantMessageReferenceId(id) !== id)) return null
+
+    // Dense bursts are cheaper to read directly. This inexpensive index probe
+    // can only turn the optimization off. It never removes a row from consideration.
+    const hint = unusual.find(([id]) => !isCanonicalProjectedMessage({ id: String(id) }))
+    if (hint) {
+        const span = MAX_MESSAGE_REPLAY_WINDOW_MS
+        const bucketStart = Math.floor(Date.parse(String(hint[1])) / span) * span
+        const from = new Date(bucketStart - span)
+        const to = new Date(bucketStart + 2 * span)
+        if (!Number.isFinite(from.getTime()) || !Number.isFinite(to.getTime())) return null
+        if (db.exec(`
+            SELECT 1 FROM assistant_messages
+            WHERE thread_id = ? AND created_at >= ? AND created_at < ?
+            LIMIT 1 OFFSET 500
+        `, [threadId, from.toISOString(), to.toISOString()]).length) return null
+    }
+
+    // Native SQLite throws on oversized integers. REAL lets us reject them
+    // before binding. Decoded text IDs (e.g. a leading BOM) may not round-trip.
+    const keys = db.exec(`
+        SELECT CAST(rowid AS REAL), id, created_at FROM assistant_messages WHERE thread_id = ?
+    `, [threadId])[0]?.values || []
+    const seen = new Set<string>()
+    const windows = new Set<number>()
+    const bucket = (date: SqlValue) => Math.floor(Date.parse(String(date || '')) / MAX_MESSAGE_REPLAY_WINDOW_MS)
+    for (const [rowId, id, date] of keys) {
+        // Aliases and decoded ID collisions can affect matches at any distance.
+        if (!Number.isSafeInteger(rowId) || typeof id !== 'string') return null
+        if (seen.has(id) || normalizeAssistantMessageReferenceId(id) !== id) return null
+        seen.add(id)
+        const at = bucket(date)
+        if (!Number.isFinite(at)) return null
+        if (isCanonicalProjectedMessage({ id })) continue
+        windows.add(at - 1)
+        windows.add(at)
+        windows.add(at + 1)
+    }
+    const rowIds: number[] = []
+    const expected = new Set<string>()
+    // A match is at most one bucket away. Include every intervening user,
+    // even when their own text cannot match. Dense windows favor one scan.
+    if (windows.size) {
+        for (const [rowId, id, date] of keys) {
+            if (!windows.has(bucket(date))) continue
+            rowIds.push(Number(rowId))
+            expected.add(String(id))
+            if (rowIds.length > 500) return null
+        }
+    }
+    return { rowIds, expected }
+}
+
+function readAssistantMessageReplayDuplicateIds(db: SqlDatabase, thread: Pick<AssistantThread, 'id' | 'messages'>): string[] {
+    const candidates = readReplayCandidates(db, thread.id, thread.messages)
+    if (candidates?.rowIds.length === 0) return []
+    const read = (rowIds: number[] | null) => db.exec(`
+        SELECT ${rowIds ? 'id' : messageBytesSql('id')}, role, ${rowIds ? 'text' : messageBytesSql('text')},
+               created_at, turn_id, streaming, phase
+        FROM assistant_messages ${rowIds ? 'NOT INDEXED' : ''}
+        WHERE thread_id = ? ${rowIds ? `AND rowid IN (${rowIds.map(() => '?').join(', ')})` : ''}
+        ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, assistant_messages.id ASC
+    `, [thread.id, ...(rowIds || [])])[0]?.values || []
+    const match = (rows: SqlValue[][]) => findAssistantMessageReplayDuplicateIds(rows.map(row => ({
         id: String(row[0] || ''),
         role: String(row[1] || 'assistant') as AssistantMessage['role'],
         text: String(row[2] || ''),
-        turnId: row[3] == null ? null : String(row[3]),
-        streaming: Number(row[4]) === 1,
-        timelineSequence: typeof row[5] === 'number' ? row[5] : undefined,
-        createdAt: String(row[6] || ''),
-        updatedAt: String(row[7] || ''),
-        providerItemId: row[8] == null ? undefined : String(row[8]),
-        modality: (row[9] == null ? undefined : String(row[9])) as AssistantMessage['modality'],
-        phase: row[10] === 'final_answer' || row[10] === 'commentary' ? row[10] : undefined
-    }))
-    return findAssistantMessageReplayDuplicateIds(messages)
+        createdAt: String(row[3] || ''),
+        turnId: typeof row[4] === 'string' ? row[4] : null,
+        streaming: Number(row[5]) === 1,
+        phase: (row[6] || undefined) as AssistantMessage['phase']
+    })))
+    // The subset can prove there is nothing to remove. Always verify a
+    // positive result against the complete ordered thread in this transaction.
+    if (candidates) {
+        const subset = read(candidates.rowIds)
+        if (subset.length === candidates.rowIds.length &&
+            subset.every(([id]) => typeof id === 'string' && candidates.expected.delete(id)) &&
+            !match(subset).length) return []
+    }
+    const rows = read(null)
+    // The speculative read may miss a match. Only byte-exact values may
+    // authorize deletion. A damaged record must not block unrelated saves.
+    for (const row of rows) {
+        if (!Array.isArray(row) || row.length !== 7) return []
+        try {
+            row[0] = decodeMessageBytes(row[0])
+            row[2] = decodeMessageBytes(row[2])
+        } catch {
+            return []
+        }
+    }
+    const ids = match(rows)
+    if (!ids.length) return []
+    // A decoder can truncate at NUL, strip a BOM or replace invalid UTF-8.
+    // Never rebind an ambiguous ID for an inferred deletion.
+    const seen = new Set<string>()
+    for (const [id] of rows) {
+        if (typeof id !== 'string' || !id || seen.has(id)) return []
+        seen.add(id)
+    }
+    if (db.exec(`
+        SELECT 1 FROM assistant_messages
+        WHERE thread_id = ? AND (instr(id, char(0)) OR unicode(id) = 65279)
+        LIMIT 1
+    `, [thread.id]).length) return []
+    return ids
 }
 
-function upsertAssistantMessages(db: SqlDatabase, thread: AssistantThread): void {
-    for (const message of thread.messages) upsertAssistantMessage(db, thread.id, message)
+function upsertTimelineRows<T>(
+    db: SqlDatabase, threadId: string, rows: readonly T[], sql: string, values: (threadId: string, row: T) => SqlValue[]
+): void {
+    if (rows.length <= 1) {
+        for (const row of rows) db.run(sql, values(threadId, row))
+        return
+    }
+    const statement = db.prepare(sql)
+    try {
+        for (const row of rows) statement.run(values(threadId, row))
+    } finally {
+        statement.free()
+    }
 }
 
-function upsertAssistantActivities(db: SqlDatabase, thread: AssistantThread): void {
-    for (const activity of thread.activities) upsertAssistantActivity(db, thread.id, activity)
+function upsertAssistantMessages(db: SqlDatabase, thread: Pick<AssistantThread, 'id' | 'messages'>): void {
+    upsertTimelineRows(db, thread.id, thread.messages, UPSERT_MESSAGE, assistantMessageValues)
+}
+
+function upsertAssistantActivities(db: SqlDatabase, thread: Pick<AssistantThread, 'id' | 'activities'>): void {
+    upsertTimelineRows(db, thread.id, thread.activities, UPSERT_ACTIVITY, assistantActivityValues)
 }
 
 function upsertAssistantProposedPlans(db: SqlDatabase, thread: AssistantThread): void {
@@ -584,8 +733,7 @@ function deleteAssistantTurns(db: SqlDatabase, turnIds: string[]): void {
     db.run(`DELETE FROM assistant_turns WHERE id IN (${placeholders})`, turnIds)
 }
 
-function upsertAssistantMessage(db: SqlDatabase, threadId: string, message: AssistantMessage): void {
-    db.run(`
+const UPSERT_MESSAGE = `
         INSERT INTO assistant_messages (id, thread_id, role, text, turn_id, streaming, timeline_sequence, provider_item_id, modality, phase, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
@@ -600,7 +748,10 @@ function upsertAssistantMessage(db: SqlDatabase, threadId: string, message: Assi
             phase = COALESCE(excluded.phase, assistant_messages.phase),
             created_at = excluded.created_at,
             updated_at = excluded.updated_at
-    `, [
+    `
+
+function assistantMessageValues(threadId: string, message: AssistantMessage): SqlValue[] {
+    return [
         message.id,
         threadId,
         message.role,
@@ -613,7 +764,11 @@ function upsertAssistantMessage(db: SqlDatabase, threadId: string, message: Assi
         message.phase === 'final_answer' || message.phase === 'commentary' ? message.phase : null,
         message.createdAt,
         message.updatedAt
-    ])
+    ]
+}
+
+function upsertAssistantMessage(db: SqlDatabase, threadId: string, message: AssistantMessage): void {
+    db.run(UPSERT_MESSAGE, assistantMessageValues(threadId, message))
 }
 
 function updateAssistantThreadMessageCount(db: SqlDatabase, threadId: string): void {
@@ -628,8 +783,7 @@ function updateAssistantThreadMessageCount(db: SqlDatabase, threadId: string): v
     `, [threadId, threadId])
 }
 
-function upsertAssistantActivity(db: SqlDatabase, threadId: string, activity: AssistantActivity): void {
-    db.run(`
+const UPSERT_ACTIVITY = `
         INSERT INTO assistant_activities (id, thread_id, kind, tone, summary, detail, turn_id, turn_terminal_outcome, timeline_sequence, created_at, payload_json)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
@@ -643,7 +797,26 @@ function upsertAssistantActivity(db: SqlDatabase, threadId: string, activity: As
             timeline_sequence = excluded.timeline_sequence,
             created_at = excluded.created_at,
             payload_json = excluded.payload_json
-    `, [activity.id, threadId, activity.kind, activity.tone, activity.summary, activity.detail || null, activity.turnId, serializeAssistantActivityTerminalOutcome(activity.turnTerminalOutcome), activity.timelineSequence ?? null, activity.createdAt, serializeAssistantActivityPayload(activity.payload)])
+    `
+
+function assistantActivityValues(threadId: string, activity: AssistantActivity): SqlValue[] {
+    return [
+        activity.id,
+        threadId,
+        activity.kind,
+        activity.tone,
+        activity.summary,
+        activity.detail || null,
+        activity.turnId,
+        serializeAssistantActivityTerminalOutcome(activity.turnTerminalOutcome),
+        activity.timelineSequence ?? null,
+        activity.createdAt,
+        serializeAssistantActivityPayload(activity.payload)
+    ]
+}
+
+function upsertAssistantActivity(db: SqlDatabase, threadId: string, activity: AssistantActivity): void {
+    db.run(UPSERT_ACTIVITY, assistantActivityValues(threadId, activity))
 }
 
 function upsertAssistantProposedPlan(db: SqlDatabase, threadId: string, plan: AssistantProposedPlan): void {

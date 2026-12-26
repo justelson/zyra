@@ -20,6 +20,11 @@ const snapshotReady = readFile(snapshotPath,'utf8').then(text => {
     const saved = JSON.parse(text)
     if (saved.version === 3) for (const [key,value] of saved.entries) snapshots.set(key,value)
 }).catch(()=>{})
+async function saveSnapshots() {
+    await mkdir(dirname(snapshotPath),{recursive:true})
+    await writeFile(snapshotPath+'.tmp',JSON.stringify({version:3,entries:[...snapshots]}),{mode:0o600})
+    await rename(snapshotPath+'.tmp',snapshotPath)
+}
 async function refresh() {
     scanning = true; scanError = false
     parentPort!.postMessage({type:'indexing'})
@@ -31,12 +36,12 @@ async function refresh() {
                 snapshots.set(key,{...buildUsageRollup(entries,config.timeZone),coveredSessionIds})
             }
         }
-        await index.scan(updateRollups)
+        await index.scanSources(updateRollups)
         updateRollups()
         while (snapshots.size > 4) snapshots.delete(snapshots.keys().next().value!)
-        await mkdir(dirname(snapshotPath),{recursive:true})
-        await writeFile(snapshotPath+'.tmp',JSON.stringify({version:3,entries:[...snapshots]}),{mode:0o600})
-        await rename(snapshotPath+'.tmp',snapshotPath)
+        // Both caches are disposable. Retry writes on the next refresh without
+        // invalidating completed rollups or throttling a new configuration.
+        await Promise.allSettled([index.saveCache(),saveSnapshots()])
     } catch { scanError = true }
     finally { scanning = false; scannedAt = Date.now(); parentPort!.postMessage({type:'indexed'}) }
 }

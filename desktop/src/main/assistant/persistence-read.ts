@@ -1,9 +1,9 @@
+import { decodeMessageBytes, messageBytesSql } from './persistence-message-fields'
 import { decodeApprovalScope } from './approval-persistence'
 import { readChatWorkContext } from '../../shared/assistant/work-context'
 import type { Database as SqlDatabase, SqlValue } from 'sql.js/dist/sql-asm.js'
 import type {
     AssistantActivity,
-    AssistantDomainEvent,
     AssistantLatestTurn,
     AssistantMessage,
     AssistantPendingApproval,
@@ -28,9 +28,9 @@ import { deriveSessionTitleFromPrompt, isDefaultSessionTitle } from './utils'
 import { readAssistantChatScopes } from './assistant-project-persistence'
 import {
     type AssistantMetaRow,
+    type AssistantPersistenceRecord,
     PERSISTENCE_VERSION,
     parseJson,
-    runSqlTransaction,
     shouldDeleteInvalidSession,
     toNullableString,
     toNumber,
@@ -38,6 +38,7 @@ import {
 } from './persistence-utils'
 import { assistantActivityPayloadColumns, assistantActivityTerminalOutcomeColumn, parseAssistantActivityPayload, parseAssistantActivityTerminalOutcome } from './persistence-activity-payload'
 import { persistAssistantSnapshotMeta } from './persistence-write'
+import { withSqliteContentionRetry } from './sqlite-contention'
 
 function readAssistantUserMessageText(db: SqlDatabase, sessionId: string, direction: 'ASC' | 'DESC'): string | null {
     const row = db.exec(`
@@ -60,19 +61,84 @@ export function readAssistantLatestUserMessageText(db: SqlDatabase, sessionId: s
     return readAssistantUserMessageText(db, sessionId, 'DESC')
 }
 
-export function readAssistantPersistenceRecord(db: SqlDatabase): { version: number; snapshot: AssistantSnapshot; events: AssistantDomainEvent[] } {
-    return {
-        version: PERSISTENCE_VERSION,
-        snapshot: readAssistantSnapshot(db),
-        events: []
+function snapshotRecord(snapshot: AssistantSnapshot): AssistantPersistenceRecord {
+    return { version: PERSISTENCE_VERSION, snapshot, events: [] }
+}
+
+export function readAssistantPersistenceRecord(db: SqlDatabase): AssistantPersistenceRecord {
+    return snapshotRecord(readAssistantSnapshot(db))
+}
+
+export async function loadAssistantPersistenceRecord(db: SqlDatabase): Promise<AssistantPersistenceRecord> {
+    let cleaned = false
+    const result = await withSqliteContentionRetry(() => {
+        let readingSessions = false
+        try {
+            if (!cleaned) {
+                pruneOrphanedAssistantThreadRows(db)
+                cleaned = true
+            }
+            const snapshot = readConsistentSnapshot(db, () => { readingSessions = true })
+            return { snapshot }
+        } catch (error) {
+            // The shared retry helper matches text. A constraint or trigger can
+            // say "database is locked" too, so prefer the native result code.
+            if (canRetryStartup(error, readingSessions)) throw error
+            return { error }
+        }
+    })
+    if ('error' in result) throw result.error
+    return snapshotRecord(result.snapshot)
+}
+
+function canRetryStartup(error: unknown, readingSessions: boolean): boolean {
+    if (!(error instanceof Error) || error instanceof AggregateError) return false
+    if ('errcode' in error) {
+        if (typeof error.errcode !== 'number') return false
+        // SQLite's low byte is the primary code, including BUSY_SNAPSHOT (517).
+        const primary = error.errcode & 0xff
+        return primary === 5 || primary === 6
     }
+    // Only the early reads and cleanup historically accepted message-only errors.
+    return !readingSessions && /^(?:database (?:table )?is (?:locked|busy)|SQLITE_BUSY|SQLITE_LOCKED)$/i.test(error.message)
 }
 
 export function readAssistantSnapshot(db: SqlDatabase): AssistantSnapshot {
-    const meta = readAssistantMeta(db)
-    const playground = readAssistantPlaygroundState(db)
     pruneOrphanedAssistantThreadRows(db)
-    const sessions = removeInvalidSessions(db, readAssistantSessionSummaries(db, playground))
+    return readConsistentSnapshot(db)
+}
+
+function startupTransaction<T>(db: SqlDatabase, begin: 'BEGIN' | 'BEGIN IMMEDIATE', work: () => T): T {
+    db.run(begin)
+    try {
+        const value = work()
+        db.run('COMMIT')
+        return value
+    } catch (error) {
+        try {
+            db.run('ROLLBACK')
+        } catch (rollbackError) {
+            // An interrupted rollback or a COMMIT that actually landed is not
+            // safe to replay, even if either error looks like contention.
+            throw new AggregateError([error, rollbackError], 'Assistant startup rollback failed')
+        }
+        throw error
+    }
+}
+
+function readConsistentSnapshot(db: SqlDatabase, onSessionRead?: () => void): AssistantSnapshot {
+    // BEGIN is deferred. WAL writers can commit during the bulk reads, but
+    // metadata and sessions see a single revision. A stale repair rolls back.
+    return startupTransaction(db, 'BEGIN', () => {
+        const meta = readAssistantMeta(db)
+        const playground = readAssistantPlaygroundState(db, meta.playgroundRootPath)
+        onSessionRead?.()
+        return finishAssistantSnapshot(db, meta, playground)
+    })
+}
+
+function finishAssistantSnapshot(db: SqlDatabase, meta: SnapshotMeta, playground: AssistantSnapshot['playground']): AssistantSnapshot {
+    const sessions = removeInvalidSessions(db, readAssistantSessionSummaries(db, meta))
     let selectedSessionId = meta.selectedSessionId
 
     if (selectedSessionId && !sessions.some((session) => session.id === selectedSessionId)) {
@@ -145,11 +211,12 @@ export function readAssistantTimelineProjectionRows(
 
 function readAssistantMessages(db: SqlDatabase, threadId: string): AssistantMessage[] {
     return reconcileAssistantMessageReplays(readThreadRows<AssistantMessage>(db, 'assistant_messages', threadId, [
-        'id', 'role', 'text', 'turn_id', 'streaming', 'timeline_sequence', 'created_at', 'updated_at', 'provider_item_id', 'modality', 'phase'
+        messageBytesSql('id'), 'role', messageBytesSql('text'), 'turn_id', 'streaming', 'timeline_sequence',
+        'created_at', 'updated_at', 'provider_item_id', 'modality', 'phase'
     ], (row) => ({
-        id: String(row[0] || ''),
+        id: decodeMessageBytes(row[0]),
         role: String(row[1] || 'assistant') as AssistantMessage['role'],
-        text: String(row[2] || ''),
+        text: decodeMessageBytes(row[2]),
         turnId: toNullableString(row[3]),
         streaming: toNumber(row[4]) === 1,
         timelineSequence: typeof row[5] === 'number' ? row[5] : undefined,
@@ -290,46 +357,92 @@ export function readAssistantSessionTurnUsage(db: SqlDatabase, sessionId?: strin
     }))
 }
 
-function readAssistantMeta(db: SqlDatabase): AssistantMetaRow {
-    const rows = db.exec('SELECT key, value FROM assistant_meta')
+interface SnapshotMeta extends AssistantMetaRow {
+    workContexts: Map<string, NonNullable<AssistantSession['workContext']>>
+    manualTitles: Map<string, boolean>
+    forkOrigins: Map<string, AssistantSession['forkOrigin']>
+    canonicalSettlement: Map<string, Pick<AssistantSession, 'settled' | 'settlementManual'>>
+}
+
+function readAssistantMeta(db: SqlDatabase): SnapshotMeta {
     const values = new Map<string, string>()
-    for (const row of rows[0]?.values || []) {
+    const workContexts: SnapshotMeta['workContexts'] = new Map()
+    const manualTitles: SnapshotMeta['manualTitles'] = new Map()
+    const forkOrigins: SnapshotMeta['forkOrigins'] = new Map()
+    const canonicalSettlement: SnapshotMeta['canonicalSettlement'] = new Map()
+    for (const row of db.exec('SELECT key, value FROM assistant_meta')[0]?.values || []) {
         const key = typeof row[0] === 'string' ? row[0] : ''
-        const value = typeof row[1] === 'string' ? row[1] : ''
-        if (key) values.set(key, value)
+        // The old SQL LIKE filters folded ASCII prefix case only. IDs can contain colons.
+        const prefix = /^[A-Za-z]+:/.exec(key)?.[0]
+        if (!prefix) {
+            if (key) values.set(key, typeof row[1] === 'string' ? row[1] : '')
+            continue
+        }
+        const sessionId = key.slice(prefix.length)
+        switch (prefix.toLowerCase()) {
+            case 'workcontext:': {
+                const value = readChatWorkContext(parseJson<unknown>(row[1], null))
+                if (value) workContexts.set(sessionId, value)
+                break
+            }
+            case 'manualtitle:': {
+                const value = parseJson<unknown>(row[1], null)
+                if (typeof value === 'boolean') manualTitles.set(sessionId, value)
+                break
+            }
+            case 'forkorigin:': {
+                const value = parseJson<AssistantSession['forkOrigin']>(row[1], null)
+                if (value && typeof value.canonicalChatId === 'string' && typeof value.entryId === 'string' && typeof value.createdAt === 'string') forkOrigins.set(sessionId, value)
+                break
+            }
+            case 'canonicalsettlement:': {
+                const cached = parseJson<Record<string, unknown> | null>(row[1], null)
+                if (cached && typeof cached.settled === 'boolean') canonicalSettlement.set(sessionId, { settled: cached.settled, settlementManual: cached.settlementManual === true })
+                break
+            }
+        }
     }
     return {
         snapshotSequence: Number(values.get('snapshotSequence') || '0') || 0,
         updatedAt: values.get('updatedAt') || new Date(0).toISOString(),
         selectedSessionId: values.get('selectedSessionId') || null,
         playgroundRootPath: values.get('playgroundRootPath') || null,
-        knownModels: parseJson(values.get('knownModels') || '', [])
+        knownModels: parseJson(values.get('knownModels') || '', []),
+        workContexts, manualTitles, forkOrigins, canonicalSettlement
     }
 }
 
-function readAssistantSessionSummaries(db: SqlDatabase, playground: AssistantSnapshot['playground']): AssistantSession[] {
+function readTitlePrompts(db: SqlDatabase, sessions: AssistantSession[]): Map<string, string> {
+    const titles = new Map<string, string>()
+    const ids = sessions.filter(session => isDefaultSessionTitle(session.title)).map(session => session.id)
+    // Stay below SQLite's bind limit without loading prompts for named sessions.
+    const batchSize = 500
+    for (let start = 0; start < ids.length; start += batchSize) {
+        const batch = ids.slice(start, start + batchSize)
+        const rows = db.exec(`
+            SELECT assistant_threads.session_id, assistant_messages.text
+            FROM assistant_messages
+            INNER JOIN assistant_threads ON assistant_threads.id = assistant_messages.thread_id
+            WHERE assistant_messages.role = 'user'
+              AND assistant_threads.session_id IN (${batch.map(() => '?').join(',')})
+            ORDER BY assistant_threads.session_id ASC, assistant_messages.created_at ASC, assistant_messages.id ASC
+        `, batch)[0]?.values || []
+
+        for (const row of rows) {
+            const sessionId = String(row[0] || '')
+            if (!sessionId || titles.has(sessionId)) continue
+            const messageText = String(row[1] || '').trim()
+            if (!messageText) continue
+            titles.set(sessionId, messageText)
+        }
+    }
+    return titles
+}
+
+function readAssistantSessionSummaries(db: SqlDatabase, meta: SnapshotMeta): AssistantSession[] {
     const sessions = new Map<string, AssistantSession>()
     const chatScopes = readAssistantChatScopes(db)
-    const workContexts = new Map<string, NonNullable<AssistantSession['workContext']>>()
-    for (const row of db.exec("SELECT key, value FROM assistant_meta WHERE key LIKE 'workContext:%'")[0]?.values || []) {
-        const value = readChatWorkContext(parseJson<unknown>(row[1], null))
-        if (value) workContexts.set(String(row[0]).slice('workContext:'.length), value)
-    }
-    const manualTitles = new Map<string, boolean>()
-    for (const row of db.exec("SELECT key, value FROM assistant_meta WHERE key LIKE 'manualTitle:%'")[0]?.values || []) {
-        const value = parseJson<unknown>(row[1], null)
-        if (typeof value === 'boolean') manualTitles.set(String(row[0]).slice('manualTitle:'.length), value)
-    }
-    const forkOrigins = new Map<string, AssistantSession['forkOrigin']>()
-    for (const row of db.exec("SELECT key, value FROM assistant_meta WHERE key LIKE 'forkOrigin:%'")[0]?.values || []) {
-        const value = parseJson<AssistantSession['forkOrigin']>(row[1], null)
-        if (value && typeof value.canonicalChatId === 'string' && typeof value.entryId === 'string' && typeof value.createdAt === 'string') forkOrigins.set(String(row[0]).slice('forkOrigin:'.length), value)
-    }
-    const canonicalSettlement = new Map<string, Pick<AssistantSession, 'settled' | 'settlementManual'>>()
-    for (const row of db.exec("SELECT key, value FROM assistant_meta WHERE key LIKE 'canonicalSettlement:%'")[0]?.values || []) {
-        const cached = parseJson<Record<string, unknown> | null>(row[1], null)
-        if (cached && typeof cached.settled === 'boolean') canonicalSettlement.set(String(row[0]).slice('canonicalSettlement:'.length), { settled: cached.settled, settlementManual: cached.settlementManual === true })
-    }
+    const { workContexts, manualTitles, forkOrigins, canonicalSettlement } = meta
     const sessionRoutePatches: Array<{
         sessionId: string
         mode: AssistantSession['mode']
@@ -372,22 +485,7 @@ function readAssistantSessionSummaries(db: SqlDatabase, playground: AssistantSna
         sessions.set(session.id, session)
     }
 
-    const firstUserMessageTextBySessionId = new Map<string, string>()
-    const firstUserMessageRows = db.exec(`
-        SELECT assistant_threads.session_id, assistant_messages.text
-        FROM assistant_messages
-        INNER JOIN assistant_threads ON assistant_threads.id = assistant_messages.thread_id
-        WHERE assistant_messages.role = 'user'
-        ORDER BY assistant_threads.session_id ASC, assistant_messages.created_at ASC, assistant_messages.id ASC
-    `)[0]?.values || []
-
-    for (const row of firstUserMessageRows) {
-        const sessionId = String(row[0] || '')
-        if (!sessionId || firstUserMessageTextBySessionId.has(sessionId)) continue
-        const messageText = String(row[1] || '').trim()
-        if (!messageText) continue
-        firstUserMessageTextBySessionId.set(sessionId, messageText)
-    }
+    const firstUserMessageTextBySessionId = readTitlePrompts(db, [...sessions.values()])
 
     const readCountMap = (table: string, where = '') => {
         const counts = new Map<string, number>()
@@ -539,30 +637,19 @@ function readAssistantSessionSummaries(db: SqlDatabase, playground: AssistantSna
         session.title = deriveSessionTitleFromPrompt(firstUserMessageText)
     }
 
-    if (sessionRoutePatches.length > 0) {
-        runSqlTransaction(db, () => {
-            for (const patch of sessionRoutePatches) {
-                db.run(`
-                    UPDATE assistant_sessions
-                    SET mode = ?, project_path = ?, playground_lab_id = ?, pending_lab_request_json = ?
-                    WHERE id = ?
-                `, [patch.mode, patch.projectPath, patch.playgroundLabId, patch.pendingLabRequest, patch.sessionId])
-            }
-        })
+    // Repairs belong to the transaction that read the affected rows.
+    for (const patch of sessionRoutePatches) {
+        db.run(`
+            UPDATE assistant_sessions
+            SET mode = ?, project_path = ?, playground_lab_id = ?, pending_lab_request_json = ?
+            WHERE id = ?
+        `, [patch.mode, patch.projectPath, patch.playgroundLabId, patch.pendingLabRequest, patch.sessionId])
     }
-    if (threadCwdPatches.length > 0) {
-        runSqlTransaction(db, () => {
-            for (const patch of threadCwdPatches) {
-                db.run('UPDATE assistant_threads SET cwd = ? WHERE id = ?', [patch.cwd, patch.threadId])
-            }
-        })
+    for (const patch of threadCwdPatches) {
+        db.run('UPDATE assistant_threads SET cwd = ? WHERE id = ?', [patch.cwd, patch.threadId])
     }
-    if (threadMessageCountPatches.length > 0) {
-        runSqlTransaction(db, () => {
-            for (const patch of threadMessageCountPatches) {
-                db.run('UPDATE assistant_threads SET message_count = ? WHERE id = ?', [patch.messageCount, patch.threadId])
-            }
-        })
+    for (const patch of threadMessageCountPatches) {
+        db.run('UPDATE assistant_threads SET message_count = ? WHERE id = ?', [patch.messageCount, patch.threadId])
     }
 
     return [...sessions.values()]
@@ -573,28 +660,39 @@ function isLegacyPlaygroundThreadCwd(value?: string | null): boolean {
     return /[\\/]assistant[\\/]playground-chat-only$/i.test(normalized)
 }
 
+const threadChildTables = [
+    'assistant_turns',
+    'assistant_messages',
+    'assistant_activities',
+    'assistant_proposed_plans',
+    'assistant_pending_approvals',
+    'assistant_pending_user_inputs'
+]
+
+// Each index starts with thread_id. LIMIT -1 keeps SQLite from pushing the parent
+// lookup below DISTINCT and repeating it for every message in a long thread.
+const hasOrphanedChildrenSql = `SELECT EXISTS(${threadChildTables.map(table => `
+    SELECT 1 FROM (SELECT DISTINCT thread_id FROM ${table} LIMIT -1)
+    WHERE thread_id NOT IN (SELECT id FROM assistant_threads)
+`).join(' UNION ALL ')})`
+
 function pruneOrphanedAssistantThreadRows(db: SqlDatabase): void {
-    const childTables = [
-        'assistant_turns',
-        'assistant_messages',
-        'assistant_activities',
-        'assistant_proposed_plans',
-        'assistant_pending_approvals',
-        'assistant_pending_user_inputs'
-    ]
-    runSqlTransaction(db, () => {
-        for (const table of childTables) {
+    const removeChildren = () => {
+        for (const table of threadChildTables) {
             db.run(`DELETE FROM ${table} WHERE thread_id NOT IN (SELECT id FROM assistant_threads)`)
         }
+    }
+    // Reserve the writer before the first read so another connection cannot change
+    // the set of orphaned children between the probe and the cleanup.
+    startupTransaction(db, 'BEGIN IMMEDIATE', () => {
+        if (db.exec(hasOrphanedChildrenSql)[0]?.values[0]?.[0] !== 0) removeChildren()
         db.run('DELETE FROM assistant_threads WHERE session_id NOT IN (SELECT id FROM assistant_sessions)')
-        for (const table of childTables) {
-            db.run(`DELETE FROM ${table} WHERE thread_id NOT IN (SELECT id FROM assistant_threads)`)
-        }
+        // Legacy stores may not cascade the thread deletion to its children.
+        if (db.exec('SELECT changes()')[0]?.values[0]?.[0] !== 0) removeChildren()
     })
 }
 
-function readAssistantPlaygroundState(db: SqlDatabase): AssistantSnapshot['playground'] {
-    const rootPath = readAssistantMeta(db).playgroundRootPath
+function readAssistantPlaygroundState(db: SqlDatabase, rootPath: string | null): AssistantSnapshot['playground'] {
     const labRows = db.exec(`
         SELECT id, title, root_path, source, repo_url, created_at, updated_at
         FROM assistant_playground_labs
@@ -621,11 +719,9 @@ function removeInvalidSessions(db: SqlDatabase, sessions: AssistantSession[]): A
     const invalidSessionIds = sessions.filter(shouldDeleteInvalidSession).map((session) => session.id)
     if (invalidSessionIds.length === 0) return sessions
 
-    runSqlTransaction(db, () => {
-        for (const sessionId of invalidSessionIds) {
-            db.run('DELETE FROM assistant_sessions WHERE id = ?', [sessionId])
-        }
-    })
+    for (const sessionId of invalidSessionIds) {
+        db.run('DELETE FROM assistant_sessions WHERE id = ?', [sessionId])
+    }
 
     return sessions.filter((session) => !invalidSessionIds.includes(session.id))
 }
@@ -635,7 +731,7 @@ function readThreadRows<T>(db: SqlDatabase, tableName: string, threadId: string,
         SELECT ${columns.join(', ')}
         FROM ${tableName}
         WHERE thread_id = ?
-        ORDER BY created_at ASC, id ASC
+        ORDER BY created_at ASC, ${tableName}.id ASC
     `, [threadId])[0]?.values || []
     return result.map((row) => mapRow(row))
 }

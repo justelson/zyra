@@ -101,6 +101,8 @@ try {
   const current = () => readSavedComposerConfiguration(file, index.record.chats.fixture);
   appendFileSync(file, lines([message('more', 'after settings')]));
   index.history('fixture', { limit: 1 });
+  // Filesystem and wall clocks may differ by a few milliseconds on a shared runner.
+  index.record.chats.fixture.indexedAt = new Date(syncFs.statSync(file).ctimeMs - 5).toISOString();
   bytes = 0;
   assert.deepEqual(await current(), safer);
   assert.equal(bytes, Buffer.byteLength(JSON.stringify(config(safer))), 'append retained the exact configuration offset');
@@ -181,12 +183,44 @@ try {
   assert(!readdirSync(stateDirectory).some(name => name.endsWith('.tmp')), 'no superseded checkpoint leaked');
   await cold.closeModelBackfill();
   await checkIndexedPageReads();
+  await checkRestoredSettings();
   console.log('PASS chat lookup, settings revision, body seeks, write coalescing, shutdown and atomic replacement');
 } finally {
   fs.open = originalOpen;
   syncBuiltinESMExports();
   await index.closeModelBackfill();
   rmSync(root, { recursive: true, force: true });
+}
+
+async function checkRestoredSettings() {
+  const project = join(root, 'restored-settings');
+  const folder = getProjectSessionsDir(project);
+  const file = join(folder, 'restore.jsonl');
+  const header = { type: 'session', id: 'restored', cwd: project };
+  const previous = [header, config(settings)];
+  const next = { ...settings, thinking: 'medium' };
+  const restored = lines([...previous, config(next)]);
+  const padding = Buffer.byteLength(restored) - Buffer.byteLength(lines([...previous, message('pad', '')]));
+  const stamp = new Date('2025-01-01T00:00:00Z');
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(file, lines([...previous, message('pad', 'x'.repeat(padding))]));
+  syncFs.utimesSync(file, stamp, stamp);
+  const local = new CanonicalChatIndex({ stateDirectory: join(root, 'restore-state') });
+  try {
+    await local.listProjects([project]);
+    const scanned = local.record.chats.restored;
+    assert.equal(scanned.fileSize, Buffer.byteLength(restored));
+    assert.deepEqual(await readSavedComposerConfiguration(file, scanned), settings);
+    writeFileSync(file + '.next', restored);
+    syncFs.utimesSync(file + '.next', stamp, stamp);
+    syncFs.renameSync(file + '.next', file);
+    const stats = syncFs.statSync(file);
+    assert.equal(stats.mtimeMs, scanned.fileMtimeMs);
+    const index = { ...scanned, indexedAt: new Date(stats.ctimeMs + 10).toISOString() };
+    assert.deepEqual(await readSavedComposerConfiguration(file, index), next, 'restored files invalidate the old offset');
+  } finally {
+    await local.closeModelBackfill();
+  }
 }
 
 async function checkIndexedPageReads() {

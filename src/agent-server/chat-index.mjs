@@ -1,6 +1,7 @@
 import { stripSidebarBrowserContext } from "../browser-context.mjs";
 import { EventEmitter } from 'node:events';
 import { noteComposerEntry, inheritComposerEntry } from './composer-configuration.mjs';
+import { rememberIndexRevision, sameIndexFile, unchangedFile } from './index-revision.mjs';
 import { beginTurnIndex, noteTurnAnchor, precedingTurn } from './history-turn-anchor.mjs';
 import { ChatIndexCheckpoint } from './chat-index-checkpoint.mjs';
 import { ChatModelBackfill } from './chat-model-backfill.mjs';
@@ -27,19 +28,6 @@ import {
 const INDEX_VERSION = 3;
 const READ_BUFFER_SIZE = 1024 * 1024;
 const MAX_TITLE_SOURCE_CHARS = 2_000;
-const scannedFiles = new WeakMap();
-
-// Restores can preserve mtime and size. Use the actual file identity for live
-// revisions and conservatively rescan a cold index if the file changed since
-// its checkpoint. Do not add platform-specific metadata to the v3 index.
-function unchangedFile(current, stats) {
-  if (!current || current.fileSize !== stats.size || current.fileMtimeMs !== stats.mtimeMs) return false;
-  const previous = scannedFiles.get(current.entryOffsets);
-  return previous
-    ? previous.dev === stats.dev && previous.ino === stats.ino && previous.ctimeMs === stats.ctimeMs
-    : stats.ctimeMs < Date.parse(current.indexedAt);
-}
-
 export class CanonicalChatIndex extends EventEmitter {
   constructor(options = {}) {
     super();
@@ -325,8 +313,7 @@ function copyForAppend(current) {
 // a filename. Check only the header and the last complete record's boundary
 // before inheriting offsets, question state or composer hints.
 function matchesAppendBoundary(fd, current, stats) {
-  const previous = scannedFiles.get(current.entryOffsets);
-  if (previous && (previous.dev !== stats.dev || previous.ino !== stats.ino)) return false;
+  if (!sameIndexFile(current.entryOffsets, stats)) return false;
   const size = current.entryOffsets[0]?.[0] ?? current.scanOffset;
   if (!Number.isSafeInteger(size) || size <= 0 || size > 64 * 1024 || size > current.scanOffset) return false;
   const buffer = Buffer.allocUnsafe(size);
@@ -425,7 +412,7 @@ function scanSessionDescriptor(fd, file, storageProject, current, stats) {
   record.title = normalizeTitle(record.title, record.firstMessage);
   record.fileSize = stats.size;
   record.fileMtimeMs = stats.mtimeMs;
-  scannedFiles.set(record.entryOffsets, { dev: stats.dev, ino: stats.ino, ctimeMs: stats.ctimeMs });
+  rememberIndexRevision(record.entryOffsets, stats);
   record.scanOffset = absoluteOffset;
   record.questionCallIds = [...questionCallIds];
   record.questionIdentityScanOffset = absoluteOffset;

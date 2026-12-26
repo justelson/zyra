@@ -689,15 +689,13 @@ function upsertAssistantMessage(db: SqlDatabase, threadId: string, message: Assi
 }
 
 function updateAssistantThreadMessageCount(db: SqlDatabase, threadId: string): void {
-    db.run(`
-        UPDATE assistant_threads
-        SET message_count = (
-            SELECT COUNT(*)
-            FROM assistant_messages
-            WHERE thread_id = ?
-        )
-        WHERE id = ?
-    `, [threadId, threadId])
+    // The enclosing transaction keeps the count stable until the write.
+    // A partial projection can repair a stale count even without new rows.
+    const count = db.exec(`
+        SELECT COUNT(*) AS actual_count FROM assistant_messages WHERE thread_id = ?
+        HAVING actual_count IS NOT (SELECT message_count FROM assistant_threads WHERE id = ?)
+    `, [threadId, threadId])[0]?.values[0]?.[0]
+    if (count !== undefined) db.run('UPDATE assistant_threads SET message_count = ? WHERE id = ?', [count, threadId])
 }
 
 const UPSERT_ACTIVITY = `

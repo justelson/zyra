@@ -17,7 +17,38 @@ const lsToolSystemPromptContribution = {
   guidelines: []
 };
 const DEFAULT_LIMIT = 500;
-const LOCAL_STAT_BATCH_SIZE = 16;
+const poolSize = Number.parseInt(process.env.UV_THREADPOOL_SIZE ?? "4", 10) || 4;
+const LOCAL_IO_LIMIT = Math.max(1, Math.min(3, poolSize - 1));
+const waiting = /* @__PURE__ */ new Set();
+let inFlight = 0;
+async function withLocalSlot(read, signal) {
+  signal?.throwIfAborted();
+  if (inFlight < LOCAL_IO_LIMIT) {
+    inFlight++;
+  } else {
+    await new Promise((resolve, reject) => {
+      const grant = () => {
+        waiting.delete(grant);
+        signal?.removeEventListener("abort", cancel);
+        resolve();
+      };
+      const cancel = () => {
+        waiting.delete(grant);
+        reject(new Error("Operation aborted"));
+      };
+      waiting.add(grant);
+      signal?.addEventListener("abort", cancel, { once: true });
+    });
+  }
+  try {
+    signal?.throwIfAborted();
+    return await read();
+  } finally {
+    const next = waiting.values().next().value;
+    if (next) next();
+    else inFlight--;
+  }
+}
 const defaultLsOperations = {
   exists: pathExists,
   stat: fsStat,
@@ -78,12 +109,13 @@ function createLsToolDefinition(cwd, options) {
           try {
             const dirPath = resolveToCwd(path || ".", cwd);
             const effectiveLimit = limit ?? DEFAULT_LIMIT;
-            if (!await ops.exists(dirPath)) {
+            const read = (operation) => ops === defaultLsOperations ? withLocalSlot(operation, signal) : operation();
+            if (!await read(() => ops.exists(dirPath))) {
               reject(new Error(`Path not found: ${dirPath}`));
               return;
             }
             if (signal?.aborted) return;
-            const stat = await ops.stat(dirPath);
+            const stat = await read(() => ops.stat(dirPath));
             if (!stat.isDirectory()) {
               reject(new Error(`Not a directory: ${dirPath}`));
               return;
@@ -91,38 +123,34 @@ function createLsToolDefinition(cwd, options) {
             if (signal?.aborted) return;
             let entries;
             try {
-              entries = await ops.readdir(dirPath);
+              entries = await read(() => ops.readdir(dirPath));
             } catch (e) {
               reject(new Error(`Cannot read directory: ${e.message}`));
               return;
             }
             if (signal?.aborted) return;
             entries.sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
-            const batchSize = ops === defaultLsOperations ? LOCAL_STAT_BATCH_SIZE : 1;
-            const results = [];
-            let entryLimitReached = false;
-            for (let index = 0; index < entries.length; ) {
-              if (results.length >= effectiveLimit) {
-                entryLimitReached = true;
-                break;
+            const formatted = [];
+            let next = 0;
+            let reserved = 0;
+            const worker = async () => {
+              while (!signal?.aborted && next < entries.length && reserved < effectiveLimit) {
+                const index = next++;
+                const entry = entries[index];
+                reserved++;
+                try {
+                  const entryStat = await read(() => ops.stat(nodePath.join(dirPath, entry)));
+                  formatted[index] = entryStat.isDirectory() ? entry + "/" : entry;
+                } catch {
+                  reserved--;
+                }
               }
-              const count = Math.min(batchSize, Math.ceil(effectiveLimit - results.length)) || 1;
-              const batch = entries.slice(index, index + count);
-              index += batch.length;
-              const formatted = await Promise.all(
-                batch.map(async (entry) => {
-                  const fullPath = nodePath.join(dirPath, entry);
-                  try {
-                    const entryStat = await ops.stat(fullPath);
-                    return entryStat.isDirectory() ? entry + "/" : entry;
-                  } catch {
-                    return void 0;
-                  }
-                })
-              );
-              if (signal?.aborted) return;
-              for (const entry of formatted) if (entry !== void 0) results.push(entry);
-            }
+            };
+            const workers = ops === defaultLsOperations ? LOCAL_IO_LIMIT : 1;
+            await Promise.all(Array.from({ length: workers }, worker));
+            if (signal?.aborted) return;
+            const results = formatted.filter((entry) => entry !== void 0);
+            const entryLimitReached = next < entries.length;
             if (results.length === 0) {
               resolve({ content: [{ type: "text", text: "(empty directory)" }], details: void 0 });
               return;

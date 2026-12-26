@@ -25,7 +25,43 @@ export const lsToolSystemPromptContribution = {
 export type LsToolInput = Static<typeof lsSchema>;
 
 const DEFAULT_LIMIT = 500;
-const LOCAL_STAT_BATCH_SIZE = 16;
+// Leave room in libuv's pool for unrelated I/O. All local listings share
+// these slots, including their initial directory checks and reads.
+const poolSize = Number.parseInt(process.env.UV_THREADPOOL_SIZE ?? "4", 10) || 4;
+const LOCAL_IO_LIMIT = Math.max(1, Math.min(3, poolSize - 1));
+const waiting = new Set<() => void>();
+let inFlight = 0;
+
+async function withLocalSlot<T>(read: () => T | Promise<T>, signal?: AbortSignal): Promise<T> {
+	signal?.throwIfAborted();
+	if (inFlight < LOCAL_IO_LIMIT) {
+		inFlight++;
+	} else {
+		await new Promise<void>((resolve, reject) => {
+			const grant = () => {
+				waiting.delete(grant);
+				signal?.removeEventListener("abort", cancel);
+				resolve();
+			};
+			const cancel = () => {
+				waiting.delete(grant);
+				reject(new Error("Operation aborted"));
+			};
+			waiting.add(grant);
+			signal?.addEventListener("abort", cancel, { once: true });
+		});
+	}
+	try {
+		signal?.throwIfAborted();
+		return await read();
+	} finally {
+		// Native stat cannot be interrupted. Transfer its slot only once the
+		// underlying read settles, even if the caller already cancelled.
+		const next = waiting.values().next().value;
+		if (next) next();
+		else inFlight--;
+	}
+}
 
 export interface LsToolDetails {
 	truncation?: TruncationResult;
@@ -130,16 +166,18 @@ export function createLsToolDefinition(
 					try {
 						const dirPath = resolveToCwd(path || ".", cwd);
 						const effectiveLimit = limit ?? DEFAULT_LIMIT;
+						const read = <T>(operation: () => T | Promise<T>) =>
+							ops === defaultLsOperations ? withLocalSlot(operation, signal) : operation();
 
 						// Check if path exists.
-						if (!(await ops.exists(dirPath))) {
+						if (!(await read(() => ops.exists(dirPath)))) {
 							reject(new Error(`Path not found: ${dirPath}`));
 							return;
 						}
 						if (signal?.aborted) return;
 
 						// Check if path is a directory.
-						const stat = await ops.stat(dirPath);
+						const stat = await read(() => ops.stat(dirPath));
 						if (!stat.isDirectory()) {
 							reject(new Error(`Not a directory: ${dirPath}`));
 							return;
@@ -149,7 +187,7 @@ export function createLsToolDefinition(
 						// Read directory entries.
 						let entries: string[];
 						try {
-							entries = await ops.readdir(dirPath);
+							entries = await read(() => ops.readdir(dirPath));
 						} catch (e: any) {
 							reject(new Error(`Cannot read directory: ${e.message}`));
 							return;
@@ -159,33 +197,30 @@ export function createLsToolDefinition(
 						// Sort alphabetically, case-insensitive.
 						entries.sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
 
-						// Stat follows directory links and skips inaccessible entries. Only the local
-						// backend is known to support concurrent calls, and each batch respects the limit.
-						const batchSize = ops === defaultLsOperations ? LOCAL_STAT_BATCH_SIZE : 1;
-						const results: string[] = [];
-						let entryLimitReached = false;
-						for (let index = 0; index < entries.length; ) {
-							if (results.length >= effectiveLimit) {
-								entryLimitReached = true;
-								break;
+						// Reserve one output slot per pending stat. A failed stat frees its
+						// reservation, so no worker needs to read past the requested limit.
+						const formatted: string[] = [];
+						let next = 0;
+						let reserved = 0;
+						const worker = async () => {
+							while (!signal?.aborted && next < entries.length && reserved < effectiveLimit) {
+								const index = next++;
+								const entry = entries[index];
+								reserved++;
+								try {
+									const entryStat = await read(() => ops.stat(nodePath.join(dirPath, entry)));
+									formatted[index] = entryStat.isDirectory() ? entry + "/" : entry;
+								} catch {
+									reserved--;
+								}
 							}
-							const count = Math.min(batchSize, Math.ceil(effectiveLimit - results.length)) || 1;
-							const batch = entries.slice(index, index + count);
-							index += batch.length;
-							const formatted = await Promise.all(
-								batch.map(async (entry) => {
-									const fullPath = nodePath.join(dirPath, entry);
-									try {
-										const entryStat = await ops.stat(fullPath);
-										return entryStat.isDirectory() ? entry + "/" : entry;
-									} catch {
-										return undefined;
-									}
-								}),
-							);
-							if (signal?.aborted) return;
-							for (const entry of formatted) if (entry !== undefined) results.push(entry);
-						}
+						};
+						// Custom backends may require sequential access.
+						const workers = ops === defaultLsOperations ? LOCAL_IO_LIMIT : 1;
+						await Promise.all(Array.from({ length: workers }, worker));
+						if (signal?.aborted) return;
+						const results = formatted.filter(entry => entry !== undefined);
+						const entryLimitReached = next < entries.length;
 
 						if (results.length === 0) {
 							resolve({ content: [{ type: "text", text: "(empty directory)" }], details: undefined });

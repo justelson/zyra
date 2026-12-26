@@ -480,11 +480,29 @@ function readReplayCandidates(db: SqlDatabase, threadId: string, loaded: readonl
 } | null {
     const recent = loaded.slice(-12)
     if (recent.filter(message => typeof message.id !== 'string' || !isCanonicalProjectedMessage(message)).length >= 3) return null
-    if (db.exec(`
-        SELECT 1 FROM assistant_messages
+    const unusual = db.exec(`
+        SELECT id, created_at FROM assistant_messages
         WHERE thread_id = ? AND instr(id, 'zyra-message:') = 0
-        LIMIT 1 OFFSET 32
-    `, [threadId]).length) return null
+        ORDER BY created_at DESC LIMIT 33
+    `, [threadId])[0]?.values || []
+    if (unusual.length > 32 || unusual.some(([id]) =>
+        typeof id !== 'string' || normalizeAssistantMessageReferenceId(id) !== id)) return null
+
+    // Dense bursts are cheaper to read directly. This inexpensive index probe
+    // can only turn the optimization off. It never removes a row from consideration.
+    const hint = unusual.find(([id]) => !isCanonicalProjectedMessage({ id: String(id) }))
+    if (hint) {
+        const span = MAX_MESSAGE_REPLAY_WINDOW_MS
+        const bucketStart = Math.floor(Date.parse(String(hint[1])) / span) * span
+        const from = new Date(bucketStart - span)
+        const to = new Date(bucketStart + 2 * span)
+        if (!Number.isFinite(from.getTime()) || !Number.isFinite(to.getTime())) return null
+        if (db.exec(`
+            SELECT 1 FROM assistant_messages
+            WHERE thread_id = ? AND created_at >= ? AND created_at < ?
+            LIMIT 1 OFFSET 500
+        `, [threadId, from.toISOString(), to.toISOString()]).length) return null
+    }
 
     // Native SQLite throws on oversized integers. REAL lets us reject them
     // before binding. Decoded text IDs (e.g. a leading BOM) may not round-trip.
@@ -530,18 +548,36 @@ function readAssistantMessageReplayDuplicateIds(db: SqlDatabase, thread: Pick<As
         WHERE thread_id = ? ${rowIds ? `AND rowid IN (${rowIds.map(() => '?').join(', ')})` : ''}
         ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC
     `, [thread.id, ...(rowIds || [])])[0]?.values || []
-    let rows = read(candidates?.rowIds ?? null)
-    if (candidates && (rows.length !== candidates.rowIds.length ||
-        rows.some(([id]) => typeof id !== 'string' || !candidates.expected.delete(id)))) {
-        rows = read(null)
-    }
-    const messages = rows.map((row) => ({
+    const match = (rows: SqlValue[][]) => findAssistantMessageReplayDuplicateIds(rows.map(row => ({
         id: String(row[0] || ''),
         role: String(row[1] || 'assistant') as AssistantMessage['role'],
         text: String(row[2] || ''),
         createdAt: String(row[3] || '')
-    }))
-    return findAssistantMessageReplayDuplicateIds(messages)
+    })))
+    // The subset can prove there is nothing to remove. Always verify a
+    // positive result against the complete ordered thread in this transaction.
+    if (candidates) {
+        const subset = read(candidates.rowIds)
+        if (subset.length === candidates.rowIds.length &&
+            subset.every(([id]) => typeof id === 'string' && candidates.expected.delete(id)) &&
+            !match(subset).length) return []
+    }
+    const rows = read(null)
+    const ids = match(rows)
+    if (!ids.length) return []
+    // A decoder can truncate at NUL, strip a BOM or replace invalid UTF-8.
+    // Never rebind an ambiguous ID for an inferred deletion.
+    const seen = new Set<string>()
+    for (const [id] of rows) {
+        if (typeof id !== 'string' || !id || seen.has(id)) return []
+        seen.add(id)
+    }
+    if (db.exec(`
+        SELECT 1 FROM assistant_messages
+        WHERE thread_id = ? AND (instr(id, char(0)) OR unicode(id) = 65279)
+        LIMIT 1
+    `, [thread.id]).length) return []
+    return ids
 }
 
 function upsertTimelineRows<T>(

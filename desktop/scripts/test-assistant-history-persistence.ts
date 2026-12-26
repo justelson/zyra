@@ -352,10 +352,48 @@ try {
 assert.ok(substituted)
 assert.deepEqual(storedReplay(), offsetRows, 'a same-sized subset with the wrong identities must also fall back')
 
+// Inferred deletion must be proved independently of a lossy key or body read.
+for (const fault of ['missing boundary key', 'changed boundary role']) {
+    let exercised = false
+    db.exec = (sql, params) => {
+        const result = replayExec(sql, params)
+        if (!result[0] || exercised) return result
+        const values = result[0].values
+        if (fault === 'missing boundary key' && /CAST\(rowid AS REAL\)/i.test(sql)) {
+            const index = values.findIndex(row => row[1] === 'offset-user')
+            assert.ok(index >= 0)
+            values.splice(index, 1)
+            exercised = true
+        } else if (fault === 'changed boundary role' && /rowid IN \(/i.test(sql)) {
+            const boundary = values.find(row => row[0] === 'offset-user')!
+            assert.ok(boundary)
+            boundary[1] = 'assistant'
+            exercised = true
+        }
+        return result
+    }
+    try {
+        project([])
+    } finally {
+        db.exec = replayExec
+    }
+    assert.ok(exercised)
+    assert.deepEqual(storedReplay(), offsetRows, fault)
+}
+
 seedReplay([repeat, repeated, replayMessage('\uFEFF' + repeated.id, 86_400_000, 'distinct', 'user')])
 const collision = storedReplay()
 project([])
-assert.deepEqual(storedReplay(), collision, 'decoded ID collisions require the full ordered identity map')
+assert.deepEqual(storedReplay(), collision, 'ambiguous IDs cannot authorize replay cleanup')
+
+// The reported duplicate must never be rebound to an unrelated stored row.
+for (const damaged of ['\uFEFF' + repeat.id, repeat.id + '\0suffix']) {
+    seedReplay([repeat, replayMessage(damaged, 500, 'new text', 'user'), { ...repeated, text: 'new text' }])
+    const before = storedReplay()
+    assert.equal(before[0]?.values.length, 3)
+    project([])
+    assert.deepEqual(storedReplay(), before, 'keep both stored IDs when a decoded replay ID collides')
+}
 
 seedReplay(replayRows)
 project([replayMessage('unrelated', 86_400_000, 'later')])

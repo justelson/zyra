@@ -506,12 +506,25 @@ export class AssistantStore {
                 || snapshot.selectedSessionId !== sessionId
                 || snapshot.sessions.find(session => session.id === sessionId)?.activeThreadId !== threadId) return
             const selectionConfiguration = { requestId, sessionId, threadId, sequence }
-            if (sequence > snapshot.snapshotSequence && this.pendingAssistantEvents.length) {
+            if (this.pendingAssistantEvents.length) {
                 this.flushPendingAssistantEvents(selectionConfiguration)
             } else {
                 this.setState({ selectionConfiguration })
             }
         })
+    }
+
+    // Moving to Plugins unmounts the composer but keeps the workspace store alive.
+    // Only the exact visit that is leaving may discard its host confirmation.
+    releaseSelectedConfiguration(sessionId: string, threadId: string, requestId: number) {
+        const pending = this.selectedConfiguration
+        if (pending?.requestId === requestId && pending.sessionId === sessionId && pending.threadId === threadId) {
+            this.selectedConfiguration = undefined
+        }
+        const confirmed = this.state.selectionConfiguration
+        if (confirmed?.requestId === requestId && confirmed.sessionId === sessionId && confirmed.threadId === threadId) {
+            this.setState({ selectionConfiguration: undefined })
+        }
     }
 
     private async readSelectedConfiguration(sessionId: string, threadId: string) {
@@ -526,7 +539,13 @@ export class AssistantStore {
         const sequence = await (matches ? pending.ready : this.readSelectedConfiguration(sessionId, threadId))
         if (matches && this.selectedConfiguration === pending) this.selectedConfiguration = undefined
         if (requestId !== this.state.selectionRequestId) return null
-        if (sequence !== null && sequence > this.state.snapshot.snapshotSequence) this.flushPendingAssistantEvents()
+        // Even an offline fallback must apply newer settings already delivered
+        // for this visit before the composer can reveal the saved controls.
+        const { snapshot } = this.state
+        if (this.pendingAssistantEvents.length && snapshot.selectedSessionId === sessionId
+            && snapshot.sessions.find(session => session.id === sessionId)?.activeThreadId === threadId) {
+            this.flushPendingAssistantEvents()
+        }
         return sequence
     }
 
@@ -1216,6 +1235,11 @@ export class AssistantStore {
                 return
             }
 
+            // If the acknowledgement beat its events, apply the entire delivery
+            // together. A later event in this batch may revise permissions again.
+            const sequence = this.state.selectionConfiguration?.sequence
+            const confirmsSelection = sequence !== undefined && sequence > this.state.snapshot.snapshotSequence
+                && events[events.length - 1]!.sequence >= sequence
             for (const event of events) {
                 const currentSequence = this.getExpectedSnapshotSequence()
                 if (event.sequence <= currentSequence) continue
@@ -1226,8 +1250,9 @@ export class AssistantStore {
                     return
                 }
                 assistantStreamPresentation.ingestEvent(event, this.getProjectedAssistantMessageText(event))
-                this.queueAssistantEvent(event)
+                this.queueAssistantEvent(event, confirmsSelection)
             }
+            if (confirmsSelection) this.flushPendingAssistantEvents()
         })
     }
 
@@ -1312,12 +1337,12 @@ export class AssistantStore {
         return true
     }
 
-    private queueAssistantEvent(event: AssistantDomainEvent) {
+    private queueAssistantEvent(event: AssistantDomainEvent, flushAfterBatch = false) {
         this.historyReads.record(event)
-        const streamRecordProjected = this.isStreamRecordProjected(event)
         this.pendingAssistantEvents.push(event)
-        if (this.state.selectionConfiguration?.sequence === event.sequence
-            || isAssistantToolLifecycleStartEvent(event) || event.type === 'thread.latest-turn.updated') {
+        if (flushAfterBatch) return
+        const streamRecordProjected = this.isStreamRecordProjected(event)
+        if (isAssistantToolLifecycleStartEvent(event) || event.type === 'thread.latest-turn.updated') {
             this.flushPendingAssistantEvents()
             return
         }
@@ -1735,9 +1760,7 @@ export class AssistantStore {
         if (!changed) return
         const confirmed = mergedState.selectionConfiguration
         if (confirmed && (confirmed.requestId !== mergedState.selectionRequestId
-            || confirmed.sessionId !== mergedState.snapshot.selectedSessionId
-            || (previousState.status.activeThreadId !== mergedState.status.activeThreadId
-                && confirmed.threadId !== mergedState.status.activeThreadId))) {
+            || confirmed.sessionId !== mergedState.snapshot.selectedSessionId)) {
             mergedState.selectionConfiguration = undefined
         }
         this.state = mergedState

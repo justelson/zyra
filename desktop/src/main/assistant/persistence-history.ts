@@ -101,7 +101,7 @@ function historyText(value: SqlValue): string {
 }
 
 function historyTurnId(value: SqlValue): string | null {
-    return value === null ? null : historyText(value)
+    return value === null ? null : (historyText(value) || null)
 }
 
 // Receipt cursors can carry the same stored-order flag for an activity or
@@ -281,47 +281,99 @@ function hasRecordBefore(db: SqlDatabase, threadId: string, key: AssistantTimeli
 // tuples before any ID or timestamp is decoded or a 64-bit sequence rounded.
 // Only the winning cursor needs to round-trip. An unrelated later damaged
 // row must not prevent opening a receipt with a valid immediate successor.
-function readAdjacentHistoryBoundary(
-    db: SqlDatabase, threadId: string, anchor: HistoryBoundary | null, direction: 'before' | 'after', count = 1
-): { key: HistoryBoundary | null; hasOlder: boolean } {
+function mixedBoundaryRows(
+    db: SqlDatabase, threadId: string, anchor: HistoryBoundary | null,
+    direction: 'before' | 'after' | 'from', limit: number, upper: HistoryBoundary | null = null
+): SqlValue[][] {
     const edge = anchor && historyTuple(threadId, anchor)
     const order = direction === 'before' ? 'DESC' : 'ASC'
-    // Only reverse paging needs an extra row to determine whether to continue.
-    const limit = direction === 'before' ? count + 1 : count
     const params: SqlValue[] = []
-    const sources = HISTORY_COST_COLUMNS.map(([table, kind]) => {
+    const sources = HISTORY_COST_COLUMNS.map(([table, kind, cost]) => {
         const rank = ASSISTANT_TIMELINE_KIND_RANK[kind]
-        const filter = edge ? ` AND (created_at, COALESCE(timeline_sequence, -1), ${rank}, COALESCE(id, '')) ${direction === 'before' ? '<' : '>'} ${edge.sql}` : ''
-        params.push(threadId, ...(edge?.params ?? []), limit)
+        const range = direction === 'from' ? keyRangeSql(threadId, kind, anchor, upper) : {
+            sql: edge ? ` AND (created_at, COALESCE(timeline_sequence, -1), ${rank}, COALESCE(id, '')) ${direction === 'before' ? '<' : '>'} ${edge.sql}` : '',
+            params: edge?.params ?? []
+        }
+        params.push(threadId, ...range.params, limit)
         return `SELECT * FROM (
-            SELECT id, timeline_sequence, created_at, ${rank} AS kind_rank FROM ${table}
-            WHERE thread_id = ?${filter}
+            SELECT id, timeline_sequence, created_at, ${rank} AS kind_rank, ${direction === 'after' ? '0' : cost} AS body_cost
+            FROM ${table} WHERE thread_id = ?${range.sql}
             ORDER BY created_at ${order}, COALESCE(timeline_sequence, -1) ${order}, id ${order} LIMIT ?
         )`
     })
-    const rows = db.exec(`SELECT ${HISTORY_BOUNDARY_COLUMNS}, kind_rank FROM (${sources.join(' UNION ALL ')})
+    return db.exec(`SELECT ${HISTORY_BOUNDARY_COLUMNS}, kind_rank, body_cost FROM (${sources.join(' UNION ALL ')})
         ORDER BY created_at ${order}, COALESCE(timeline_sequence, -1) ${order}, kind_rank ${order}, id ${order} LIMIT ?`,
         [...params, limit])[0]?.values || []
-    if (!rows.length) return { key: null, hasOlder: false }
-    const keys = readableHistoryPrefix(threadId, rows, true)
-    const size = Math.min(count, keys.length)
-    const older = keys[count]
-    // A Pi draft and its Zyra replacement are one visible answer. Include
-    // the existing lookahead when a raw cut would separate them, then let
-    // normal replay reconciliation choose the answer in that exact range.
-    if (older?.kindRank === ASSISTANT_TIMELINE_KIND_RANK.message) {
-        const canonicalId = normalizeAssistantMessageReferenceId(older.id)
-        if (canonicalId && keys.some(key => key.kindRank === older.kindRank && key.id !== older.id
-            && normalizeAssistantMessageReferenceId(key.id) === canonicalId)) {
-            return { key: older, hasOlder: hasRecordBefore(db, threadId, older) }
-        }
+}
+
+// Histories without a prompt cannot be paged by turn. Keep one oversized
+// record if necessary so every page makes progress in both directions.
+function legacyPrefixSize(rows: SqlValue[][], maxRecords: number, maxCharacters: number): number {
+    let characters = 0
+    const size = Math.min(rows.length, maxRecords)
+    for (let i = 0; i < size; i++) {
+        characters += toNumber(rows[i]![5])
+        if (characters > maxCharacters) return Math.max(1, i)
     }
-    return { key: keys[size - 1]!, hasOlder: rows.length > size }
+    return size
+}
+
+// For aliases farther apart than a page, keep the final at its original
+// position. Never substitute its body at a different cursor or count it twice.
+function omitSupersededDrafts(db: SqlDatabase, threadId: string, messages: AssistantMessage[]): AssistantMessage[] {
+    return messages.filter(message => {
+        if (message.role !== 'assistant') return true
+        const id = normalizeAssistantMessageReferenceId(message.id)
+        if (!id || id === message.id) return true
+        try {
+            const current = readMessageById(db, threadId, id)
+            return !current || reconcileAssistantMessageReplays([message, current]).includes(message)
+        } catch (error) {
+            // An unreadable historical record cannot supersede a readable one.
+            if (error instanceof Error && /invalid UTF-8|non-text message field/.test(error.message)) return true
+            throw error
+        }
+    })
 }
 
 function readLegacyFallbackPage(db: SqlDatabase, threadId: string, upper: HistoryBoundary | null, turnLimit: number): AssistantHistoryPage {
-    const { key: oldestKey, hasOlder } = readAdjacentHistoryBoundary(db, threadId, upper, 'before', turnLimit * LEGACY_RECORDS_PER_TURN)
-    const messages = oldestKey ? readMessages(db, threadId, oldestKey, upper) : []
+    const maxRecords = upper ? ASSISTANT_HISTORY_PAGE_MAX_RECORDS : INITIAL_ASSISTANT_HISTORY_PAGE_MAX_RECORDS
+    const maxCharacters = upper ? ASSISTANT_HISTORY_PAGE_MAX_CHARACTERS : INITIAL_ASSISTANT_HISTORY_PAGE_MAX_CHARACTERS
+    const count = Math.min(turnLimit * LEGACY_RECORDS_PER_TURN, maxRecords)
+    const rows = mixedBoundaryRows(db, threadId, upper, 'before', count + 1)
+    const size = legacyPrefixSize(rows, count, maxCharacters)
+    const keys = readableHistoryPrefix(threadId, rows.slice(0, size), true)
+    let oldestKey = keys.at(-1) ?? null
+    let hasOlder = rows.length > keys.length
+
+    // If a raw record cut can separate a Pi draft and its final answer, look
+    // for its partner within one affordable page. Advance across every record
+    // between them, even if a tool burst separates the two stored messages.
+    if (hasOlder && keys.length === count && count < maxRecords) {
+        const visible = new Map<string, string>()
+        for (const key of keys) {
+            if (key.kindRank !== ASSISTANT_TIMELINE_KIND_RANK.message) continue
+            const normalized = normalizeAssistantMessageReferenceId(key.id)
+            if (normalized && (key.id !== normalized || normalized.startsWith('assistant-message-zyra-message:'))) {
+                visible.set(normalized, key.id)
+            }
+        }
+        if (visible.size) {
+            const more = mixedBoundaryRows(db, threadId, upper, 'before', maxRecords + 1)
+            const end = legacyPrefixSize(more, maxRecords, maxCharacters)
+            const candidates = readableHistoryPrefix(threadId, more.slice(0, end), true)
+            for (let i = count; i < candidates.length; i++) {
+                const key = candidates[i]!
+                if (key.kindRank !== ASSISTANT_TIMELINE_KIND_RANK.message) continue
+                const partner = visible.get(normalizeAssistantMessageReferenceId(key.id) || '')
+                if (partner && partner !== key.id) {
+                    oldestKey = key
+                    hasOlder = i + 1 < more.length
+                }
+            }
+        }
+    }
+    const messages = oldestKey ? omitSupersededDrafts(db, threadId, readMessages(db, threadId, oldestKey, upper)) : []
     return {
         threadId,
         messages,
@@ -414,6 +466,7 @@ function readForwardAssistantHistoryPage(
     const boundaryRows = db.exec(`SELECT ${HISTORY_BOUNDARY_COLUMNS} FROM assistant_messages WHERE thread_id = ? AND role = 'user' AND ${USER_TURN_BOUNDARY_SQL} AND (created_at, COALESCE(timeline_sequence, -1), 0, id) >= ${start.sql} ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC LIMIT ?`, [threadId, ...start.params, turnLimit + 1])[0]?.values || []
     const boundaries = readableHistoryPrefix(threadId, boundaryRows)
     const damagedLookahead = boundaries.length < boundaryRows.length
+    let legacySuffix = false
     // The renderer may evict a task suffix at a steering bubble. Preserve that
     // inclusive cursor instead of jumping to the following task's root.
     const first = boundaries[0]
@@ -422,7 +475,26 @@ function readForwardAssistantHistoryPage(
             const range = keyRangeSql(threadId, kind, lower, first ?? null)
             return Boolean(db.exec(`SELECT 1 FROM ${table} WHERE thread_id = ?${range.sql} LIMIT 1`, [threadId, ...range.params])[0]?.values?.[0])
         })
-        if (hasSuffix) boundaries.unshift(lower)
+        if (hasSuffix) {
+            // A suffix inside a real turn stays intact. Only an unowned
+            // prelude or a prompt-free import needs record-based paging.
+            if (!db.exec(`SELECT 1 FROM assistant_messages WHERE thread_id = ? AND role = 'user'
+                AND (created_at, COALESCE(timeline_sequence, -1), 0, id) <= ${start.sql} LIMIT 1`,
+                [threadId, ...start.params]).length) {
+                legacySuffix = true
+                const rows = mixedBoundaryRows(db, threadId, lower, 'from', maxRecords + 1, first ?? null)
+                const next = rows[legacyPrefixSize(rows, maxRecords, maxCharacters)]
+                if (next) {
+                    const edge = historyBoundaryKey(next)
+                    edge.kindRank = toNumber(next[4])
+                    // The next cursor is inclusive. It owns the first record
+                    // we could not fit and is never a second complete turn.
+                    boundaries.splice(0, boundaries.length, edge)
+                    turnLimit = 1
+                }
+            }
+            boundaries.unshift(lower)
+        }
     }
     if (boundaries.length === 0) {
         return {
@@ -462,9 +534,10 @@ function readForwardAssistantHistoryPage(
         if (incremental) probeLower = candidateUpper
     }
     const pageUpper = boundaries[selectedTurnCount] ?? null
+    const messages = readMessages(db, threadId, pageLower, pageUpper)
     return {
         threadId,
-        messages: readMessages(db, threadId, pageLower, pageUpper),
+        messages: legacySuffix ? omitSupersededDrafts(db, threadId, messages) : messages,
         activities: readActivities(db, threadId, pageLower, pageUpper),
         proposedPlans: readPlans(db, threadId, pageLower, pageUpper),
         pageInfo: {
@@ -510,6 +583,13 @@ function lastAffordableHistoryBoundary(
             [threadId, ...range.params, maxRecords + 1])[0]?.values || []
         return { rows, kindRank: ASSISTANT_TIMELINE_KIND_RANK[kind], offset: 0 }
     })
+    // When the entire bounded range fits, no individual cost row has to
+    // become a decoded cursor. Preserve the exact fallback for partial pages.
+    if (sources.reduce((count, source) => count + source.rows.length, 0) <= maxRecords) {
+        let total = 0
+        for (const source of sources) for (const row of source.rows) total += toNumber(row[4])
+        if (total <= maxCharacters) return keys.length - 1
+    }
     let records = 0
     let characters = 0
     for (const [index, key] of keys.entries()) {
@@ -597,7 +677,8 @@ function readReverseHistoryPage(
 }
 
 function nextHistoryBoundary(db: SqlDatabase, threadId: string, key: HistoryBoundary): HistoryBoundary | null {
-    return readAdjacentHistoryBoundary(db, threadId, key, 'after').key
+    const rows = mixedBoundaryRows(db, threadId, key, 'after', 1)
+    return readableHistoryPrefix(threadId, rows, true)[0] ?? null
 }
 
 function anchorPageFits(page: AssistantHistoryPage): boolean {

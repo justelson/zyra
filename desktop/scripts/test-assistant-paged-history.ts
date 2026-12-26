@@ -686,6 +686,71 @@ try {
         assert.deepEqual(ids(readAssistantHistoryPage(forwardDb, { threadId: thread.id, after: prior.pageInfo.newestCursor })), ids(first))
     }
 
+    // A chat imported without user turns has no natural boundary. A forward
+    // continuation still has to observe the same budgets and include its edge.
+    keepPrompts(0)
+    const seedLegacyActivities = (size: number, width: number) => forwardDb.run(`
+        WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < ?)
+        INSERT INTO assistant_activities (id, thread_id, kind, tone, summary, timeline_sequence, created_at)
+        SELECT 'legacy-' || i, ?, 'command', 'info', ?, i, ? FROM n`, [size, thread.id, 'x'.repeat(width), at(1)])
+    seedLegacyActivities(501, 2100)
+    const walkLegacy = (turnLimit: number) => {
+        let page = readAssistantHistoryPage(forwardDb, { threadId: thread.id, turnLimit })
+        const reversed: string[] = []
+        for (;;) {
+            assert.ok(ids(page).length <= (reversed.length ? ASSISTANT_HISTORY_PAGE_MAX_RECORDS : INITIAL_ASSISTANT_HISTORY_PAGE_MAX_RECORDS))
+            reversed.push(...ids(page))
+            if (!page.pageInfo.hasOlder) break
+            assert.ok(page.pageInfo.oldestCursor && reversed.length < 1000)
+            page = readAssistantHistoryPage(forwardDb, { threadId: thread.id, turnLimit, before: page.pageInfo.oldestCursor })
+        }
+        let after = page.pageInfo.oldestCursor
+        const seen: string[] = []
+        for (;;) {
+            assert.ok(after && seen.length < 1000)
+            page = readAssistantHistoryPage(forwardDb, { threadId: thread.id, turnLimit, after })
+            assert.ok(ids(page).length <= ASSISTANT_HISTORY_PAGE_MAX_RECORDS, 'a legacy continuation cannot read every activity')
+            assert.ok(page.activities.reduce((sum, item) => sum + item.summary.length, 0) <= ASSISTANT_HISTORY_PAGE_MAX_CHARACTERS)
+            seen.push(...ids(page))
+            if (!page.pageInfo.hasNewer) break
+            assert.notEqual(page.pageInfo.newestCursor, after)
+            after = page.pageInfo.newestCursor
+        }
+        assert.deepEqual(seen.sort(), reversed.sort(), 'both directions reach the same rows with no skipped joins')
+        return seen
+    }
+    for (const limit of [1, 50]) {
+        assert.deepEqual(walkLegacy(limit), Array.from({ length: 501 }, (_, i) => 'legacy-' + (i + 1)).sort())
+    }
+    keepPrompts(0)
+    seedLegacyActivities(5, 300_000)
+    assert.equal(walkLegacy(1).length, 5)
+
+    // The final and its legacy draft need not be adjacent in an import.
+    for (const [finalAt, draftAt] of [[0, 26], [26, 0]] as const) {
+        keepPrompts(0)
+        seedLegacyActivities(25, 6)
+        const canonicalId = 'assistant-message-zyra-message:assistant:123'
+        forwardDb.run(`INSERT INTO assistant_messages (id, thread_id, role, text, streaming, timeline_sequence, created_at, updated_at)
+            VALUES (?, ?, 'assistant', 'Final', 0, ?, ?, ?),
+                   ('assistant-message-pi-message:assistant:123', ?, 'assistant', 'Draft', 0, ?, ?, ?)`,
+            [canonicalId, thread.id, finalAt, at(1), at(1), thread.id, draftAt, at(1), at(1)])
+        const page = readAssistantHistoryPage(forwardDb, { threadId: thread.id })
+        assert.deepEqual(page.messages.map(item => [item.id, item.text]), [[canonicalId, 'Final']])
+        assert.equal(page.activities.length, 25)
+        assert.equal(page.pageInfo.hasOlder, false)
+        assert.deepEqual(walkLegacy(1), ids(page))
+        // The pair is wider than either page. Only the canonical position
+        // should display the response, whichever direction the reader takes.
+        forwardDb.run('DELETE FROM assistant_activities')
+        seedLegacyActivities(199, 6)
+        forwardDb.run('UPDATE assistant_messages SET timeline_sequence = 200 WHERE timeline_sequence = 26')
+        const wide = readAssistantHistoryPage(forwardDb, { threadId: thread.id })
+        assert.ok(wide.pageInfo.hasOlder)
+        assert.ok(wide.messages.every(item => item.text === 'Final'))
+        assert.deepEqual(walkLegacy(3), Array.from({ length: 199 }, (_, i) => 'legacy-' + (i + 1)).concat(canonicalId).sort())
+    }
+
     // A receipt can end its page at an activity or plan, even when SQL orders
     // a damaged sequence after every numeric key at the same timestamp.
     for (const [table, id] of [['assistant_activities', 'activity-1'], ['assistant_proposed_plans', 'plan-3']] as const) {

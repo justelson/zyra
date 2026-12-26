@@ -126,6 +126,8 @@ function checkTimelineBatches(db: Database, backend: string) {
             threadId, messages: [{ ...message, providerItemId: 'provider', modality: 'voice', phase: 'final_answer' }], activities: [activity]
         })
         assert.deepEqual(prepared, [], backend + ': empty and singleton writes use the direct path')
+        assert.deepEqual(db.exec('SELECT id, summary, payload_json FROM assistant_activities')[0]?.values,
+            [['a1', 'first', 'null']], backend + ': direct activity writes persist before any batch')
         upsertAssistantCanonicalTimelineProjection(db, {
             threadId, messages: [{ ...message, text: 'updated' }, { ...message, id: 'm2' }],
             activities: [{ ...activity, payload, turnTerminalOutcome: 'failed' }, { ...activity, id: 'a2' }]

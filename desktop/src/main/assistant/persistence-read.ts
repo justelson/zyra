@@ -3,7 +3,6 @@ import { readChatWorkContext } from '../../shared/assistant/work-context'
 import type { Database as SqlDatabase, SqlValue } from 'sql.js/dist/sql-asm.js'
 import type {
     AssistantActivity,
-    AssistantDomainEvent,
     AssistantLatestTurn,
     AssistantMessage,
     AssistantPendingApproval,
@@ -28,6 +27,7 @@ import { deriveSessionTitleFromPrompt, isDefaultSessionTitle } from './utils'
 import { readAssistantChatScopes } from './assistant-project-persistence'
 import {
     type AssistantMetaRow,
+    type AssistantPersistenceRecord,
     PERSISTENCE_VERSION,
     parseJson,
     runSqlTransaction,
@@ -38,6 +38,7 @@ import {
 } from './persistence-utils'
 import { assistantActivityPayloadColumns, assistantActivityTerminalOutcomeColumn, parseAssistantActivityPayload, parseAssistantActivityTerminalOutcome } from './persistence-activity-payload'
 import { persistAssistantSnapshotMeta } from './persistence-write'
+import { withSqliteContentionRetry } from './sqlite-contention'
 
 function readAssistantUserMessageText(db: SqlDatabase, sessionId: string, direction: 'ASC' | 'DESC'): string | null {
     const row = db.exec(`
@@ -60,18 +61,33 @@ export function readAssistantLatestUserMessageText(db: SqlDatabase, sessionId: s
     return readAssistantUserMessageText(db, sessionId, 'DESC')
 }
 
-export function readAssistantPersistenceRecord(db: SqlDatabase): { version: number; snapshot: AssistantSnapshot; events: AssistantDomainEvent[] } {
-    return {
-        version: PERSISTENCE_VERSION,
-        snapshot: readAssistantSnapshot(db),
-        events: []
-    }
+function snapshotRecord(snapshot: AssistantSnapshot): AssistantPersistenceRecord {
+    return { version: PERSISTENCE_VERSION, snapshot, events: [] }
+}
+
+export function readAssistantPersistenceRecord(db: SqlDatabase): AssistantPersistenceRecord {
+    return snapshotRecord(readAssistantSnapshot(db))
+}
+
+export async function loadAssistantPersistenceRecord(db: SqlDatabase): Promise<AssistantPersistenceRecord> {
+    // Re-read metadata after a competing writer commits. Retry only the initial reads
+    // and one cleanup transaction, never the independent repairs that follow.
+    const prepared = await withSqliteContentionRetry(() => prepareAssistantSnapshot(db))
+    return snapshotRecord(finishAssistantSnapshot(db, prepared))
 }
 
 export function readAssistantSnapshot(db: SqlDatabase): AssistantSnapshot {
+    return finishAssistantSnapshot(db, prepareAssistantSnapshot(db))
+}
+
+function prepareAssistantSnapshot(db: SqlDatabase) {
     const meta = readAssistantMeta(db)
     const playground = readAssistantPlaygroundState(db, meta.playgroundRootPath)
     pruneOrphanedAssistantThreadRows(db)
+    return { meta, playground }
+}
+
+function finishAssistantSnapshot(db: SqlDatabase, { meta, playground }: ReturnType<typeof prepareAssistantSnapshot>): AssistantSnapshot {
     const sessions = removeInvalidSessions(db, readAssistantSessionSummaries(db, meta))
     let selectedSessionId = meta.selectedSessionId
 

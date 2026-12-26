@@ -419,11 +419,20 @@ async function checkFragmentedRecords() {
   // Count bytes instead of timing the runner. Force short reads so repeatedly
   // copying a growing record would exceed the input size many times over.
   const { readSync } = fs;
-  const { concat } = Buffer;
+  const { concat, from, alloc, allocUnsafe } = Buffer;
   let joined = 0;
+  let allocated = 0;
+  const track = allocate => (...args) => {
+    const result = allocate(...args);
+    if (result.length >= 128 * 1024) allocated += result.length;
+    return result;
+  };
   try {
     fs.readSync = (fd, buffer, offset, length, position) => readSync(fd, buffer, offset, Math.min(length, 128 * 1024), position);
     syncBuiltinESMExports();
+    Buffer.from = track(from);
+    Buffer.alloc = track(alloc);
+    Buffer.allocUnsafe = track(allocUnsafe);
     Buffer.concat = (...args) => {
       const bytes = concat(...args);
       joined += bytes.length;
@@ -433,9 +442,12 @@ async function checkFragmentedRecords() {
   } finally {
     fs.readSync = readSync;
     syncBuiltinESMExports();
-    Buffer.concat = concat;
+    Object.assign(Buffer, { concat, from, alloc, allocUnsafe });
   }
   assert.ok(joined <= Buffer.byteLength(line), 'join a fragmented record at most once');
+  // Allow page storage, the joined record, and a spare page for hashing or
+  // decoding. Reallocating the growing prefix at each short read exceeds this.
+  assert.ok(allocated <= 3 * Buffer.byteLength(line), 'large buffer allocations stay linear in the record length');
   const current = index.record.chats.fragmented;
   assert.deepEqual(current.entryOffsets, [[Buffer.byteLength(header), Buffer.byteLength(line) - 1]]);
   assert.equal(current.scanOffset, Buffer.byteLength(header + line), 'an invalid tail stays pending');

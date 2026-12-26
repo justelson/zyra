@@ -237,7 +237,7 @@
         "benchmark:markdown-preview": "bun scripts/benchmark-long-markdown-preview.ts",
         "benchmark:shared-files": "bun scripts/benchmark-shared-files-surfaces.ts",
         "test:pi-assistant-lifecycle": "bun scripts/test-compaction-reconciliation.ts && bun scripts/test-pi-assistant-lifecycle.ts && bun scripts/test-assistant-title-generation.ts && node ../scripts/test-assistant-runtime-policy.mjs",
-        "test:assistant-startup": "bun scripts/test-assistant-launch-readiness.ts && bun scripts/test-agent-inbox-default.ts && bun scripts/test-dev-channel-label.tsx && bun scripts/test-assistant-startup-connection.ts && bun scripts/test-assistant-text-delta-buffer.ts && bun scripts/test-assistant-shell-startup.tsx && bun run test:shell-file-preview",
+        "test:assistant-startup": "bun scripts/test-assistant-launch-readiness.ts && node scripts/test-assistant-request-persistence.mjs test-assistant-title-prompts.ts && bun scripts/test-agent-inbox-default.ts && bun scripts/test-dev-channel-label.tsx && bun scripts/test-assistant-startup-connection.ts && bun scripts/test-assistant-text-delta-buffer.ts && bun scripts/test-assistant-shell-startup.tsx && bun run test:shell-file-preview",
         "test:shell-file-preview": "bun scripts/test-shell-file-preview.ts && bun scripts/test-quick-preview-chrome.tsx",
         "test:quick-preview-chrome": "bun scripts/test-quick-preview-chrome.tsx",
         "test:window-resize-guard": "bun scripts/test-platform-window-chrome.ts && bun scripts/test-window-state-events.ts && node scripts/test-window-resize-guard.mjs",

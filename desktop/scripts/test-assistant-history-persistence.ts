@@ -445,7 +445,7 @@ assert.deepEqual(recovered.forkOrigin, origin)
 assert.deepEqual(recovered.workContext, work)
 assert.equal(mixed.playground.rootPath, 'saved-root')
 assert.equal(mixed.sessions.find(row => row.id === session.id)?.workContext, undefined)
-assert.deepEqual(titleReads, [{ binds: 1, rows: 4 }], 'only the default-titled session loads its prompts')
+assert.deepEqual(titleReads, [{ binds: 1, rows: 1 }], 'only the winning prompt of the default-titled session is loaded')
 
 // Legacy databases can contain more default titles than a portable bind list.
 // The drafts share a timestamp, so draft-1 sorts last by descending ID.
@@ -480,8 +480,8 @@ for (let i = 3; i <= 501; i++) {
         assert.equal(last?.titleManuallySet, false)
         assert.equal(metaReads, 1, 'title batches share one metadata read')
         assert.deepEqual(titleReads, i === 500
-            ? [{ binds: 500, rows: 7 }]
-            : [{ binds: 500, rows: 4 }, { binds: 1, rows: 3 }], 'bind at most 500 default session IDs per query')
+            ? [{ binds: 500, rows: 2 }]
+            : [{ binds: 500, rows: 1 }, { binds: 1, rows: 1 }], 'bind at most 500 default session IDs and return one winning prompt per matching session')
     }
 }
 catalog.close()

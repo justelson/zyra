@@ -8,6 +8,8 @@ import {
 
 const USER_REPLAY_WINDOW_MS = 5 * 60_000
 const ASSISTANT_REPLAY_WINDOW_MS = 10 * 60_000
+const USER_REPLAY_SKEW_MS = 1_000
+export const MAX_MESSAGE_REPLAY_WINDOW_MS = Math.max(USER_REPLAY_WINDOW_MS, ASSISTANT_REPLAY_WINDOW_MS, USER_REPLAY_SKEW_MS)
 
 export function isCanonicalProjectedMessage(message: Pick<AssistantMessage, 'id'>): boolean {
     return !message.id.startsWith('assistant-message-')
@@ -149,7 +151,7 @@ export function findAssistantMessageReplayDuplicateIds(messages: readonly Replay
         if (!matches) continue
         const user = message.role === 'user'
         const window = replayWindowMs(message.role)
-        for (let i = lowerBound(matches, at - (user ? 1_000 : window)); i < matches.length; i++) {
+        for (let i = lowerBound(matches, at - (user ? USER_REPLAY_SKEW_MS : window)); i < matches.length; i++) {
             const candidate = matches[i]!
             if (candidate.at > at + window) break
             if (user && hasInterveningUser(users, local, candidate)) continue

@@ -80,9 +80,16 @@ function checkStreamingReplay(db: Database, backend: string) {
     thread.messages.push(incoming)
     const exec = db.exec.bind(db)
     const replayReads: string[][] = []
+    let idGuards = 0
     db.exec = (...args: Parameters<typeof exec>) => {
         const result = exec(...args)
-        if (/FROM assistant_messages\b/i.test(args[0])) replayReads.push(result[0]?.columns ?? [])
+        if (/FROM assistant_messages\b/i.test(args[0])) {
+            if (/^\s*SELECT 1 FROM assistant_messages\b/i.test(args[0])) {
+                assert.deepEqual(args[1], [thread.id])
+                assert.deepEqual(result, [], 'the validation scan should find no unsafe ID')
+                idGuards++
+            } else replayReads.push(result[0]?.columns ?? [])
+        }
         return result
     }
     try {
@@ -95,6 +102,7 @@ function checkStreamingReplay(db: Database, backend: string) {
         ['assistant-message-earlier'], ['assistant-message-other'], ['assistant-message-user'], [incoming.id]
     ], backend + ': only the historic alias and matching local replay are removed')
     assert.deepEqual(replayReads, [['id', 'role', 'text', 'created_at']], backend + ': read only replay identity fields on a delta')
+    assert.equal(idGuards, 1, backend + ': verify stored IDs once before removing a confirmed duplicate')
 }
 
 function checkTimelineBatches(db: Database, backend: string) {

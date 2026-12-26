@@ -18,7 +18,7 @@ import type {
     AssistantThread,
     FleetSnapshot
 } from '../../shared/assistant/contracts'
-import { findAssistantMessageReplayDuplicateIds } from '../../shared/assistant/message-reconciliation'
+import { findAssistantMessageReplayDuplicateIds, isCanonicalProjectedMessage, MAX_MESSAGE_REPLAY_WINDOW_MS } from '../../shared/assistant/message-reconciliation'
 import {
     PERSISTENCE_VERSION,
     jsonStringify,
@@ -47,7 +47,7 @@ export function upsertAssistantCanonicalTimelineProjection(db: SqlDatabase, inpu
         upsertAssistantActivities(db, thread)
         deleteAssistantThreadRowsById(db, 'assistant_messages', input.threadId, [
             ...(input.removedMessageIds || []),
-            ...readAssistantMessageReplayDuplicateIds(db, input.threadId)
+            ...readAssistantMessageReplayDuplicateIds(db, thread)
         ])
         deleteAssistantThreadRowsById(db, 'assistant_activities', input.threadId, input.removedActivityIds || [])
         updateAssistantThreadMessageCount(db, input.threadId)
@@ -143,7 +143,7 @@ export function persistAssistantEvent(db: SqlDatabase, event: AssistantDomainEve
                     if (Object.prototype.hasOwnProperty.call(patch, 'messages') || removedMessageIds.length > 0) {
                         deleteAssistantThreadRowsById(db, 'assistant_messages', thread.thread.id, [
                             ...removedMessageIds,
-                            ...readAssistantMessageReplayDuplicateIds(db, thread.thread.id)
+                            ...readAssistantMessageReplayDuplicateIds(db, thread.thread)
                         ])
                         updateAssistantThreadMessageCount(db, thread.thread.id)
                     }
@@ -186,7 +186,7 @@ export function persistAssistantEvent(db: SqlDatabase, event: AssistantDomainEve
                             db,
                             'assistant_messages',
                             thread.thread.id,
-                            readAssistantMessageReplayDuplicateIds(db, thread.thread.id)
+                            readAssistantMessageReplayDuplicateIds(db, thread.thread)
                         )
                         updateAssistantThreadMessageCount(db, thread.thread.id)
                     }
@@ -473,20 +473,111 @@ function deleteAssistantThreadRowsById(db: SqlDatabase, tableName: string, threa
     db.run(`DELETE FROM ${tableName} WHERE thread_id = ? AND id IN (${placeholders})`, [threadId, ...rowIds])
 }
 
-function readAssistantMessageReplayDuplicateIds(db: SqlDatabase, threadId: string): string[] {
-    const rows = db.exec(`
-        SELECT id, role, text, created_at
-        FROM assistant_messages
-        WHERE thread_id = ?
-        ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC
+// A partial snapshot can only opt into the original full scan, never exclude a row.
+function readReplayCandidates(db: SqlDatabase, threadId: string, loaded: readonly AssistantMessage[]): {
+    rowIds: number[]
+    expected: Set<string>
+} | null {
+    const recent = loaded.slice(-12)
+    if (recent.filter(message => typeof message.id !== 'string' || !isCanonicalProjectedMessage(message)).length >= 3) return null
+    const unusual = db.exec(`
+        SELECT id, created_at FROM assistant_messages
+        WHERE thread_id = ? AND instr(id, 'zyra-message:') = 0
+        ORDER BY created_at DESC LIMIT 33
     `, [threadId])[0]?.values || []
-    const messages = rows.map((row) => ({
+    if (unusual.length > 32 || unusual.some(([id]) =>
+        typeof id !== 'string' || normalizeAssistantMessageReferenceId(id) !== id)) return null
+
+    // Dense bursts are cheaper to read directly. This inexpensive index probe
+    // can only turn the optimization off. It never removes a row from consideration.
+    const hint = unusual.find(([id]) => !isCanonicalProjectedMessage({ id: String(id) }))
+    if (hint) {
+        const span = MAX_MESSAGE_REPLAY_WINDOW_MS
+        const bucketStart = Math.floor(Date.parse(String(hint[1])) / span) * span
+        const from = new Date(bucketStart - span)
+        const to = new Date(bucketStart + 2 * span)
+        if (!Number.isFinite(from.getTime()) || !Number.isFinite(to.getTime())) return null
+        if (db.exec(`
+            SELECT 1 FROM assistant_messages
+            WHERE thread_id = ? AND created_at >= ? AND created_at < ?
+            LIMIT 1 OFFSET 500
+        `, [threadId, from.toISOString(), to.toISOString()]).length) return null
+    }
+
+    // Native SQLite throws on oversized integers. REAL lets us reject them
+    // before binding. Decoded text IDs (e.g. a leading BOM) may not round-trip.
+    const keys = db.exec(`
+        SELECT CAST(rowid AS REAL), id, created_at FROM assistant_messages WHERE thread_id = ?
+    `, [threadId])[0]?.values || []
+    const seen = new Set<string>()
+    const windows = new Set<number>()
+    const bucket = (date: SqlValue) => Math.floor(Date.parse(String(date || '')) / MAX_MESSAGE_REPLAY_WINDOW_MS)
+    for (const [rowId, id, date] of keys) {
+        // Aliases and decoded ID collisions can affect matches at any distance.
+        if (!Number.isSafeInteger(rowId) || typeof id !== 'string') return null
+        if (seen.has(id) || normalizeAssistantMessageReferenceId(id) !== id) return null
+        seen.add(id)
+        if (isCanonicalProjectedMessage({ id })) continue
+        const at = bucket(date)
+        if (!Number.isFinite(at)) continue
+        windows.add(at - 1)
+        windows.add(at)
+        windows.add(at + 1)
+    }
+    const rowIds: number[] = []
+    const expected = new Set<string>()
+    // A match is at most one bucket away. Include every intervening user,
+    // even when their own text cannot match. Dense windows favor one scan.
+    if (windows.size) {
+        for (const [rowId, id, date] of keys) {
+            if (!windows.has(bucket(date))) continue
+            rowIds.push(Number(rowId))
+            expected.add(String(id))
+            if (rowIds.length > 500) return null
+        }
+    }
+    return { rowIds, expected }
+}
+
+function readAssistantMessageReplayDuplicateIds(db: SqlDatabase, thread: Pick<AssistantThread, 'id' | 'messages'>): string[] {
+    const candidates = readReplayCandidates(db, thread.id, thread.messages)
+    if (candidates?.rowIds.length === 0) return []
+    const read = (rowIds: number[] | null) => db.exec(`
+        SELECT id, role, text, created_at
+        FROM assistant_messages ${rowIds ? 'NOT INDEXED' : ''}
+        WHERE thread_id = ? ${rowIds ? `AND rowid IN (${rowIds.map(() => '?').join(', ')})` : ''}
+        ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC
+    `, [thread.id, ...(rowIds || [])])[0]?.values || []
+    const match = (rows: SqlValue[][]) => findAssistantMessageReplayDuplicateIds(rows.map(row => ({
         id: String(row[0] || ''),
         role: String(row[1] || 'assistant') as AssistantMessage['role'],
         text: String(row[2] || ''),
         createdAt: String(row[3] || '')
-    }))
-    return findAssistantMessageReplayDuplicateIds(messages)
+    })))
+    // The subset can prove there is nothing to remove. Always verify a
+    // positive result against the complete ordered thread in this transaction.
+    if (candidates) {
+        const subset = read(candidates.rowIds)
+        if (subset.length === candidates.rowIds.length &&
+            subset.every(([id]) => typeof id === 'string' && candidates.expected.delete(id)) &&
+            !match(subset).length) return []
+    }
+    const rows = read(null)
+    const ids = match(rows)
+    if (!ids.length) return []
+    // A decoder can truncate at NUL, strip a BOM or replace invalid UTF-8.
+    // Never rebind an ambiguous ID for an inferred deletion.
+    const seen = new Set<string>()
+    for (const [id] of rows) {
+        if (typeof id !== 'string' || !id || seen.has(id)) return []
+        seen.add(id)
+    }
+    if (db.exec(`
+        SELECT 1 FROM assistant_messages
+        WHERE thread_id = ? AND (instr(id, char(0)) OR unicode(id) = 65279)
+        LIMIT 1
+    `, [thread.id]).length) return []
+    return ids
 }
 
 function upsertTimelineRows<T>(

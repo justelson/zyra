@@ -4,7 +4,7 @@ import initSqlJs from 'sql.js/dist/sql-asm.js'
 import type { AssistantActivity, AssistantDomainEvent, AssistantMessage, AssistantSession, AssistantThread } from '../src/shared/assistant/contracts'
 import { initializeAssistantPersistenceSchema } from '../src/main/assistant/persistence-utils'
 import { readAssistantPersistenceRecord, readAssistantTimelineProjectionRows } from '../src/main/assistant/persistence-read'
-import { persistAssistantEvent, replaceAssistantSnapshot } from '../src/main/assistant/persistence-write'
+import { persistAssistantEvent, replaceAssistantSnapshot, upsertAssistantCanonicalTimelineProjection } from '../src/main/assistant/persistence-write'
 import { createDefaultSnapshot } from '../src/main/assistant/projector'
 import { applyAssistantDomainEvent } from '../src/shared/assistant/projector'
 
@@ -277,6 +277,147 @@ assert.equal(projectedUnloadedDelete.sessions[0]?.threads[0]?.messages.length, 0
 persistAssistantEvent(db, unloadedDeleteEvent, partialSnapshot)
 assert.equal(db.exec("SELECT COUNT(*) FROM assistant_messages WHERE thread_id = 'thread-history'")[0]?.values[0]?.[0], 0, 'persistence deletes unloaded messages from exact IDs without renderer history bodies')
 assert.equal(db.exec("SELECT COUNT(*) FROM assistant_activities WHERE thread_id = 'thread-history'")[0]?.values[0]?.[0], 0, 'persistence deletes unloaded activities from exact IDs without renderer history bodies')
+
+// Even an unrelated write must clean up old replays outside the loaded page.
+const replayMessage = (id: string, ms: number, text: string, role: AssistantMessage['role'] = 'assistant'): AssistantMessage => ({
+    ...currentMessage, id, role, text, createdAt: new Date(Date.parse(createdAt) + ms).toISOString()
+})
+const image = (path: string) => `Photo\n\nAttached files (1):\n1. a.png [IMAGE]\npath: ${path}\nmime: image/png\nsize: 42`
+const replayRows = [
+    replayMessage('assistant-message-live', 0, 'exact'),
+    replayMessage('assistant-message-zyra-message:assistant:1', 600_000, 'exact'),
+    replayMessage('assistant-message-space', 0, 'exact '),
+    replayMessage('assistant-message-image', 0, image('/original.png'), 'user'),
+    replayMessage('assistant-message-user-zyra-message:user:2', 300_000, image('/copy.png'), 'user'),
+    replayMessage('assistant-message-repeat', 900_000, '', 'user'),
+    replayMessage('boundary', 901_000, 'next', 'user'),
+    replayMessage('assistant-message-user-zyra-message:user:3', 902_000, '', 'user')
+]
+const project = (messages: AssistantMessage[]) => upsertAssistantCanonicalTimelineProjection(db, { threadId: thread.id, messages, activities: [] })
+const seedReplay = (messages: AssistantMessage[]) => replaceAssistantSnapshot(db, {
+    ...snapshot, sessions: [{ ...session, threads: [{ ...thread, messages }] }]
+})
+const storedReplay = () => db.exec('SELECT hex(id), text FROM assistant_messages ORDER BY rowid')
+project([])
+assert.deepEqual(storedReplay(), [], 'an empty projection must leave an empty thread intact')
+const repeat = replayMessage('assistant-message-live', 0, 'repeat', 'user')
+const boundary = replayMessage('\uFEFFassistant-message-user-zyra-message:user:1000', 1_000, 'distinct user message', 'user')
+const repeated = replayMessage('assistant-message-user-zyra-message:user:2000', 2_000, 'repeat', 'user')
+seedReplay([repeat, boundary, repeated])
+const originalRows = storedReplay()
+assert.equal(originalRows[0]?.values.length, 3)
+project([])
+assert.deepEqual(storedReplay(), originalRows, 'a BOM stripped by SQL.js must not hide an intervening user')
+
+// This user sorts after both sends as text, but falls between them in UTC.
+const offsetTime = new Date(Date.parse(boundary.createdAt) + 3_600_000).toISOString().replace('Z', '+01:00')
+seedReplay([repeat, { ...boundary, id: 'offset-user', createdAt: offsetTime }, repeated])
+const offsetRows = storedReplay()
+project([])
+assert.deepEqual(storedReplay(), offsetRows, 'preserve user boundaries across UTC offsets')
+
+// Simulate an incomplete candidate read that would otherwise erase the first send.
+const replayExec = db.exec.bind(db)
+let truncated = false
+db.exec = (sql, params) => {
+    const result = replayExec(sql, params)
+    if (/rowid IN \(/i.test(sql) && result[0]?.values.length === 3) {
+        result[0].values.splice(1, 1)
+        truncated = true
+    }
+    return result
+}
+project([])
+db.exec = replayExec
+assert.ok(truncated)
+assert.deepEqual(storedReplay(), offsetRows, 'retry the full read before reconciling an incomplete subset')
+
+let substituted = false
+db.exec = (sql, params) => {
+    const result = replayExec(sql, params)
+    if (/rowid IN \(/i.test(sql) && result[0]?.values.length === 3) {
+        const values = result[0].values
+        const boundary = values.findIndex(row => row[0] === 'offset-user')
+        assert.ok(boundary >= 0)
+        values[boundary] = [...values[0]!]
+        substituted = true
+    }
+    return result
+}
+try {
+    project([])
+} finally {
+    db.exec = replayExec
+}
+assert.ok(substituted)
+assert.deepEqual(storedReplay(), offsetRows, 'a same-sized subset with the wrong identities must also fall back')
+
+// Inferred deletion must be proved independently of a lossy key or body read.
+for (const fault of ['missing boundary key', 'changed boundary role']) {
+    let exercised = false
+    db.exec = (sql, params) => {
+        const result = replayExec(sql, params)
+        if (!result[0] || exercised) return result
+        const values = result[0].values
+        if (fault === 'missing boundary key' && /CAST\(rowid AS REAL\)/i.test(sql)) {
+            const index = values.findIndex(row => row[1] === 'offset-user')
+            assert.ok(index >= 0)
+            values.splice(index, 1)
+            exercised = true
+        } else if (fault === 'changed boundary role' && /rowid IN \(/i.test(sql)) {
+            const boundary = values.find(row => row[0] === 'offset-user')!
+            assert.ok(boundary)
+            boundary[1] = 'assistant'
+            exercised = true
+        }
+        return result
+    }
+    try {
+        project([])
+    } finally {
+        db.exec = replayExec
+    }
+    assert.ok(exercised)
+    assert.deepEqual(storedReplay(), offsetRows, fault)
+}
+
+seedReplay([repeat, repeated, replayMessage('\uFEFF' + repeated.id, 86_400_000, 'distinct', 'user')])
+const collision = storedReplay()
+project([])
+assert.deepEqual(storedReplay(), collision, 'ambiguous IDs cannot authorize replay cleanup')
+
+// The reported duplicate must never be rebound to an unrelated stored row.
+for (const damaged of ['\uFEFF' + repeat.id, repeat.id + '\0suffix']) {
+    seedReplay([repeat, replayMessage(damaged, 500, 'new text', 'user'), { ...repeated, text: 'new text' }])
+    const before = storedReplay()
+    assert.equal(before[0]?.values.length, 3)
+    project([])
+    assert.deepEqual(storedReplay(), before, 'keep both stored IDs when a decoded replay ID collides')
+}
+
+// Even when a separate pair is a true match, a damaged ID makes it unsafe
+// to infer deletions from this read. Exercise the native and fallback guards.
+for (const badKey of ['\uFEFFdamaged-id', 'damaged\0suffix']) {
+    seedReplay([repeat, repeated, replayMessage(badKey, 86_400_000, 'other')])
+    const before = storedReplay()
+    project([])
+    assert.deepEqual(storedReplay(), before, 'a damaged ID keeps automatic cleanup conservative')
+}
+const historic = replayMessage('assistant-message-pi-message:assistant:777', 0, 'old body')
+const replacement = replayMessage('assistant-message-zyra-message:assistant:777', 86_400_000, 'new body')
+seedReplay([historic, replacement])
+project([])
+assert.deepEqual(db.exec('SELECT id FROM assistant_messages')[0]?.values, [[replacement.id]], 'legacy aliases need no local replay candidate')
+
+seedReplay(replayRows)
+project([replayMessage('unrelated', 86_400_000, 'later')])
+assert.deepEqual(db.exec(`
+    SELECT id, text FROM assistant_messages
+    WHERE id IN ('assistant-message-live', 'assistant-message-space', 'assistant-message-image', 'assistant-message-repeat')
+    ORDER BY id
+`)[0]?.values, [['assistant-message-repeat', ''], ['assistant-message-space', 'exact ']], 'preserve user boundaries and exact text')
+project([replayMessage('assistant-message-pi-message:assistant:1', -86_400_000, 'legacy')])
+assert.equal(db.exec("SELECT id FROM assistant_messages WHERE id = 'assistant-message-pi-message:assistant:1'").length, 0, 'aliases have no time limit')
 
 const persistenceSource = readFileSync(new URL('../src/main/assistant/persistence.ts', import.meta.url), 'utf8')
 assert.match(persistenceSource, /this\.pendingEvents\.unshift\(\.\.\.eventsToPersist\)/, 'a failed persistence batch remains queued for retry')

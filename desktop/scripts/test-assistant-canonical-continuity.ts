@@ -130,6 +130,21 @@ const undated = { ...sent('damaged', 250, 'different'), createdAt: 'invalid' }
 assertUserReplays([localA, undated, firstAck], [localA, undated, firstAck], 'an undated user is still a boundary')
 const legacyAck = { ...firstAck, id: 'assistant-message-user-pi-message:user:1' }
 assertUserReplays([legacyAck, firstAck], [firstAck], 'a unique legacy alias still resolves')
+{
+    const first = { ...sent('assistant-message-user-pi-message:user:42', 0), turnId: 'shared-turn:chat:root-a' }
+    const reply: AssistantMessage = {
+        ...sent('assistant-message-zyra-message:assistant:43', 1_000, 'answer'),
+        role: 'assistant', turnId: first.turnId
+    }
+    const second = { ...sent('assistant-message-user-zyra-message:user:42', 86_400_000), turnId: 'shared-turn:chat:root-b' }
+    const distinct = [first, reply, second]
+    assertUserReplays(distinct, distinct, 'a numeric alias cannot erase a distinct canonical user turn')
+    const pi = { ...first, turnId: 'shared-turn:chat:pi-message:user:42' }
+    const renamed = { ...second, turnId: 'shared-turn:chat:zyra-message:user:42' }
+    assertUserReplays([pi, renamed], [renamed], 'renamed message and turn form one alias')
+    const other = { ...renamed, turnId: 'shared-turn:other:zyra-message:user:42' }
+    assertUserReplays([pi, other], [pi, other], 'the same timestamp in another conversation cannot claim this turn')
+}
 for (const id of ['', ' ', '\ufeff' + legacyAck.id, legacyAck.id + ' ', legacyAck.id + '\u0000suffix']) {
     const malformed = { ...legacyAck, id }
     const rows = [localA, malformed, firstAck]

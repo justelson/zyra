@@ -208,6 +208,18 @@ function matchUserReplays(
     return pairs
 }
 
+// A Pi transcript can rename both the message and the turn that starts
+// with it. Other established roots identify independent sends, even if a
+// legacy numeric ID and the prompt text happen to match.
+function compatibleUserAlias(legacy: ReplayMessage, current: ReplayMessage): boolean {
+    const from = legacy.turnId
+    const to = current.turnId
+    if (from === to || !from?.startsWith('shared-turn:') || !to?.startsWith('shared-turn:')) return true
+    const legacySource = legacy.id.replace(/^assistant-message-(?:user-)?/, '')
+    const currentSource = current.id.replace(/^assistant-message-(?:user-)?/, '')
+    return from.endsWith(':' + legacySource) && from.slice(0, -legacySource.length) + currentSource === to
+}
+
 function replayIdentities(messages: readonly ReplayMessage[]) {
     const currentCanonicalById = new Map<string, ReplayMessage>()
     const textIdentityById = new Map<string, string>()
@@ -233,6 +245,7 @@ function replayIdentities(messages: readonly ReplayMessage[]) {
         if (currentId === message.id) continue
         const current = currentCanonicalById.get(currentId)
         if (!current || current.role !== message.role) continue
+        if (message.role === 'user' && !compatibleUserAlias(message, current)) continue
         const left = textIdentityById.get(message.id)!
         const right = textIdentityById.get(currentId)!
         if (left.startsWith(RAW_REPLAY_TEXT_PREFIX) || right.startsWith(RAW_REPLAY_TEXT_PREFIX)) {

@@ -932,6 +932,58 @@ assert.deepEqual(
     [replayedGreeting.id],
     'legacy cleanup must preserve distinct repeated prompts while removing the nearby replay copy'
 )
+{
+    const user = (id: string, offset: number, turnId: string | null = null, text = 'hi') => ({
+        ...secondCanonicalGreeting, id, text, turnId, createdAt: new Date(canonicalUserTimestamp + offset).toISOString()
+    })
+    const first = user('assistant-message-user-zyra-message:user:1', 0)
+    const later = user('assistant-message-user-zyra-message:user:2', 3_000)
+    const local = user('assistant-message-optimistic', 500, 'assistant-turn-second')
+    const steering = user('assistant-message-queued:session:second', 1_000, local.turnId)
+    const remote = user('assistant-message-remote-prompt-turn:second', 1_200, 'turn:second')
+    const boundary = user('assistant-message-user-zyra-message:user:boundary', 2_000, null, 'different')
+    assert.deepEqual(findSupersededCanonicalMessageIds([first], [later], []), [],
+        'a partial history page must never delete an earlier canonical prompt with the same text')
+    assert.deepEqual(findDuplicateProjectedMessageIds([local, steering]), [],
+        'two accepted steering sends can share one turn and the same text')
+    const repeats = [first, local, steering, remote, boundary, later]
+    assert.deepEqual(findDuplicateProjectedMessageIds(repeats), [],
+        'a completed turn cannot discard a subsequent prompt or cross a later user boundary')
+    assert.deepEqual(findSupersededCanonicalMessageIds(repeats.slice(0, -1), [later], []), [],
+        'canonical hydration applies the same user boundaries as turn completion')
+    assert.deepEqual(findSupersededCanonicalMessageIds([replayedGreeting], [secondCanonicalGreeting], []),
+        [replayedGreeting.id], 'the named legacy turn fallback is still retired during hydration')
+    assert.deepEqual(findDuplicateProjectedMessageIds([replayedGreeting, secondCanonicalGreeting, boundary]), [],
+        'even an old fallback cannot match across another user message')
+    assert.deepEqual(findSupersededCanonicalMessageIds([replayedGreeting, boundary], [secondCanonicalGreeting], []), [])
+    assert.deepEqual(findDuplicateProjectedMessageIds([secondCanonicalGreeting, { ...replayedGreeting, turnId: 'turn:new' }]), [],
+        'a matching prefix alone does not identify a fallback')
+    assert.deepEqual(findDuplicateProjectedMessageIds([first, replayedGreeting]), [],
+        'a modern canonical message never proves a later turn was a replay')
+    const anotherEcho = user('assistant-message-user-turn:again', 121_000, 'turn:again')
+    assert.deepEqual(findDuplicateProjectedMessageIds([secondCanonicalGreeting, replayedGreeting, anotherEcho]), [],
+        'one legacy source cannot repeatedly retire ambiguous nearby sends')
+    const collision = [replayedGreeting, { ...replayedGreeting, text: 'different' }]
+    assert.deepEqual(findDuplicateProjectedMessageIds([secondCanonicalGreeting, ...collision]), [],
+        'a decoded ID collision cannot resolve a deletion by ID')
+    assert.deepEqual(findSupersededCanonicalMessageIds(collision, [secondCanonicalGreeting], [replayedGreeting.id]), [])
+    const explicit = user('previous-format', 900_000)
+    assert.deepEqual(findSupersededCanonicalMessageIds([explicit], [first], [explicit.id]), [explicit.id])
+    const delayed = user('assistant-message-delayed', -63_000)
+    assert.deepEqual(findDuplicateProjectedMessageIds([delayed, secondCanonicalGreeting, replayedGreeting]), [],
+        'a raw canonical row between two possible local copies cannot authorize two deletions')
+    const outsideWindow = user(replayedGreeting.id, 300_001, replayedGreeting.turnId)
+    const separated = [delayed, secondCanonicalGreeting, outsideWindow]
+    const firstSweep = findDuplicateProjectedMessageIds(separated)
+    assert.deepEqual(firstSweep, [delayed.id])
+    assert.deepEqual(findDuplicateProjectedMessageIds(separated.filter(row => !firstSweep.includes(row.id))), [],
+        'a later legacy echo outside the user window cannot reclaim a canonical match on the next pass')
+    const rows = [delayed, first, user('separator', 250, null, 'next request'), ...repeats.slice(1)]
+    const drop = findDuplicateProjectedMessageIds(rows)
+    assert.deepEqual(drop, [delayed.id], 'the delayed replay is distinct from the next identical send')
+    assert.deepEqual(findDuplicateProjectedMessageIds(rows.filter(row => !drop.includes(row.id))), [],
+        'running cleanup again cannot consume another send')
+}
 const repeatedThought = {
     ...replayedThought,
     id: 'assistant-internal-zyra-assistant-turn:test-3',

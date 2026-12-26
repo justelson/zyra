@@ -368,6 +368,14 @@ try {
             refreshBoundaries()
         }
 
+        // A refresh of the active session must not expand the unrelated archive.
+        // This catches joins that preserve the result but visit every session.
+        boundaryDb.run(`INSERT INTO assistant_messages (rowid, id, thread_id, role, text, streaming, created_at, updated_at)
+            VALUES (2561, 'unrelated-archive', 'thread-archived', 'user', 'unrelated archive', 0, '2026-08-07', '2026-08-07')`)
+        refreshBoundaries()
+        boundaryDb.run(`CREATE TRIGGER reject_unrelated_refresh BEFORE INSERT ON assistant_search_dirty_buckets
+            WHEN NEW.bucket_id = 20 BEGIN SELECT RAISE(ABORT, 'unrelated session was reindexed'); END`)
+
         // Mix a session spanning several buckets with a stale queue entry and a pending deletion.
         boundaryDb.run(`UPDATE assistant_sessions SET archived = 1 WHERE id = 'session-active'`)
         boundaryDb.run(`INSERT INTO assistant_search_dirty_sessions(session_id) VALUES ('missing-session')`)

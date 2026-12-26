@@ -22,7 +22,10 @@ assert.doesNotMatch(html, /rounded-xl[^>]*bg-sparkle-card/, 'Permission has no i
 assert.equal(render([]), '')
 assert.equal(render([{ ...approval, status: 'resolved' }]), '')
 const busy = render([approval], true)
-assert.ok((busy.match(/<button\b[^>]*>/g) || []).every(button => button.includes('disabled')))
+const busyButtons = busy.match(/<button\b[^>]*>/g) ?? []
+assert.equal(busyButtons.length, 1, 'Keep the submission action visible while responding')
+assert.match(busyButtons[0], /\sdisabled(?:=""|(?=[\s>]))/)
+assert.match(busy, /<button[^>]*>Submit answer<\/button>/)
 assert.match(html, /<button[^>]*disabled[^>]*>Submit answer/)
 assert.doesNotMatch(html, /aria-checked="true"/)
 const next = { ...approval, requestId: 'next', command: 'echo next' }

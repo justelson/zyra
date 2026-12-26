@@ -19,6 +19,7 @@ import {
 import {
     ASSISTANT_ACTIVITY_PAYLOAD_MAX_CHARACTERS,
     assistantActivityPayloadColumns,
+    assistantActivityPayloadFits,
     serializeAssistantActivityPayload
 } from '../src/main/assistant/persistence-activity-payload'
 import { initializeAssistantPersistenceSchema } from '../src/main/assistant/persistence-utils'
@@ -745,6 +746,23 @@ assert.equal('result' in parsedCompactedPayload, false, 'payload compaction remo
 
 const payloadRows = db.exec(`SELECT ${assistantActivityPayloadColumns('body')} FROM (SELECT NULL AS body UNION ALL SELECT '"猫"')`)
 assert.deepEqual(payloadRows[0]?.values, [[null, 0], ['"猫"', 3]], 'payload reads keep both columns and count characters even on the fast path')
+
+// Count scans on an isolated connection. The projected character count still needs its
+// own LENGTH, so measure only the cap test and keep the production database untouched.
+const scanDb = new SQL.Database() as typeof db & { create_function(name: string, fn: (value: string) => number): void }
+try {
+    let scans = 0
+    scanDb.create_function('length', (value: string) => { scans += 1; return [...value].length })
+    const fits = (body: string) => scanDb.exec(
+        `SELECT CASE WHEN ${assistantActivityPayloadFits('body')} THEN 1 ELSE 0 END FROM (SELECT ? AS body)`, [body]
+    )[0]?.values[0][0]
+    assert.equal(fits('x'.repeat(ASSISTANT_ACTIVITY_PAYLOAD_MAX_CHARACTERS)), 1)
+    assert.equal(scans, 0, 'a small byte count should avoid a character scan')
+    assert.equal(fits('猫'.repeat(ASSISTANT_ACTIVITY_PAYLOAD_MAX_CHARACTERS)), 1)
+    assert.equal(scans, 1, 'large byte counts still need the exact character count')
+} finally {
+    scanDb.close()
+}
 
 // The previous turn fits alongside a truncation marker but not a full payload at the cap.
 db.run(`UPDATE assistant_messages SET text = ? WHERE id = 'budget-user-6'`, ['x'.repeat(400_000)])

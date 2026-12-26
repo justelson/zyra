@@ -25,7 +25,7 @@ import {
 } from '../../shared/assistant/contracts/file-change'
 import { reconcileAssistantMessageReplays } from '../../shared/assistant/message-reconciliation'
 import { reconcileAssistantReviewResponses, reconcileAssistantReviewUsers } from './persistence-review-users'
-import { decodeMessageBytes, decodeMessageMetadata, messageBytesSql, messageStreamingSql } from './persistence-message-fields'
+import { decodeMessageBytes, decodeMessageMetadata, messageBytesSql, messageStreamingSql, validMessageMetadataSql } from './persistence-message-fields'
 import { logicalTimelineId, storedTimelineId, timelineKeys } from './persistence-timeline-identity'
 import {
     findAssistantPersistedTurnAt,
@@ -382,7 +382,7 @@ function supersededDrafts(db: SqlDatabase, threadId: string, pairs: [string, str
         // suffices. Keep oversized ASCII answers entirely inside SQLite.
         const rows = db.exec(`
             SELECT CAST(id AS BLOB), CASE
-                WHEN typeof(text) <> 'text' THEN NULL
+                WHEN ${validMessageMetadataSql} IS NOT TRUE OR typeof(text) <> 'text' THEN NULL
                 WHEN OCTET_LENGTH(text) <= ${ALIAS_CHUNK_BYTES} THEN CAST(text AS BLOB)
                 WHEN OCTET_LENGTH(text) = LENGTH(text) AND text NOT GLOB ('*[^' || char(1) || '-' || char(127) || ']*')
                     THEN x''

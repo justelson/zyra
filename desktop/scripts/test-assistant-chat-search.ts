@@ -344,6 +344,26 @@ try {
     const archivedResult = await runWorker(databasePath, 'archived needle', 'archived')
     assert.equal(archivedResult.result.matches[0]?.sessionId, 'session-archived')
 
+    const boundaryDb = compatibleDatabase(new Database(databasePath))
+    try {
+        boundaryDb.run(`INSERT INTO assistant_messages (rowid, id, thread_id, role, text, streaming, created_at, updated_at)
+            VALUES (1281, 'tenth-bucket', 'thread-active', 'user', 'tenth bucket', 0, '2026-08-07', '2026-08-07')`)
+        const refreshBoundaries = () => { while (!backfillAssistantSearchIndexBatch(boundaryDb).complete) {} }
+        const projectedIds = () => boundaryDb.exec('SELECT rowid FROM assistant_message_search WHERE rowid IN (128, 129, 256, 257, 1281) ORDER BY rowid')[0]?.values.flat()
+        refreshBoundaries()
+        for (const writer of ['main', 'worker']) {
+            assert.deepEqual(projectedIds(), [128, 129, 256, 257, 1281])
+            // SQLite can concatenate either integer or real bound parameters into bucket keys.
+            boundaryDb.run(`UPDATE assistant_message_search SET bucket_key = CASE rowid WHEN 129 THEN 'b1' ELSE 'b1.0' END WHERE rowid IN (129, 256)`)
+            boundaryDb.run('UPDATE assistant_messages SET streaming = 1 WHERE rowid IN (129, 256)')
+            if (writer === 'main') refreshBoundaries()
+            else await runWorkerOperation(databasePath, 'backfill')
+            assert.deepEqual(projectedIds(), [128, 257, 1281], `${writer} must retire both boundaries of b1 without affecting neighbors or b10`)
+            boundaryDb.run('UPDATE assistant_messages SET streaming = 0 WHERE rowid IN (129, 256)')
+            refreshBoundaries()
+        }
+    } finally { boundaryDb.close() }
+
     console.log('assistant scalable chat search: ok')
 } finally {
     cleanupTemporaryDirectory(tempDirectory)

@@ -250,7 +250,8 @@ function rebuildSearchBucket(db: SqlDatabase, bucketId: number): void {
     // bucket_id is UNINDEXED. Seek the active and archived rowids assigned below.
     const firstScopeRowId = bucketId * 2 + 1
     db.run('DELETE FROM assistant_search_bucket_search WHERE rowid IN (?, ?) AND bucket_id = ?', [firstScopeRowId, firstScopeRowId + 1, bucketId])
-    db.run('DELETE FROM assistant_message_search WHERE rowid BETWEEN ? AND ?', [lowerRowId, upperRowId])
+    // FTS5 can scan the whole table for a rowid range alone. Seek the bucket token first.
+    db.run('DELETE FROM assistant_message_search WHERE bucket_key MATCH ? AND rowid BETWEEN ? AND ?', [`b${bucketId}`, lowerRowId, upperRowId])
     db.run(`
         INSERT OR REPLACE INTO assistant_search_bucket_search(rowid, text, archive_scope, bucket_id)
         SELECT

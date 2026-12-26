@@ -268,7 +268,8 @@ const HISTORY_BOUNDARY_COLUMNS = 'id, timeline_sequence, created_at, instr(creat
 
 function historyBoundaryKey(row: SqlValue[]): HistoryBoundary {
     const [id, sequence, createdAt, nul] = row
-    const exact = typeof id === 'string' && (sequence === null || Number.isSafeInteger(sequence))
+    const exact = typeof id === 'string' && (sequence === null
+        || (typeof sequence === 'number' && Math.abs(sequence) <= Number.MAX_SAFE_INTEGER))
         && typeof createdAt === 'string' && createdAt.length > 0 && !nul
     return {
         id: String(id || ''),
@@ -422,6 +423,14 @@ function readAssistantHistoryPageRows(db: SqlDatabase, input: AssistantGetHistor
     if (input.before && input.after) throw new Error('Assistant history accepts either a before or after cursor, not both.')
     const upper = decodeAssistantHistoryCursor(threadId, input.before)
     const forwardLower = decodeAssistantHistoryCursor(threadId, input.after)
+    const anchor: HistoryBoundary | null = upper ?? forwardLower
+    // A damaged key needs the stored row for its exact ordering. Once that
+    // row is gone, a null SQL tuple would incorrectly report an empty page.
+    if (anchor?.storedMessageOrder === true && !db.exec(
+        'SELECT 1 FROM assistant_messages WHERE thread_id = ? AND id = ? LIMIT 1', [threadId, anchor.id]
+    )[0]?.values[0]) {
+        throw new Error('Assistant history cursor is malformed or stale. Reload the newest page.')
+    }
     const maxRecords = input.before ? ASSISTANT_HISTORY_PAGE_MAX_RECORDS : INITIAL_ASSISTANT_HISTORY_PAGE_MAX_RECORDS
     const maxCharacters = input.before ? ASSISTANT_HISTORY_PAGE_MAX_CHARACTERS : INITIAL_ASSISTANT_HISTORY_PAGE_MAX_CHARACTERS
     const turnLimit = clampTurnLimit(input.turnLimit, input.before || input.after ? OLDER_ASSISTANT_HISTORY_TURN_LIMIT : INITIAL_ASSISTANT_HISTORY_TURN_LIMIT)

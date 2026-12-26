@@ -460,6 +460,18 @@ try {
     assert.equal(remaining.pageInfo.hasNewer, false)
     assert.equal(ids(beforeDamaged).length + ids(remaining).length, records)
     assert.deepEqual(remaining.messages.map(item => item.id), ['user-4'])
+    forwardDb.run("DELETE FROM assistant_messages WHERE id = 'user-4'")
+    for (const direction of ['before', 'after'] as const) {
+        assert.throws(() => readAssistantHistoryPage(forwardDb, {
+            threadId: thread.id, [direction]: beforeDamaged.pageInfo.newestCursor
+        }), /malformed or stale/, 'a missing damaged anchor cannot silently look like the end of history')
+    }
+    replaceAssistantSnapshot(forwardDb, snapshot)
+    forwardDb.run("UPDATE assistant_messages SET timeline_sequence = 20.5 WHERE id = 'user-2'")
+    const fractional = readAssistantHistoryPage(forwardDb, { threadId: thread.id, after: all.pageInfo.oldestCursor, turnLimit: 1 })
+    const decoded = JSON.parse(Buffer.from(fractional.pageInfo.newestCursor!, 'base64url').toString())
+    assert.equal(decoded.timelineSequence, 20.5)
+    assert.equal(decoded.storedMessageOrder, undefined, 'finite fractional values round-trip through ordinary cursors')
 } finally {
     forwardDb.close()
 }

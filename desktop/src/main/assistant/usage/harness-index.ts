@@ -62,6 +62,10 @@ export class HarnessIndex {
         return Object.values(records)
     }
     async scan(onProgress?: () => void) {
+        await this.scanSources(onProgress)
+        await this.saveCache()
+    }
+    async scanSources(onProgress?: () => void) {
         let reportedAt = Date.now()
         await this.load()
         const seen = new Set<string>()
@@ -93,6 +97,8 @@ export class HarnessIndex {
             delete this.cache[path]
             this.cacheDirty = true
         }
+    }
+    async saveCache() {
         // Refresh source status every scan, but persist only changed transcript counters.
         if (!this.cacheDirty && (await stat(this.cachePath).catch(() => null))?.isFile()) return
         this.cacheDirty = false

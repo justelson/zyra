@@ -70,24 +70,51 @@ export function readAssistantPersistenceRecord(db: SqlDatabase): AssistantPersis
 }
 
 export async function loadAssistantPersistenceRecord(db: SqlDatabase): Promise<AssistantPersistenceRecord> {
-    // Re-read metadata after a competing writer commits. Retry only the initial reads
-    // and one cleanup transaction, never the independent repairs that follow.
-    const prepared = await withSqliteContentionRetry(() => prepareAssistantSnapshot(db))
-    return snapshotRecord(finishAssistantSnapshot(db, prepared))
+    let cleaned = false
+    const result = await withSqliteContentionRetry(() => {
+        if (!cleaned) {
+            pruneOrphanedAssistantThreadRows(db)
+            cleaned = true
+        }
+        return readConsistentSnapshot(db)
+    })
+    return snapshotRecord(unwrapSnapshot(result))
 }
 
 export function readAssistantSnapshot(db: SqlDatabase): AssistantSnapshot {
-    return finishAssistantSnapshot(db, prepareAssistantSnapshot(db))
-}
-
-function prepareAssistantSnapshot(db: SqlDatabase) {
-    const meta = readAssistantMeta(db)
-    const playground = readAssistantPlaygroundState(db, meta.playgroundRootPath)
     pruneOrphanedAssistantThreadRows(db)
-    return { meta, playground }
+    return unwrapSnapshot(readConsistentSnapshot(db))
 }
 
-function finishAssistantSnapshot(db: SqlDatabase, { meta, playground }: ReturnType<typeof prepareAssistantSnapshot>): AssistantSnapshot {
+type SnapshotRead = { snapshot: AssistantSnapshot } | { error: unknown }
+
+function unwrapSnapshot(result: SnapshotRead): AssistantSnapshot {
+    if ('error' in result) throw result.error
+    return result.snapshot
+}
+
+function readConsistentSnapshot(db: SqlDatabase): SnapshotRead {
+    // BEGIN is deferred. WAL writers can commit during the bulk reads, but
+    // metadata and sessions see a single revision. A stale repair rolls back.
+    let readingSessions = false
+    let snapshot!: AssistantSnapshot
+    try {
+        runSqlTransaction(db, () => {
+            const meta = readAssistantMeta(db)
+            const playground = readAssistantPlaygroundState(db, meta.playgroundRootPath)
+            readingSessions = true
+            snapshot = finishAssistantSnapshot(db, meta, playground)
+        })
+        return { snapshot }
+    } catch (error) {
+        // Only the initial metadata reads can be retried after cleanup. Propagate
+        // errors from session hydration and repairs outside the retry loop.
+        if (!readingSessions) throw error
+        return { error }
+    }
+}
+
+function finishAssistantSnapshot(db: SqlDatabase, meta: SnapshotMeta, playground: AssistantSnapshot['playground']): AssistantSnapshot {
     const sessions = removeInvalidSessions(db, readAssistantSessionSummaries(db, meta))
     let selectedSessionId = meta.selectedSessionId
 
@@ -586,30 +613,19 @@ function readAssistantSessionSummaries(db: SqlDatabase, meta: SnapshotMeta): Ass
         session.title = deriveSessionTitleFromPrompt(firstUserMessageText)
     }
 
-    if (sessionRoutePatches.length > 0) {
-        runSqlTransaction(db, () => {
-            for (const patch of sessionRoutePatches) {
-                db.run(`
-                    UPDATE assistant_sessions
-                    SET mode = ?, project_path = ?, playground_lab_id = ?, pending_lab_request_json = ?
-                    WHERE id = ?
-                `, [patch.mode, patch.projectPath, patch.playgroundLabId, patch.pendingLabRequest, patch.sessionId])
-            }
-        })
+    // Repairs belong to the transaction that read the affected rows.
+    for (const patch of sessionRoutePatches) {
+        db.run(`
+            UPDATE assistant_sessions
+            SET mode = ?, project_path = ?, playground_lab_id = ?, pending_lab_request_json = ?
+            WHERE id = ?
+        `, [patch.mode, patch.projectPath, patch.playgroundLabId, patch.pendingLabRequest, patch.sessionId])
     }
-    if (threadCwdPatches.length > 0) {
-        runSqlTransaction(db, () => {
-            for (const patch of threadCwdPatches) {
-                db.run('UPDATE assistant_threads SET cwd = ? WHERE id = ?', [patch.cwd, patch.threadId])
-            }
-        })
+    for (const patch of threadCwdPatches) {
+        db.run('UPDATE assistant_threads SET cwd = ? WHERE id = ?', [patch.cwd, patch.threadId])
     }
-    if (threadMessageCountPatches.length > 0) {
-        runSqlTransaction(db, () => {
-            for (const patch of threadMessageCountPatches) {
-                db.run('UPDATE assistant_threads SET message_count = ? WHERE id = ?', [patch.messageCount, patch.threadId])
-            }
-        })
+    for (const patch of threadMessageCountPatches) {
+        db.run('UPDATE assistant_threads SET message_count = ? WHERE id = ?', [patch.messageCount, patch.threadId])
     }
 
     return [...sessions.values()]
@@ -684,11 +700,9 @@ function removeInvalidSessions(db: SqlDatabase, sessions: AssistantSession[]): A
     const invalidSessionIds = sessions.filter(shouldDeleteInvalidSession).map((session) => session.id)
     if (invalidSessionIds.length === 0) return sessions
 
-    runSqlTransaction(db, () => {
-        for (const sessionId of invalidSessionIds) {
-            db.run('DELETE FROM assistant_sessions WHERE id = ?', [sessionId])
-        }
-    })
+    for (const sessionId of invalidSessionIds) {
+        db.run('DELETE FROM assistant_sessions WHERE id = ?', [sessionId])
+    }
 
     return sessions.filter((session) => !invalidSessionIds.includes(session.id))
 }

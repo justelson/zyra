@@ -39,8 +39,85 @@ try {
   assert.deepEqual(db.exec('SELECT id FROM assistant_messages'), [], 'clean up the newly committed orphan');
   assert.deepEqual(startup, readAssistantPersistenceRecord(db));
 
-  // Once cleanup has committed, later repairs must not cause it to run again.
+  // This peer commits both pieces together. No returned snapshot may combine
+  // one generation's selection metadata with another generation's session.
+  function commitGeneration(sequence) {
+    blocker.exec(`
+      BEGIN IMMEDIATE;
+      UPDATE assistant_meta SET value = '${sequence}' WHERE key = 'snapshotSequence';
+      INSERT INTO assistant_sessions (id, title, mode, project_path, archived, created_at, updated_at)
+        VALUES ('project', 'Version ${sequence}', 'work', '/fixture', 0, 'a', 'a')
+        ON CONFLICT (id) DO UPDATE SET title = excluded.title;
+      COMMIT;
+    `);
+  }
   const query = db.exec.bind(db);
+  const run = db.run.bind(db);
+  const generation = ({ snapshot }) => [snapshot.snapshotSequence, snapshot.sessions[0]?.title];
+  let beforeCleanup, duringRead;
+  try {
+    db.run = (sql, ...params) => {
+      if (sql === 'BEGIN IMMEDIATE') {
+        db.run = run;
+        commitGeneration(43);
+      }
+      return run(sql, ...params);
+    };
+    beforeCleanup = generation(await loadAssistantPersistenceRecord(db));
+    db.exec = (sql, ...params) => {
+      const rows = query(sql, ...params);
+      if (/FROM assistant_meta\b/.test(sql)) {
+        db.exec = query;
+        commitGeneration(44);
+      }
+      return rows;
+    };
+    duringRead = generation(await loadAssistantPersistenceRecord(db));
+  } finally {
+    db.run = run;
+    db.exec = query;
+  }
+  assert.deepEqual([beforeCleanup, duringRead], [[43, 'Version 43'], [43, 'Version 43']]);
+  assert.deepEqual(generation(readAssistantPersistenceRecord(db)), [44, 'Version 44']);
+
+  let cleanups = 0;
+  let metaReads = 0;
+  try {
+    db.run = (sql, ...params) => {
+      if (sql === 'BEGIN IMMEDIATE') cleanups++;
+      return run(sql, ...params);
+    };
+    db.exec = (sql, ...params) => {
+      if (/FROM assistant_meta\b/.test(sql) && ++metaReads === 1) throw new Error('database is locked');
+      return query(sql, ...params);
+    };
+    assert.deepEqual(generation(await loadAssistantPersistenceRecord(db)), [44, 'Version 44']);
+    assert.equal(metaReads, 2, 'the first read still retries contention');
+    assert.equal(cleanups, 1, 'a read retry must not replay a committed cleanup');
+  } finally {
+    db.run = run;
+    db.exec = query;
+  }
+
+  // An empty projectless session looks invalid. Another writer can restore
+  // its project while startup is still reading. Never delete that newer row.
+  blocker.exec("UPDATE assistant_sessions SET project_path = NULL WHERE id = 'project'");
+  let attemptedRepairs = 0;
+  try {
+    db.run = (sql, ...params) => {
+      if (/DELETE FROM assistant_sessions WHERE id =/.test(sql) && ++attemptedRepairs === 1) {
+        blocker.exec("UPDATE assistant_sessions SET project_path = '/restored' WHERE id = 'project'");
+      }
+      return run(sql, ...params);
+    };
+    await assert.rejects(loadAssistantPersistenceRecord(db), /database is locked/);
+    assert.equal(attemptedRepairs, 1);
+  } finally {
+    db.run = run;
+  }
+  assert.equal(readAssistantPersistenceRecord(db).snapshot.sessions[0].projectPath, '/restored');
+
+  // Once cleanup has committed, later repairs must not cause it to run again.
   let lateReads = 0;
   db.exec = (sql, ...params) => {
     if (/FROM assistant_sessions\s+ORDER BY/.test(sql) && ++lateReads === 1) throw new Error('database is locked');

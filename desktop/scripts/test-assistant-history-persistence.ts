@@ -395,6 +395,20 @@ for (const damaged of ['\uFEFF' + repeat.id, repeat.id + '\0suffix']) {
     assert.deepEqual(storedReplay(), before, 'keep both stored IDs when a decoded replay ID collides')
 }
 
+// Even when a separate pair is a true match, a damaged ID makes it unsafe
+// to infer deletions from this read. Exercise the native and fallback guards.
+for (const badKey of ['\uFEFFdamaged-id', 'damaged\0suffix']) {
+    seedReplay([repeat, repeated, replayMessage(badKey, 86_400_000, 'other')])
+    const before = storedReplay()
+    project([])
+    assert.deepEqual(storedReplay(), before, 'a damaged ID keeps automatic cleanup conservative')
+}
+const historic = replayMessage('assistant-message-pi-message:assistant:777', 0, 'old body')
+const replacement = replayMessage('assistant-message-zyra-message:assistant:777', 86_400_000, 'new body')
+seedReplay([historic, replacement])
+project([])
+assert.deepEqual(db.exec('SELECT id FROM assistant_messages')[0]?.values, [[replacement.id]], 'legacy aliases need no local replay candidate')
+
 seedReplay(replayRows)
 project([replayMessage('unrelated', 86_400_000, 'later')])
 assert.deepEqual(db.exec(`

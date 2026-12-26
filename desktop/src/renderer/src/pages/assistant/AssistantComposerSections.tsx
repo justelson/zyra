@@ -14,7 +14,7 @@ import { TimerReset, AudioLines, ChevronDown, ChevronUp, GitBranch, Loader2, Mic
 import { RouteMark, SpeedBolt } from './RouteMark'
 import type { AssistantRuntimeMode } from '@shared/assistant/contracts'
 import { formatAssistantModelLabel } from './assistant-model-labels'
-import { supportsAssistantFastMode } from './assistant-model-groups'
+import { modelRouteLabel, supportsAssistantFastMode } from './assistant-model-groups'
 import { AssistantModelPicker } from './AssistantModelPicker'
 import { getContextFileMeta } from './assistant-composer-utils'
 import { useNonPassiveWheel } from '@/lib/useNonPassiveWheel'
@@ -458,6 +458,14 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
             <span className="h-3 w-36 rounded bg-[var(--surface-hover)]" />
         </div>
     )
+    // Narrow footers hide the model text. Keep its identity on the trigger
+    // and let the whole button share one tooltip, including the route icon.
+    const provider = selectedModel.includes('/') ? modelRouteLabel(selectedModel) : ''
+    const modelSummary = [
+        provider && selectedModelText ? `${selectedModelText} (${provider})` : selectedModelText || 'Select model',
+        canChooseEffort && `${selectedEffortText} reasoning${effortUnavailable ? ' (unavailable)' : ''}`,
+        canChooseSpeed && speeds.includes(fastModeEnabled) && `${speedLabel(fastModeEnabled)} speed`
+    ].filter(Boolean).join(', ')
     return (
         <div className={cn('flex min-w-0 flex-1 flex-nowrap items-center justify-start text-[14px]', forceSingleRow ? 'gap-1' : 'gap-1.5 max-[520px]:gap-1', 'overflow-visible')}>
             <AssistantPermissionPicker
@@ -592,10 +600,10 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
                         'relative inline-flex h-7 w-fit min-w-0 max-w-full items-center overflow-hidden whitespace-nowrap rounded-md px-1 text-[12px] font-medium text-sparkle-text transition-colors duration-150 motion-reduce:transition-none sm:px-1.5',
                         controlsLocked ? 'cursor-not-allowed opacity-45' : 'hover:bg-[var(--surface-hover)] focus-visible:bg-[var(--surface-hover)] aria-expanded:bg-[var(--surface-hover)]'
                     )}
-                    aria-label={controlsLocked && lockedModelSummary ? `${lockedModelSummary}: ${[selectedModelText, selectedEffortText, speedLabel(fastModeEnabled)].filter(Boolean).join(', ')}` : undefined}
-                    title={controlsLocked && lockedModelSummary || `Model${canChooseEffort ? ', reasoning' : ''}${canChooseSpeed ? ', speed' : ''}`}
+                    aria-label={controlsLocked && lockedModelSummary ? `${lockedModelSummary}: ${[selectedModelText, selectedEffortText, speedLabel(fastModeEnabled)].filter(Boolean).join(', ')}` : modelSummary}
+                    title={controlsLocked && lockedModelSummary || modelSummary}
                 >
-                    <span className="assistant-composer-footer-model-summary inline-flex min-w-0 max-w-full items-center gap-1.5">
+                    <span className={cn('assistant-composer-footer-model-summary inline-flex min-w-0 max-w-full items-center gap-1.5', !controlsLocked && 'pointer-events-none')}>
                         <RouteMark id={selectedModel} summary speed={canChooseSpeed && fastModeEnabled} />
                         <span className="assistant-composer-footer-model-label min-w-0 truncate px-0.5">{selectedModelText}</span>
                         {canChooseEffort ? <span className="shrink-0 font-semibold">{selectedEffortText}</span> : null}

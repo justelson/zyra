@@ -489,6 +489,30 @@ try {
     assert.equal(historyBodyReads, 3, 'opening one turn hydrates only that turn’s deferred file changes')
     const persistedReviewedFileChange = await (service as any).persistence.readActivity(thread.id, 'zyra-tool-review-edit-call')
     assert.equal(persistedReviewedFileChange?.payload?.patch, patch, 'a selectively hydrated patch remains available to later Review reads')
+    // Opening an already hydrated edit reprojects the same activity. It
+    // must not reset an outstanding flush or dirty a clean database.
+    const persistence = (service as any).persistence
+    const changes = () => persistence.db.exec('SELECT total_changes()')[0].values[0][0]
+    const pending = persistence.writeTimer
+    const before = changes()
+    const reopened = await service.getTurnDetail(thread.id, firstReview.index.turns[0]!.id)
+    assert.equal(reopened.detail.activities.find(activity => activity.kind === 'file-change')?.payload?.patch, patch)
+    assert.equal(historyBodyReads, 3, 'the reopened edit uses the cached provider body')
+    assert.equal(changes(), before, 'the repeated activity projection changes no SQLite rows')
+    assert.equal(persistence.writeTimer, pending, 'an existing write keeps its deadline')
+    await persistence.flush()
+    await service.getTurnDetail(thread.id, firstReview.index.turns[0]!.id)
+    assert.equal(persistence.writeTimer, null, 'an identical hydrated edit does not schedule another disk flush')
+    persistence.setStreamingActive(thread.id, true)
+    try {
+        await service.getTurnDetail(thread.id, firstReview.index.turns[0]!.id)
+        assert.equal(persistence.diskFlushDeferred, false, 'an unchanged edit creates no deferred stream write')
+    } finally { persistence.setStreamingActive(thread.id, false) }
+    persistence.scheduleFlush(30_000)
+    const retry = persistence.writeTimer
+    await service.getTurnDetail(thread.id, firstReview.index.turns[0]!.id)
+    assert.equal(persistence.writeTimer, retry, 'reopening an edit leaves a scheduled disk retry intact')
+    await persistence.flush()
     const hydratedReviewIndex = await (service as any).persistence.readReviewIndex(thread.id)
     assert.equal(hydratedReviewIndex.turns[0]?.changes[0]?.additions, 1)
     assert.equal(hydratedReviewIndex.turns[0]?.changes[0]?.deletions, 1)

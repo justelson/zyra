@@ -69,7 +69,8 @@ for (const address of [
     '"C:/page.html', 'zyra-local://file/key/a.html', 'https://host/a.html'
 ]) assert.equal(parseBrowserLocalAddress(address), null)
 
-const tempRoot = await mkdtemp(join(tmpdir(), 'zyra-browser-local-file-'))
+// The address bar rejects aliases, including the Windows runner's short TEMP path.
+const tempRoot = await mkdtemp(join(await realpath(tmpdir()), 'zyra-browser-local-file-'))
 try {
     const htmlPath = join(tempRoot, 'safe page.html')
     const executablePath = join(tempRoot, 'unsafe.exe')

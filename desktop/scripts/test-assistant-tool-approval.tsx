@@ -21,9 +21,16 @@ assert.match(html, /Allow for this chat/)
 assert.doesNotMatch(html, /rounded-xl[^>]*bg-sparkle-card/, 'Permission has no independent house-card shell')
 assert.equal(render([]), '')
 assert.equal(render([{ ...approval, status: 'resolved' }]), '')
-const busy = render([approval], true)
-assert.ok((busy.match(/<button\b[^>]*>/g) || []).every(button => button.includes('disabled')))
-assert.match(html, /<button[^>]*disabled[^>]*>Submit answer/)
+for (const markup of [html, render([approval], true)]) {
+    const disabled: boolean[] = []
+    let label = ''
+    new HTMLRewriter().on('button', {
+        element(button) { disabled.push(button.hasAttribute('disabled')) },
+        text(chunk) { label += chunk.text }
+    }).transform(markup)
+    assert.deepEqual(disabled, [true], 'Expect one disabled button before a decision')
+    assert.match(label, /Submit\s+answer/)
+}
 assert.doesNotMatch(html, /aria-checked="true"/)
 const next = { ...approval, requestId: 'next', command: 'echo next' }
 assert.doesNotMatch(render([approval, next]), /echo next/)

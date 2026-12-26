@@ -1,5 +1,5 @@
 import type { ReadAssistantHistoryViewport } from '@/lib/assistant/assistant-history-state'
-import { lazy, memo, Suspense, useLayoutEffect, useRef, type RefObject } from 'react'
+import { memo, Suspense, useLayoutEffect, useRef, type RefObject } from 'react'
 import type { AssistantActivity, AssistantMessage, AssistantPendingUserInput, AssistantProposedPlan, AssistantSessionTurnUsageEntry } from '@shared/assistant/contracts'
 import type { AssistantChatDisplayMode, AssistantTextStreamingMode, AssistantToolOutputDefaultMode } from '@/lib/settings'
 import { LoadingSpinner } from '@/components/ui/LoadingState'
@@ -9,10 +9,12 @@ import { resolveAssistantScrollButtonBottom } from './assistant-pane-layout'
 import { AssistantReadPreviewScope } from './AssistantReadPreviewScope'
 import { useSettings } from '@/lib/settings'
 import { useChatWallpaper } from '@/lib/use-chat-wallpaper'
-import { preloadAssistantTimeline } from './assistant-timeline-loader'
+import { useAssistantTimelineModule } from './assistant-timeline-loader'
 import { AssistantTimelineLatestButton } from './AssistantTimelineLatestButton'
 
-const AssistantTimeline = lazy(() => preloadAssistantTimeline().then(module => ({ default: module.AssistantTimeline })))
+function TimelineLoading() {
+    return <LoadingSpinner message="Loading conversation..." className="h-full py-0" minHeightClassName="min-h-0" />
+}
 
 export const AssistantConversationTimelinePane = memo(function AssistantConversationTimelinePane(props: {
     loading: boolean
@@ -73,6 +75,7 @@ export const AssistantConversationTimelinePane = memo(function AssistantConversa
     onOpenEditedFile?: (filePath: string) => Promise<void> | void
     onViewDiff?: (target: AssistantDiffTarget) => void
 }) {
+    const AssistantTimeline = useAssistantTimelineModule()?.AssistantTimeline
     const wallpaper = useChatWallpaper(useSettings().settings.appearanceChatWallpaper)
     const projectRootPath = props.projectTitle
     const floatingPlanOverlayRef = useRef<HTMLDivElement | null>(null)
@@ -122,8 +125,8 @@ export const AssistantConversationTimelinePane = memo(function AssistantConversa
             ) : (
                 <>
                     <AssistantReadPreviewScope owner={props.threadId || props.windowKey}>
-                    <Suspense fallback={<LoadingSpinner message="Loading conversation..." className="h-full py-0" minHeightClassName="min-h-0" />}>
-                    <AssistantTimeline
+                    <Suspense fallback={<TimelineLoading />}>
+                    {AssistantTimeline ? <AssistantTimeline
                         threadId={props.threadId}
                         messages={props.messages}
                         activities={props.activities}
@@ -171,7 +174,7 @@ export const AssistantConversationTimelinePane = memo(function AssistantConversa
                         onLinkNotice={props.onLinkNotice}
                         onOpenFilePath={props.onOpenEditedFile}
                         onViewDiff={props.onViewDiff}
-                    />
+                    /> : <TimelineLoading />}
                     </Suspense>
                     </AssistantReadPreviewScope>
                     <div ref={floatingPlanOverlayRef} className="pointer-events-none absolute inset-0 z-20 overflow-clip" />

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { mock } from 'bun:test'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import initSqlJs from 'sql.js/dist/sql-asm.js'
@@ -9,8 +10,8 @@ const renderToStaticMarkup = (children: ReactNode) => renderStatic(<SettingsProv
 import type { AgentRunState, AgentTranscriptPage, FleetSnapshot } from '../src/shared/assistant/contracts'
 import { ASSISTANT_IPC, assertAssistantIpcContract } from '../src/shared/assistant/contracts'
 import { applyAssistantDomainEvent, createDefaultAssistantSnapshot } from '../src/shared/assistant/projector'
-import { initializeAssistantPersistenceSchema } from '../src/main/assistant/persistence-utils'
-import { projectFleetSnapshot, readFleetSnapshot } from '../src/main/assistant/fleet-persistence'
+import { initializeAssistantPersistenceSchema, runSqlTransaction } from '../src/main/assistant/persistence-utils'
+import { projectFleetSnapshot, readFleetSnapshot, writeFleetSnapshot } from '../src/main/assistant/fleet-persistence'
 import { FleetProjection } from '../src/main/assistant/fleet-projection'
 import { AssistantAgentDetailPage } from '../src/renderer/src/pages/assistant/AssistantAgentDetailPage'
 import { AssistantModelProviderIcon } from '../src/renderer/src/pages/assistant/AssistantModelProviderIcon'
@@ -112,13 +113,27 @@ const SQL = await initSqlJs()
 const db = new SQL.Database()
 initializeAssistantPersistenceSchema(db)
 db.run("INSERT INTO assistant_sessions (id, title, mode, archived, created_at, updated_at) VALUES ('session-existing', 'Existing', 'work', 0, ?, ?)", [now, now])
-projectFleetSnapshot(db, 'thread-1', fleet)
+assert.equal(projectFleetSnapshot(db, 'thread-1', fleet), true)
 assert.equal(readFleetSnapshot(db, 'thread-1')?.agents['agent-1']?.status, 'running')
-projectFleetSnapshot(db, 'thread-1', staleEmptyFleet)
+const totalChanges = () => db.exec('SELECT total_changes()')[0]!.values[0]![0]
+const initialChanges = totalChanges()
+assert.equal(projectFleetSnapshot(db, 'thread-1', structuredClone(fleet)), false)
+assert.equal(projectFleetSnapshot(db, 'thread-1', staleEmptyFleet), false)
 assert.equal(readFleetSnapshot(db, 'thread-1')?.lastAppliedSequence, 9, 'SQLite rejects a regressive empty fleet snapshot')
-projectFleetSnapshot(db, 'thread-1', equalSequenceEmptyFleet)
+assert.equal(projectFleetSnapshot(db, 'thread-1', equalSequenceEmptyFleet), false)
 assert.equal(Object.keys(readFleetSnapshot(db, 'thread-1')?.agents || {}).length, 1, 'SQLite rejects an equal-sequence empty fleet snapshot')
-assert.equal(db.exec("SELECT COUNT(*) FROM assistant_agent_runs WHERE root_thread_id = 'thread-1'")[0]?.values[0]?.[0], 1)
+assert.equal(totalChanges(), initialChanges, 'repeated and rejected snapshots leave every table untouched')
+const revisedFleet = structuredClone(fleet)
+revisedFleet.agents['agent-1']!.goal = 'Check the revised implementation'
+assert.equal(projectFleetSnapshot(db, 'thread-1', revisedFleet), true, 'agent details can change without a sequence or record count change')
+assert.deepEqual(readFleetSnapshot(db, 'thread-1'), revisedFleet)
+assert.equal(db.exec("SELECT payload_json FROM assistant_agent_runs WHERE root_thread_id = 'thread-1'")[0]?.values[0]?.[0], JSON.stringify(revisedFleet.agents['agent-1']))
+db.run("UPDATE assistant_fleet_snapshots SET payload_json = 'bad json' WHERE root_thread_id = 'thread-1'")
+assert.equal(readFleetSnapshot(db, 'thread-1'), null)
+assert.equal(projectFleetSnapshot(db, 'thread-1', fleet), true, 'a valid snapshot can repair an unreadable payload')
+db.run("DELETE FROM assistant_agent_runs WHERE root_thread_id = 'thread-1'")
+runSqlTransaction(db, () => writeFleetSnapshot(db, 'thread-1', fleet))
+assert.deepEqual(readFleetSnapshot(db, 'thread-1'), fleet, 'explicit recovery rewrites even an identical snapshot')
 assert.equal(db.exec("SELECT COUNT(*) FROM assistant_sessions WHERE id = 'session-existing'")[0]?.values[0]?.[0], 1)
 assert.equal(db.exec("SELECT COUNT(*) FROM assistant_agent_runs WHERE root_thread_id = 'thread-1'")[0]?.values[0]?.[0], 1)
 assert.equal(db.exec("SELECT COUNT(*) FROM assistant_workflow_calls WHERE root_thread_id = 'thread-1'")[0]?.values[0]?.[0], 1)
@@ -474,5 +489,91 @@ assert.match(agentTranscriptHookSource, /window\.setInterval[\s\S]{0,180}refresh
 assert.match(agentTranscriptHookSource, /TERMINAL_TRANSCRIPT_REFRESH_DELAYS_MS/, 'terminal agents retry transcript hydration while the final JSONL record settles')
 assert.equal(desktopPackageSource.includes('"@dicebear/styles"'), true, 'official DiceBear style definitions back Bottts, Loops, and Waves locally')
 assert.equal(desktopPackageSource.includes('"@dicebear/bottts"'), false, 'the retired DiceBear v9 style package is removed')
+
+// Exercise the production queue without constructing an Electron profile or writing files.
+async function checkFleetFlushRetry() {
+    const files = new Map<string, Uint8Array | string>()
+    const failures: unknown[] = []
+    let failPath = 'state.sqlite'
+    let staged: Uint8Array | string
+    mock.module('electron', () => ({ app: { isPackaged: false } }))
+    mock.module('electron-log', () => ({ default: { error(_message: string, cause: unknown) { failures.push(cause) } } }))
+    mock.module('node:fs/promises', () => ({
+        readFile,
+        async writeFile(_temp: string, bytes: Uint8Array | string) { staged = bytes },
+        async rename(_temp: string, path: string) {
+            if (path === failPath) throw new Error('temporary write failure: ' + path)
+            files.set(path, staged)
+        }
+    }))
+    const { AssistantPersistence } = await import('../src/main/assistant/persistence')
+    const persistence: InstanceType<typeof AssistantPersistence> = Object.create(AssistantPersistence.prototype)
+    const store = new SQL.Database()
+    initializeAssistantPersistenceSchema(store)
+    Object.assign(persistence, {
+        db: store, databaseBackend: 'sqljs', filePath: 'state.sqlite', legacyFilePath: 'state.json',
+        activeStreamingThreadIds: new Set(), pendingEvents: [], initPromise: Promise.resolve(),
+        operationQueue: Promise.resolve(), fallbackSnapshotSource: domainSnapshot
+    })
+    const timers: Array<{ run: () => void; delay: number }> = []
+    const originalTimeout = globalThis.setTimeout
+    globalThis.setTimeout = ((run: () => void, delay: number) => {
+        timers.push({ run, delay })
+        return {}
+    }) as unknown as typeof setTimeout
+    const drain = () => persistence.readFleet('thread-1')
+    try {
+        persistence.projectFleet('thread-1', fleet)
+        await drain()
+        const first = timers.shift()!
+        first.run()
+        await drain()
+        assert.equal(files.has('state.sqlite'), false)
+        assert.equal(timers.length, 1, 'a failed SQL.js export schedules a retry even before replay')
+        persistence.projectFleet('thread-1', structuredClone(fleet))
+        await drain()
+        assert.equal(timers.length, 1, 'identical fleet cannot postpone or multiply an outstanding retry')
+        failPath = 'state.json'
+        Object.assign(persistence, { fallbackSnapshotSource: { ...domainSnapshot, snapshotSequence: 10 } })
+        const retry = timers.shift()!
+        retry.run()
+        await drain()
+        const reopened = new SQL.Database(files.get('state.sqlite') as Uint8Array)
+        try { assert.deepEqual(readFleetSnapshot(reopened, 'thread-1'), fleet) } finally { reopened.close() }
+        assert.equal(timers.length, 1, 'a failed fallback replacement remains pending')
+        assert.ok(timers[0]!.delay > retry.delay, 'consecutive failures back off')
+        assert.equal(failures.length, 2)
+        failPath = ''
+        timers.shift()!.run()
+        await drain()
+        const saved = JSON.parse(String(files.get('state.json'))).snapshot
+        assert.equal(saved.snapshotSequence, 10, 'retry serializes the latest fallback snapshot')
+        assert.deepEqual(saved.fleetByThreadId['thread-1'], fleet)
+        persistence.projectFleet('thread-1', structuredClone(fleet))
+        await drain()
+        assert.equal(timers.length, 0, 'successful retry restores the clean replay fast path')
+
+        Object.assign(persistence, { databaseBackend: 'native' })
+        failPath = 'state.json'
+        persistence.setStreamingActive('thread-1', true)
+        await persistence.flush()
+        assert.equal(timers.length, 0, 'background retry waits for streaming to end')
+        persistence.setStreamingActive('thread-1', false)
+        assert.equal(timers.length, 1)
+        failPath = ''
+        timers.shift()!.run()
+        await drain()
+        failPath = 'state.json'
+        let disposed = false
+        Object.assign(persistence, { searchWorker: { dispose() { disposed = true } } })
+        await persistence.close()
+        assert.ok(disposed, 'an unavailable backup must not block shutdown after a successful database write')
+        assert.equal(timers.length, 0, 'close leaves no pending write timer')
+    } finally {
+        globalThis.setTimeout = originalTimeout
+        store.close()
+    }
+}
+await checkFleetFlushRetry()
 
 console.log('Desktop assistant fleet contract tests passed.')

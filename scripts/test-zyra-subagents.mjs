@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { appendFile, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { attenuateAgentCapabilities, commandRequiresExplicitApproval } from '../src/agents/capability-policy.mjs'
@@ -102,7 +102,7 @@ test('capability permission modes normalize the workspace-write alias and requir
 test('child file tools enforce read/write scopes and reject project escapes', async () => {
   const project = await mkdtemp(path.join(os.tmpdir(), 'zyra-child-scope-'))
   await import('node:fs/promises').then(({ mkdir }) => mkdir(path.join(project, 'src'), { recursive: true }))
-  assert.equal(await assertPathWithinScopes(project, 'src/new.mjs', ['src'], 'write'), path.join(project, 'src', 'new.mjs'))
+  assert.equal(await assertPathWithinScopes(project, 'src/new.mjs', ['src'], 'write'), path.join(await realpath(project), 'src', 'new.mjs'))
   await assert.rejects(assertPathWithinScopes(project, '../secret.txt', ['.'], 'read'), /outside the child scope/)
   await assert.rejects(assertPathWithinScopes(project, 'README.md', ['src'], 'write'), /outside the child scope/)
   await rm(project, { recursive: true, force: true })

@@ -64,6 +64,7 @@ export async function selectAssistantStoreSession(
     const targetThread = selectedSession.threads.find((thread) => thread.id === targetThreadId) || null
     const transitionKey = `${sessionId}:${targetThreadId || ''}`
     let selectionRequestId = 0
+    let prepared: ReturnType<typeof prepareAssistantWarmSelection> | undefined
     // Queue the IPC before notifying React. The microtask still coalesces
     // same-tick clicks, but a warm timeline cannot postpone the host lookup.
     const authoritativeSelection = Promise.resolve().then(() => {
@@ -81,6 +82,7 @@ export async function selectAssistantStoreSession(
             hydratedThreadCache: context.hydratedThreadCache,
             historyByThreadId: current.historyByThreadId
         })
+        prepared = warmSelection
         const snapshot = warmSelection.snapshot
         return {
             error: null,
@@ -126,9 +128,17 @@ export async function selectAssistantStoreSession(
             if (targetThreadId && targetThread?.providerThreadId) context.primeSelectedConfiguration?.(sessionId, targetThreadId, selectionRequestId)
             context.setState((current) => {
                 if (current.selectionRequestId !== selectionRequestId) return {}
-                const warmSelection = prepareAssistantWarmSelection({
-                    snapshot: shellSnapshot ? reconcileAssistantShellSnapshot(current.snapshot, shellSnapshot)
-                        : applyAssistantDomainEvents(current.snapshot, result.selectionEvents || []),
+                const shell = shellSnapshot ? reconcileAssistantShellSnapshot(current.snapshot, shellSnapshot)
+                    : applyAssistantDomainEvents(current.snapshot, result.selectionEvents || [])
+                // An exact route acknowledgement advances the sequence but
+                // leaves the click's materialized timeline intact. Replaying
+                // the short preview here would replace the same window twice.
+                const event = !shellSnapshot && result.selectionEvents?.length === 1 ? result.selectionEvents[0] : undefined
+                const unchanged = event?.type === 'session.selected' && event.sessionId === sessionId
+                    && event.sequence === current.snapshot.snapshotSequence + 1 && shell.selectedSessionId === sessionId
+                    && prepared?.snapshot === current.snapshot && prepared.historyByThreadId === current.historyByThreadId
+                const warmSelection = unchanged ? { snapshot: shell, historyByThreadId: current.historyByThreadId } : prepareAssistantWarmSelection({
+                    snapshot: shell,
                     sessionId,
                     threadId: targetThreadId,
                     hydratedThreadCache: context.hydratedThreadCache,

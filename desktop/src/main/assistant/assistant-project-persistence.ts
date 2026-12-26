@@ -2,7 +2,7 @@ import { canonicalFolderKey as canonicalAssistantFolderKey } from '../canonical-
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, statSync } from 'node:fs'
 import { basename, join, normalize, resolve, sep } from 'node:path'
-import type { Database as SqlDatabase, SqlValue } from 'sql.js/dist/sql-asm.js'
+import type { Database as SqlDatabase, SqlValue, Statement as SqlStatement } from 'sql.js/dist/sql-asm.js'
 import type {
     AssistantChatScope,
     AssistantAssociateProjectFolderInput,
@@ -175,6 +175,29 @@ export function initializeAssistantProjectSchema(db: SqlDatabase): void {
     `)
 }
 
+type MigrationInsert = (sql: string, values: string[]) => void
+
+function runProjectMigrationTransaction(db: SqlDatabase, work: (insert: MigrationInsert) => void): void {
+    runTransaction(db, () => {
+        // Reuse the four statements, never their results. Even a duplicate path
+        // can fire an insert trigger or require a different per-session scope.
+        const statements = new Map<string, SqlStatement>()
+        const insert: MigrationInsert = (sql, values) => {
+            let statement = statements.get(sql)
+            if (!statement) {
+                statement = db.prepare(sql)
+                statements.set(sql, statement)
+            }
+            statement.run(values)
+        }
+        try {
+            work(insert)
+        } finally {
+            for (const statement of statements.values()) statement.free()
+        }
+    })
+}
+
 export function migrateLegacyAssistantProjects(
     db: SqlDatabase,
     options: {
@@ -203,7 +226,7 @@ export function migrateLegacyAssistantProjects(
     let clearedInternalSessionCount = 0
     const projectHomePaths = new Set<string>()
 
-    runTransaction(db, () => {
+    runProjectMigrationTransaction(db, (insert) => {
         for (const row of sessionRows) {
             const sessionId = sqlString(row[0])
             const displayPath = normalize(resolve(sqlString(row[1])))
@@ -233,17 +256,17 @@ export function migrateLegacyAssistantProjects(
             const label = projectName(displayPath)
             projectHomePaths.add(homePath)
 
-            db.run(`
+            insert(`
                 INSERT OR IGNORE INTO assistant_projects (
                     id, name, home_path, archived, revision, created_at, updated_at
                 ) VALUES (?, ?, ?, 0, 1, ?, ?)
             `, [projectId, label, homePath, occurredAt, occurredAt])
-            db.run(`
+            insert(`
                 INSERT OR IGNORE INTO assistant_folders (
                     id, canonical_path, display_path, created_at, updated_at
                 ) VALUES (?, ?, ?, ?, ?)
             `, [folderId, canonicalPath, displayPath, occurredAt, occurredAt])
-            db.run(`
+            insert(`
                 INSERT OR IGNORE INTO assistant_project_folders (
                     association_id, project_id, folder_id, label, access, created_at, updated_at
                 ) VALUES (?, ?, ?, ?, 'read-write', ?, ?)
@@ -266,7 +289,7 @@ export function migrateLegacyAssistantProjects(
                 }
             ]
             const before = db.exec('SELECT session_id FROM assistant_chat_scopes WHERE session_id = ?', [sessionId])[0]?.values?.[0]
-            db.run(`
+            insert(`
                 INSERT OR IGNORE INTO assistant_chat_scopes (
                     session_id, project_id, revision, working_root_path, roots_json, created_at, updated_at
                 ) VALUES (?, ?, 1, ?, ?, ?, ?)

@@ -294,7 +294,55 @@ async function testInitialFolderFacadeGuards(): Promise<void> {
     }
 }
 
+function testRepeatedProjectInserts(): void {
+    const shared = join(fixtureRoot, 'shared')
+    const other = join(fixtureRoot, 'other')
+    const db = createLegacyDatabase([
+        { id: 'first', path: shared },
+        { id: 'repeat', path: shared },
+        { id: 'other', path: other }
+    ])
+    const options = { projectHomesRoot: join(fixtureRoot, 'project-homes') }
+    const prepare = db.prepare.bind(db)
+    const prepared: string[] = []
+    const freed: string[] = []
+    db.prepare = (sql, params) => {
+        const statement = prepare(sql, params)
+        const table = /INSERT OR IGNORE INTO (assistant_\w+)/.exec(sql)?.[1]
+        if (table) {
+            prepared.push(table)
+            const free = statement.free.bind(statement)
+            statement.free = () => { freed.push(table); free() }
+        }
+        return statement
+    }
+    try {
+        // Repeated parent inserts still run in order, even when SQLite would ignore the conflict.
+        db.run(`
+            CREATE TEMP TRIGGER reject_second BEFORE INSERT ON assistant_project_folders
+            WHEN EXISTS (SELECT 1 FROM assistant_chat_scopes WHERE session_id = 'first')
+            BEGIN SELECT RAISE(ABORT, 'repeated parent insert'); END
+        `)
+        assert.throws(() => migrateLegacyAssistantProjects(db, options), /repeated parent insert/)
+        assert.equal(readAssistantChatScopes(db).size, 0, 'a later error rolls back earlier scopes')
+        assert.deepEqual(freed, prepared, 'release each prepared insert on rollback')
+        db.run('DROP TRIGGER reject_second')
+        prepared.length = freed.length = 0
+        const migrated = migrateLegacyAssistantProjects(db, options)
+        assert.equal(migrated.migratedSessionCount, 3)
+        assert.equal(migrated.projectHomePaths.length, 2)
+        assert.deepEqual(prepared, ['assistant_projects', 'assistant_folders', 'assistant_project_folders', 'assistant_chat_scopes'])
+        assert.deepEqual(freed, prepared, 'release each prepared insert on success')
+        const scopes = readAssistantChatScopes(db)
+        assert.equal(scopes.get('repeat')?.workingRoot, shared)
+        assert.equal(scopes.get('other')?.workingRoot, other)
+    } finally {
+        db.close()
+    }
+}
+
 try {
+    testRepeatedProjectInserts()
     const discoveryRoot = join(fixtureRoot, 'discovery')
     const legacyRoot = join(discoveryRoot, 'LegacyProject')
     const nestedRoot = join(legacyRoot, 'packages', 'nested-app')

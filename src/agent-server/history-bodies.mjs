@@ -40,27 +40,37 @@ export function inspectToolResultEntry(entry, entryIndex, byteLength, identity =
   };
 }
 
-export async function searchIndexedToolResults(file, records, offsets, query, limit = 100) {
+export async function searchIndexedToolResults(file, records, offsets, query, limit = 100, isCurrent) {
   const needle = String(query || "").trim().toLowerCase();
   if (!needle || !existsSync(file)) return [];
   const matchLimit = Math.max(1, Math.min(200, Number(limit) || 100));
   const matches = [];
   const handle = await openFile(file, "r");
   try {
+    if (isCurrent && !isCurrent(await handle.stat())) return null;
     for (let index = records.length - 1; index >= 0 && matches.length < matchLimit; index -= 1) {
       const record = records[index];
       if (record.imageCount > 0 && record.bodyBytes > 1024 * 1024) continue;
       const pair = offsets[record.entryIndex];
       const offset = Number(pair?.[0]);
       const length = Number(pair?.[1]);
-      if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(length) || length <= 0) continue;
+      if (!validRange(offset, length)) continue;
       const buffer = Buffer.allocUnsafe(length);
-      const { bytesRead } = await handle.read(buffer, 0, length, offset);
-      if (bytesRead !== length) continue;
+      let filled = 0;
+      while (filled < length) {
+        const { bytesRead } = await handle.read(buffer, filled, length - filled, offset + filled);
+        if (!bytesRead) break;
+        filled += bytesRead;
+      }
+      if (filled !== length) continue;
+      const line = buffer.toString("utf8");
       let entry;
-      try { entry = JSON.parse(buffer.toString("utf8")); }
+      try { entry = JSON.parse(line); }
       catch { continue; }
       if (!toolResultMatches(entry, needle)) continue;
+      // Never attribute a match from a replacement file to a previous entry.
+      if ((record.entryId && record.entryId !== entry?.id)
+        || (record.entrySha256 && record.entrySha256 !== sha256(line))) return null;
       matches.push({
         entryIndex: record.entryIndex,
         entryId: record.entryId,
@@ -68,6 +78,7 @@ export async function searchIndexedToolResults(file, records, offsets, query, li
         toolName: record.toolName
       });
     }
+    if (isCurrent && !isCurrent(await handle.stat())) return null;
   } finally {
     await handle.close();
   }
@@ -78,11 +89,21 @@ function validRange(start, length) {
   return Number.isSafeInteger(start) && start >= 0 && Number.isSafeInteger(length) && length > 0 && Number.isSafeInteger(start + length);
 }
 
+function readRange(fd, buffer, start) {
+  let filled = 0;
+  while (filled < buffer.length) {
+    const count = readSync(fd, buffer, filled, buffer.length - filled, start + filled);
+    if (!count) break;
+    filled += count;
+  }
+  return filled;
+}
+
 function readIndexedLine(fd, start, length) {
+  const buffer = Buffer.allocUnsafe(length);
+  if (readRange(fd, buffer, start) !== length) return null;
+  const rawLine = buffer.toString("utf8");
   try {
-    const buffer = Buffer.allocUnsafe(length);
-    if (readSync(fd, buffer, 0, length, start) !== length) return null;
-    const rawLine = buffer.toString("utf8");
     return { entry: JSON.parse(rawLine), rawLine };
   } catch {
     return null;
@@ -300,8 +321,7 @@ function readPageBlock(fd, selected, index, at, length, deferred) {
     last = i;
   }
   const buffer = Buffer.allocUnsafe(size);
-  const bytesRead = readSync(fd, buffer, 0, size, at);
-  return { buffer, at, last, bytesRead, batched: last > index };
+  return { buffer, at, last, bytesRead: readRange(fd, buffer, at) };
 }
 
 function readSelectedEntries({ file, selected, options, deferredToolResults }, { replacement, visit, transform } = {}) {
@@ -325,16 +345,9 @@ function readSelectedEntries({ file, selected, options, deferredToolResults }, {
       if (!block || index > block.last) {
         block = readPageBlock(fd, selected, index, offset, length, replacement && deferredToolResults);
       }
-      let from = offset - block.at;
-      let buffer = block.buffer;
-      // A short batch keeps its valid prefix. Retry the remaining rows
-      // individually, without requesting the same truncated range repeatedly.
-      if (from + length > block.bytesRead) {
-        if (!block.batched) continue;
-        buffer = Buffer.allocUnsafe(length);
-        if (readSync(fd, buffer, 0, length, offset) !== length) continue;
-        from = 0;
-      }
+      const from = offset - block.at;
+      const buffer = block.buffer;
+      if (from + length > block.bytesRead) continue;
       try {
         const parsed = JSON.parse(buffer.toString("utf8", from, from + length));
         const raw = transform ? transform(parsed, selection) : parsed;

@@ -113,9 +113,14 @@ try {
     roots: [{ path: cwd, access: 'read-write' }, { path: path.join(cwd, '.zyra'), access: 'read-only' }] }, getPermissionMode: () => 'full-access' });
   await fullAccessReadOnlyGate.authorizeVisualization(trustedContext, 'embed', 'full-read');
   await rejection(() => fullAccessReadOnlyGate.authorizeVisualization(trustedContext, 'revise', 'full-blocked-write'), /read-only/);
-  const readOnlyModeGate = createZyraPermissionGateExtension({ project: cwd, filesystemScope: { roots: [{ path: cwd, access: 'read-write' }] }, getPermissionMode: () => 'read-only' });
-  await readOnlyModeGate.authorizeVisualization(trustedContext, 'read', 'mode-read');
-  await rejection(() => readOnlyModeGate.authorizeVisualization(trustedContext, 'create', 'mode-write'), /read-only/);
+  // A legacy chat mode falls back to supervision. Folder restrictions above remain absolute.
+  for (const mode of ['approval-required', 'read-only']) {
+    const noPrompt = createZyraPermissionGateExtension({ project: cwd,
+      filesystemScope: { roots: [{ path: cwd, access: 'read-write' }] }, getPermissionMode: () => mode });
+    await noPrompt.authorizeVisualization(trustedContext, 'read', 'mode-read');
+    await rejection(() => noPrompt.authorizeVisualization(trustedContext, 'create', 'mode-write'),
+      /needs approval, but no approval surface is available/);
+  }
   const decisions = ['acceptOnce', 'deny', 'acceptForSession'], approvalRequests = [];
   const approvalGate = createZyraPermissionGateExtension({ project: cwd, filesystemScope: { roots: [{ path: cwd, access: 'read-write' }] },
     getPermissionMode: () => 'approval-required', requestPermission: async request => { approvalRequests.push(request); return decisions.shift() || 'deny'; } });

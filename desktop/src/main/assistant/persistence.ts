@@ -60,6 +60,7 @@ import {
     updateAssistantProject
 } from './assistant-project-persistence'
 import {
+    loadAssistantPersistenceRecord,
     readHydratedThreadDetails,
     readAssistantFirstUserMessageText,
     readAssistantLatestUserMessageText,
@@ -179,8 +180,8 @@ export class AssistantPersistence {
 
     async load(): Promise<{ version: number; snapshot: AssistantSnapshot; events: AssistantDomainEvent[] }> {
         await this.ensureInitialized()
-        return this.enqueue(() => {
-            const record = readAssistantPersistenceRecord(this.requireDb())
+        return this.enqueue(async () => {
+            const record = await loadAssistantPersistenceRecord(this.requireDb())
             recoverLegacyAssistantInterruptions(record.snapshot, join(process.env.ZYRA_STATE_DIR || join(dirname(this.filePath), 'agent-server'), 'agent-events'))
             this.fallbackSnapshotSource = record.snapshot
             return record

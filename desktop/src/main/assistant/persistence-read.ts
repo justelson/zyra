@@ -3,7 +3,6 @@ import { readChatWorkContext } from '../../shared/assistant/work-context'
 import type { Database as SqlDatabase, SqlValue } from 'sql.js/dist/sql-asm.js'
 import type {
     AssistantActivity,
-    AssistantDomainEvent,
     AssistantLatestTurn,
     AssistantMessage,
     AssistantPendingApproval,
@@ -28,9 +27,9 @@ import { deriveSessionTitleFromPrompt, isDefaultSessionTitle } from './utils'
 import { readAssistantChatScopes } from './assistant-project-persistence'
 import {
     type AssistantMetaRow,
+    type AssistantPersistenceRecord,
     PERSISTENCE_VERSION,
     parseJson,
-    runSqlTransaction,
     shouldDeleteInvalidSession,
     toNullableString,
     toNumber,
@@ -38,6 +37,7 @@ import {
 } from './persistence-utils'
 import { assistantActivityPayloadColumns, assistantActivityTerminalOutcomeColumn, parseAssistantActivityPayload, parseAssistantActivityTerminalOutcome } from './persistence-activity-payload'
 import { persistAssistantSnapshotMeta } from './persistence-write'
+import { withSqliteContentionRetry } from './sqlite-contention'
 
 function readAssistantUserMessageText(db: SqlDatabase, sessionId: string, direction: 'ASC' | 'DESC'): string | null {
     const row = db.exec(`
@@ -60,18 +60,83 @@ export function readAssistantLatestUserMessageText(db: SqlDatabase, sessionId: s
     return readAssistantUserMessageText(db, sessionId, 'DESC')
 }
 
-export function readAssistantPersistenceRecord(db: SqlDatabase): { version: number; snapshot: AssistantSnapshot; events: AssistantDomainEvent[] } {
-    return {
-        version: PERSISTENCE_VERSION,
-        snapshot: readAssistantSnapshot(db),
-        events: []
+function snapshotRecord(snapshot: AssistantSnapshot): AssistantPersistenceRecord {
+    return { version: PERSISTENCE_VERSION, snapshot, events: [] }
+}
+
+export function readAssistantPersistenceRecord(db: SqlDatabase): AssistantPersistenceRecord {
+    return snapshotRecord(readAssistantSnapshot(db))
+}
+
+export async function loadAssistantPersistenceRecord(db: SqlDatabase): Promise<AssistantPersistenceRecord> {
+    let cleaned = false
+    const result = await withSqliteContentionRetry(() => {
+        let readingSessions = false
+        try {
+            if (!cleaned) {
+                pruneOrphanedAssistantThreadRows(db)
+                cleaned = true
+            }
+            const snapshot = readConsistentSnapshot(db, () => { readingSessions = true })
+            return { snapshot }
+        } catch (error) {
+            // The shared retry helper matches text. A constraint or trigger can
+            // say "database is locked" too, so prefer the native result code.
+            if (canRetryStartup(error, readingSessions)) throw error
+            return { error }
+        }
+    })
+    if ('error' in result) throw result.error
+    return snapshotRecord(result.snapshot)
+}
+
+function canRetryStartup(error: unknown, readingSessions: boolean): boolean {
+    if (!(error instanceof Error) || error instanceof AggregateError) return false
+    if ('errcode' in error) {
+        if (typeof error.errcode !== 'number') return false
+        // SQLite's low byte is the primary code, including BUSY_SNAPSHOT (517).
+        const primary = error.errcode & 0xff
+        return primary === 5 || primary === 6
     }
+    // Only the early reads and cleanup historically accepted message-only errors.
+    return !readingSessions && /^(?:database (?:table )?is (?:locked|busy)|SQLITE_BUSY|SQLITE_LOCKED)$/i.test(error.message)
 }
 
 export function readAssistantSnapshot(db: SqlDatabase): AssistantSnapshot {
-    const meta = readAssistantMeta(db)
-    const playground = readAssistantPlaygroundState(db, meta.playgroundRootPath)
     pruneOrphanedAssistantThreadRows(db)
+    return readConsistentSnapshot(db)
+}
+
+function startupTransaction<T>(db: SqlDatabase, begin: 'BEGIN' | 'BEGIN IMMEDIATE', work: () => T): T {
+    db.run(begin)
+    try {
+        const value = work()
+        db.run('COMMIT')
+        return value
+    } catch (error) {
+        try {
+            db.run('ROLLBACK')
+        } catch (rollbackError) {
+            // An interrupted rollback or a COMMIT that actually landed is not
+            // safe to replay, even if either error looks like contention.
+            throw new AggregateError([error, rollbackError], 'Assistant startup rollback failed')
+        }
+        throw error
+    }
+}
+
+function readConsistentSnapshot(db: SqlDatabase, onSessionRead?: () => void): AssistantSnapshot {
+    // BEGIN is deferred. WAL writers can commit during the bulk reads, but
+    // metadata and sessions see a single revision. A stale repair rolls back.
+    return startupTransaction(db, 'BEGIN', () => {
+        const meta = readAssistantMeta(db)
+        const playground = readAssistantPlaygroundState(db, meta.playgroundRootPath)
+        onSessionRead?.()
+        return finishAssistantSnapshot(db, meta, playground)
+    })
+}
+
+function finishAssistantSnapshot(db: SqlDatabase, meta: SnapshotMeta, playground: AssistantSnapshot['playground']): AssistantSnapshot {
     const sessions = removeInvalidSessions(db, readAssistantSessionSummaries(db, meta))
     let selectedSessionId = meta.selectedSessionId
 
@@ -570,30 +635,19 @@ function readAssistantSessionSummaries(db: SqlDatabase, meta: SnapshotMeta): Ass
         session.title = deriveSessionTitleFromPrompt(firstUserMessageText)
     }
 
-    if (sessionRoutePatches.length > 0) {
-        runSqlTransaction(db, () => {
-            for (const patch of sessionRoutePatches) {
-                db.run(`
-                    UPDATE assistant_sessions
-                    SET mode = ?, project_path = ?, playground_lab_id = ?, pending_lab_request_json = ?
-                    WHERE id = ?
-                `, [patch.mode, patch.projectPath, patch.playgroundLabId, patch.pendingLabRequest, patch.sessionId])
-            }
-        })
+    // Repairs belong to the transaction that read the affected rows.
+    for (const patch of sessionRoutePatches) {
+        db.run(`
+            UPDATE assistant_sessions
+            SET mode = ?, project_path = ?, playground_lab_id = ?, pending_lab_request_json = ?
+            WHERE id = ?
+        `, [patch.mode, patch.projectPath, patch.playgroundLabId, patch.pendingLabRequest, patch.sessionId])
     }
-    if (threadCwdPatches.length > 0) {
-        runSqlTransaction(db, () => {
-            for (const patch of threadCwdPatches) {
-                db.run('UPDATE assistant_threads SET cwd = ? WHERE id = ?', [patch.cwd, patch.threadId])
-            }
-        })
+    for (const patch of threadCwdPatches) {
+        db.run('UPDATE assistant_threads SET cwd = ? WHERE id = ?', [patch.cwd, patch.threadId])
     }
-    if (threadMessageCountPatches.length > 0) {
-        runSqlTransaction(db, () => {
-            for (const patch of threadMessageCountPatches) {
-                db.run('UPDATE assistant_threads SET message_count = ? WHERE id = ?', [patch.messageCount, patch.threadId])
-            }
-        })
+    for (const patch of threadMessageCountPatches) {
+        db.run('UPDATE assistant_threads SET message_count = ? WHERE id = ?', [patch.messageCount, patch.threadId])
     }
 
     return [...sessions.values()]
@@ -628,17 +682,12 @@ function pruneOrphanedAssistantThreadRows(db: SqlDatabase): void {
     }
     // Reserve the writer before the first read so another connection cannot change
     // the set of orphaned children between the probe and the cleanup.
-    db.run('BEGIN IMMEDIATE')
-    try {
+    startupTransaction(db, 'BEGIN IMMEDIATE', () => {
         if (db.exec(hasOrphanedChildrenSql)[0]?.values[0]?.[0] !== 0) removeChildren()
         db.run('DELETE FROM assistant_threads WHERE session_id NOT IN (SELECT id FROM assistant_sessions)')
         // Legacy stores may not cascade the thread deletion to its children.
         if (db.exec('SELECT changes()')[0]?.values[0]?.[0] !== 0) removeChildren()
-        db.run('COMMIT')
-    } catch (error) {
-        db.run('ROLLBACK')
-        throw error
-    }
+    })
 }
 
 function readAssistantPlaygroundState(db: SqlDatabase, rootPath: string | null): AssistantSnapshot['playground'] {
@@ -668,11 +717,9 @@ function removeInvalidSessions(db: SqlDatabase, sessions: AssistantSession[]): A
     const invalidSessionIds = sessions.filter(shouldDeleteInvalidSession).map((session) => session.id)
     if (invalidSessionIds.length === 0) return sessions
 
-    runSqlTransaction(db, () => {
-        for (const sessionId of invalidSessionIds) {
-            db.run('DELETE FROM assistant_sessions WHERE id = ?', [sessionId])
-        }
-    })
+    for (const sessionId of invalidSessionIds) {
+        db.run('DELETE FROM assistant_sessions WHERE id = ?', [sessionId])
+    }
 
     return sessions.filter((session) => !invalidSessionIds.includes(session.id))
 }

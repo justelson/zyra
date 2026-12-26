@@ -490,12 +490,11 @@ function search(path, input) {
     const existingMessageIds = new Set(candidateRows.map((row) => String(row.messageId || '')));
     for (const row of readExactRangeFallback(db, expression, scope, limit)) {
       if (existingMessageIds.has(String(row.messageId || ''))) continue;
-      candidateRows.push(row);
+      if (matchesCanonicalQuery(row.text, queryTokens)) exactCandidateRows.push(row);
     }
   }
   const bestBySession = new Map();
-  for (const row of candidateRows) {
-    if (!matchesCanonicalQuery(row.text, queryTokens)) continue;
+  for (const row of exactCandidateRows) {
     const ranked = { row, score: scoreCandidate(row, queryTokens) };
     const sessionId = String(row.sessionId || '');
     const current = bestBySession.get(sessionId);

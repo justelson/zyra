@@ -1,4 +1,5 @@
 import { withSqliteContentionRetry } from './sqlite-contention'
+import { exportAssistantDatabase } from './assistant-sqljs-export'
 import { app } from 'electron'
 import { parseAssistantCanonicalHistoryWindow, type AssistantCanonicalHistoryWindow } from './canonical-history-window'
 import { parseJson, readAssistantMetaValue } from './persistence-utils'
@@ -874,7 +875,7 @@ export class AssistantPersistence {
 
         if (this.databaseBackend === 'sqljs') {
             try {
-                const bytes = Buffer.from(db.export())
+                const bytes = Buffer.from(exportAssistantDatabase(db))
                 await writeFileAtomically(this.filePath, bytes)
             } catch (error) {
                 databaseWriteError = error

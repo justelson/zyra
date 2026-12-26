@@ -19,7 +19,7 @@ import type {
     AssistantThread,
     FleetSnapshot
 } from '../../shared/assistant/contracts'
-import { findAssistantMessageReplayDuplicateIds, isCanonicalProjectedMessage, MAX_MESSAGE_REPLAY_WINDOW_MS } from '../../shared/assistant/message-reconciliation'
+import { findAssistantMessageReplayDuplicateIds, hasPlainReplayIdentity, isCanonicalProjectedMessage, MAX_MESSAGE_REPLAY_WINDOW_MS } from '../../shared/assistant/message-reconciliation'
 import {
     PERSISTENCE_VERSION,
     jsonStringify,
@@ -495,6 +495,31 @@ function deleteAssistantThreadRowsById(db: SqlDatabase, tableName: string, threa
     db.run(`DELETE FROM ${tableName} WHERE thread_id = ? AND id IN (${placeholders})`, [threadId, ...rowIds])
 }
 
+// When a burst fills a whole replay window, check the small set of local
+// bodies in SQLite. No ordinary match exists unless some other stored row
+// has the same bytes. Only the negative result is decisive. Attachments,
+// unsafe keys, aliases and any plausible match still use the full matcher.
+function noPlainReplayTargets(db: SqlDatabase, threadId: string, ids: string[]): boolean {
+    if (!ids.length || ids.length > 4) return false
+    const placeholders = ids.map(() => '?').join(', ')
+    const rows = db.exec(`
+        SELECT ${messageBytesSql('id')}, ${messageBytesSql('text')} FROM assistant_messages
+        WHERE thread_id = ? AND id IN (${placeholders}) AND length(CAST(text AS BLOB)) <= 65536
+    `, [threadId, ...ids])[0]?.values || []
+    if (rows.length !== ids.length) return false
+    try {
+        if (rows.some(([id, text]) => !ids.includes(decodeMessageBytes(id)) || !hasPlainReplayIdentity(decodeMessageBytes(text)))) return false
+    } catch {
+        return false
+    }
+    return !db.exec(`
+        SELECT 1 AS possible_replay FROM assistant_messages
+        WHERE thread_id = ? AND id NOT IN (${placeholders})
+          AND text IN (SELECT text FROM assistant_messages WHERE thread_id = ? AND id IN (${placeholders}))
+        LIMIT 1
+    `, [threadId, ...ids, threadId, ...ids]).length
+}
+
 // A partial snapshot can only opt into the original full scan, never exclude a row.
 function readReplayCandidates(db: SqlDatabase, threadId: string, loaded: readonly AssistantMessage[]): {
     rowIds: number[]
@@ -504,15 +529,16 @@ function readReplayCandidates(db: SqlDatabase, threadId: string, loaded: readonl
     if (recent.filter(message => typeof message.id !== 'string' || !isCanonicalProjectedMessage(message)).length >= 3) return null
     const unusual = db.exec(`
         SELECT id, created_at FROM assistant_messages
-        WHERE thread_id = ? AND instr(id, 'zyra-message:') = 0
+        WHERE thread_id = ? AND id NOT GLOB 'assistant-message-*zyra-message:*'
         ORDER BY created_at DESC LIMIT 33
     `, [threadId])[0]?.values || []
     if (unusual.length > 32 || unusual.some(([id]) =>
         typeof id !== 'string' || normalizeAssistantMessageReferenceId(id) !== id)) return null
 
-    // Dense bursts are cheaper to read directly. This inexpensive index probe
-    // can only turn the optimization off. It never removes a row from consideration.
-    const hint = unusual.find(([id]) => !isCanonicalProjectedMessage({ id: String(id) }))
+    // Only desktop Zyra IDs bypass the alias check above. Bare legacy IDs
+    // can map to another key independently of both their body and timestamp.
+    const local = unusual.map(([id]) => String(id)).filter(id => !isCanonicalProjectedMessage({ id }))
+    const hint = unusual.find(([id]) => local[0] === id)
     if (hint) {
         const span = MAX_MESSAGE_REPLAY_WINDOW_MS
         const bucketStart = Math.floor(Date.parse(String(hint[1])) / span) * span
@@ -523,7 +549,9 @@ function readReplayCandidates(db: SqlDatabase, threadId: string, loaded: readonl
             SELECT 1 FROM assistant_messages
             WHERE thread_id = ? AND created_at >= ? AND created_at < ?
             LIMIT 1 OFFSET 500
-        `, [threadId, from.toISOString(), to.toISOString()]).length) return null
+        `, [threadId, from.toISOString(), to.toISOString()]).length) {
+            return noPlainReplayTargets(db, threadId, local) ? { rowIds: [], expected: new Set() } : null
+        }
     }
 
     // Native SQLite throws on oversized integers. REAL lets us reject them
@@ -564,9 +592,11 @@ function readReplayCandidates(db: SqlDatabase, threadId: string, loaded: readonl
 function readAssistantMessageReplayDuplicateIds(db: SqlDatabase, thread: Pick<AssistantThread, 'id' | 'messages'>): string[] {
     const candidates = readReplayCandidates(db, thread.id, thread.messages)
     if (candidates?.rowIds.length === 0) return []
-    const read = (rowIds: number[] | null) => db.exec(`
-        SELECT ${rowIds ? 'id' : messageBytesSql('id')}, role, ${rowIds ? 'text' : messageBytesSql('text')},
-               created_at, turn_id, streaming, phase
+    const read = (rowIds: number[] | null, exact = false) => db.exec(`
+        SELECT ${exact ? [
+            messageBytesSql('id'), messageBytesSql('role'), messageBytesSql('text'), messageBytesSql('created_at'),
+            messageBytesSql('turn_id'), 'streaming', messageBytesSql('phase')
+        ].join(', ') : 'id, role, text, created_at, turn_id, streaming, phase'}
         FROM assistant_messages ${rowIds ? 'NOT INDEXED' : ''}
         WHERE thread_id = ? ${rowIds ? `AND rowid IN (${rowIds.map(() => '?').join(', ')})` : ''}
         ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, assistant_messages.id ASC
@@ -587,15 +617,19 @@ function readAssistantMessageReplayDuplicateIds(db: SqlDatabase, thread: Pick<As
         if (subset.length === candidates.rowIds.length &&
             subset.every(([id]) => typeof id === 'string' && candidates.expected.delete(id)) &&
             !match(subset).length) return []
-    }
-    const rows = read(null)
+    } else if (!match(read(null)).length) return []
+    const rows = read(null, true)
     // The speculative read may miss a match. Only byte-exact values may
     // authorize deletion. A damaged record must not block unrelated saves.
     for (const row of rows) {
         if (!Array.isArray(row) || row.length !== 7) return []
         try {
             row[0] = decodeMessageBytes(row[0])
+            row[1] = decodeMessageBytes(row[1])
             row[2] = decodeMessageBytes(row[2])
+            row[3] = decodeMessageBytes(row[3])
+            if (row[4] !== null) row[4] = decodeMessageBytes(row[4])
+            if (row[6] !== null) row[6] = decodeMessageBytes(row[6])
         } catch {
             return []
         }

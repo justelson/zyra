@@ -146,13 +146,13 @@ export function readAssistantTimelineProjectionRows(
 
 function readAssistantMessages(db: SqlDatabase, threadId: string): AssistantMessage[] {
     return reconcileAssistantMessageReplays(readThreadRows<AssistantMessage>(db, 'assistant_messages', threadId, [
-        messageBytesSql('id'), 'role', messageBytesSql('text'), 'turn_id', 'streaming', 'timeline_sequence',
+        messageBytesSql('id'), 'role', messageBytesSql('text'), messageBytesSql('turn_id'), 'streaming', 'timeline_sequence',
         'created_at', 'updated_at', 'provider_item_id', 'modality', 'phase'
     ], (row) => ({
         id: decodeMessageBytes(row[0]),
         role: String(row[1] || 'assistant') as AssistantMessage['role'],
         text: decodeMessageBytes(row[2]),
-        turnId: toNullableString(row[3]),
+        turnId: row[3] === null ? null : decodeMessageBytes(row[3]),
         streaming: toNumber(row[4]) === 1,
         timelineSequence: typeof row[5] === 'number' ? row[5] : undefined,
         createdAt: String(row[6] || new Date(0).toISOString()),

@@ -8,6 +8,36 @@ The [code signing policy](docs/security/code-signing.md) records the proposed Si
 
 Maintainer checkout: local release-cycle details are indexed in `docs.local/README.md`, with the current operating workflow at `docs.local/runbooks/pr-preview-handoff.md` and version handoffs under `docs.local/releases/`. These ignored local documents are available only in the maintainer's checkout.
 
+## Verify the public default branch
+
+For every stable release, including manual and helper-built releases, check the **owner repository** before tagging and again after publication. Personal Preview builds do not advance the stable branch.
+
+1. Follow the [branch flow](CONTRIBUTING.md#branch-flow) to land the approved source on `master` with its original commit ID. If the histories diverged, preserve both through review. Never force-push or move a published tag.
+2. In Git Bash, set `APPROVED_SHA` to the full approved commit ID. Run the first block before tagging. Stop on any failure.
+3. After publication, set `TAG` to the published tag (including the `v`), then run **both** blocks. Record the printed branch tip and tag commit with the release URL. Inspect and explain any commits beyond the approved source.
+
+```sh
+(
+  set -eu
+  test "$(gh repo view justelson/zyra --json defaultBranchRef --jq .defaultBranchRef.name)" = master
+  git fetch --no-tags https://github.com/justelson/zyra.git refs/heads/master
+  git rev-parse FETCH_HEAD
+  git merge-base --is-ancestor "$APPROVED_SHA" FETCH_HEAD
+)
+```
+
+```sh
+(
+  set -eu
+  git fetch --no-tags https://github.com/justelson/zyra.git "refs/tags/$TAG"
+  released=$(git rev-parse 'FETCH_HEAD^{commit}')
+  echo "$TAG $released"
+  test "$released" = "$APPROVED_SHA"
+)
+```
+
+If a published release is missing from the default branch, use the verified tag commit for the authorized synchronization and repeat both checks. Do not rebuild or republish just to repair branch history.
+
 ## Lockstep version policy
 
 The CLI/runtime and Desktop ship as one Zyra product version. These four values must always match exactly:

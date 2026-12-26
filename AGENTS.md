@@ -2,6 +2,11 @@
 
 This project is Zyra, a local CLI built on top of the Pi SDK.
 
+## Stable releases
+
+- Before publishing any stable release, including a manual or helper-built release, verify that the approved source commit is on the **public default branch** of `justelson/zyra` (`master`). Follow [the release checklist](RELEASE.md#verify-the-public-default-branch). A successful helper build, tag or GitHub Release alone does not complete a release.
+- After publication, fetch the public refs again. Report the tag, its resolved commit and the live default branch tip. If the release commit is missing, keep the release task open until the branch is synchronized and verified. Never substitute the current Preview checkout, move a published tag or force-push.
+
 ## Project Contract
 
 - Keep the user-facing command surface small. Prefer normal conversation and a few durable commands over exposing internal machinery.

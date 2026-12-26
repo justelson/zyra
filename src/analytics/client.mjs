@@ -72,7 +72,10 @@ export class ProductAnalyticsClient {
     this.initializationPromise = null;
     this.operationQueue = Promise.resolve();
     this.optOutCleanup = null;
+    this.savingOptOuts = 0;
+    this.retryForcedPurge = false;
     this.preferenceRevision = null;
+    this.inactiveCaptureRevision = null;
     this.flushTimer = null;
     this.closed = false;
     this.acceptingCaptures = true;
@@ -82,9 +85,11 @@ export class ProductAnalyticsClient {
   }
 
   initialize() {
+    if (this.savingOptOuts) return Promise.resolve();
     if (!this.initializationPromise) {
+      const generation = this.cancellationGeneration;
       this.initializationPromise = this.initializeInternal().catch(() => {
-        this.config = disabledConfig("config_invalid");
+        if (generation === this.cancellationGeneration) this.config = disabledConfig("config_invalid");
       });
     }
     return this.initializationPromise;
@@ -142,6 +147,9 @@ export class ProductAnalyticsClient {
   }
 
   async disablePersistedAnalytics() {
+    // This operation bypasses the normal queue to stop a live transmission.
+    // Initialization or refresh must not restore the old setting as we save.
+    this.savingOptOuts += 1;
     this.cancellationGeneration += 1;
     this.activeFlushController?.abort();
     this.clearScheduledFlush();
@@ -158,7 +166,7 @@ export class ProductAnalyticsClient {
         if (this.preferencePath === this.configPath) throw error;
         // The shared preference is authoritative. A later startup repairs local state.
       }
-    });
+    }).finally(() => { this.savingOptOuts -= 1; });
     const queueCleanup = Promise.resolve(this.optOutCleanup)
       .then(() => this.clearInactiveQueue({ forceLock: true }))
       .catch(() => undefined);
@@ -223,13 +231,25 @@ export class ProductAnalyticsClient {
     return this.preferencePath !== this.configPath && this.config.enabledSource !== "environment";
   }
 
+  capturePreferenceRevision() {
+    if (this.config.enabledSource === "environment") return null;
+    if (!this.config.active && this.inactiveCaptureRevision) return this.inactiveCaptureRevision;
+    const revision = fileRevision(this.preferencePath).catch(() => undefined);
+    if (!this.config.active) {
+      // Synchronous bursts can share a read. Never reuse it across an async consent change.
+      this.inactiveCaptureRevision = revision;
+      queueMicrotask(() => { this.inactiveCaptureRevision = null; });
+    }
+    return revision;
+  }
+
   capture(event, properties = {}) {
-    if (!this.acceptingCaptures) return Promise.resolve(false);
+    if (!this.acceptingCaptures || this.savingOptOuts) return Promise.resolve(false);
     const capturedAt = this.now();
     if (this.hasFreshInactiveConfig(capturedAt.getTime())) return Promise.resolve(false);
     // A flush can hold the operation queue across an entire consent cycle.
     // Start the revision read at submission, before waiting for that flush.
-    const revision = this.config.enabledSource === "environment" ? null : fileRevision(this.preferencePath).catch(() => undefined);
+    const revision = this.capturePreferenceRevision();
     return this.runExclusive(async () => {
       const expected = await revision;
       await this.initialize();
@@ -314,7 +334,14 @@ export class ProductAnalyticsClient {
   }
 
   async refreshPersistedConfiguration({ queueLockHeld = false, force = false } = {}) {
-    if (this.config.enabledSource === "environment") return;
+    if (this.savingOptOuts) return;
+    if (this.config.enabledSource === "environment") {
+      if (this.retryForcedPurge) {
+        this.lastConfigurationRefreshAtMs = this.now().getTime();
+        await this.clearInactiveQueue({ queueLockHeld });
+      }
+      return;
+    }
     const nowMs = this.now().getTime();
     if (!force && this.hasFreshInactiveConfig(nowMs)) return;
     this.lastConfigurationRefreshAtMs = nowMs;
@@ -349,8 +376,21 @@ export class ProductAnalyticsClient {
     }
   }
 
-  async clearInactiveQueue({ queueLockHeld = false, forceLock = false } = {}) {
+  async clearInactiveQueue(options = {}) {
     this.queue = [];
+    const forcedOff = this.retryForcedPurge || parseEnabled(this.env.ZYRA_ANALYTICS_ENABLED) === false;
+    if (!forcedOff) return this.purgeInactiveQueue(options);
+    // A temporary queue lock must not turn an operator override into an
+    // invalid config, or leave old events replayable after the override.
+    try {
+      await this.purgeInactiveQueue({ ...options, forcedOff });
+      this.retryForcedPurge = false;
+    } catch {
+      this.retryForcedPurge = true;
+    }
+  }
+
+  async purgeInactiveQueue({ queueLockHeld = false, forceLock = false, forcedOff = false }) {
     if (queueLockHeld) {
       await rm(this.queuePath, { force: true });
       return;
@@ -365,9 +405,9 @@ export class ProductAnalyticsClient {
     }
     await this.withQueueLock(async () => {
       // A sibling may already have purged the queue and accepted new events.
-      const current = await this.readResolvedPersistedConfiguration();
-      const forcedOff = parseEnabled(this.configurationEnvironment().ZYRA_ANALYTICS_ENABLED) === false;
-      if (forcedOff || current.value?.enabled !== true) await rm(this.queuePath, { force: true });
+      if (forcedOff || (await this.readResolvedPersistedConfiguration()).value?.enabled !== true) {
+        await rm(this.queuePath, { force: true });
+      }
     });
   }
 
@@ -488,6 +528,24 @@ export class ProductAnalyticsClient {
     });
   }
 
+  async startDispatch(generation, payload, signal) {
+    const cancelled = () => generation !== this.cancellationGeneration || !this.config.active;
+    if (cancelled()) return null;
+    const send = async () => {
+      try {
+        return await this.transport({ url: this.config.captureUrl, payload, timeoutMs: 3_000, signal });
+      } catch {
+        return { ok: false, retryable: true };
+      }
+    };
+    if (this.config.enabledSource === "environment") return { completion: send() };
+    return this.withPreferenceLock(async () => {
+      if (await fileRevision(this.preferencePath) !== this.preferenceRevision || cancelled()) return null;
+      // Start under the preference lock, but release it before awaiting I/O.
+      return { completion: send() };
+    });
+  }
+
   async flushInternal(options = {}) {
     await this.refreshPersistedConfiguration();
     if (!this.config.active || !this.installationId) return true;
@@ -533,28 +591,19 @@ export class ProductAnalyticsClient {
     try {
       for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
         await this.refreshPersistedConfiguration();
-        if (flushGeneration !== this.cancellationGeneration || !this.config.active) {
+        const dispatch = await this.startDispatch(flushGeneration, payload, flushController.signal);
+        if (!dispatch) {
+          if (flushGeneration === this.cancellationGeneration) await this.refreshPersistedConfiguration({ force: true });
           await this.finishClaimedBatch(batch, false);
           return false;
         }
-        let result;
-        try {
-          result = await this.transport({
-            url: this.config.captureUrl,
-            payload,
-            timeoutMs: 3_000,
-            signal: flushController.signal,
-          });
-        } catch {
-          result = { ok: false, retryable: true };
-        }
-        if (flushGeneration !== this.cancellationGeneration || !this.config.active) {
-          await this.finishClaimedBatch(batch, false);
-          return false;
-        }
-        if (result?.ok || result?.retryable === false) {
-          await this.finishClaimedBatch(batch, true);
-          return Boolean(result.ok);
+        const result = await dispatch.completion;
+        const cancelled = flushGeneration !== this.cancellationGeneration || !this.config.active;
+        const terminal = Boolean(result?.ok) || result?.retryable === false;
+        if (cancelled || terminal) {
+          // Acknowledgment can race shutdown. Only retry unacknowledged work.
+          await this.finishClaimedBatch(batch, terminal);
+          return !cancelled && Boolean(result?.ok);
         }
         if (attempt + 1 < maxAttempts) await this.sleep(this.retryDelaysMs[attempt] || 0);
       }

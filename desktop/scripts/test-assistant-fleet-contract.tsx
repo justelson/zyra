@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { mock } from 'bun:test'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import initSqlJs from 'sql.js/dist/sql-asm.js'
@@ -488,5 +489,91 @@ assert.match(agentTranscriptHookSource, /window\.setInterval[\s\S]{0,180}refresh
 assert.match(agentTranscriptHookSource, /TERMINAL_TRANSCRIPT_REFRESH_DELAYS_MS/, 'terminal agents retry transcript hydration while the final JSONL record settles')
 assert.equal(desktopPackageSource.includes('"@dicebear/styles"'), true, 'official DiceBear style definitions back Bottts, Loops, and Waves locally')
 assert.equal(desktopPackageSource.includes('"@dicebear/bottts"'), false, 'the retired DiceBear v9 style package is removed')
+
+// Exercise the production queue without constructing an Electron profile or writing files.
+async function checkFleetFlushRetry() {
+    const files = new Map<string, Uint8Array | string>()
+    const failures: unknown[] = []
+    let failPath = 'state.sqlite'
+    let staged: Uint8Array | string
+    mock.module('electron', () => ({ app: { isPackaged: false } }))
+    mock.module('electron-log', () => ({ default: { error(_message: string, cause: unknown) { failures.push(cause) } } }))
+    mock.module('node:fs/promises', () => ({
+        readFile,
+        async writeFile(_temp: string, bytes: Uint8Array | string) { staged = bytes },
+        async rename(_temp: string, path: string) {
+            if (path === failPath) throw new Error('temporary write failure: ' + path)
+            files.set(path, staged)
+        }
+    }))
+    const { AssistantPersistence } = await import('../src/main/assistant/persistence')
+    const persistence: InstanceType<typeof AssistantPersistence> = Object.create(AssistantPersistence.prototype)
+    const store = new SQL.Database()
+    initializeAssistantPersistenceSchema(store)
+    Object.assign(persistence, {
+        db: store, databaseBackend: 'sqljs', filePath: 'state.sqlite', legacyFilePath: 'state.json',
+        activeStreamingThreadIds: new Set(), pendingEvents: [], initPromise: Promise.resolve(),
+        operationQueue: Promise.resolve(), fallbackSnapshotSource: domainSnapshot
+    })
+    const timers: Array<{ run: () => void; delay: number }> = []
+    const originalTimeout = globalThis.setTimeout
+    globalThis.setTimeout = ((run: () => void, delay: number) => {
+        timers.push({ run, delay })
+        return {}
+    }) as unknown as typeof setTimeout
+    const drain = () => persistence.readFleet('thread-1')
+    try {
+        persistence.projectFleet('thread-1', fleet)
+        await drain()
+        const first = timers.shift()!
+        first.run()
+        await drain()
+        assert.equal(files.has('state.sqlite'), false)
+        assert.equal(timers.length, 1, 'a failed SQL.js export schedules a retry even before replay')
+        persistence.projectFleet('thread-1', structuredClone(fleet))
+        await drain()
+        assert.equal(timers.length, 1, 'identical fleet cannot postpone or multiply an outstanding retry')
+        failPath = 'state.json'
+        Object.assign(persistence, { fallbackSnapshotSource: { ...domainSnapshot, snapshotSequence: 10 } })
+        const retry = timers.shift()!
+        retry.run()
+        await drain()
+        const reopened = new SQL.Database(files.get('state.sqlite') as Uint8Array)
+        try { assert.deepEqual(readFleetSnapshot(reopened, 'thread-1'), fleet) } finally { reopened.close() }
+        assert.equal(timers.length, 1, 'a failed fallback replacement remains pending')
+        assert.ok(timers[0]!.delay > retry.delay, 'consecutive failures back off')
+        assert.equal(failures.length, 2)
+        failPath = ''
+        timers.shift()!.run()
+        await drain()
+        const saved = JSON.parse(String(files.get('state.json'))).snapshot
+        assert.equal(saved.snapshotSequence, 10, 'retry serializes the latest fallback snapshot')
+        assert.deepEqual(saved.fleetByThreadId['thread-1'], fleet)
+        persistence.projectFleet('thread-1', structuredClone(fleet))
+        await drain()
+        assert.equal(timers.length, 0, 'successful retry restores the clean replay fast path')
+
+        Object.assign(persistence, { databaseBackend: 'native' })
+        failPath = 'state.json'
+        persistence.setStreamingActive('thread-1', true)
+        await persistence.flush()
+        assert.equal(timers.length, 0, 'background retry waits for streaming to end')
+        persistence.setStreamingActive('thread-1', false)
+        assert.equal(timers.length, 1)
+        failPath = ''
+        timers.shift()!.run()
+        await drain()
+        failPath = 'state.json'
+        let disposed = false
+        Object.assign(persistence, { searchWorker: { dispose() { disposed = true } } })
+        await persistence.close()
+        assert.ok(disposed, 'an unavailable backup must not block shutdown after a successful database write')
+        assert.equal(timers.length, 0, 'close leaves no pending write timer')
+    } finally {
+        globalThis.setTimeout = originalTimeout
+        store.close()
+    }
+}
+await checkFleetFlushRetry()
 
 console.log('Desktop assistant fleet contract tests passed.')

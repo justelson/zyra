@@ -604,27 +604,41 @@ function isLegacyPlaygroundThreadCwd(value?: string | null): boolean {
     return /[\\/]assistant[\\/]playground-chat-only$/i.test(normalized)
 }
 
+const threadChildTables = [
+    'assistant_turns',
+    'assistant_messages',
+    'assistant_activities',
+    'assistant_proposed_plans',
+    'assistant_pending_approvals',
+    'assistant_pending_user_inputs'
+]
+
+// Each index starts with thread_id. LIMIT -1 keeps SQLite from pushing the parent
+// lookup below DISTINCT and repeating it for every message in a long thread.
+const hasOrphanedChildrenSql = `SELECT EXISTS(${threadChildTables.map(table => `
+    SELECT 1 FROM (SELECT DISTINCT thread_id FROM ${table} LIMIT -1)
+    WHERE thread_id NOT IN (SELECT id FROM assistant_threads)
+`).join(' UNION ALL ')})`
+
 function pruneOrphanedAssistantThreadRows(db: SqlDatabase): void {
-    const childTables = [
-        'assistant_turns',
-        'assistant_messages',
-        'assistant_activities',
-        'assistant_proposed_plans',
-        'assistant_pending_approvals',
-        'assistant_pending_user_inputs'
-    ]
-    runSqlTransaction(db, () => {
-        for (const table of childTables) {
+    const removeChildren = () => {
+        for (const table of threadChildTables) {
             db.run(`DELETE FROM ${table} WHERE thread_id NOT IN (SELECT id FROM assistant_threads)`)
         }
+    }
+    // Reserve the writer before the first read so another connection cannot change
+    // the set of orphaned children between the probe and the cleanup.
+    db.run('BEGIN IMMEDIATE')
+    try {
+        if (db.exec(hasOrphanedChildrenSql)[0]?.values[0]?.[0] !== 0) removeChildren()
         db.run('DELETE FROM assistant_threads WHERE session_id NOT IN (SELECT id FROM assistant_sessions)')
-        // Only removed threads can have newly orphaned children on legacy stores
-        // without cascading foreign keys. Read the connection-local count immediately.
-        if (db.exec('SELECT changes()')[0]?.values?.[0]?.[0] === 0) return
-        for (const table of childTables) {
-            db.run(`DELETE FROM ${table} WHERE thread_id NOT IN (SELECT id FROM assistant_threads)`)
-        }
-    })
+        // Legacy stores may not cascade the thread deletion to its children.
+        if (db.exec('SELECT changes()')[0]?.values[0]?.[0] !== 0) removeChildren()
+        db.run('COMMIT')
+    } catch (error) {
+        db.run('ROLLBACK')
+        throw error
+    }
 }
 
 function readAssistantPlaygroundState(db: SqlDatabase, rootPath: string | null): AssistantSnapshot['playground'] {

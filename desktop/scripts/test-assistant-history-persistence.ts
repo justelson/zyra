@@ -297,22 +297,55 @@ assert.equal(readAssistantPersistenceRecord(db).snapshot.sessions[0].threads[0].
 
 db.close()
 
-// A healthy catalog scans each child table once. Preserve the second pass for
-// legacy stores where removing an orphan thread does not cascade to its children.
+// The probe must notice an orphan in any one table, even if a previous load was healthy.
+const orphanRows = {
+    assistant_turns: "(id, thread_id, model, state, requested_at, updated_at) VALUES ('bad', 'missing', 'x', 'done', 'a', 'a')",
+    assistant_messages: "(id, thread_id, role, text, streaming, created_at, updated_at) VALUES ('bad', 'missing', 'user', 'x', 0, 'a', 'a')",
+    assistant_activities: "(id, thread_id, kind, tone, summary, created_at) VALUES ('bad', 'missing', 'x', 'info', 'x', 'a')",
+    assistant_proposed_plans: "(id, thread_id, plan_markdown, created_at, updated_at) VALUES ('bad', 'missing', 'x', 'a', 'a')",
+    assistant_pending_approvals: "(id, thread_id, request_id, request_type, status, created_at) VALUES ('bad', 'missing', 'r', 'x', 'pending', 'a')",
+    assistant_pending_user_inputs: "(id, thread_id, request_id, questions_json, status, created_at) VALUES ('bad', 'missing', 'r', '[]', 'pending', 'a')"
+}
 for (const foreignKeys of ['OFF', 'ON']) {
     const legacyDb = new SQL.Database()
     initializeAssistantPersistenceSchema(legacyDb)
     replaceAssistantSnapshot(legacyDb, snapshot)
     const run = legacyDb.run.bind(legacyDb)
+    const query = legacyDb.exec.bind(legacyDb)
     const scans: string[] = []
+    let writerReserved = false
+    let probes = 0
     legacyDb.run = (...args: Parameters<typeof run>) => {
+        if (/^BEGIN IMMEDIATE/i.test(args[0])) writerReserved = true
+        if (/^(COMMIT|ROLLBACK)/i.test(args[0])) writerReserved = false
         const child = /DELETE FROM (assistant_\w+) WHERE thread_id NOT IN/i.exec(args[0])?.[1]
         if (child) scans.push(child)
         return run(...args)
     }
-    readAssistantPersistenceRecord(legacyDb)
-    assert.equal(scans.length, 6, 'skip duplicate child sweeps when no thread was pruned')
-    assert.equal(new Set(scans).size, 6)
+    legacyDb.exec = (...args: Parameters<typeof query>) => {
+        if (/SELECT DISTINCT thread_id FROM assistant_turns/i.test(args[0])) {
+            assert.ok(writerReserved, 'reserve the writer before probing for orphans')
+            if (++probes === 1) {
+                const plan = query('EXPLAIN QUERY PLAN ' + args[0])[0]!.values.map(row => String(row[3]))
+                for (const table of Object.keys(orphanRows)) {
+                    assert.ok(plan.some(line => line.includes(table + ' USING COVERING INDEX')), table)
+                }
+                assert.ok(!plan.some(line => line.includes('TEMP B-TREE')), 'stream distinct IDs from the indexes')
+            }
+        }
+        return query(...args)
+    }
+    const healthy = readAssistantPersistenceRecord(legacyDb)
+    assert.equal(probes, 1)
+    assert.equal(scans.length, 0, 'avoid child deletes in healthy catalogs')
+    for (const [table, row] of Object.entries(orphanRows)) {
+        legacyDb.run('PRAGMA foreign_keys = OFF')
+        legacyDb.run('INSERT INTO ' + table + ' ' + row)
+        legacyDb.run('PRAGMA foreign_keys = ' + foreignKeys)
+        assert.deepEqual(readAssistantPersistenceRecord(legacyDb), healthy)
+        assert.deepEqual(legacyDb.exec("SELECT id FROM " + table + " WHERE thread_id = 'missing'"), [], table)
+        assert.deepEqual(scans.splice(0), Object.keys(orphanRows), 'one ordered cleanup for a direct orphan')
+    }
     legacyDb.run('PRAGMA foreign_keys = OFF')
     legacyDb.run(`
         INSERT INTO assistant_threads (id, session_id, model, message_count, runtime_mode, interaction_mode, state, created_at, updated_at)
@@ -322,9 +355,41 @@ for (const foreignKeys of ['OFF', 'ON']) {
             ('direct-orphan', 'missing-thread', 'user', 'text', 0, 'b', 'b');
     `)
     legacyDb.run('PRAGMA foreign_keys = ' + foreignKeys)
-    readAssistantPersistenceRecord(legacyDb)
+    legacyDb.run(`
+        CREATE TABLE deleted_messages (id TEXT);
+        CREATE TRIGGER observe_deletion AFTER DELETE ON assistant_messages
+        BEGIN INSERT INTO deleted_messages VALUES (OLD.id); END;
+        CREATE TRIGGER fail_cleanup BEFORE DELETE ON assistant_threads
+        BEGIN SELECT RAISE(ABORT, 'fixture cleanup failed'); END;
+    `)
+    assert.throws(() => readAssistantPersistenceRecord(legacyDb), /fixture cleanup failed/)
+    assert.equal(writerReserved, false)
+    assert.deepEqual(legacyDb.exec('SELECT * FROM deleted_messages'), [], 'roll back child trigger effects')
+    assert.deepEqual(legacyDb.exec("SELECT id FROM assistant_messages WHERE thread_id = 'missing-thread'")[0]?.values, [['direct-orphan']])
+    legacyDb.run('DROP TRIGGER fail_cleanup')
+    scans.length = 0
+    assert.deepEqual(readAssistantPersistenceRecord(legacyDb), healthy)
+    assert.equal(scans.length, 12, 'clean direct orphans before removing threads and dangling children afterwards')
+    assert.deepEqual(legacyDb.exec('SELECT id FROM deleted_messages')[0]?.values, [['direct-orphan'], ['orphan-child']])
     assert.deepEqual(legacyDb.exec('SELECT id FROM assistant_threads')[0]?.values, [[thread.id]])
     assert.deepEqual(legacyDb.exec('SELECT id FROM assistant_messages ORDER BY created_at')[0]?.values, [[oldMessage.id], [currentMessage.id]])
+    scans.length = 0
+    assert.deepEqual(readAssistantPersistenceRecord(legacyDb), healthy)
+    assert.equal(scans.length, 0, 'clean retries do not sweep repaired tables')
+
+    // With no direct orphans the initial probe is clean. Removing the dangling
+    // thread must still clean up its children on databases without cascading FKs.
+    legacyDb.run('PRAGMA foreign_keys = OFF')
+    legacyDb.run(`
+        INSERT INTO assistant_threads (id, session_id, model, message_count, runtime_mode, interaction_mode, state, created_at, updated_at)
+        SELECT 'only-dangling', 'missing-session', model, 1, runtime_mode, interaction_mode, state, created_at, updated_at FROM assistant_threads LIMIT 1;
+        INSERT INTO assistant_messages (id, thread_id, role, text, streaming, created_at, updated_at)
+        VALUES ('indirect', 'only-dangling', 'user', 'text', 0, 'a', 'a');
+    `)
+    legacyDb.run('PRAGMA foreign_keys = ' + foreignKeys)
+    assert.deepEqual(readAssistantPersistenceRecord(legacyDb), healthy)
+    assert.deepEqual(scans, Object.keys(orphanRows), 'sweep children after removing a thread even with a clean probe')
+    assert.deepEqual(legacyDb.exec("SELECT id FROM assistant_messages WHERE id = 'indirect'"), [])
     legacyDb.close()
 }
 

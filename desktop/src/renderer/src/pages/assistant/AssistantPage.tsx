@@ -329,24 +329,25 @@ export default function AssistantPage() {
     )
     const { toast, showToast, dismissToast } = useAssistantTransientToast()
     useAssistantCitationNavigation(location, shell.selectedSessionId, shell.activeThreadId, showToast)
-    const messageSearchRequestRef = useRef<string | null>(null)
+    const messageSearchRequestRef = useRef<AbortController | null>(null)
+    // A message URL can be revisited while its first page is still in flight.
+    // End that visit on navigation, independently of command/loading changes.
+    useEffect(() => () => {
+        messageSearchRequestRef.current?.abort()
+        messageSearchRequestRef.current = null
+    }, [messageSearchTarget, requestedChatTarget, shell.activeThreadId, shell.selectedSessionId])
     useEffect(() => {
-        if (!messageSearchTarget) {
-            messageSearchRequestRef.current = null
-            return
-        }
+        if (!messageSearchTarget || messageSearchRequestRef.current) return
         if (!shell.bootstrapped || shell.commandPending || !shell.selectedSessionId || !shell.activeThreadId) return
         if (
             requestedChatTarget.kind !== 'chat'
             || requestedChatTarget.sessionId !== shell.selectedSessionId
             || (requestedChatTarget.threadId && requestedChatTarget.threadId !== shell.activeThreadId)
         ) return
-        const requestKey = `${shell.selectedSessionId}:${shell.activeThreadId}:${messageSearchTarget}`
-        if (messageSearchRequestRef.current === requestKey) return
-        messageSearchRequestRef.current = requestKey
-        void actions.loadHistoryAroundMessage(shell.activeThreadId, messageSearchTarget).then((focused) => {
-            if (messageSearchRequestRef.current !== requestKey) return
-            if (!focused) showToast('That search result is no longer available.', 'error')
+        const request = new AbortController()
+        messageSearchRequestRef.current = request
+        void actions.loadHistoryAroundMessage(shell.activeThreadId, messageSearchTarget, request.signal).then((focused) => {
+            if (!request.signal.aborted && !focused) showToast('That search result is no longer available.', 'error')
         })
     }, [actions, messageSearchTarget, requestedChatTarget, shell.activeThreadId, shell.bootstrapped, shell.commandPending, shell.selectedSessionId, showToast])
 

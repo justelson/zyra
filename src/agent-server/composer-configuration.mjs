@@ -3,26 +3,23 @@ import { normalizeReasoningChoice } from '../reasoning-choices.mjs';
 import { normalizeZyraPermissionMode } from '../permission-mode.mjs';
 import { normalizeCodexServiceTierPreference } from '../codex-service-tier-preference.mjs';
 import { normalizeChatModel } from './chat-model.mjs';
+import { composerPosition, inheritComposerPosition, rememberComposerPosition, unchangedFile } from './index-revision.mjs';
 
 const marker = Buffer.from('zyra.chat-config.v1');
 const pageSize = 512 * 1024;
 const recent = new Map();
 const maxRecord = 16 * 1024;
 
-const knownOffsets = new WeakMap();
 const inFlight = new Map();
 
-// Do not add settings, prompts or even a new field to the persisted index.
+// Do not persist prompts, settings or their dedicated offset in the index.
 // A full or incremental scan already parses these lines. Retain only the
 // latest position in memory, tied to this exact immutable offset revision.
 export function noteComposerEntry(offsets, offset, length) {
-  knownOffsets.set(offsets, [offset, length]);
+  rememberComposerPosition(offsets, [offset, length]);
 }
 
-export function inheritComposerEntry(previous, next) {
-  const known = knownOffsets.get(previous);
-  if (known) knownOffsets.set(next, known);
-}
+export { inheritComposerPosition as inheritComposerEntry };
 
 function revisionOf(stats) {
   return [stats.dev, stats.ino, stats.size, stats.mtimeMs, stats.ctimeMs].join(':');
@@ -39,9 +36,8 @@ function normalizeConfiguration(entry) {
 }
 
 function matchesIndex(index, path, stats) {
-  return index?.sessionPath === path && index.fileSize === stats.size
-    && index.scanOffset === stats.size && index.fileMtimeMs === stats.mtimeMs
-    && stats.ctimeMs <= Date.parse(index.indexedAt) + 1 && Array.isArray(index.entryOffsets);
+  return index?.sessionPath === path && index.scanOffset === stats.size
+    && Array.isArray(index.entryOffsets) && unchangedFile(index, stats);
 }
 
 // After restart the v3 index still knows the byte ranges of tool outputs.
@@ -65,7 +61,7 @@ function* searchableRanges(index, size) {
 }
 
 async function readLatest(file, size, index, found) {
-  const known = knownOffsets.get(index?.entryOffsets);
+  const known = composerPosition(index?.entryOffsets);
   if (known) {
     const [offset, length] = known;
     if (length > maxRecord) return null;
@@ -105,6 +101,7 @@ async function readLatest(file, size, index, found) {
         const entry = JSON.parse(page.toString('utf8', from, to));
         if (entry?.type !== 'custom' || entry.customType !== 'zyra.chat-config.v1') continue;
         found.position = [start + from, to - from];
+        found.bytes = page.subarray(from);
         return normalizeConfiguration(entry);
       }
       // Include the newline for a maximum-size record at the boundary.
@@ -127,7 +124,9 @@ async function readRevision(path, revision, index) {
     if (config) {
       // A post-restart search can recover the same hint a live scan would
       // have recorded. Publish it only after the file revision is rechecked.
-      if (validIndex && found.position) knownOffsets.set(validIndex.entryOffsets, found.position);
+      if (validIndex && found.position) {
+        rememberComposerPosition(validIndex.entryOffsets, found.position, found.bytes);
+      }
       if (recent.size >= 128) recent.delete(recent.keys().next().value);
       recent.set(path, { revision, config });
     }

@@ -47,21 +47,37 @@ app.whenReady().then(async () => {
     const transition = async (action, { opening = false, opacity = false } = {}) => {
         const beforeAllocations = sizes.length
         const beforeNativeAllocations = nativeAllocations.length
+        const initialContentX = window.getContentBounds().x
         const result = await run(`(async()=>{const before=sampleRecorder(),frames=[];${action};let sampledOpacity=null;
             if(${opacity}){const menu=document.getElementById('menu');const animation=menu.getAnimations().find(value=>value.effect?.getKeyframes().some(frame=>frame.transform));if(!animation)throw Error('Menu entrance animation is missing');animation.pause();animation.currentTime=75;sampledOpacity=Number.parseFloat(getComputedStyle(menu).opacity);animation.play()}
             const started=performance.now();await new Promise(resolve=>{const sample=now=>{frames.push(sampleRecorder());if(now-started<340)requestAnimationFrame(sample);else resolve()};requestAnimationFrame(sample)});return{before,frames,after:sampleRecorder(),sampledOpacity}})()`)
         const after = result.after
+        const moves = nativeAllocations.slice(beforeNativeAllocations)
+        const chromeWidth = result.before.viewport.outerWidth - result.before.viewport.innerWidth
+        const leftInset = initialContentX - result.before.viewport.screenX
+        for (const { actual } of moves) {
+            assert(Math.abs(actual.x + actual.width / 2 - centerX) <= 1.1, 'native recorder bounds stay centered')
+        }
         for (const [frameIndex, sample] of [...result.frames, after].entries()) {
             assert.equal(sample.sameDocument, true, 'opening options retains the document, toolbar and button nodes')
             assert(sample.scroll.every(value => value === 0), 'focusing menu items must not scroll the recorder or its document')
             assert(Math.abs(sample.card.y - result.before.card.y) <= 1.1, 'the card grows down from its fixed top edge')
+            // On Windows this fixture's top-level window can report its new
+            // screen position and outer width before Chromium relays out the
+            // old viewport. Pair that layout with its actual native origin.
+            const { screenX, innerWidth, outerWidth } = sample.viewport
+            const pending = sample !== after && moves.find(({ before, actual }) =>
+                before.width !== actual.width && innerWidth === before.width
+                && outerWidth - chromeWidth === actual.width && screenX + leftInset === actual.x)
+            const originCorrection = pending ? pending.before.x - pending.actual.x : 0
             for (const [id, before] of Object.entries(result.before.buttons)) {
                 const button = sample.buttons[id]
                 assert(button, `${id} stays visible during options transitions`)
                 for (const key of ['x', 'y', 'width', 'height']) {
-                    if (Math.abs(button[key] - before[key]) <= 1.1) continue
+                    const coordinate = key === 'x' ? button.x + originCorrection : button[key]
+                    if (Math.abs(coordinate - before[key]) <= 1.1) continue
                     const details = value => ({ at: value.at, viewport: value.viewport, card: value.card, toolbar: value.toolbar, metrics: value.metrics, button: value.buttons[id], scroll: value.scroll })
-                    assert.fail(`${id} ${key} stays anchored: ${JSON.stringify({ frameIndex, frameCount: result.frames.length, before: details(result.before), frame: details(sample), lastFrame: details(result.frames.at(-1)), after: details(after), allocations: nativeAllocations.slice(beforeNativeAllocations) })}`)
+                    assert.fail(`${id} ${key} stays anchored: ${JSON.stringify({ frameIndex, frameCount: result.frames.length, originCorrection, before: details(result.before), frame: details(sample), lastFrame: details(result.frames.at(-1)), after: details(after), allocations: moves })}`)
                 }
             }
         }

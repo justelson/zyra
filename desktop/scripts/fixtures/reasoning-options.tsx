@@ -137,6 +137,11 @@ function Fixture() {
     </div>
 }
 const render = () => flushSync(() => root.render(<SettingsProvider><Fixture /></SettingsProvider>))
+function checkModelSummary(expected: string) {
+    const trigger = document.querySelector('.assistant-composer-footer-model-summary')?.closest('button')
+    check(trigger?.getAttribute('aria-label') === expected && trigger.title === expected,
+        `model trigger announces and shows the same saved values: ${expected}`)
+}
 ;(window as any).verifyReasoning = (async () => {
     await checkMotionRate()
     render(); await wait(() => controller.selectedEffort === 'high', 'initial choice remains exact')
@@ -147,6 +152,7 @@ const render = () => flushSync(() => root.render(<SettingsProvider><Fixture /></
     await wait(() => controller.selectedEffort === 'high', 'first model restores its own saved effort')
     flushSync(() => controller.setSelectedModel(second))
     await wait(() => controller.selectedEffort === 'variant:Deep%20mode', 'native choice restores by provider/model')
+    checkModelSummary('Native variants (OpenCode), Deep mode reasoning')
     flushSync(() => { controller.setText('fixture'); controller.setShowTraitsDropdown(true) })
     await wait(() => document.body.textContent?.includes('Deep mode') === true, 'opaque ID renders its native label')
     await controller.handleSend()
@@ -158,11 +164,13 @@ const render = () => flushSync(() => root.render(<SettingsProvider><Fixture /></
     models = models.map(model => model.id === second ? { ...model, supportedEfforts: [] } : model)
     render()
     await wait(() => Boolean(controller.selectionUnavailableReason), 'removed option is visible instead of silently rewritten')
+    checkModelSummary('Native variants (OpenCode), Deep mode reasoning (unavailable)')
     await wait(() => Array.from(document.querySelectorAll('button')).some(button => button.textContent === 'Use provider default'), 'one-option catalog still exposes recovery')
     Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(button => button.textContent === 'Use provider default')!.click()
     await wait(() => controller.selectedEffort === 'default' && !controller.selectionUnavailableReason, 'recovery makes sending available')
     flushSync(() => controller.setSelectedModel(unknown))
     await wait(() => controller.selectedEffort === 'default' && !controller.selectionUnavailableReason, 'unknown metadata never means off or blocks sending')
+    checkModelSummary('Metadata unavailable (OpenCode)')
     flushSync(() => controller.setText('default fixture'))
     await controller.handleSend()
     check(sent.at(-1)?.effort === 'default', 'unknown model sends the explicit provider-default choice')
@@ -219,7 +227,8 @@ const render = () => flushSync(() => root.render(<SettingsProvider><Fixture /></
     check(controller.effectiveSpeed === false, 'a late Fast turn cannot re-enable speed after selecting Standard')
     connected = false; threadId = 'speed-thread'; selecting = true; render()
     check(document.querySelector('[aria-label="Loading chat settings"]') && !document.querySelector('.assistant-composer-footer-access-control, .assistant-composer-footer-model-summary'), 'no stale permissions or model while waiting for configuration')
-    const hidden = () => controller.configurationLoading && !document.querySelector('.assistant-composer-footer-access-control, .assistant-composer-footer-model-summary')
+    const hidden = () => controller.configurationLoading && !document.querySelector('.assistant-composer-footer-access-control, .assistant-composer-footer-model-summary, button[title^="Future model ("], button[aria-label^="Future model ("]')
+    check(hidden(), 'a pending visit cannot reveal the previous model in a tooltip or accessible name')
     selecting = false; render(); await sleep()
     check(hidden(), 'a populated shell cannot release the loading indicator')
     requestId++; threadId = 'other-thread'; render(); await sleep()
@@ -230,6 +239,7 @@ const render = () => flushSync(() => root.render(<SettingsProvider><Fixture /></
     check(hidden(), 'confirmation ahead of the renderer cannot expose stale settings')
     activeModel = first; activeEffort = 'high'; mode = 'edits-only'; latestTurnSpeed = 'ultrafast'; snapshotSequence = 12; render()
     check(!controller.configurationLoading && controller.effectiveSpeed === 'ultrafast' && controller.selectedRuntimeMode === mode && controller.selectedModel === first, 'first visible controls use confirmed settings together')
+    checkModelSummary('Future model (ChatGPT), High reasoning, Ultra Fast speed')
     await checkPermissionPicker()
     activeModel = unknown; activeEffort = 'default'; mode = 'edits-only'
     render()
@@ -270,6 +280,7 @@ const render = () => flushSync(() => root.render(<SettingsProvider><Fixture /></
     for (const [suffix, label] of [['-fast', 'Fast'], ['-ultrafast', 'Ultra Fast'], ['', 'Standard']]) {
         speedButton().click()
         await wait(() => controller.selectedModel === second + suffix && !!speedButton()?.ariaLabel?.startsWith(`Response speed: ${label}.`), `OpenCode switches to ${label}`)
+        checkModelSummary(`Native variants (OpenCode), ${label} speed`)
         check(summary().getBoundingClientRect().width === initialWidth, 'bolt does not move model text')
         check(controller.filteredModelOptions.filter(model => model.id.startsWith(second)).length === 1, 'speed routes share a single model row')
         flushSync(() => controller.setText(`Route ${label}`))

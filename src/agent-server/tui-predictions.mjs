@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { readComposerDefaults, watchComposerDefaults } from './composer-defaults.mjs';
+import { readComposerDefault, watchComposerDefaults } from './composer-defaults.mjs';
 import { parseSuggestions } from '../prompt-predictions.mjs';
 
 function normalize(record) {
@@ -18,7 +18,7 @@ export function createTuiPredictions(root, chatId, onChanged) {
   const file = dir && join(dir, createHash('sha256').update(chatId).digest('hex'));
   let current = null, enabled = false, stop;
   function refresh() {
-    const next = !!root && readComposerDefaults(root).assistantPromptPredictionEnabled === true;
+    const next = !!root && readComposerDefault(root, 'assistantPromptPredictionEnabled') === true;
     if (next === enabled) return;
     enabled = next;
     current = null;

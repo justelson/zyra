@@ -121,6 +121,20 @@ try {
     service.persistence.readCanonicalHistoryWindow = async () => null
     await service.ensureCanonicalHistoryLoaded(session, thread)
     assert.equal(imports, 2, 'legacy databases without a saved cursor recover their prefix from the canonical source')
+    // An export reopens SQL.js in place. A later session deletion must
+    // cascade before startup cleanup gets a chance to mask leftover rows.
+    const activeDb = (reopened as any).requireDb() as InstanceType<typeof SQL.Database>
+    const countMessages = () => Number(activeDb.exec('SELECT COUNT(*) FROM assistant_messages WHERE thread_id = ?', [thread.id])[0]?.values[0]?.[0])
+    await reopened.flush()
+    assert.ok(countMessages() > 0)
+    reopened.appendEvent({
+        sequence: 3, eventId: 'deleted', type: 'session.deleted', occurredAt: thread.updatedAt,
+        sessionId: session.id, payload: { sessionId: session.id }
+    }, { ...snapshot, snapshotSequence: 3, sessions: [], selectedSessionId: null })
+    await reopened.flush()
+    assert.deepEqual(activeDb.exec('SELECT id FROM assistant_threads WHERE id = ?', [thread.id]), [], 'export preserves the session-to-thread cascade')
+    assert.equal(countMessages(), 0, 'history is gone immediately on the live connection')
+    assert.deepEqual(activeDb.exec('PRAGMA foreign_key_check'), [])
     await reopened.close()
     console.log('Canonical history: durable cold cursor, source availability, no redundant import, stale revision recovery: ok')
 } finally {

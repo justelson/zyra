@@ -1,12 +1,29 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import fs, { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { isolateBridgeEnvironment } from './fixtures/agent-server-bridge-env.mjs';
 
 const dir = mkdtempSync(path.join(os.tmpdir(), 'zyra-tui-config-'));
 const isolation = isolateBridgeEnvironment(dir);
+// Count only synchronous work on the caller's path, excluding watcher events.
+function capturePreferenceReads(run) {
+  const reads = [];
+  const original = fs.readFileSync;
+  try {
+    fs.readFileSync = (file, ...args) => {
+      if (typeof file === 'string' && path.dirname(file) === path.join(dir, 'composer-defaults-v1')) reads.push(path.basename(file));
+      return original(file, ...args);
+    };
+    syncBuiltinESMExports();
+    return { result: run(), reads };
+  } finally {
+    fs.readFileSync = original;
+    syncBuiltinESMExports();
+  }
+}
 const { ZyraAgentServer } = await import('../src/agent-server/server.mjs');
 const { ZyraAgentServerClient } = await import('../src/agent-server/client.mjs');
 const { createZyraTuiClientRuntime } = await import('../src/agent-server/tui-runtime.mjs');
@@ -144,8 +161,10 @@ try {
   await tui.session.prompt('first');
   assert.equal(worker.calls.findLast(call => call.type === 'prompt').payload.predictPrompts, undefined);
   writeComposerDefaults(dir, { assistantPromptPredictionEnabled: true, assistantBusyMessageMode: 'queue', assistantReasoningSummary: 'detailed' });
-  assert.equal(tui.interruptMode, 'queue');
-  await tui.session.prompt('second');
+  assert.deepEqual(capturePreferenceReads(() => tui.interruptMode), { result: 'queue', reads: ['assistantBusyMessageMode'] });
+  const send = capturePreferenceReads(() => tui.session.prompt('second'));
+  await send.result;
+  assert.deepEqual(send.reads.sort(), ['assistantPromptPredictionEnabled', 'assistantReasoningSummary']);
   const payload = worker.calls.findLast(call => call.type === 'prompt').payload;
   assert.equal(payload.predictPrompts, true);
   assert.equal(payload.reasoningSummary, 'detailed');
@@ -175,6 +194,25 @@ try {
   await until(() => !tui.getPromptPrediction());
   assert.doesNotMatch(render(32), /what changed/);
   editor.dispose();
+  writeComposerDefaults(dir, { assistantPromptPredictionEnabled: true, assistantReasoningSummary: 'concise' });
+  const printed = capturePreferenceReads(() => tui.session.prompt('printed', { source: 'print' }));
+  await printed.result;
+  assert.deepEqual(printed.reads, ['assistantReasoningSummary']);
+  const printPayload = worker.calls.findLast(call => call.type === 'prompt').payload;
+  assert.equal(printPayload.predictPrompts, undefined);
+  assert.equal(printPayload.reasoningSummary, 'concise');
+  const { readComposerDefault } = await import('../src/agent-server/composer-defaults.mjs');
+  for (const invalid of ['../unexpected', 'constructor', '__proto__', null]) {
+    assert.deepEqual(capturePreferenceReads(() => readComposerDefault(dir, invalid)), { result: undefined, reads: [] });
+  }
+  const predictionFile = path.join(dir, 'composer-defaults-v1', 'assistantPromptPredictionEnabled');
+  for (const invalid of ['null', '"true"', '{']) {
+    writeFileSync(predictionFile, invalid);
+    assert.equal(readComposerDefault(dir, 'assistantPromptPredictionEnabled'), undefined);
+    assert.equal(readComposerDefaults(dir).assistantReasoningSummary, 'concise');
+  }
+  writeComposerDefaults(dir, { assistantPromptPredictionEnabled: false });
+  assert.equal(readComposerDefault(dir, 'assistantPromptPredictionEnabled'), false);
   const { renderStatusLine } = await import('../src/status-line.mjs');
   const { getSlashSuggestions } = await import('../src/slash-suggestions.mjs');
   const notes = [];

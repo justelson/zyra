@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { PROJECT_CATALOG_CHANGED } from '@/lib/projects/project-catalog-events'
+import { subscribeProjectCatalog, type ProjectCatalogRequest } from '@/lib/projects/project-catalog-events'
 import type {
     AssistantAssociateProjectFolderInput,
     AssistantCreateProjectInput,
@@ -22,11 +22,11 @@ export function useAssistantProjectCatalog() {
     const [error, setError] = useState<string | null>(null)
     const requestRevision = useRef(0)
 
-    const refresh = useCallback(async () => {
+    const load = useCallback(async (request?: ProjectCatalogRequest) => {
         const revision = ++requestRevision.current
         setLoading(true)
         try {
-            const result = await window.devscope.assistant.listProjects()
+            const result = await (request ?? window.devscope.assistant.listProjects())
             if (!result.success) throw new Error(result.error || 'Could not load Projects.')
             if (revision === requestRevision.current) {
                 setCatalog(result.catalog)
@@ -41,15 +41,15 @@ export function useAssistantProjectCatalog() {
         }
     }, [])
 
+    const refresh = useCallback(() => load(), [load])
+
     useEffect(() => {
-        void refresh()
-        const changed = () => { void refresh() }
-        window.addEventListener(PROJECT_CATALOG_CHANGED, changed)
+        const unsubscribe = subscribeProjectCatalog(load)
         return () => {
             requestRevision.current += 1
-            window.removeEventListener(PROJECT_CATALOG_CHANGED, changed)
+            unsubscribe()
         }
-    }, [refresh])
+    }, [load])
 
     const importCandidate = useCallback(async (
         candidate: AssistantProjectMigrationCandidate

@@ -789,9 +789,12 @@ class MobileSession(private val app: ZyraApplication) : AutoCloseable {
             val attention = attached.optJSONArray("pendingAttention") ?: JSONArray()
             for (i in 0 until attention.length()) view = TimelineReducer.apply(view, JSONObject().put("sequence", attached.optLong("latestSequence")).put("event", resolved(connection, attention.getJSONObject(i))), force = true)
             view = view.copy(sequence = attached.optLong("latestSequence"), running = attached.optJSONObject("activeRequestContext") != null || attached.optJSONObject("presence")?.optString("state") == "running")
-            val draft = withContext(Dispatchers.IO) { cache.get("draft:$machineId:$canonical") }.orEmpty()
+            val draft = draftHydration.readAttachedDraft(id, canonical, draftRevision) { chatId ->
+                withContext(Dispatchers.IO) { cache.get("draft:$machineId:$chatId") }
+            }
+            currentCoroutineContext().ensureActive()
             if (epoch != navigation || host !== connection || mutable.value.machine?.id != machineId) return
-            mutable.update { it.copy(session = view, draft = draftHydration.attached(id, canonical, draftRevision, it.draft, draft)) }
+            mutable.update { it.copy(session = view, draft = draftHydration.restore(draftRevision, it.draft, draft)) }
             publishCatalog()
             refreshSelectedChat(machineId, connection, emptyList())
             setDraft(mutable.value.draft)

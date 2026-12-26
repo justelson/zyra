@@ -108,8 +108,11 @@ function assertReplay(turn, frames, scenario, submitted, expectedCommand) {
       // Running messages quote the original command even when no shell exists.
       assert.equal(result.details?.status, 'completed');
       assert.equal(result.details.exitCode, 0);
-      assert.match(result.content[0].text, /^Command completed\b/);
-      assert.deepEqual(result.content.map(part => part.text.trimEnd().split(/\r?\n/).at(-1)), ['ZYRA_LOCAL_SHELL_OK']);
+      assert.equal(result.details.outputLineCount, 1);
+      assert.equal(result.content.length, 1);
+      const [header, ...lines] = result.content[0].text.split(/\r?\n/);
+      assert.match(header, /^Command completed\b/);
+      assert.deepEqual(lines, ['Command: ' + expectedCommand, '', 'ZYRA_LOCAL_SHELL_OK']);
     }
   }
   assert.deepEqual(frames.filter(row => row.kind === 'inputs').map(row => row.repeats), [1, 0],

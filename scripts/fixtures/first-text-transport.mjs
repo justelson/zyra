@@ -72,7 +72,7 @@ globalThis.WebSocket = class FixtureSocket extends EventTarget {
       const outputs = latest.filter(row => row.type === 'function_call_output').map(row => ({
         id: /^call_\d+_\d+$/.test(row.call_id) ? row.call_id : null,
         denied: /declined|denied/i.test(row.output),
-        echo: /^Command completed\b/.test(row.output) && /\nZYRA_LOCAL_SHELL_OK\s*$/.test(row.output),
+        echo: /^Command completed\b[^\r\n]*\r?\nCommand: echo ZYRA_LOCAL_SHELL_OK\r?\n\r?\nZYRA_LOCAL_SHELL_OK$/.test(row.output),
       }));
       record({ kind: 'permission-wire', id, prompts, outputs });
     }

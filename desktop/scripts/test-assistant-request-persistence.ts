@@ -296,6 +296,43 @@ function checkDenseReplay(db: Database, backend: string) {
         assert.equal(count(), 510, backend + ': a serialized attachment still uses normalized replay comparison')
         save([local, { ...canonical[0]!, text: 'changed' }, { ...canonical[2]!, id: 'zyra-message:assistant:2', text: 'old alias' }])
         assert.equal(count(), 511, backend + ': a bare canonical alias with another body must not bypass matching')
+
+        // An earlier "again" is conversational history. A later matching
+        // acknowledgement is allowed to replace the pending send exactly once.
+        const prompt = { ...local, id: 'assistant-message-user-local', role: 'user' as const, text: 'again', streaming: false }
+        const older = { ...prompt, id: 'assistant-message-user-zyra-message:user:12',
+            createdAt: new Date(Date.parse(at) - 1000).toISOString() }
+        const ack = { ...older, id: 'assistant-message-user-zyra-message:user:13',
+            createdAt: new Date(Date.parse(at) + 1000).toISOString() }
+        thread.messages = [older, ...canonical, prompt]
+        replaceAssistantSnapshot(db, snapshot)
+        bodiesRead = 0
+        save([prompt])
+        assert.equal(count(), 512)
+        assert.ok(bodiesRead <= 1, backend + ': repeating an old prompt does not fetch every stored answer')
+        save([ack])
+        assert.equal(count(), 512)
+        assert.deepEqual(exec("SELECT id FROM assistant_messages WHERE role = 'user' ORDER BY id")[0]?.values,
+            [[older.id], [ack.id]], backend + ': a real later acknowledgement still matches')
+
+        const legacy = canonical.map((message, index) => ({ ...message,
+            id: 'assistant-message-old-ISO-' + index, createdAt: new Date(Date.parse(at) - 20_000 + index).toISOString() }))
+        thread.messages = legacy
+        replaceAssistantSnapshot(db, snapshot)
+        bodiesRead = 0
+        save(legacy.slice(-12))
+        assert.equal(count(), 510)
+        assert.equal(bodiesRead, 0, backend + ': old entry IDs alone cannot include a projected match')
+        const reply = { ...canonical[0]!, text: 'one new canonical reply' }
+        save([reply])
+        bodiesRead = 0
+        save(legacy.slice(-12))
+        assert.equal(count(), 511)
+        assert.ok(bodiesRead <= 1, backend + ': one unique canonical reply does not materialize the legacy history')
+        save([{ ...legacy[0]!, text: reply.text }, ...legacy.slice(-12)])
+        assert.equal(count(), 510)
+        assert.ok(!exec('SELECT 1 FROM assistant_messages WHERE id = ?', [legacy[0]!.id]).length)
+        assert.ok(exec('SELECT 1 FROM assistant_messages WHERE id = ?', [reply.id]).length)
     } finally { db.exec = exec }
 }
 

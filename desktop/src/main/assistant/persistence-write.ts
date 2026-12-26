@@ -1,7 +1,7 @@
 import { encodeApprovalScope } from './approval-persistence'
-import { decodeMessageBytes, messageBytesSql } from './persistence-message-fields'
+import { readAssistantMessageReplayDuplicateIds } from './persistence-message-replay'
 import {
-    logicalTimelineId, repairTimelineReferences, storedTimelineId, timelineInsertKeySql, timelineInsertKeyValues, timelineKeys, transferTimelineRows
+    repairTimelineReferences, storedTimelineId, timelineInsertKeySql, timelineInsertKeyValues, timelineKeys, transferTimelineRows
 } from './persistence-timeline-identity'
 import { readChatWorkContext } from '../../shared/assistant/work-context'
 import { reconcileAssistantPersistedRequestIdentity } from './persistence-request-identity'
@@ -22,7 +22,6 @@ import type {
     AssistantThread,
     FleetSnapshot
 } from '../../shared/assistant/contracts'
-import { findAssistantMessageReplayDuplicateIds, hasPlainReplayIdentity, isCanonicalProjectedMessage, MAX_MESSAGE_REPLAY_WINDOW_MS } from '../../shared/assistant/message-reconciliation'
 import {
     PERSISTENCE_VERSION,
     jsonStringify,
@@ -516,162 +515,6 @@ function deleteAssistantThreadRowsById(db: SqlDatabase, tableName: string, threa
         const placeholders = batch.map(() => '?').join(', ')
         db.run(`DELETE FROM ${tableName} WHERE thread_id = ? AND id IN (${placeholders})`, [threadId, ...batch])
     }
-}
-
-// When a burst fills a whole replay window, check the small set of local
-// bodies in SQLite. No ordinary match exists unless some other stored row
-// has the same bytes. Only the negative result is decisive. Attachments,
-// unsafe keys, aliases and any plausible match still use the full matcher.
-function noPlainReplayTargets(db: SqlDatabase, threadId: string, ids: string[]): boolean {
-    if (!ids.length || ids.length > 4) return false
-    const placeholders = ids.map(() => '?').join(', ')
-    const rows = db.exec(`
-        SELECT ${messageBytesSql('id')}, ${messageBytesSql('text')} FROM assistant_messages
-        WHERE thread_id = ? AND id IN (${placeholders}) AND length(CAST(text AS BLOB)) <= 65536
-    `, [threadId, ...ids])[0]?.values || []
-    if (rows.length !== ids.length) return false
-    try {
-        if (rows.some(([id, text]) => !ids.includes(decodeMessageBytes(id)) || !hasPlainReplayIdentity(decodeMessageBytes(text)))) return false
-    } catch {
-        return false
-    }
-    return !db.exec(`
-        SELECT 1 AS possible_replay FROM assistant_messages
-        WHERE thread_id = ? AND id NOT IN (${placeholders})
-          AND text IN (SELECT text FROM assistant_messages WHERE thread_id = ? AND id IN (${placeholders}))
-        LIMIT 1
-    `, [threadId, ...ids, threadId, ...ids]).length
-}
-
-// A partial snapshot can only opt into the original full scan, never exclude a row.
-function readReplayCandidates(db: SqlDatabase, threadId: string, loaded: readonly AssistantMessage[]): {
-    rowIds: number[]
-    expected: Set<string>
-} | null {
-    const recent = loaded.slice(-12)
-    if (recent.filter(message => typeof message.id !== 'string' || !isCanonicalProjectedMessage(message)).length >= 3) return null
-    const unusual = db.exec(`
-        SELECT id, created_at FROM assistant_messages
-        WHERE thread_id = ? AND id NOT GLOB 'assistant-message-*zyra-message:*'
-        ORDER BY created_at DESC LIMIT 33
-    `, [threadId])[0]?.values || []
-    if (unusual.length > 32 || unusual.some(([id]) =>
-        typeof id !== 'string' || normalizeAssistantMessageReferenceId(id) !== id)) return null
-
-    // Only desktop Zyra IDs bypass the alias check above. Bare legacy IDs
-    // can map to another key independently of both their body and timestamp.
-    const local = unusual.map(([id]) => String(id)).filter(id => !isCanonicalProjectedMessage({ id }))
-    const hint = unusual.find(([id]) => local[0] === id)
-    if (hint) {
-        const span = MAX_MESSAGE_REPLAY_WINDOW_MS
-        const bucketStart = Math.floor(Date.parse(String(hint[1])) / span) * span
-        const from = new Date(bucketStart - span)
-        const to = new Date(bucketStart + 2 * span)
-        if (!Number.isFinite(from.getTime()) || !Number.isFinite(to.getTime())) return null
-        if (db.exec(`
-            SELECT 1 FROM assistant_messages
-            WHERE thread_id = ? AND created_at >= ? AND created_at < ?
-            LIMIT 1 OFFSET 500
-        `, [threadId, from.toISOString(), to.toISOString()]).length) {
-            return noPlainReplayTargets(db, threadId, local) ? { rowIds: [], expected: new Set() } : null
-        }
-    }
-
-    // Native SQLite throws on oversized integers. REAL lets us reject them
-    // before binding. Decoded text IDs (e.g. a leading BOM) may not round-trip.
-    const keys = db.exec(`
-        SELECT CAST(rowid AS REAL), id, created_at FROM assistant_messages WHERE thread_id = ?
-    `, [threadId])[0]?.values || []
-    const seen = new Set<string>()
-    const windows = new Set<number>()
-    const bucket = (date: SqlValue) => Math.floor(Date.parse(String(date || '')) / MAX_MESSAGE_REPLAY_WINDOW_MS)
-    for (const [rowId, id, date] of keys) {
-        // Aliases and decoded ID collisions can affect matches at any distance.
-        if (!Number.isSafeInteger(rowId) || typeof id !== 'string') return null
-        if (seen.has(id) || normalizeAssistantMessageReferenceId(id) !== id) return null
-        seen.add(id)
-        const at = bucket(date)
-        if (!Number.isFinite(at)) return null
-        if (isCanonicalProjectedMessage({ id })) continue
-        windows.add(at - 1)
-        windows.add(at)
-        windows.add(at + 1)
-    }
-    const rowIds: number[] = []
-    const expected = new Set<string>()
-    // A match is at most one bucket away. Include every intervening user,
-    // even when their own text cannot match. Dense windows favor one scan.
-    if (windows.size) {
-        for (const [rowId, id, date] of keys) {
-            if (!windows.has(bucket(date))) continue
-            rowIds.push(Number(rowId))
-            expected.add(String(id))
-            if (rowIds.length > 500) return null
-        }
-    }
-    return { rowIds, expected }
-}
-
-function readAssistantMessageReplayDuplicateIds(db: SqlDatabase, thread: Pick<AssistantThread, 'id' | 'messages'>): string[] {
-    const candidates = readReplayCandidates(db, thread.id, thread.messages)
-    if (candidates?.rowIds.length === 0) return []
-    const read = (rowIds: number[] | null, exact = false) => db.exec(`
-        SELECT ${exact ? [
-            messageBytesSql('id'), messageBytesSql('role'), messageBytesSql('text'), messageBytesSql('created_at'),
-            messageBytesSql('turn_id'), 'streaming', messageBytesSql('phase')
-        ].join(', ') : 'id, role, text, created_at, turn_id, streaming, phase'}
-        FROM assistant_messages ${rowIds ? 'NOT INDEXED' : ''}
-        WHERE thread_id = ? ${rowIds ? `AND rowid IN (${rowIds.map(() => '?').join(', ')})` : ''}
-        ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, assistant_messages.id ASC
-    `, [thread.id, ...(rowIds || [])])[0]?.values || []
-    const match = (rows: SqlValue[][]) => findAssistantMessageReplayDuplicateIds(rows.map(row => ({
-        id: logicalTimelineId(thread.id, String(row[0] || '')),
-        role: String(row[1] || 'assistant') as AssistantMessage['role'],
-        text: String(row[2] || ''),
-        createdAt: String(row[3] || ''),
-        turnId: typeof row[4] === 'string' ? row[4] : null,
-        streaming: Number(row[5]) === 1,
-        phase: (row[6] || undefined) as AssistantMessage['phase']
-    })))
-    // The subset can prove there is nothing to remove. Always verify a
-    // positive result against the complete ordered thread in this transaction.
-    if (candidates) {
-        const subset = read(candidates.rowIds)
-        if (subset.length === candidates.rowIds.length &&
-            subset.every(([id]) => typeof id === 'string' && candidates.expected.delete(id)) &&
-            !match(subset).length) return []
-    } else if (!match(read(null)).length) return []
-    const rows = read(null, true)
-    // The speculative read may miss a match. Only byte-exact values may
-    // authorize deletion. A damaged record must not block unrelated saves.
-    for (const row of rows) {
-        if (!Array.isArray(row) || row.length !== 7) return []
-        try {
-            row[0] = decodeMessageBytes(row[0])
-            row[1] = decodeMessageBytes(row[1])
-            row[2] = decodeMessageBytes(row[2])
-            row[3] = decodeMessageBytes(row[3])
-            if (row[4] !== null) row[4] = decodeMessageBytes(row[4])
-            if (row[6] !== null) row[6] = decodeMessageBytes(row[6])
-        } catch {
-            return []
-        }
-    }
-    const ids = match(rows)
-    if (!ids.length) return []
-    // A decoder can truncate at NUL, strip a BOM or replace invalid UTF-8.
-    // Never rebind an ambiguous ID for an inferred deletion.
-    const seen = new Set<string>()
-    for (const [id] of rows) {
-        if (typeof id !== 'string' || !id || seen.has(id)) return []
-        seen.add(id)
-    }
-    if (db.exec(`
-        SELECT 1 FROM assistant_messages
-        WHERE thread_id = ? AND (instr(id, char(0)) OR unicode(id) = 65279)
-        LIMIT 1
-    `, [thread.id]).length) return []
-    return ids
 }
 
 function upsertTimelineRows<T>(

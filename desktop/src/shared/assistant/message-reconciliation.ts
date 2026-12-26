@@ -88,7 +88,7 @@ type ReplayMessage = Pick<AssistantMessage, 'id' | 'role' | 'text' | 'createdAt'
 type TimedMessage = { message: ReplayMessage; at: number }
 type ReplayIndex = Map<string, TimedMessage[]>
 
-export function areReplayTurnsCompatible(a: ReplayMessage, b: ReplayMessage): boolean {
+export function areReplayTurnsCompatible(a: Pick<ReplayMessage, 'turnId'>, b: Pick<ReplayMessage, 'turnId'>): boolean {
     if (!a.turnId || !b.turnId || a.turnId === b.turnId) return true
     // Hydration assigns shared-turn:<session>:<source> to both Pi and Zyra
     // transcripts. A live desktop or server turn does not have that ID yet.

@@ -101,7 +101,7 @@ function readSessionRecords(fd, size) {
     }
   }
   if (parts.length) consume(parts.length === 1 ? parts[0] : Buffer.concat(parts), true);
-  return { records, incompleteTail, damaged };
+  return { records, incompleteTail, damaged, needsNewline: parts.length > 0 };
 }
 function sessionAppendPrefix(fd, size) {
   if (!size || readChunk(fd, size - 1, 1)[0] === 10) return "";

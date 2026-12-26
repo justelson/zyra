@@ -18,6 +18,7 @@ export declare function readSessionRecords(fd: number, size: number): {
     records: Record<string, unknown>[];
     incompleteTail: boolean;
     damaged: boolean;
+    needsNewline: boolean;
 };
 /** Preserve a complete last row without sealing a writer's unfinished JSON or partial UTF-8. */
 export declare function sessionAppendPrefix(fd: number, size: number): string;

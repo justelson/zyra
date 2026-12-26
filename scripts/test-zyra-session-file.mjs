@@ -103,6 +103,45 @@ try {
   partial.appendMessage({ role: "user", content: "ready" });
   assert.equal(partial.getEntries()[2].parentId, entries[1].id);
 
+  // A second process starts a record before the final check or inside the write itself.
+  for (const hook of ["readSync", "writeFileSync"]) {
+    const original = fs[hook];
+    const fragment = secondRow.slice(0, -1);
+    writeFileSync(legacyFile, intact);
+    const writer = ZyraSessionManager.open(legacyFile, sessions);
+    let injected = false;
+    fs[hook] = (...args) => {
+      if (!injected) {
+        injected = true;
+        execFileSync(process.execPath, ["-e",
+          "require('node:fs').appendFileSync(process.argv[1], process.argv[2], { flush: true })",
+          legacyFile, fragment], { timeout: 15000 });
+      }
+      return original(...args);
+    };
+    syncBuiltinESMExports();
+    try {
+      assert.throws(() => writer.appendMessage({ role: "user", content: "local" }),
+        hook === "readSync" ? /changed before appending/ : /uncertain/);
+    } finally {
+      fs[hook] = original;
+      syncBuiltinESMExports();
+    }
+    assert.ok(injected);
+    const bytes = readFileSync(legacyFile, "utf8");
+    assert.ok(bytes.startsWith(intact + fragment));
+    if (hook === "readSync") {
+      assert.equal(bytes, intact + fragment);
+      assert.throws(() => writer.appendMessage({ role: "user", content: "wait" }), /incomplete/);
+      appendFileSync(legacyFile, "}");
+      writer.appendMessage({ role: "user", content: "resumed" });
+      assert.equal(writer.getEntries().at(-1).parentId, entries[1].id);
+    } else {
+      assert.equal(bytes.split('"local"').length - 1, 1, "never retry a possible write");
+      assert.deepEqual(writer.getEntries(), entries.slice(0, 1));
+    }
+  }
+
   // An append that lands while fsync runs must be visible on the warm manager.
   writeFileSync(legacyFile, intact);
   const active = ZyraSessionFileManager.open(legacyFile, sessions);
@@ -159,15 +198,23 @@ try {
   const reader = ZyraSessionFileManager.open(largeFile, sessions);
   const originalRead = fs.readFileSync;
   let rereads = 0;
+  let bytesRead = 0;
+  fs.readSync = (...args) => {
+    const count = readSync(...args);
+    bytesRead += count;
+    return count;
+  };
   fs.readFileSync = (...args) => { rereads++; return originalRead(...args); };
   syncBuiltinESMExports();
   try {
     writer.appendMessage({ role: "assistant", content: "first" });
     writer.appendMessage({ role: "user", content: "second" });
   } finally {
+    fs.readSync = readSync;
     fs.readFileSync = originalRead;
     syncBuiltinESMExports();
   }
+  assert.equal(bytesRead, 2, "only the final separator byte per warm append");
   assert.equal(rereads, 0, "unchanged transcripts must not be read in full at append");
   reader.appendMessage({ role: "assistant", content: "third" });
   const rows = readFileSync(largeFile, "utf8").trimEnd().split(/\r?\n/).map(line => JSON.parse(line));

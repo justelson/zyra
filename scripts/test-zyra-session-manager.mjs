@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import fs from "node:fs";
+import { execFileSync } from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 import { SessionManager as PiSessionManager } from "../src/runtime/engine/src/index.js";
 import { ZyraSessionManager } from "../src/agent-server/zyra-session-manager.mjs";
 
@@ -24,7 +27,50 @@ function assistantMessage(text) {
   };
 }
 
+function checkConcurrentParent(restored, choice) {
+  const initial = ZyraSessionManager.create(project, sessions);
+  const seed = initial.appendMessage(userMessage("seed"));
+  const file = initial.getSessionFile();
+  const active = restored ? ZyraSessionManager.open(file, sessions) : initial;
+  if (choice === "branch") active.branch(seed); // Explicit even when it is the current tip.
+  if (choice === "root") active.resetLeaf();
+
+  const { statSync } = fs;
+  let injected = false;
+  fs.statSync = (name, options) => {
+    const stats = statSync(name, options);
+    if (!injected && name === file && options?.bigint) {
+      injected = true;
+      // Commit a peer row after the outer manager sampled the old revision.
+      execFileSync(process.execPath, ["--input-type=module", "-e", [
+        "const { ZyraSessionManager } = await import(process.argv[1]);",
+        "ZyraSessionManager.open(process.argv[2]).appendMessage({ role: 'user', content: 'peer' });",
+      ].join("\n"), new URL("../src/agent-server/zyra-session-manager.mjs", import.meta.url).href, file], { timeout: 15000 });
+    }
+    return stats;
+  };
+  syncBuiltinESMExports();
+  try {
+    if (choice === "summary") active.branchWithSummary(seed, "summary", {}, false, {});
+    else active.appendMessage(userMessage("local"));
+  } finally {
+    fs.statSync = statSync;
+    syncBuiltinESMExports();
+  }
+  assert.ok(injected);
+  const reopened = ZyraSessionManager.open(file, sessions);
+  const rows = reopened.getEntries();
+  assert.equal(rows.length, 3);
+  assert.deepEqual(active.getEntries(), rows);
+  assert.equal(rows[2].parentId, choice === "follow" ? rows[1].id : choice === "root" ? null : seed);
+  assert.deepEqual(active.getBranch(), reopened.getBranch());
+  assert.equal(active.getBranch().length, choice === "follow" ? 3 : choice === "root" ? 1 : 2);
+}
+
 try {
+  for (const restored of [false, true]) {
+    for (const choice of ["follow", "branch", "root", "summary"]) checkConcurrentParent(restored, choice);
+  }
   const manager = ZyraSessionManager.create(project, sessions, { id: "zyra_session_manager_test" });
   const firstMessageId = manager.appendMessage(userMessage("first prompt"));
   manager.appendThinkingLevelChange("low");

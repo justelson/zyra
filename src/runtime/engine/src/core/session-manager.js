@@ -26,7 +26,7 @@ import {
   createCompactionSummaryMessage,
   createCustomMessage
 } from "./messages.js";
-import { InvalidSessionHeaderError, normalizeLegacySession, readSessionRecords, sessionAppendPrefix } from "./session-compat.js";
+import { InvalidSessionHeaderError, normalizeLegacySession, readSessionRecords } from "./session-compat.js";
 const CURRENT_SESSION_VERSION = 3;
 function createSessionId() {
   return uuidv7();
@@ -200,18 +200,30 @@ function parseSessionEntryLine(line) {
     return null;
   }
 }
-function loadEntriesFromFile(filePath) {
+function fileRevision(stats) {
+  return `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeNs}:${stats.ctimeNs}`;
+}
+function loadSessionSnapshot(filePath) {
   const resolvedFilePath = normalizePath(filePath);
-  if (!existsSync(resolvedFilePath)) return [];
+  if (!existsSync(resolvedFilePath)) return void 0;
   const fd = openSync(resolvedFilePath, "r");
   try {
-    return readSessionRecords(fd, fstatSync(fd).size).records;
+    const stats = fstatSync(fd, { bigint: true });
+    const { records, incompleteTail, needsNewline } = readSessionRecords(fd, Number(stats.size));
+    return {
+      entries: records,
+      revision: fileRevision(stats),
+      appendPrefix: incompleteTail ? null : needsNewline ? "\n" : ""
+    };
   } catch (error) {
-    if (error instanceof InvalidSessionHeaderError) return [];
+    if (error instanceof InvalidSessionHeaderError) return void 0;
     throw error;
   } finally {
     closeSync(fd);
   }
+}
+function loadEntriesFromFile(filePath) {
+  return loadSessionSnapshot(filePath)?.entries ?? [];
 }
 function parseSessionHeaderCandidate(line) {
   if (!line.trim()) return void 0;
@@ -425,12 +437,14 @@ class SessionManager {
   cwd;
   persist;
   flushed = false;
+  revision;
+  appendPrefix = "";
   fileEntries = [];
   byId = /* @__PURE__ */ new Map();
   labelsById = /* @__PURE__ */ new Map();
   labelTimestampsById = /* @__PURE__ */ new Map();
   leafId = null;
-  constructor(cwd, sessionDir, sessionFile, persist, newSessionOptions, preloadedFileEntries) {
+  constructor(cwd, sessionDir, sessionFile, persist, newSessionOptions, preloaded) {
     this.cwd = resolvePath(cwd);
     this.sessionDir = normalizePath(sessionDir);
     this.persist = persist;
@@ -438,7 +452,7 @@ class SessionManager {
       mkdirSync(this.sessionDir, { recursive: true });
     }
     if (sessionFile) {
-      this._setSessionFile(sessionFile, preloadedFileEntries);
+      this._setSessionFile(sessionFile, preloaded);
     } else {
       this.newSession(newSessionOptions);
     }
@@ -447,15 +461,15 @@ class SessionManager {
   setSessionFile(sessionFile) {
     this._setSessionFile(sessionFile);
   }
-  _setSessionFile(sessionFile, preloadedFileEntries) {
+  _setSessionFile(sessionFile, preloaded) {
     const explicitPath = resolvePath(sessionFile);
     if (!existsSync(explicitPath)) {
       this.newSession();
       this.sessionFile = explicitPath;
       return;
     }
-    const entries = preloadedFileEntries ?? loadEntriesFromFile(explicitPath);
-    if (entries.length === 0) {
+    const snapshot = preloaded ?? loadSessionSnapshot(explicitPath);
+    if (!snapshot?.entries.length) {
       if (statSync(explicitPath).size > 0) {
         throw new Error(`Session file is not a valid ${APP_NAME} session: ${explicitPath}`);
       }
@@ -464,15 +478,22 @@ class SessionManager {
         if (fstatSync(fd).size !== 0) throw new Error("Session file changed while opening.");
         this.newSession();
         this.sessionFile = explicitPath;
-        if (this.persist) writeFileSync(fd, `${JSON.stringify(this.fileEntries[0])}
-`);
+        if (this.persist) {
+          const header = `${JSON.stringify(this.fileEntries[0])}
+`;
+          writeFileSync(fd, header);
+          this._recordWrite(fd, BigInt(Buffer.byteLength(header)));
+        }
         this.flushed = true;
       } finally {
         closeSync(fd);
       }
       return;
     }
+    const { entries, revision, appendPrefix } = snapshot;
     migrateSessionEntries(entries);
+    this.revision = revision;
+    this.appendPrefix = appendPrefix;
     this.sessionFile = explicitPath;
     this.fileEntries = entries;
     this.sessionId = entries[0].id;
@@ -499,6 +520,8 @@ class SessionManager {
     this.labelTimestampsById.clear();
     this.leafId = null;
     this.flushed = false;
+    this.revision = void 0;
+    this.appendPrefix = "";
     if (this.persist) {
       const fileTimestamp = timestamp.replace(/[:.]/g, "-");
       this.sessionFile = join(this.getSessionDir(), `${fileTimestamp}_${this.sessionId}.jsonl`);
@@ -525,14 +548,23 @@ class SessionManager {
       }
     }
   }
+  _recordWrite(fd, expectedSize) {
+    const after = fstatSync(fd, { bigint: true });
+    this.revision = after.size === expectedSize ? fileRevision(after) : void 0;
+    this.appendPrefix = "";
+  }
   _writeNewFile() {
     if (!this.persist || !this.sessionFile) return;
     const fd = openSync(this.sessionFile, "wx");
     try {
+      let size = 0;
       for (const entry of this.fileEntries) {
-        writeFileSync(fd, `${JSON.stringify(entry)}
-`);
+        const line = `${JSON.stringify(entry)}
+`;
+        writeFileSync(fd, line);
+        size += Buffer.byteLength(line);
       }
+      this._recordWrite(fd, BigInt(size));
     } finally {
       closeSync(fd);
     }
@@ -566,11 +598,18 @@ class SessionManager {
     }
     const fd = openSync(this.sessionFile, constants.O_RDWR | constants.O_APPEND);
     try {
-      const size = fstatSync(fd).size;
-      if (!size) throw new Error("Session file was cleared while open.");
-      const prefix = sessionAppendPrefix(fd, size);
-      writeFileSync(fd, `${prefix}${JSON.stringify(entry)}
-`);
+      const line = `${JSON.stringify(entry)}
+`;
+      const before = fstatSync(fd, { bigint: true });
+      if (fileRevision(before) !== this.revision) {
+        throw new Error("Session file changed. Reload the session before appending.");
+      }
+      if (this.appendPrefix === null) {
+        throw new Error("Session file has an incomplete final record. Reload after the writer finishes.");
+      }
+      const payload = this.appendPrefix + line;
+      writeFileSync(fd, payload);
+      this._recordWrite(fd, before.size + BigInt(Buffer.byteLength(payload)));
     } finally {
       closeSync(fd);
     }
@@ -874,7 +913,6 @@ class SessionManager {
       throw new Error(`Entry ${branchFromId} not found`);
     }
     const fromId = this.leafId ?? "root";
-    this.leafId = branchFromId;
     const entry = {
       type: "branch_summary",
       id: generateId(this.byId),
@@ -946,13 +984,13 @@ class SessionManager {
       this.fileEntries = [header, ...pathWithoutLabels, ...labelEntries2];
       this.sessionId = newSessionId;
       this.sessionFile = newSessionFile;
+      this.flushed = false;
+      this.revision = void 0;
       this._buildIndex();
       const hasAssistant = this.fileEntries.some((e) => e.type === "message" && e.message.role === "assistant");
       if (hasAssistant) {
         this._writeNewFile();
         this.flushed = true;
-      } else {
-        this.flushed = false;
       }
       return newSessionFile;
     }
@@ -993,20 +1031,20 @@ class SessionManager {
   static open(path, sessionDir, cwdOverride) {
     const resolvedPath = resolvePath(path);
     let header = null;
-    let preloadedFileEntries;
+    let preloaded;
     if (cwdOverride === void 0 && existsSync(resolvedPath)) {
       try {
         header = readSessionHeader(resolvedPath);
       } catch (error) {
         if (!(error instanceof SessionHeaderScanLimitError)) throw error;
-        preloadedFileEntries = loadEntriesFromFile(resolvedPath);
-        const firstEntry = preloadedFileEntries[0];
+        preloaded = loadSessionSnapshot(resolvedPath);
+        const firstEntry = preloaded?.entries[0];
         header = firstEntry?.type === "session" ? firstEntry : null;
       }
     }
     const cwd = cwdOverride ?? (header ? getSessionHeaderCwd(header) : void 0) ?? process.cwd();
     const dir = sessionDir ? normalizePath(sessionDir) : resolve(resolvedPath, "..");
-    return new SessionManager(cwd, dir, resolvedPath, true, void 0, preloadedFileEntries);
+    return new SessionManager(cwd, dir, resolvedPath, true, void 0, preloaded);
   }
   /**
    * Continue the most recent session, or create new if none.

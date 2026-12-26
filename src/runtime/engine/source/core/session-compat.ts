@@ -121,7 +121,7 @@ export function readSessionRecords(fd: number, size: number) {
 		}
 	}
 	if (parts.length) consume(parts.length === 1 ? parts[0] : Buffer.concat(parts), true);
-	return { records, incompleteTail, damaged };
+	return { records, incompleteTail, damaged, needsNewline: parts.length > 0 };
 }
 
 /** Preserve a complete last row without sealing a writer's unfinished JSON or partial UTF-8. */

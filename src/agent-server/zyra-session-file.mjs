@@ -84,11 +84,15 @@ export class ZyraSessionFileManager {
       timestamp: new Date().toISOString(),
       message,
     };
-    return this.appendEntry(entry);
+    return this._appendEntry(entry, () => { entry.parentId = this.leafId; });
   }
 
   appendEntry(entry) {
-    this.refreshFromDisk();
+    return this._appendEntry(entry);
+  }
+
+  _appendEntry(entry, onRefresh) {
+    if (this.refreshFromDisk()) onRefresh?.();
     if (!entry || typeof entry !== "object" || typeof entry.id !== "string" || !entry.id) {
       throw new TypeError("A Zyra session entry with an ID is required.");
     }
@@ -186,10 +190,11 @@ function readSnapshot(file) {
 function appendRecords(file, expected, incompleteTail, rows) {
   if (incompleteTail) throw new Error("Zyra session file has an incomplete final record. Finish writing it before appending.");
   // Never recreate a removed session or truncate a concurrently created one.
-  const fd = openSync(file, expected === null ? "wx" : constants.O_RDWR | constants.O_APPEND, 0o600);
+  const create = expected === null ? constants.O_CREAT | constants.O_EXCL : 0;
+  const fd = openSync(file, constants.O_RDWR | constants.O_APPEND | create, 0o600);
   try {
     const before = fstatSync(fd, { bigint: true });
-    if (expected !== null && fileRevision(before) !== expected) {
+    if (expected === null ? before.size !== 0n : fileRevision(before) !== expected) {
       throw new Error("Zyra session file changed before appending. Reopen the chat and try again.");
     }
     // readSnapshot validated this revision's final row. A complete, unterminated
@@ -200,16 +205,38 @@ function appendRecords(file, expected, incompleteTail, rows) {
       if (readSync(fd, tail, 0, 1, Number(before.size) - 1) !== 1) throw new Error("Zyra session file changed before appending.");
       if (tail[0] !== 10) prefix = "\n";
     }
-    const payload = prefix + rows.map(row => JSON.stringify(row)).join("\n") + "\n";
-    writeFileSync(fd, payload, "utf8");
+    const payload = Buffer.from(prefix + rows.map(row => JSON.stringify(row)).join("\n") + "\n");
+    // Tail inspection and serialization can take time. Check the path again
+    // before writing, including on the first append to an exclusively created file.
+    if (getFileRevision(file) !== fileRevision(before)) {
+      throw new Error("Zyra session file changed before appending. Reopen the chat and try again.");
+    }
+    writeFileSync(fd, payload);
     fsyncSync(fd);
-    const after = fstatSync(fd, { bigint: true });
-    // A concurrent append may have landed during fsync. Invalidate the in-memory
-    // snapshot instead of marking unseen rows as already loaded.
-    return after.size === before.size + BigInt(Buffer.byteLength(payload)) ? fileRevision(after) : null;
+    const after = statSync(file, { bigint: true });
+    const end = before.size + BigInt(payload.length);
+    if (after.dev === before.dev && after.ino === before.ino) {
+      if (after.size === end) return fileRevision(after);
+      // A peer may have appended *after* our row during fsync. Only accept
+      // growth if our entire payload occupies its intended offset. Reload on
+      // the next access so the peer's rows are not hidden by our revision.
+      if (after.size > end && matchesAt(fd, Number(before.size), payload)) return null;
+    }
+    throw new Error("Zyra session append is uncertain. Reopen and inspect the chat before writing again.");
   } finally {
     closeSync(fd);
   }
+}
+
+function matchesAt(fd, offset, payload) {
+  const buffer = Buffer.allocUnsafe(Math.min(payload.length, 64 * 1024));
+  for (let pos = 0; pos < payload.length;) {
+    const length = Math.min(buffer.length, payload.length - pos);
+    const count = readSync(fd, buffer, 0, length, offset + pos);
+    if (!count || !buffer.subarray(0, count).equals(payload.subarray(pos, pos + count))) return false;
+    pos += count;
+  }
+  return true;
 }
 
 function getFileRevision(file) {

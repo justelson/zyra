@@ -4,6 +4,7 @@ import { type ImageContent, type Message, type TextContent, type Usage, uuidv7 }
 import { randomUUID } from "crypto";
 import {
 	appendFileSync,
+	type BigIntStats,
 	closeSync,
 	constants,
 	createReadStream,
@@ -29,7 +30,7 @@ import {
 	createCompactionSummaryMessage,
 	createCustomMessage,
 } from "./messages.ts";
-import { InvalidSessionHeaderError, normalizeLegacySession, readSessionRecords, sessionAppendPrefix } from "./session-compat.ts";
+import { InvalidSessionHeaderError, normalizeLegacySession, readSessionRecords } from "./session-compat.ts";
 
 export const CURRENT_SESSION_VERSION = 3;
 
@@ -452,19 +453,40 @@ function parseSessionEntryLine(line: string): FileEntry | null {
 	}
 }
 
-/** Exported for testing */
-export function loadEntriesFromFile(filePath: string): FileEntry[] {
+function fileRevision(stats: BigIntStats): string {
+	return `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeNs}:${stats.ctimeNs}`;
+}
+
+interface SessionSnapshot {
+	entries: FileEntry[];
+	revision: string;
+	appendPrefix: string | null;
+}
+
+function loadSessionSnapshot(filePath: string): SessionSnapshot | undefined {
 	const resolvedFilePath = normalizePath(filePath);
-	if (!existsSync(resolvedFilePath)) return [];
+	if (!existsSync(resolvedFilePath)) return undefined;
 	const fd = openSync(resolvedFilePath, "r");
 	try {
-		return readSessionRecords(fd, fstatSync(fd).size).records as unknown as FileEntry[];
+		// Bind the revision and separator to exactly the bytes we parse, even if a peer appends during the read.
+		const stats = fstatSync(fd, { bigint: true });
+		const { records, incompleteTail, needsNewline } = readSessionRecords(fd, Number(stats.size));
+		return {
+			entries: records as unknown as FileEntry[],
+			revision: fileRevision(stats),
+			appendPrefix: incompleteTail ? null : needsNewline ? "\n" : "",
+		};
 	} catch (error) {
-		if (error instanceof InvalidSessionHeaderError) return [];
+		if (error instanceof InvalidSessionHeaderError) return undefined;
 		throw error;
 	} finally {
 		closeSync(fd);
 	}
+}
+
+/** Exported for testing */
+export function loadEntriesFromFile(filePath: string): FileEntry[] {
+	return loadSessionSnapshot(filePath)?.entries ?? [];
 }
 
 /** Skip blank lines, stopping at the first nonblank record just like the full reader. */
@@ -766,6 +788,8 @@ export class SessionManager {
 	private cwd: string;
 	private persist: boolean;
 	private flushed: boolean = false;
+	private revision?: string;
+	private appendPrefix: string | null = "";
 	private fileEntries: FileEntry[] = [];
 	private byId: Map<string, SessionEntry> = new Map();
 	private labelsById: Map<string, string> = new Map();
@@ -778,7 +802,7 @@ export class SessionManager {
 		sessionFile: string | undefined,
 		persist: boolean,
 		newSessionOptions?: NewSessionOptions,
-		preloadedFileEntries?: FileEntry[],
+		preloaded?: SessionSnapshot,
 	) {
 		this.cwd = resolvePath(cwd);
 		this.sessionDir = normalizePath(sessionDir);
@@ -788,7 +812,7 @@ export class SessionManager {
 		}
 
 		if (sessionFile) {
-			this._setSessionFile(sessionFile, preloadedFileEntries);
+			this._setSessionFile(sessionFile, preloaded);
 		} else {
 			this.newSession(newSessionOptions);
 		}
@@ -799,15 +823,15 @@ export class SessionManager {
 		this._setSessionFile(sessionFile);
 	}
 
-	private _setSessionFile(sessionFile: string, preloadedFileEntries?: FileEntry[]): void {
+	private _setSessionFile(sessionFile: string, preloaded?: SessionSnapshot): void {
 		const explicitPath = resolvePath(sessionFile);
 		if (!existsSync(explicitPath)) {
 			this.newSession();
 			this.sessionFile = explicitPath;
 			return;
 		}
-		const entries = preloadedFileEntries ?? loadEntriesFromFile(explicitPath);
-		if (entries.length === 0) {
+		const snapshot = preloaded ?? loadSessionSnapshot(explicitPath);
+		if (!snapshot?.entries.length) {
 			// An invalid file must not become the target for later appends on a failed switch.
 			if (statSync(explicitPath).size > 0) {
 				throw new Error(`Session file is not a valid ${APP_NAME} session: ${explicitPath}`);
@@ -817,7 +841,11 @@ export class SessionManager {
 				if (fstatSync(fd).size !== 0) throw new Error("Session file changed while opening.");
 				this.newSession();
 				this.sessionFile = explicitPath;
-				if (this.persist) writeFileSync(fd, `${JSON.stringify(this.fileEntries[0])}\n`);
+				if (this.persist) {
+					const header = `${JSON.stringify(this.fileEntries[0])}\n`;
+					writeFileSync(fd, header);
+					this._recordWrite(fd, BigInt(Buffer.byteLength(header)));
+				}
 				this.flushed = true;
 			} finally {
 				closeSync(fd);
@@ -825,7 +853,10 @@ export class SessionManager {
 			return;
 		}
 
+		const { entries, revision, appendPrefix } = snapshot;
 		migrateSessionEntries(entries);
+		this.revision = revision;
+		this.appendPrefix = appendPrefix;
 		this.sessionFile = explicitPath;
 		this.fileEntries = entries;
 		this.sessionId = entries[0].id;
@@ -853,6 +884,8 @@ export class SessionManager {
 		this.labelTimestampsById.clear();
 		this.leafId = null;
 		this.flushed = false;
+		this.revision = undefined;
+		this.appendPrefix = "";
 
 		if (this.persist) {
 			const fileTimestamp = timestamp.replace(/[:.]/g, "-");
@@ -882,13 +915,24 @@ export class SessionManager {
 		}
 	}
 
+	private _recordWrite(fd: number, expectedSize: bigint): void {
+		const after = fstatSync(fd, { bigint: true });
+		// Never acknowledge unseen bytes if another append landed during our write.
+		this.revision = after.size === expectedSize ? fileRevision(after) : undefined;
+		this.appendPrefix = "";
+	}
+
 	private _writeNewFile(): void {
 		if (!this.persist || !this.sessionFile) return;
 		const fd = openSync(this.sessionFile, "wx");
 		try {
+			let size = 0;
 			for (const entry of this.fileEntries) {
-				writeFileSync(fd, `${JSON.stringify(entry)}\n`);
+				const line = `${JSON.stringify(entry)}\n`;
+				writeFileSync(fd, line);
+				size += Buffer.byteLength(line);
 			}
+			this._recordWrite(fd, BigInt(size));
 		} finally {
 			closeSync(fd);
 		}
@@ -931,10 +975,17 @@ export class SessionManager {
 		// Open without O_CREAT. An external removal must not leave a headerless file.
 		const fd = openSync(this.sessionFile, constants.O_RDWR | constants.O_APPEND);
 		try {
-			const size = fstatSync(fd).size;
-			if (!size) throw new Error("Session file was cleared while open.");
-			const prefix = sessionAppendPrefix(fd, size);
-			writeFileSync(fd, `${prefix}${JSON.stringify(entry)}\n`);
+			const line = `${JSON.stringify(entry)}\n`;
+			const before = fstatSync(fd, { bigint: true });
+			if (fileRevision(before) !== this.revision) {
+				throw new Error("Session file changed. Reload the session before appending.");
+			}
+			if (this.appendPrefix === null) {
+				throw new Error("Session file has an incomplete final record. Reload after the writer finishes.");
+			}
+			const payload = this.appendPrefix + line;
+			writeFileSync(fd, payload);
+			this._recordWrite(fd, before.size + BigInt(Buffer.byteLength(payload)));
 		} finally {
 			closeSync(fd);
 		}
@@ -1293,7 +1344,6 @@ export class SessionManager {
 			throw new Error(`Entry ${branchFromId} not found`);
 		}
 		const fromId = this.leafId ?? "root";
-		this.leafId = branchFromId;
 		const entry: BranchSummaryEntry = {
 			type: "branch_summary",
 			id: generateId(this.byId),
@@ -1377,6 +1427,8 @@ export class SessionManager {
 			this.fileEntries = [header, ...pathWithoutLabels, ...labelEntries];
 			this.sessionId = newSessionId;
 			this.sessionFile = newSessionFile;
+			this.flushed = false;
+			this.revision = undefined;
 			this._buildIndex();
 
 			// Only write the file now if it contains an assistant message.
@@ -1388,8 +1440,6 @@ export class SessionManager {
 			if (hasAssistant) {
 				this._writeNewFile();
 				this.flushed = true;
-			} else {
-				this.flushed = false;
 			}
 
 			return newSessionFile;
@@ -1435,7 +1485,7 @@ export class SessionManager {
 	static open(path: string, sessionDir?: string, cwdOverride?: string): SessionManager {
 		const resolvedPath = resolvePath(path);
 		let header: SessionHeader | null = null;
-		let preloadedFileEntries: FileEntry[] | undefined;
+		let preloaded: SessionSnapshot | undefined;
 		if (cwdOverride === undefined && existsSync(resolvedPath)) {
 			try {
 				header = readSessionHeader(resolvedPath);
@@ -1443,15 +1493,15 @@ export class SessionManager {
 				if (!(error instanceof SessionHeaderScanLimitError)) throw error;
 				// The bounded scan is only a discovery optimization. A full load remains
 				// authoritative for legacy files with very large headers or prefixes.
-				preloadedFileEntries = loadEntriesFromFile(resolvedPath);
-				const firstEntry = preloadedFileEntries[0];
+				preloaded = loadSessionSnapshot(resolvedPath);
+				const firstEntry = preloaded?.entries[0];
 				header = firstEntry?.type === "session" ? firstEntry : null;
 			}
 		}
 		const cwd = cwdOverride ?? (header ? getSessionHeaderCwd(header) : undefined) ?? process.cwd();
 		// If no sessionDir provided, derive from file's parent directory
 		const dir = sessionDir ? normalizePath(sessionDir) : resolve(resolvedPath, "..");
-		return new SessionManager(cwd, dir, resolvedPath, true, undefined, preloadedFileEntries);
+		return new SessionManager(cwd, dir, resolvedPath, true, undefined, preloaded);
 	}
 
 	/**

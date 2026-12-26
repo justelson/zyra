@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { appendFile, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -58,6 +60,11 @@ async function checkLegacyOpen(directory) {
   assert.deepEqual(reopened.getEntries(), [view[0]]);
   assert.equal(await readFile(broken, 'utf8'), prefix);
   await appendFile(broken, '","parentId":null}');
+  const completed = await readFile(broken);
+  assert.throws(() => reopened.appendCustomEntry('stale'), /reload|reopen/i);
+  assert.equal(reopened.getLeafId(), view[0].id);
+  assert.deepEqual(reopened.getEntries(), [view[0]]);
+  assert.deepEqual(await readFile(broken), completed);
   reopened.setSessionFile(broken);
   const resumed = reopened.appendCustomEntry('after-completion', {});
   assert.equal(SessionManager.open(broken, directory).getLeafId(), resumed);
@@ -95,14 +102,68 @@ async function checkLegacyOpen(directory) {
   assert.throws(() => longRow.appendCustomEntry('too-early'), /incomplete/);
   assert.deepEqual(await readFile(large), partial);
   await appendFile(large, Buffer.concat([Buffer.from([0x98, 0x80]), Buffer.from('"}')]));
+  await appendFile(large, '\n');
+  assert.throws(() => longRow.appendMessage({ role: 'user', content: 'retry' }), /reload|reopen/i);
+  assert.deepEqual(longRow.getEntries(), []);
   longRow.setSessionFile(large);
   assert.equal(longRow.getEntries()[0].data, '😀');
+  const afterSplit = longRow.appendCustomEntry('after-split');
+  assert.deepEqual(SessionManager.open(large, directory).getBranch().map(row => row.id), ['long', afterSplit]);
+}
+
+async function checkAppendConflicts(directory) {
+  const session = SessionManager.create(directory, directory);
+  const file = session.getSessionFile();
+  const user = session.appendMessage({ role: 'user', content: 'pending ✓' });
+  const assistant = { role: 'assistant', content: [] };
+  await assert.rejects(stat(file), { code: 'ENOENT' });
+  await writeFile(file, 'occupied', { flag: 'wx' });
+  assert.throws(() => session.appendMessage(assistant), { code: 'EEXIST' });
+  assert.equal(await readFile(file, 'utf8'), 'occupied');
+  assert.equal(session.getLeafId(), user);
+  await rm(file);
+  const reply = session.appendMessage(assistant);
+  const peer = SessionManager.open(file, directory);
+  assert.deepEqual(peer.getBranch().map(row => row.id), [user, reply]);
+  const label = peer.appendLabelChange(user, 'peer');
+  const before = await readFile(file);
+  assert.throws(() => session.branchWithSummary(user, 'stale'), /reload|reopen/i);
+  assert.equal(session.getLeafId(), reply);
+  session.resetLeaf();
+  assert.throws(() => session.appendLabelChange(user, 'local'), /reload|reopen/i);
+  assert.equal(session.getLeafId(), null);
+  assert.equal(session.getLabel(user), undefined);
+  assert.deepEqual(await readFile(file), before);
+
+  session.setSessionFile(file);
+  assert.equal(session.getLabel(user), 'peer');
+  const { readSync, readFileSync } = fs;
+  const unexpectedRead = () => assert.fail('Appending to an unchanged session reread the transcript');
+  let child, sibling, root;
+  try {
+    fs.readSync = fs.readFileSync = unexpectedRead;
+    syncBuiltinESMExports();
+    child = session.appendCustomEntry('child', '😀');
+    session.branch(user);
+    sibling = session.appendModelChange('fixture', 'fixture');
+    session.resetLeaf();
+    root = session.appendThinkingLevelChange('off');
+  } finally {
+    fs.readSync = readSync;
+    fs.readFileSync = readFileSync;
+    syncBuiltinESMExports();
+  }
+  const replay = SessionManager.open(file, directory);
+  assert.deepEqual(replay.getBranch(child).map(row => row.id), [user, reply, label, child]);
+  assert.deepEqual(replay.getBranch(sibling).map(row => row.id), [user, sibling]);
+  assert.deepEqual(replay.getBranch().map(row => row.id), [root]);
 }
 
 const directory = await mkdtemp(path.join(tmpdir(), 'zyra-owned-session-'));
 let session;
 try {
   await checkLegacyOpen(directory);
+  await checkAppendConflicts(directory);
   const model = { id: 'fixture', name: 'Fixture', provider: 'fixture', api: 'fixture', baseUrl: 'https://fixture.invalid', reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 8192, maxTokens: 1024 };
   const usage = { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
   const message = (content, stopReason = 'stop') => ({ role: 'assistant', content, api: model.api, provider: model.provider, model: model.id, usage, stopReason, timestamp: Date.now() });

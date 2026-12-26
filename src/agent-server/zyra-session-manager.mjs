@@ -10,6 +10,8 @@ export const CURRENT_SESSION_VERSION = 3;
 const SESSION_ID_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
 
 export class ZyraSessionManager {
+  #explicitLeaf = false;
+
   constructor(options = {}) {
     this.cwd = path.resolve(options.cwd || process.cwd());
     this.persist = options.persist === true;
@@ -127,6 +129,7 @@ export class ZyraSessionManager {
     this.labelsById.clear();
     this.labelTimestampsById.clear();
     this.leafId = null;
+    this.#explicitLeaf = false;
     this.flushed = false;
     if (this.persist) {
       const fileTimestamp = timestamp.replace(/[:.]/g, "-");
@@ -224,11 +227,13 @@ export class ZyraSessionManager {
   }
 
   getLeafId() {
+    this._refreshFromDisk();
     return this.leafId;
   }
 
   getLeafEntry() {
-    return this.leafId ? this.getEntry(this.leafId) : undefined;
+    this._refreshFromDisk();
+    return this.leafId ? this.byId.get(this.leafId) : undefined;
   }
 
   getEntry(id) {
@@ -302,17 +307,18 @@ export class ZyraSessionManager {
     this._refreshFromDisk();
     if (!this.byId.has(branchFromId)) throw new Error(`Entry ${branchFromId} not found`);
     this.leafId = branchFromId;
+    this.#explicitLeaf = true;
   }
 
   resetLeaf() {
     this.leafId = null;
+    this.#explicitLeaf = true;
   }
 
   branchWithSummary(branchFromId, summary, details, fromHook, usage) {
     this._refreshFromDisk();
     if (branchFromId !== null && !this.byId.has(branchFromId)) throw new Error(`Entry ${branchFromId} not found`);
     const fromId = this.leafId ?? "root";
-    this.leafId = branchFromId;
     return this._appendEntry({ type: "branch_summary", parentId: branchFromId, fromId, summary, details, fromHook, usage });
   }
 
@@ -383,7 +389,12 @@ export class ZyraSessionManager {
       timestamp: entryValues.timestamp ?? new Date().toISOString(),
     };
     if (this.byId.has(entry.id)) throw new Error(`Zyra session entry ${entry.id} already exists.`);
-    this.sessionFileManager?.appendEntry(entry);
+    this.sessionFileManager?._appendEntry(entry, () => {
+      // The file manager saw a newer revision after we chose a parent.
+      this._refreshFromDisk(true);
+      if (entryValues.parentId === undefined) entry.parentId = this.leafId;
+    });
+    this.#explicitLeaf = false;
     this.entries.push(entry);
     this.byId.set(entry.id, entry);
     this.leafId = entry.id;
@@ -401,20 +412,29 @@ export class ZyraSessionManager {
   }
 
   _loadFromFileManager() {
-    this.header = this.sessionFileManager.getHeader();
     this.entries = this.sessionFileManager.getEntries();
+    this.header = this.sessionFileManager.getHeader();
     this._buildIndex();
     this.flushed = true;
   }
 
-  _refreshFromDisk() {
-    if (!this.sessionFileManager?.refreshFromDisk()) return;
-    this.header = this.sessionFileManager.getHeader();
-    this.entries = this.sessionFileManager.getEntries();
-    this._buildIndex();
+  _refreshFromDisk(alreadyRefreshed = false) {
+    if (alreadyRefreshed || this.sessionFileManager?.refreshFromDisk()) {
+      // An explicit root is null. Only undefined follows the newest disk leaf.
+      const selected = this.#explicitLeaf ? this.leafId : undefined;
+      this._loadFromFileManager();
+      if (selected !== undefined) {
+        this.leafId = selected;
+        this.#explicitLeaf = true;
+      }
+    }
+    if (this.#explicitLeaf && this.leafId !== null && !this.byId.has(this.leafId)) {
+      throw new Error("Selected branch no longer exists.");
+    }
   }
 
   _buildIndex() {
+    this.#explicitLeaf = false;
     this.byId = new Map();
     this.labelsById = new Map();
     this.labelTimestampsById = new Map();

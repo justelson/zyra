@@ -188,6 +188,8 @@ export declare class SessionManager {
     private cwd;
     private persist;
     private flushed;
+    private revision?;
+    private appendPrefix;
     private fileEntries;
     private byId;
     private labelsById;
@@ -199,6 +201,7 @@ export declare class SessionManager {
     private _setSessionFile;
     newSession(options?: NewSessionOptions): string | undefined;
     private _buildIndex;
+    private _recordWrite;
     private _writeNewFile;
     isPersisted(): boolean;
     getCwd(): string;

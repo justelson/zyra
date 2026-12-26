@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import placeholderCatalog from "../../input-placeholders.json" with { type: "json" };
 import { stripSidebarBrowserContext } from "../../browser-context.mjs";
 import { readClipboardImage } from "../../clipboard-image.mjs";
 import { buildTerminalTheme } from "../../terminal-theme.mjs";
@@ -24,7 +25,7 @@ import {
 } from "../render-utils.mjs";
 
 const fallbackTheme = buildTerminalTheme();
-const inputPlaceholders = loadJson("../../input-placeholders.json", { placeholders: ["message..."] }).placeholders ?? ["message..."];
+const inputPlaceholders = Array.isArray(placeholderCatalog.placeholders) ? placeholderCatalog.placeholders : ["message..."];
 const firstInstallPlaceholder = "...noted, type it";
 const placeholderPreferenceFile = path.join(".zyra", "preferences.json");
 const placeholderFirstSeenKey = "placeholderFirstSeenAt";
@@ -1266,12 +1267,4 @@ function normalizeStarterRecommendations(items) {
       : { prompt: String(item?.prompt ?? item?.value ?? "").trim(), description: String(item?.description ?? item?.why ?? "").trim() })
     .filter((item) => item.prompt)
     .slice(0, 1);
-}
-
-function loadJson(path, fallback) {
-  try {
-    return JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8"));
-  } catch {
-    return fallback;
-  }
 }

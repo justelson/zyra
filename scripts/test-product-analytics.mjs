@@ -45,6 +45,8 @@ try {
   await testRendererOwnedEventReload();
   await testImmediateOptOut();
   await testOptOutDoesNotBlockOnQueueCleanup();
+  await testReenableAfterFailedQueueCleanup();
+  await testSharedConsentChangesDuringQueueCleanup();
   await testOptOutWhileCaptureWaitsForQueueLock();
   await testPersistedToggleAndRedactedStatus();
   await testSharedExplicitConsentAndCrossClientOptOut();
@@ -584,11 +586,67 @@ async function testOptOutDoesNotBlockOnQueueCleanup() {
   const status = await client.updateEnabled(false);
   assert.equal(status.enabled, false);
   assert.ok(performance.now() - startedAt < 500, "saved opt-out is not blocked by queue cleanup");
+  const enabling = client.updateEnabled(true);
   await rm(path.join(storageDirectory, "queue.lock"), { force: true });
-  await waitForFileRemoval(
-    path.join(storageDirectory, "queue.json"),
-    "background opt-out queue cleanup did not finish",
-  );
+  assert.equal((await enabling).enabled, true);
+  await assert.rejects(stat(path.join(storageDirectory, "queue.json")), { code: "ENOENT" }, "re-enable must wait for the old queue to be purged");
+}
+
+async function testReenableAfterFailedQueueCleanup() {
+  const storageDirectory = await temporaryDirectory("opt-out-cleanup-retry");
+  const configPath = path.join(storageDirectory, "config.json");
+  const queueLockPath = path.join(storageDirectory, "queue.lock");
+  await writeFile(configPath, JSON.stringify({ schemaVersion: 1, enabled: true, projectKey: VALID_KEY, host: "https://us.i.posthog.com" }));
+  const sent = [];
+  const client = createProductAnalytics(clientOptions(storageDirectory, {
+    env: {},
+    sleep: async () => { throw Object.assign(new Error("Simulated queue lock timeout"), { code: "LOCK_TIMEOUT" }); },
+    transport: async ({ payload }) => {
+      sent.push(...payload.batch.map((entry) => entry.properties.outcome));
+      return { ok: true, retryable: false };
+    },
+  }));
+  await client.initialize();
+  assert.equal(await client.capture("zyra_v1_cli", { action: "startup", outcome: "started" }), true);
+  await writeFile(queueLockPath, "held", "utf8");
+  try {
+    assert.equal((await client.updateEnabled(false)).enabled, false);
+    await assert.rejects(client.updateEnabled(true), { code: "LOCK_TIMEOUT" });
+    assert.equal(client.status().enabled, false);
+    assert.equal(JSON.parse(await readFile(configPath, "utf8")).enabled, false);
+    assert.deepEqual(sent, []);
+  } finally {
+    await rm(queueLockPath, { force: true });
+  }
+  assert.equal((await client.updateEnabled(true)).enabled, true);
+  assert.equal(await client.capture("zyra_v1_cli", { action: "startup", outcome: "completed" }), true);
+  assert.equal(await client.flush(), true);
+  assert.deepEqual(sent, ["completed"], "only events captured after re-enable may be sent");
+}
+
+async function testSharedConsentChangesDuringQueueCleanup() {
+  const storageDirectory = await temporaryDirectory("opt-out-shared-retry");
+  const preferencePath = path.join(storageDirectory, "consent.json");
+  const queueLockPath = path.join(storageDirectory, "queue.lock");
+  const writePreference = (enabled) => writeFile(preferencePath, JSON.stringify({ schemaVersion: 1, enabled }));
+  let revokeOnRetry = false;
+  const client = createProductAnalytics(clientOptions(storageDirectory, {
+    env: VALID_ENV,
+    preferencePath,
+    requireExplicitPreference: true,
+    sleep: async () => {
+      if (!revokeOnRetry) throw new Error("Simulated queue lock timeout");
+      await writePreference(false);
+      await rm(queueLockPath, { force: true });
+    },
+  }));
+  assert.equal((await client.updateEnabled(true)).enabled, true);
+  await writeFile(queueLockPath, "held", "utf8");
+  assert.equal((await client.updateEnabled(false)).enabled, false);
+  await writePreference(true);
+  revokeOnRetry = true;
+  assert.equal((await client.refreshStatus()).enabled, false, "a sibling's later opt-out during cleanup takes precedence");
+  await assert.rejects(stat(path.join(storageDirectory, "queue.json")), { code: "ENOENT" });
 }
 
 async function testOptOutWhileCaptureWaitsForQueueLock() {
@@ -647,14 +705,17 @@ async function testPersistedToggleAndRedactedStatus() {
     host: "https://eu.i.posthog.com",
   })}\n`, { encoding: "utf8", mode: 0o600 });
   let networkCalls = 0;
-  let scheduledTimers = 0;
-  let clearedTimers = 0;
+  const pendingTimers = new Set();
   const client = createProductAnalytics(clientOptions(storageDirectory, {
     env: {},
     autoFlush: true,
     batchSize: 20,
-    setTimer: (...args) => { scheduledTimers += 1; return setTimeout(...args); },
-    clearTimer: (timer) => { clearedTimers += 1; clearTimeout(timer); },
+    setTimer: (...args) => {
+      const timer = setTimeout(...args);
+      pendingTimers.add(timer);
+      return timer;
+    },
+    clearTimer: (timer) => { pendingTimers.delete(timer); clearTimeout(timer); },
     transport: async () => { networkCalls += 1; return { ok: true, retryable: false }; },
   }));
   await client.initialize();
@@ -667,13 +728,22 @@ async function testPersistedToggleAndRedactedStatus() {
   assert.equal(persisted.enabled, true);
   await client.capture("zyra_v1_cli", { action: "startup", outcome: "started" });
   assert.equal(client.status().queueSize, 1);
-  assert.equal(scheduledTimers, 1);
+  assert.equal(pendingTimers.size, 1);
   const stableIdentity = (await readFile(path.join(storageDirectory, "installation-id"), "utf8")).trim();
-  const disabled = await client.updateEnabled(false);
-  assert.equal(disabled.enabled, false);
-  assert.equal(disabled.queueSize, 0);
-  assert.ok(clearedTimers >= 1);
-  await assert.rejects(readFile(path.join(storageDirectory, "queue.json"), "utf8"));
+  // Force cleanup to outlive the toggle even on fast disks. Consent must take effect immediately.
+  const queueLockPath = path.join(storageDirectory, "queue.lock");
+  await writeFile(queueLockPath, "held", "utf8");
+  try {
+    const disabled = await client.updateEnabled(false);
+    assert.equal(disabled.enabled, false);
+    assert.equal(disabled.queueSize, 0);
+    assert.equal(pendingTimers.size, 0, "opt-out cancels the scheduled flush");
+    assert.equal(JSON.parse(await readFile(path.join(storageDirectory, "config.json"), "utf8")).enabled, false);
+    assert.equal(networkCalls, 0);
+  } finally {
+    await rm(queueLockPath, { force: true });
+  }
+  await waitForFileRemoval(path.join(storageDirectory, "queue.json"), "opt-out did not remove the persisted queue");
   assert.equal(await client.flush(), true);
   assert.equal(networkCalls, 0);
   const reenabled = await client.updateEnabled(true);

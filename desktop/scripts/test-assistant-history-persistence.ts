@@ -296,4 +296,69 @@ assert.equal(readAssistantTimelineProjectionRows(db, thread.id).pendingUserInput
 assert.equal(readAssistantPersistenceRecord(db).snapshot.sessions[0].threads[0].hasPendingUserInputs, false, 'Cold shell does not mistake async questions for blockers')
 
 db.close()
+
+// Snapshot recovery should not pull every prompt into JS just to keep a saved title.
+const catalog = new SQL.Database()
+initializeAssistantPersistenceSchema(catalog)
+replaceAssistantSnapshot(catalog, snapshot)
+const exec = catalog.exec.bind(catalog)
+let metaReads = 0
+const titleReads: number[] = []
+catalog.exec = (...args: Parameters<typeof exec>) => {
+    const result = exec(...args)
+    if (/\bFROM assistant_meta\b/i.test(args[0])) metaReads++
+    if (/assistant_messages\.text/i.test(args[0])) titleReads.push(result[0]?.values.length ?? 0)
+    return result
+}
+const named = readAssistantPersistenceRecord(catalog).snapshot
+assert.equal(named.sessions[0]?.title, session.title)
+assert.deepEqual(titleReads, [], 'all sessions already have titles')
+assert.equal(metaReads, 1, 'load all global and per-session metadata in one read')
+
+const legacyId = "Chat:One's:History"
+const legacyThreads = ['later-thread', 'earlier-thread'].map((id, i) => ({
+    ...thread, id, providerThreadId: id, activities: [],
+    messages: [
+        { ...oldMessage, id: 'blank-' + id, text: '\t\u00a0' },
+        { ...oldMessage, id: i ? 'choice-a' : 'choice-b', text: i ? '  First valid prompt  ' : 'Second prompt' }
+    ],
+}))
+const legacy = {
+    ...session, id: legacyId, title: ' NeW pLaYgRoUnD cHaT ', titleManuallySet: true,
+    activeThreadId: legacyThreads[0]!.id, threads: legacyThreads, threadIds: legacyThreads.map(entry => entry.id)
+}
+replaceAssistantSnapshot(catalog, { ...snapshot, sessions: [session, legacy] })
+catalog.run('UPDATE assistant_meta SET key = ? WHERE key = ?', ['MANUALtitle:' + legacyId, 'manualTitle:' + legacyId])
+const origin = { canonicalChatId: 'parent', entryId: 'entry', createdAt }
+const work = { folderPath: null, kind: 'research', updatedAt: createdAt }
+for (const [key, value] of [
+    ['forkOrigin:' + legacyId, JSON.stringify(origin)], ['WORKcontext:' + legacyId, JSON.stringify(work)],
+    ['playgroundRootPath', 'saved-root'], ['PlaygroundRootPath', 'wrong-case'], ['workContext:' + session.id, '{broken']
+]) catalog.run('INSERT OR REPLACE INTO assistant_meta (key, value) VALUES (?, ?)', [key!, value!])
+titleReads.length = 0
+const mixed = readAssistantPersistenceRecord(catalog).snapshot
+const recovered = mixed.sessions.find(row => row.id === legacyId)!
+assert.equal(recovered.title, 'First valid prompt', 'skip blank rows, then break creation-time ties by ID across threads')
+assert.equal(recovered.titleManuallySet, true)
+assert.equal(recovered.settlementManual, true)
+assert.deepEqual(recovered.forkOrigin, origin)
+assert.deepEqual(recovered.workContext, work)
+assert.equal(mixed.playground.rootPath, 'saved-root')
+assert.equal(mixed.sessions.find(row => row.id === session.id)?.workContext, undefined)
+assert.deepEqual(titleReads, [4], 'only the default-titled session loads its prompts')
+
+// Legacy databases can contain more default titles than a portable bind list.
+for (let i = 2; i <= 501; i++) {
+    catalog.run('INSERT INTO assistant_sessions (id,title,project_path,archived,created_at,updated_at) VALUES (?,?,?,0,?,?)',
+        ['draft-' + i, i % 2 ? 'New Chat' : 'New Session', session.projectPath!, createdAt, createdAt])
+    if (i === 500 || i === 501) {
+        titleReads.length = 0
+        const large = readAssistantPersistenceRecord(catalog).snapshot
+        assert.equal(large.sessions.length, i + 1)
+        assert.equal(large.sessions.find(row => row.id === legacyId)?.title, 'First valid prompt')
+        assert.equal(large.sessions.find(row => row.id === session.id)?.title, session.title)
+        assert.deepEqual(titleReads, [i === 500 ? 4 : 5], 'a single fallback read replaces an oversized bind list')
+    }
+}
+catalog.close()
 console.log('Assistant history persistence contract: ok')

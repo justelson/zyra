@@ -2,7 +2,7 @@ import { stripSidebarBrowserContext } from "../browser-context.mjs";
 import { getAgentConversationKind } from '../agents/contracts.mjs';
 import { mobileHistoryStart } from './mobile-history-window.mjs';
 import { normalizeChatModel } from './chat-model.mjs';
-import { mkdirSync, readFileSync, writeFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, statSync } from "node:fs";
 import { replaceFileWithRetry } from '../file-replacement.mjs';
 import path from "node:path";
 import { getProjectSessionsDir } from "../project-paths.mjs";
@@ -33,6 +33,7 @@ export class CanonicalChatCatalog {
     this.loadSessionManager = options.loadSessionManager || null;
     this.index = options.index || new CanonicalChatIndex(options);
     this.record = readCatalog(this.paths.catalogFile);
+    this.catalogWritePending = false;
     this.legacyAgentKinds = new Map();
     this.aliasesByChat = groupAliases(this.record.aliases);
     this.workContextUpdates = new Map();
@@ -61,12 +62,20 @@ export class CanonicalChatCatalog {
     const aliases = [input.localThreadId, ...(Array.isArray(input.aliases) ? input.aliases : [])]
       .map((value) => String(value || "").trim())
       .filter(Boolean);
+    const previous = this.record.surfaces[canonicalChatId];
+    const surfaces = new Set(Array.isArray(previous) ? previous : []);
+    if (input.surface) surfaces.add(String(input.surface).slice(0, 64));
+    const next = [...surfaces].slice(-8);
+    // A reconnect should only pay for new catalog data. Check the stored
+    // aliases directly so a first explicit self-alias is still persisted.
+    if (!this.catalogWritePending && Array.isArray(previous)
+      && previous.length === next.length && previous.every((value, i) => value === next[i])
+      && aliases.every(alias => this.record.aliases[alias] === canonicalChatId)
+      && existsSync(this.paths.catalogFile)) return;
     for (const alias of aliases) {
       this.record.aliases[alias] = canonicalChatId;
     }
-    const surfaces = this.record.surfaces[canonicalChatId] || [];
-    if (input.surface) surfaces.push(String(input.surface).slice(0, 64));
-    this.record.surfaces[canonicalChatId] = [...new Set(surfaces)].slice(-8);
+    this.record.surfaces[canonicalChatId] = next;
     trimRecord(this.record);
     this.aliasesByChat = groupAliases(this.record.aliases);
     this.persist();
@@ -384,8 +393,12 @@ export class CanonicalChatCatalog {
   }
 
   persist() {
+    // If replacement throws, memory can be ahead of the durable mapping.
+    // A retry of the same attachment must still reach the writer.
+    this.catalogWritePending = true;
     trimRecord(this.record);
     writeCatalog(this.paths.catalogFile, this.record);
+    this.catalogWritePending = false;
   }
 }
 

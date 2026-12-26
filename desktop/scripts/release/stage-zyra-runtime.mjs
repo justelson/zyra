@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process'
-import { chmod, copyFile, lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { copyRuntimeTree } from './runtime-source-copy.mjs'
 import {
     buildRuntimeManifest,
     getRuntimeSourceDirectories,
@@ -29,25 +30,6 @@ function parseArgs(argv) {
         if (value.startsWith('--output=')) result.output = value.slice('--output='.length)
     }
     return result
-}
-
-async function copyTree(sourceRoot, targetRoot, relativePath) {
-    const source = path.join(sourceRoot, relativePath)
-    const target = path.join(targetRoot, relativePath)
-    const sourceStats = await lstat(source)
-    if (sourceStats.isSymbolicLink()) throw new Error(`Runtime source symlinks are not supported: ${relativePath}`)
-    if (sourceStats.isDirectory()) {
-        await mkdir(target, { recursive: true })
-        const entries = await readdir(source, { withFileTypes: true })
-        for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
-            await copyTree(sourceRoot, targetRoot, path.join(relativePath, entry.name))
-        }
-        return
-    }
-    if (!sourceStats.isFile()) throw new Error(`Unsupported runtime source entry: ${relativePath}`)
-    await mkdir(path.dirname(target), { recursive: true })
-    await copyFile(source, target)
-    await chmod(target, sourceStats.mode & 0o777)
 }
 
 function run(executable, args, cwd) {
@@ -80,10 +62,10 @@ await mkdir(temporaryOutput, { recursive: true })
 try {
     const sourceDirectories = await getRuntimeSourceDirectories(repositoryRoot)
     for (const directory of sourceDirectories) {
-        await copyTree(repositoryRoot, temporaryOutput, directory)
+        await copyRuntimeTree(repositoryRoot, temporaryOutput, directory)
     }
     for (const metadataFile of RUNTIME_METADATA_FILES) {
-        await copyTree(repositoryRoot, temporaryOutput, metadataFile)
+        await copyRuntimeTree(repositoryRoot, temporaryOutput, metadataFile)
     }
 
     const manifest = await buildRuntimeManifest(temporaryOutput)

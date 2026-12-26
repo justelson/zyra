@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, mkdir, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, realpath, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { ModelRuntime } from '../src/runtime/engine/src/core/model-runtime.js';
@@ -19,7 +19,8 @@ import { resolveThreadStartSettings, threadStartOptions } from '../src/threads/s
 import { threadMessageReceipt, deliverThreadMessage } from '../src/threads/delivery.mjs';
 import { ThreadBridgeClient } from '../src/threads/bridge-client.mjs';
 
-const directory = await mkdtemp(path.join(os.tmpdir(), 'zyra-thread-collaboration-'));
+// Match the child session's canonical path even when Windows TEMP uses an 8.3 alias.
+const directory = await mkdtemp(path.join(await realpath(os.tmpdir()), 'zyra-thread-collaboration-'));
 const project = path.join(directory, 'project');
 await mkdir(project);
 const client = { clientId: 'fixture-desktop', surface: 'desktop', attachedSessionIds: new Set() };
@@ -132,7 +133,10 @@ try {
   assert.equal(fleet.status(configured.agentRunId).effort, 'high');
   assert.equal(fleet.status(configured.agentRunId).conversationKind, 'thread', 'thread:start preserves explicit conversation intent in the real fleet');
   const configuredChat = await server.catalog.find(fleet.status(configured.agentRunId).providerSessionId, { project });
-  assert.equal(configuredChat.agentConversationKind, 'thread', 'The actual child transcript is indexed only as an independent conversation');
+  assert.ok(configuredChat, 'The child transcript is indexed in the owning project');
+  assert.equal(configuredChat.agentConversationKind, 'thread', 'The child transcript is indexed as a conversation');
+  assert.equal(configuredChat.agentThread, true);
+  assert.equal(configuredChat.agentRunId, configured.agentRunId, 'The indexed thread remains linked to the owning fleet run');
   assert.equal(configuredChat.agentCreatedBy, owner.sessionKey, 'Conversation visibility retains owned-child provenance');
   assert.equal(fleet.status(configured.agentRunId).selectedModel, `${model.provider}/${model.id}`);
   assert.equal(configured.configuration.permissionMode, 'read-only');

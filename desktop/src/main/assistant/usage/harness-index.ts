@@ -39,6 +39,7 @@ async function tailHash(path: string, offset: number) {
 export class HarnessIndex {
     readonly sources = new Map<UsageHarness, UsageSource>()
     private cache: Record<string, CachedFile> = {}
+    private cacheDirty = true
     private loaded = false
     private databaseRecords: Record<string, UsageEntry> = {}
     private databaseStamp = ''
@@ -46,7 +47,13 @@ export class HarnessIndex {
     async load() {
         if (this.loaded) return
         this.loaded = true
-        try { const saved = JSON.parse(await readFile(this.cachePath,'utf8')); if (saved.version === 4) this.cache = saved.files || {} } catch { /* A cache is disposable; original logs remain authoritative. */ }
+        try {
+            const saved = JSON.parse(await readFile(this.cachePath,'utf8'))
+            if (saved.version === 4 && saved.files && typeof saved.files === 'object' && !Array.isArray(saved.files)) {
+                this.cache = saved.files
+                this.cacheDirty = false
+            }
+        } catch { /* A cache is disposable; original logs remain authoritative. */ }
     }
     records(): UsageEntry[] {
         const records: Record<string, UsageEntry> = {}
@@ -80,13 +87,24 @@ export class HarnessIndex {
         }
         // Retain stale counters for a failed source, but remove files actually deleted from a healthy source.
         for (const [path,file] of Object.entries(this.cache)) {
+            if (seen.has(path)) continue
             const harness = Object.values(file.records)[0]?.harness
-            if (!seen.has(path) && (!harness || this.sources.get(harness)?.state !== 'error')) delete this.cache[path]
+            if (harness && this.sources.get(harness)?.state === 'error') continue
+            delete this.cache[path]
+            this.cacheDirty = true
         }
-        await mkdir(dirname(this.cachePath),{recursive:true})
-        const temporary = this.cachePath + '.tmp'
-        await writeFile(temporary,JSON.stringify({version:4,files:this.cache}),{mode:0o600})
-        await rename(temporary,this.cachePath)
+        // Refresh source status every scan, but persist only changed transcript counters.
+        if (!this.cacheDirty && (await stat(this.cachePath).catch(() => null))?.isFile()) return
+        this.cacheDirty = false
+        try {
+            await mkdir(dirname(this.cachePath),{recursive:true})
+            const temporary = this.cachePath + '.tmp'
+            await writeFile(temporary,JSON.stringify({version:4,files:this.cache}),{mode:0o600})
+            await rename(temporary,this.cachePath)
+        } catch (error) {
+            this.cacheDirty = true
+            throw error
+        }
     }
     private async scanFile(path: string, harness: UsageHarness) {
         const info = await stat(path), previous = this.cache[path]
@@ -145,6 +163,7 @@ export class HarnessIndex {
         // available for deduplication. Publish after all fallible stream/hash reads.
         if (append) cached.records = Object.assign(previous.records, cached.records)
         this.cache[path] = cached
+        this.cacheDirty = true
     }
     private async scanDatabase(path: string) {
         const main = await stat(path), wal = await stat(path+'-wal').catch(() => null)

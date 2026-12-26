@@ -5,12 +5,13 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-// Real attachSession branch, empty post-restart owner map; only provider connect is simulated.
+// A legacy fleet transcript has an owner and a run. An independent side chat has no run.
 const calls = [];
-const child = {canonicalChatId:'child-session', agentCreatedBy:'parent-session', agentConversationKind:'thread', project:'/fixture'};
+const child = {canonicalChatId:'child-session', agentCreatedBy:'parent-session', agentConversationKind:'thread',
+  agentThread:true, agentRunId:'child-run', project:'/fixture'};
 const parent = {canonicalChatId:'parent-session', project:'/fixture'};
 const owner = {connectedResult:{project:'/fixture',cwd:'/fixture'}, detach(client){calls.push(['detach-owner',client.clientId]);}};
-const agent = {providerSessionId:'child-session',cwd:'/fixture/child'};
+const agent = {providerSessionId:'child-session',agentRunId:child.agentRunId,cwd:'/fixture/child'};
 const view = {sessionKey:'child-session',async connect(input){calls.push(['connect-child',input]);return {threadId:'child-session'};},attach(client){calls.push(['attach-child',client.clientId]);}};
 const client = {surface:'desktop',clientId:'client-1'};
 const server = Object.assign(Object.create(ZyraAgentServer.prototype), {
@@ -75,4 +76,4 @@ try {
   childSession.dispose('fixture cleanup');rootSession.dispose('fixture cleanup');
   rmSync(temporary,{recursive:true,force:true,maxRetries:5,retryDelay:100});
 }
-console.log('Actual independent conversation attach: post-restart owner restore, client detach, original read-only scope, child routing, worker/deleted-owner rejection: passed');
+console.log('Fleet-owned conversation attach: post-restart owner restore, client detach, original read-only scope, child routing, worker/deleted-owner rejection: passed');

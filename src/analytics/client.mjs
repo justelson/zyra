@@ -71,6 +71,7 @@ export class ProductAnalyticsClient {
     this.queue = [];
     this.initializationPromise = null;
     this.operationQueue = Promise.resolve();
+    this.optOutCleanup = null;
     this.flushTimer = null;
     this.closed = false;
     this.acceptingCaptures = true;
@@ -117,6 +118,11 @@ export class ProductAnalyticsClient {
     return this.runExclusive(async () => {
       await this.initialize();
       if (this.config.enabledSource === "environment") return this.status();
+      if (this.optOutCleanup) {
+        const generation = this.cancellationGeneration;
+        await this.finishOptOutCleanup();
+        if (generation !== this.cancellationGeneration) return this.status();
+      }
       const persisted = await this.readPersistedConfigForUpdate();
       const next = { ...(isRecord(persisted) ? persisted : {}), schemaVersion: CONFIG_SCHEMA_VERSION, enabled: true };
       const proposed = resolveAnalyticsConfig({ env: this.configurationEnvironment(), persisted: next });
@@ -153,7 +159,12 @@ export class ProductAnalyticsClient {
       if (this.preferencePath === this.configPath) throw error;
       // The shared preference is authoritative. A later startup repairs local state.
     }
-    const queueCleanup = this.clearInactiveQueue({ forceLock: true }).catch(() => undefined);
+    // Opt-out returns promptly, but a later opt-in must not reuse the old queue
+    // or let a delayed purge delete newly authorized events.
+    const queueCleanup = Promise.resolve(this.optOutCleanup)
+      .then(() => this.clearInactiveQueue({ forceLock: true }))
+      .then(() => true, () => false);
+    this.optOutCleanup = queueCleanup;
     let cleanupTimer = null;
     await Promise.race([
       queueCleanup,
@@ -164,6 +175,12 @@ export class ProductAnalyticsClient {
     ]);
     if (cleanupTimer) this.clearTimer(cleanupTimer);
     return this.status();
+  }
+
+  async finishOptOutCleanup() {
+    const cleanup = this.optOutCleanup;
+    if (!(await cleanup)) await this.clearInactiveQueue({ forceLock: true });
+    if (this.optOutCleanup === cleanup) this.optOutCleanup = null;
   }
 
   configurationEnvironment() {
@@ -297,6 +314,14 @@ export class ProductAnalyticsClient {
     const next = persistedConfig.invalid
       ? disabledConfig("config_invalid", "persisted")
       : resolveAnalyticsConfig({ env: this.configurationEnvironment(), persisted: persistedConfig.value });
+    if (next.active && this.optOutCleanup) {
+      // A capture already holding the lock must yield it to the pending purge.
+      if (queueLockHeld) return;
+      await this.finishOptOutCleanup();
+      if (refreshGeneration !== this.cancellationGeneration) return;
+      // A sibling may have withdrawn consent again while we waited for disk.
+      return this.refreshPersistedConfiguration({ force: true });
+    }
     this.config = next;
     if (!next.active) {
       this.cancellationGeneration += 1;

@@ -125,8 +125,8 @@ export function persistAssistantEvent(db: SqlDatabase, event: AssistantDomainEve
                 }
                 break
             case 'thread.updated': {
+                if (session && !syncAssistantSessionPersistence(db, session)) break
                 if (thread) {
-                    if (session && !syncAssistantSessionPersistence(db, session)) break
                     upsertAssistantThreadSummary(db, thread.sessionId, thread.thread)
                     const patch = (event.payload['patch'] as Record<string, unknown> | undefined) || {}
                     const readRemovedIds = (key: string) => Array.isArray(event.payload[key])
@@ -167,7 +167,6 @@ export function persistAssistantEvent(db: SqlDatabase, event: AssistantDomainEve
                         upsertAssistantTurn(db, thread.thread.id, thread.thread.model, thread.thread.latestTurn)
                     }
                 }
-                if (session) syncAssistantSessionPersistence(db, session)
                 break
             }
             case 'thread.message.user':
@@ -285,16 +284,29 @@ export function replaceAssistantSnapshot(db: SqlDatabase, snapshot: AssistantSna
     })
 }
 
+const UPDATE_CHANGED_META = `
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value
+    WHERE assistant_meta.value IS NOT excluded.value
+`
+
 export function persistAssistantSnapshotMeta(db: SqlDatabase, snapshot: AssistantSnapshot): void {
-    upsertAssistantMeta(db, 'persistenceVersion', String(PERSISTENCE_VERSION))
-    upsertAssistantMeta(db, 'snapshotSequence', String(snapshot.snapshotSequence))
-    upsertAssistantMeta(db, 'updatedAt', snapshot.updatedAt)
-    upsertAssistantMeta(db, 'selectedSessionId', snapshot.selectedSessionId || '')
-    upsertAssistantMeta(db, 'knownModels', jsonStringify(snapshot.knownModels))
+    // Keep the checkpoint atomic even when metadata is saved outside an event transaction.
+    db.run(`
+        INSERT INTO assistant_meta (key, value) VALUES
+            ('persistenceVersion', ?), ('snapshotSequence', ?), ('updatedAt', ?),
+            ('selectedSessionId', ?), ('knownModels', ?)
+        ${UPDATE_CHANGED_META}
+    `, [
+        String(PERSISTENCE_VERSION),
+        String(snapshot.snapshotSequence),
+        snapshot.updatedAt,
+        snapshot.selectedSessionId || '',
+        jsonStringify(snapshot.knownModels)
+    ])
 }
 
 export function upsertAssistantMeta(db: SqlDatabase, key: string, value: string): void {
-    db.run('INSERT OR REPLACE INTO assistant_meta (key, value) VALUES (?, ?)', [key, value])
+    db.run(`INSERT INTO assistant_meta (key, value) VALUES (?, ?) ${UPDATE_CHANGED_META}`, [key, value])
 }
 
 function syncAssistantSessionPersistence(db: SqlDatabase, session: AssistantSession): boolean {

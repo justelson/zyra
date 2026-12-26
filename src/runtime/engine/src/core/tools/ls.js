@@ -17,6 +17,7 @@ const lsToolSystemPromptContribution = {
   guidelines: []
 };
 const DEFAULT_LIMIT = 500;
+const LOCAL_STAT_BATCH_SIZE = 16;
 const defaultLsOperations = {
   exists: pathExists,
   stat: fsStat,
@@ -81,11 +82,13 @@ function createLsToolDefinition(cwd, options) {
               reject(new Error(`Path not found: ${dirPath}`));
               return;
             }
+            if (signal?.aborted) return;
             const stat = await ops.stat(dirPath);
             if (!stat.isDirectory()) {
               reject(new Error(`Not a directory: ${dirPath}`));
               return;
             }
+            if (signal?.aborted) return;
             let entries;
             try {
               entries = await ops.readdir(dirPath);
@@ -93,25 +96,33 @@ function createLsToolDefinition(cwd, options) {
               reject(new Error(`Cannot read directory: ${e.message}`));
               return;
             }
+            if (signal?.aborted) return;
             entries.sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+            const batchSize = ops === defaultLsOperations ? LOCAL_STAT_BATCH_SIZE : 1;
             const results = [];
             let entryLimitReached = false;
-            for (const entry of entries) {
+            for (let index = 0; index < entries.length; ) {
               if (results.length >= effectiveLimit) {
                 entryLimitReached = true;
                 break;
               }
-              const fullPath = nodePath.join(dirPath, entry);
-              let suffix = "";
-              try {
-                const entryStat = await ops.stat(fullPath);
-                if (entryStat.isDirectory()) suffix = "/";
-              } catch {
-                continue;
-              }
-              results.push(entry + suffix);
+              const count = Math.min(batchSize, Math.ceil(effectiveLimit - results.length)) || 1;
+              const batch = entries.slice(index, index + count);
+              index += batch.length;
+              const formatted = await Promise.all(
+                batch.map(async (entry) => {
+                  const fullPath = nodePath.join(dirPath, entry);
+                  try {
+                    const entryStat = await ops.stat(fullPath);
+                    return entryStat.isDirectory() ? entry + "/" : entry;
+                  } catch {
+                    return void 0;
+                  }
+                })
+              );
+              if (signal?.aborted) return;
+              for (const entry of formatted) if (entry !== void 0) results.push(entry);
             }
-            signal?.removeEventListener("abort", onAbort);
             if (results.length === 0) {
               resolve({ content: [{ type: "text", text: "(empty directory)" }], details: void 0 });
               return;
@@ -139,8 +150,9 @@ function createLsToolDefinition(cwd, options) {
               details: Object.keys(details).length > 0 ? details : void 0
             });
           } catch (e) {
-            signal?.removeEventListener("abort", onAbort);
             reject(e);
+          } finally {
+            signal?.removeEventListener("abort", onAbort);
           }
         })();
       });

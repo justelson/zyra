@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { readFile, readdir, lstat, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
+import { mapReleaseWork, runtimeFileConcurrency } from './resource-work.mjs'
 
 export const RUNTIME_SOURCE_DIRECTORIES = Object.freeze(['src', 'analytics', 'prompts', 'skills', 'agents', 'workflows', 'bin'])
 export const RUNTIME_OPTIONAL_DIRECTORIES = Object.freeze(['commands', 'themes'])
@@ -100,31 +101,24 @@ export async function getRuntimeSourceDirectories(root) {
     return [...RUNTIME_SOURCE_DIRECTORIES, ...optional]
 }
 
-export async function buildRuntimeManifest(runtimeRoot) {
+export async function buildRuntimeManifest(runtimeRoot, concurrency = runtimeFileConcurrency()) {
     const packageJson = JSON.parse(await readFile(path.join(runtimeRoot, 'package.json'), 'utf8'))
     const packageLock = JSON.parse(await readFile(path.join(runtimeRoot, 'package-lock.json'), 'utf8'))
     const sourceDirectories = await getRuntimeSourceDirectories(runtimeRoot)
-    const sourceFiles = []
+    const paths = []
     for (const directory of sourceDirectories) {
-        for (const relativePath of await listFiles(runtimeRoot, directory)) {
-            const absolutePath = path.join(runtimeRoot, ...relativePath.split('/'))
-            const stats = await lstat(absolutePath)
-            sourceFiles.push({
-                path: relativePath,
-                size: stats.size,
-                sha256: await hashFile(absolutePath)
-            })
-        }
+        paths.push(...await listFiles(runtimeRoot, directory))
     }
-    for (const relativePath of RUNTIME_METADATA_FILES) {
+    paths.push(...RUNTIME_METADATA_FILES)
+    const sourceFiles = await mapReleaseWork(paths, concurrency, async relativePath => {
         const absolutePath = path.join(runtimeRoot, relativePath)
         const stats = await lstat(absolutePath)
-        sourceFiles.push({
+        return {
             path: relativePath,
             size: stats.size,
             sha256: await hashFile(absolutePath)
-        })
-    }
+        }
+    })
     sourceFiles.sort((left, right) => left.path.localeCompare(right.path))
 
     const dependencies = Object.fromEntries(

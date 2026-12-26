@@ -934,13 +934,6 @@ class FileIndexService {
             const matchFilter = `(name_lower LIKE ? ESCAPE '^' OR relative_path_lower LIKE ? ESCAPE '^')`
             const matchArgs = [containsPattern, containsPattern]
             const whereClause = [...baseFilters, matchFilter].join(' AND ')
-            const countRow = db.exec(`
-                SELECT COUNT(*)
-                FROM file_index_entries
-                WHERE ${whereClause}
-            `, [...args, ...matchArgs])[0]?.values?.[0]
-            totalMatched = typeof countRow?.[0] === 'number' ? countRow[0] : 0
-
             const rows = db.exec(`
                 ${selectColumns}
                 WHERE ${whereClause}
@@ -964,6 +957,16 @@ class FileIndexService {
                 containsPattern,
                 candidateLimit
             ])[0]?.values || []
+            // A short candidate page contains every match, before ranking slices it for display.
+            totalMatched = rows.length
+            if (rows.length === candidateLimit) {
+                const countRow = db.exec(`
+                    SELECT COUNT(*)
+                    FROM file_index_entries
+                    WHERE ${whereClause}
+                `, [...args, ...matchArgs])[0]?.values?.[0]
+                totalMatched = typeof countRow?.[0] === 'number' ? countRow[0] : 0
+            }
             scoredEntries = rows
                 .map((row) => {
                     const entry = mapIndexedEntry(row)

@@ -209,6 +209,35 @@ function checkTimelineBatches(db: Database, backend: string) {
         assert.deepEqual(db.exec('SELECT id, text FROM assistant_messages ORDER BY id')[0]!.values, [['m1', 'updated'], ['m2', 'first']])
         assert.deepEqual(db.exec('SELECT id FROM assistant_activities ORDER BY id')[0]!.values, [['a1'], ['a2']])
     } finally { db.prepare = prepare }
+
+    // Count actual table updates. prepare/run calls do not distinguish a
+    // skipped conflict from an identical write that dirties the FTS queue.
+    db.run(`
+        CREATE TEMP TABLE replay_writes (kind TEXT);
+        CREATE TEMP TRIGGER count_replayed_messages AFTER UPDATE ON assistant_messages
+            BEGIN INSERT INTO replay_writes VALUES ('message'); END;
+        CREATE TEMP TRIGGER count_replayed_activities AFTER UPDATE ON assistant_activities
+            BEGIN INSERT INTO replay_writes VALUES ('activity'); END;
+    `)
+    try {
+        const same = { ...message, text: 'updated' }
+        const sameActivity = { ...activity, payload, turnTerminalOutcome: 'failed' as const }
+        const save = (row: typeof message, item: typeof sameActivity) =>
+            upsertAssistantCanonicalTimelineProjection(db, { threadId, messages: [row], activities: [item] })
+        save(same, sameActivity)
+        assert.equal(db.exec('SELECT COUNT(*) FROM replay_writes')[0]?.values[0]?.[0], 0, backend + ': unchanged rows skip UPDATE')
+        const changed = { ...same, timelineSequence: 7 }
+        const changedActivity = { ...sameActivity, payload: { ...payload, detail: 'new' } }
+        save(changed, changedActivity)
+        save(changed, changedActivity)
+        save(same, sameActivity)
+        assert.deepEqual(db.exec('SELECT kind, COUNT(*) FROM replay_writes GROUP BY kind ORDER BY kind')[0]?.values,
+            [['activity', 2], ['message', 2]], backend + ': changes and resets to null each apply exactly once')
+        assert.deepEqual(db.exec("SELECT provider_item_id, modality, phase FROM assistant_messages WHERE id = 'm1'")[0]?.values,
+            [['provider', 'voice', 'final_answer']])
+    } finally {
+        db.run('DROP TRIGGER count_replayed_messages; DROP TRIGGER count_replayed_activities; DROP TABLE temp.replay_writes')
+    }
 }
 
 function checkLosslessMessageUpdates(db: Database, backend: string) {

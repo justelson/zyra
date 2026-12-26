@@ -653,6 +653,17 @@ const UPSERT_MESSAGE = `
             phase = COALESCE(excluded.phase, assistant_messages.phase),
             created_at = excluded.created_at,
             updated_at = excluded.updated_at
+        WHERE assistant_messages.thread_id IS NOT excluded.thread_id
+           OR assistant_messages.role IS NOT excluded.role
+           OR assistant_messages.text IS NOT excluded.text
+           OR assistant_messages.turn_id IS NOT excluded.turn_id
+           OR assistant_messages.streaming IS NOT excluded.streaming
+           OR assistant_messages.timeline_sequence IS NOT excluded.timeline_sequence
+           OR assistant_messages.provider_item_id IS NOT COALESCE(excluded.provider_item_id, assistant_messages.provider_item_id)
+           OR assistant_messages.modality IS NOT COALESCE(excluded.modality, assistant_messages.modality)
+           OR assistant_messages.phase IS NOT COALESCE(excluded.phase, assistant_messages.phase)
+           OR assistant_messages.created_at IS NOT excluded.created_at
+           OR assistant_messages.updated_at IS NOT excluded.updated_at
     `
 
 function assistantMessageValues(threadId: string, message: AssistantMessage): SqlValue[] {
@@ -703,6 +714,16 @@ const UPSERT_ACTIVITY = `
             timeline_sequence = excluded.timeline_sequence,
             created_at = excluded.created_at,
             payload_json = excluded.payload_json
+        WHERE assistant_activities.thread_id IS NOT excluded.thread_id
+           OR assistant_activities.kind IS NOT excluded.kind
+           OR assistant_activities.tone IS NOT excluded.tone
+           OR assistant_activities.summary IS NOT excluded.summary
+           OR assistant_activities.detail IS NOT excluded.detail
+           OR assistant_activities.turn_id IS NOT excluded.turn_id
+           OR assistant_activities.turn_terminal_outcome IS NOT excluded.turn_terminal_outcome
+           OR assistant_activities.timeline_sequence IS NOT excluded.timeline_sequence
+           OR assistant_activities.created_at IS NOT excluded.created_at
+           OR assistant_activities.payload_json IS NOT excluded.payload_json
     `
 
 function assistantActivityValues(threadId: string, activity: AssistantActivity): SqlValue[] {

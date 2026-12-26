@@ -1,11 +1,12 @@
 import { stripSidebarBrowserContext } from "../browser-context.mjs";
 import { EventEmitter } from 'node:events';
 import { noteComposerEntry, inheritComposerEntry } from './composer-configuration.mjs';
+import { catalogUnchanged, indexRevision, unchangedFile, verifiedAppendBoundary } from './index-revision.mjs';
 import { beginTurnIndex, noteTurnAnchor, precedingTurn } from './history-turn-anchor.mjs';
 import { ChatIndexCheckpoint } from './chat-index-checkpoint.mjs';
 import { ChatModelBackfill } from './chat-model-backfill.mjs';
 import { applyEntryModel, isVoiceTranscriptModel, newModelPresentation } from './chat-model.mjs';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { getProjectSessionsDir } from "../project-paths.mjs";
@@ -27,7 +28,6 @@ import {
 const INDEX_VERSION = 3;
 const READ_BUFFER_SIZE = 1024 * 1024;
 const MAX_TITLE_SOURCE_CHARS = 2_000;
-
 export class CanonicalChatIndex extends EventEmitter {
   constructor(options = {}) {
     super();
@@ -121,12 +121,15 @@ export class CanonicalChatIndex extends EventEmitter {
     for (const file of files) {
       const stats = statSync(file);
       const current = byPath.get(pathKey(file));
-      if (current && current.fileSize === stats.size && current.fileMtimeMs === stats.mtimeMs) continue;
-      const next = scanSessionFile(file, project, current, stats);
-      if (!next?.canonicalChatId) continue;
-      if (current?.canonicalChatId && current.canonicalChatId !== next.canonicalChatId) {
+      if (catalogUnchanged(current, stats)) continue;
+      const next = scanSessionFile(file, project, current);
+      // A different file earlier in this scan may already have reclaimed the ID.
+      if (current?.canonicalChatId && current.canonicalChatId !== next.canonicalChatId
+        && this.record.chats[current.canonicalChatId] === current) {
         delete this.record.chats[current.canonicalChatId];
+        changed = true;
       }
+      if (!next.canonicalChatId) continue;
       this.record.chats[next.canonicalChatId] = next;
       if (current?.agentThread) next.agentThread = true;
       changed = true;
@@ -144,7 +147,7 @@ export class CanonicalChatIndex extends EventEmitter {
     const root = path.resolve(project, '.zyra', 'agent-runs');
     const relative = path.relative(root, path.resolve(file));
     if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) throw new Error('Agent transcript must stay inside its project agent-runs directory.');
-    const record = scanSessionFile(file, project, this.findByPath(file), statSync(file));
+    const record = scanSessionFile(file, project, this.findByPath(file));
     if (!record?.canonicalChatId) throw new Error('Agent transcript is not durable yet.');
     record.agentThread = true;
     this.record.chats[record.canonicalChatId] = record;
@@ -165,7 +168,7 @@ export class CanonicalChatIndex extends EventEmitter {
     const project = patch.project === undefined ? chat.project : normalizePath(patch.project) || chat.storageProject;
     const cwd = patch.cwd === undefined ? chat.cwd : normalizePath(patch.cwd) || chat.cwd;
     if (title === chat.title && project === chat.project && cwd === chat.cwd) return cloneChat(chat);
-    const updated = { ...chat, title, project, cwd, indexedAt: new Date().toISOString() };
+    const updated = { ...chat, title, project, cwd };
     this.record.chats[id] = updated;
     this.checkpointScan();
     return cloneChat(updated);
@@ -220,40 +223,53 @@ export class CanonicalChatIndex extends EventEmitter {
     catch (error) {
       if (error.code !== "ENOENT") throw error;
       delete this.record.chats[id];
-      this.persist();
+      this.checkpointScan();
       return null;
     }
-    if (current.fileSize === stats.size && current.fileMtimeMs === stats.mtimeMs
+    if (unchangedFile(current, stats)
       && (!requireQuestionIdentity || hasQuestionIdentity(current))) return current;
     // A runtime can append without a catalog list between successive history reads.
     // Reuse the incremental scanner for this file only, including rewrite detection.
-    const next = scanSessionFile(current.sessionPath, current.storageProject, current, stats);
-    if (next?.canonicalChatId !== id) {
-      delete this.record.chats[id];
-      if (next?.canonicalChatId) this.record.chats[next.canonicalChatId] = next;
-      this.persist();
-      return null;
+    // IDs can move in a swap or longer cycle. Follow only the displaced paths
+    // and stage every affected record before publishing any of the new mappings.
+    const displaced = new Set();
+    const replacements = new Map();
+    let previous = current;
+    while (previous && !displaced.has(previous.canonicalChatId)) {
+      displaced.add(previous.canonicalChatId);
+      let next;
+      try {
+        next = scanSessionFile(previous.sessionPath, previous.storageProject, previous);
+      } catch (error) {
+        if (error.code === "ENOENT") break;
+        throw error;
+      }
+      if (!next.canonicalChatId) break;
+      if (previous.agentThread) next.agentThread = true;
+      replacements.set(next.canonicalChatId, next);
+      previous = this.record.chats[next.canonicalChatId];
     }
-    this.record.chats[id] = next;
-    if (current.agentThread) next.agentThread = true;
+    for (const affected of displaced) delete this.record.chats[affected];
+    for (const [key, updated] of replacements) this.record.chats[key] = updated;
     this.checkpointScan();
-    return next;
+    return replacements.get(id) || null;
   }
 
   async searchToolResults(canonicalChatId, query, limit) {
-    const chat = this.record.chats[String(canonicalChatId || "").trim()];
-    if (!chat) return null;
-    return searchIndexedToolResults(
-      chat.sessionPath,
-      chat.deferredToolResults || [],
-      chat.entryOffsets || [],
-      query,
-      limit
-    );
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const chat = this.refreshChat(canonicalChatId);
+      if (!chat) return null;
+      const matches = await searchIndexedToolResults(
+        chat.sessionPath, chat.deferredToolResults || [], chat.entryOffsets || [],
+        query, limit, stats => unchangedFile(chat, stats)
+      );
+      if (matches !== null) return matches;
+    }
+    return null;
   }
 
   entryBody(canonicalChatId, ref = {}) {
-    const chat = this.record.chats[String(canonicalChatId || "").trim()];
+    const chat = this.refreshChat(canonicalChatId);
     if (!chat) return null;
     const entryIndex = Number(ref.entryIndex);
     if (!Number.isSafeInteger(entryIndex) || entryIndex < 0) throw new Error("Historical tool output reference is invalid.");
@@ -284,7 +300,14 @@ export class CanonicalChatIndex extends EventEmitter {
         return;
       }
     }
-    this.persist();
+    try {
+      this.persist();
+    } catch (error) {
+      // This file caches transcript offsets. Keep the refreshed index usable even
+      // if the disk is full, and let the checkpoint writer retry the latest state.
+      this.checkpoint.schedule();
+      this.emit('checkpointError', error);
+    }
   }
 
   persist() {
@@ -297,24 +320,42 @@ export class CanonicalChatIndex extends EventEmitter {
 function copyForAppend(current) {
   // Completed offsets and deferred body descriptors are immutable. Only the
   // arrays grow. Keep mutable presentation and path evidence isolated.
-  const { entryOffsets, toolResultEntryIndexes, deferredToolResults, ...metadata } = current;
+  const { entryOffsets, toolResultEntryIndexes, deferredToolResults, modelLineage, ...metadata } = current;
+  // The lineage is a flat map of entry IDs to numeric model slots. Clone the
+  // map without recursively serializing thousands of immutable numbers.
+  const copiedLineage = modelLineage ? Object.create(null) : modelLineage;
+  if (modelLineage) {
+    for (const id of Object.keys(modelLineage)) copiedLineage[id] = modelLineage[id];
+  }
   return {
     ...structuredClone(metadata),
+    modelLineage: copiedLineage,
     entryOffsets: entryOffsets.slice(),
     toolResultEntryIndexes: toolResultEntryIndexes.slice(),
     deferredToolResults: deferredToolResults.slice()
   };
 }
 
-function scanSessionFile(file, storageProject, current, stats) {
-  const canAppend = current
+function scanSessionFile(file, storageProject, current) {
+  const fd = openSync(file, "r");
+  try {
+    return scanSessionDescriptor(fd, file, storageProject, current, fstatSync(fd));
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function scanSessionDescriptor(fd, file, storageProject, current, stats) {
+  const prefix = current
     && hasQuestionIdentity(current)
     && current.fileSize < stats.size
     && Number.isSafeInteger(current.scanOffset)
-    && current.scanOffset <= stats.size
+    && current.scanOffset <= current.fileSize
     && Array.isArray(current.entryOffsets)
     && Array.isArray(current.toolResultEntryIndexes)
-    && Array.isArray(current.deferredToolResults);
+    && Array.isArray(current.deferredToolResults)
+    && verifiedAppendBoundary(fd, current, stats);
+  const canAppend = Boolean(prefix);
   const record = canAppend
     ? copyForAppend(current)
     : {
@@ -346,36 +387,33 @@ function scanSessionFile(file, storageProject, current, stats) {
   if (canAppend) inheritComposerEntry(current.entryOffsets, record.entryOffsets);
   const start = canAppend ? record.scanOffset : 0;
   const questionCallIds = new Set(canAppend ? record.questionCallIds : []);
-  const fd = openSync(file, "r");
   const decoder = new StringDecoder("utf8");
-  const buffer = Buffer.allocUnsafe(READ_BUFFER_SIZE);
+  const buffer = Buffer.allocUnsafe(Math.min(READ_BUFFER_SIZE, stats.size - start));
   let pending = Buffer.alloc(0);
   let absoluteOffset = start;
   let position = start;
+  let suffix;
 
-  try {
-    while (position < stats.size) {
-      const bytesRead = readSync(fd, buffer, 0, Math.min(buffer.length, stats.size - position), position);
-      if (!bytesRead) break;
-      position += bytesRead;
-      pending = pending.length ? Buffer.concat([pending, buffer.subarray(0, bytesRead)]) : Buffer.from(buffer.subarray(0, bytesRead));
-      let lineStart = 0;
-      while (true) {
-        const newline = pending.indexOf(10, lineStart);
-        if (newline < 0) break;
-        const lineBuffer = pending.subarray(lineStart, newline);
-        consumeLine(record, decoder.write(lineBuffer), absoluteOffset + lineStart, lineBuffer.length, questionCallIds);
-        lineStart = newline + 1;
-      }
-      absoluteOffset += lineStart;
-      pending = Buffer.from(pending.subarray(lineStart));
+  while (position < stats.size) {
+    const bytesRead = readSync(fd, buffer, 0, Math.min(buffer.length, stats.size - position), position);
+    if (!bytesRead) break;
+    if (canAppend && position === start && position + bytesRead === stats.size) suffix = buffer.subarray(0, bytesRead);
+    position += bytesRead;
+    pending = pending.length ? Buffer.concat([pending, buffer.subarray(0, bytesRead)]) : Buffer.from(buffer.subarray(0, bytesRead));
+    let lineStart = 0;
+    while (true) {
+      const newline = pending.indexOf(10, lineStart);
+      if (newline < 0) break;
+      const lineBuffer = pending.subarray(lineStart, newline);
+      consumeLine(record, decoder.write(lineBuffer), absoluteOffset + lineStart, lineBuffer.length, questionCallIds);
+      lineStart = newline + 1;
     }
-    if (pending.length > 0 && position >= stats.size) {
-      const tail = decoder.end(pending);
-      if (consumeLine(record, tail, absoluteOffset, pending.length, questionCallIds)) absoluteOffset += pending.length;
-    }
-  } finally {
-    closeSync(fd);
+    absoluteOffset += lineStart;
+    pending = Buffer.from(pending.subarray(lineStart));
+  }
+  if (pending.length > 0 && position >= stats.size) {
+    const tail = decoder.end(pending);
+    if (consumeLine(record, tail, absoluteOffset, pending.length, questionCallIds)) absoluteOffset += pending.length;
   }
 
   record.sessionPath = path.resolve(file);
@@ -386,6 +424,7 @@ function scanSessionFile(file, storageProject, current, stats) {
   record.fileSize = stats.size;
   record.fileMtimeMs = stats.mtimeMs;
   record.scanOffset = absoluteOffset;
+  record.fileRevision = indexRevision(fd, record, stats, prefix, suffix?.subarray(0, absoluteOffset - start));
   record.questionCallIds = [...questionCallIds];
   record.questionIdentityScanOffset = absoluteOffset;
   record.entryCount = record.entryOffsets.length;
@@ -540,6 +579,7 @@ function cloneChat(chat) {
     questionIdentityScanOffset,
     fileSize,
     fileMtimeMs,
+    fileRevision,
     indexedAt,
     firstMessage,
     titleCandidates,

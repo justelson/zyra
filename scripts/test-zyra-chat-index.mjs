@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { CanonicalChatCatalog } from "../src/agent-server/catalog.mjs";
@@ -117,6 +117,9 @@ try {
   utimesSync(rewriteSessionPath, rewriteTime, rewriteTime);
   rewritten = await index.listProjects([rewriteProject]);
   assert.equal(rewritten[0].title, 'BBBB', 'a same-size transcript rewrite forces a complete rescan');
+  await checkSessionReplacement();
+  await checkCheckpointIsolation();
+  await checkAppendBoundaries();
 
   const catalog = new CanonicalChatCatalog({ stateDirectory });
   catalog.registerProject(project);
@@ -240,4 +243,152 @@ try {
   process.stdout.write("zyra incremental chat index tests passed\n");
 } finally {
   rmSync(root, { recursive: true, force: true });
+}
+
+async function checkSessionReplacement() {
+  const project = path.join(root, 'replacement-project');
+  const directory = getProjectSessionsDir(project);
+  const file = path.join(directory, 'same-name.jsonl');
+  mkdirSync(directory, { recursive: true });
+  const transcript = (id, text) => [
+    { type: 'session', id, cwd: project },
+    { type: 'message', id: 'tool', message: { role: 'toolResult', toolCallId: 'call', toolName: 'read', content: 'same tool output' } },
+    { type: 'message', id: 'reply', message: { role: 'assistant', content: text } }
+  ].map(JSON.stringify).join('\r\n') + '\r\n';
+  const fixedTime = new Date('2025-01-01T00:00:00.000Z');
+  for (const method of ['history', 'list', 'search', 'body', 'shorter', 'equal', 'same-time', 'missing-header', 'same-id']) {
+    const options = { stateDirectory: path.join(root, 'replacement-' + method) };
+    writeFileSync(file, transcript('old', 'before'));
+    utimesSync(file, fixedTime, fixedTime);
+    const saved = new CanonicalChatIndex(options);
+    await saved.listProjects([project]);
+    const ref = saved.history('old', { toolResultBodies: 'lazy-desktop-v2' }).entries[0].historyBodyRef;
+    await saved.closeModelBackfill();
+    const index = new CanonicalChatIndex(options);
+    // Simulate an existing checkpoint rather than racing the clock's precision
+    // on runners where two writes can share the same filesystem timestamp.
+    if (method === 'same-time') index.record.chats.old.indexedAt = fixedTime.toISOString();
+    const text = ['equal', 'same-time'].includes(method) ? 'after!' : method === 'shorter' ? 'new' : 'a much longer replacement';
+    const id = method === 'same-id' ? 'old' : 'new';
+    writeFileSync(file, method === 'missing-header' ? 'unreadable'.repeat(80) : transcript(id, text));
+    const changedAt = method === 'same-time' ? fixedTime : new Date(Date.now() + 5000);
+    utimesSync(file, changedAt, changedAt);
+    if (method === 'search') assert.equal(await index.searchToolResults('old', 'same tool'), null);
+    else if (method === 'body') assert.equal(index.entryBody('old', ref), null);
+    else if (method === 'list' || method === 'missing-header') await index.listProjects([project]);
+    else if (method !== 'same-id') assert.equal(index.history('old'), null, 'a reused path cannot expose the new transcript under its previous ID');
+    if (method !== 'same-id') assert.equal(index.get('old'), null, method);
+    if (method !== 'missing-header') {
+      const page = index.history(id);
+      assert.equal(page.entries.length, 2, method);
+      assert.equal(page.entries[1].message.content, text, method);
+    }
+    await index.closeModelBackfill();
+  }
+  const other = path.join(directory, 'another-name.jsonl');
+  const swapped = new CanonicalChatIndex({ stateDirectory: path.join(root, 'swapped') });
+  writeFileSync(file, transcript('old', 'initial'));
+  writeFileSync(other, transcript('new', 'initial'));
+  await swapped.listProjects([project]);
+  writeFileSync(file, transcript('new', 'new location'));
+  writeFileSync(other, transcript('old', 'new location'));
+  assert.equal(swapped.history('old')?.entries[1].message.content, 'new location', 'direct lookup follows a swapped ID');
+  assert.equal(swapped.get('new')?.sessionPath, file);
+  assert.equal(swapped.get('old')?.sessionPath, other);
+  writeFileSync(file, transcript('old', 'swapped again'));
+  writeFileSync(other, transcript('new', 'swapped again'));
+  assert.equal((await swapped.searchToolResults('new', 'same tool'))?.length, 1);
+  assert.equal(swapped.get('new')?.sessionPath, other);
+  assert.equal(swapped.get('old')?.sessionPath, file);
+  writeFileSync(file, transcript('new', 'list'));
+  writeFileSync(other, transcript('old', 'list'));
+  await swapped.listProjects([project]);
+  assert.equal(swapped.get('new')?.sessionPath, file);
+  assert.equal(swapped.get('old')?.sessionPath, other);
+  await swapped.closeModelBackfill();
+}
+
+async function checkCheckpointIsolation() {
+  const project = path.join(root, 'checkpoint-project');
+  const directory = getProjectSessionsDir(project);
+  const file = path.join(directory, 'session.jsonl');
+  const options = { stateDirectory: path.join(root, 'checkpoint-state') };
+  const transcript = text => [
+    { type: 'session', id: 'checkpoint', cwd: project },
+    { type: 'message', id: 'first', message: { role: 'toolResult', toolCallId: 'tool', toolName: 'read', content: text } },
+    { type: 'message', id: 'second', message: { role: 'assistant', content: 'second reply' } }
+  ].map(JSON.stringify).join('\n') + '\n';
+  mkdirSync(directory, { recursive: true });
+  const stamp = new Date('2024-09-10T00:00:00Z');
+  writeFileSync(file, transcript('before'));
+  utimesSync(file, stamp, stamp);
+  const initial = new CanonicalChatIndex(options);
+  await initial.listProjects([project]);
+  const scanned = stamp.toISOString();
+  initial.record.chats.checkpoint.indexedAt = scanned;
+  const replacement = transcript('after!').replace('second reply', 'second rep').replace('after!', 'after!!!');
+  assert.equal(Buffer.byteLength(replacement), initial.record.chats.checkpoint.fileSize);
+  writeFileSync(file + '.new', replacement);
+  utimesSync(file + '.new', stamp, stamp);
+  renameSync(file + '.new', file);
+  initial.update('checkpoint', { title: 'Metadata edit' });
+  assert.equal(initial.record.chats.checkpoint.indexedAt, scanned, 'a metadata update never claims a transcript scan');
+  const restored = new CanonicalChatIndex(options);
+  const stored = restored.record.chats.checkpoint;
+  stored.indexedAt = new Date(statSync(file).ctimeMs + 100).toISOString();
+  const page = restored.history('checkpoint', { toolResultBodies: 'lazy-desktop-v2' });
+  assert.equal(page.entries[1].message.content, 'second rep', 'same-size restore cannot reuse stale offsets');
+  assert.equal('fileRevision' in page.chat, false, 'private revision information stays off the wire');
+  const ref = page.entries[0].historyBodyRef;
+  // A v3 checkpoint from before the revision stamp can still list chats cheaply.
+  const legacy = new CanonicalChatIndex(options);
+  const cached = legacy.record.chats.checkpoint;
+  delete cached.fileRevision;
+  cached.indexedAt = new Date(statSync(file).ctimeMs + 100).toISOString();
+  await legacy.listProjects([project]);
+  assert.equal(legacy.record.chats.checkpoint, cached, 'do not rescan all legacy chats during startup');
+  assert.equal(legacy.history('checkpoint').entries.length, 2);
+  assert.ok(legacy.record.chats.checkpoint.fileRevision, 'refresh the selected legacy chat');
+  const errors = [];
+  restored.on('checkpointError', error => errors.push(error.code));
+  const persist = restored.persist;
+  restored.persist = () => { throw Object.assign(new Error('Simulated snapshot failure'), { code: 'ENOSPC' }); };
+  const append = id => appendFileSync(file, JSON.stringify({ type: 'message', id, message: { role: 'assistant', content: id } }) + '\n');
+  append('search');
+  assert.equal((await restored.searchToolResults('checkpoint', 'after!!!')).length, 1);
+  append('body');
+  assert.equal(restored.entryBody('checkpoint', ref).entry.message.content, 'after!!!');
+  append('history');
+  assert.equal(restored.history('checkpoint', { limit: 1 }).entries[0].id, 'history');
+  assert.deepEqual(errors, ['ENOSPC', 'ENOSPC', 'ENOSPC']);
+  restored.persist = persist;
+  await restored.closeModelBackfill();
+  assert.equal(new CanonicalChatIndex(options).get('checkpoint').entryCount, 5, 'the retry writes the latest snapshot');
+}
+
+async function checkAppendBoundaries() {
+  const project = path.join(root, 'append-boundaries');
+  const directory = getProjectSessionsDir(project);
+  const file = path.join(directory, 'session.jsonl');
+  const row = (id, text) => JSON.stringify({ type: 'message', id, message: { role: 'assistant', content: text } }) + '\n';
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(file, JSON.stringify({ type: 'session', id: 'growing', cwd: project }) + '\n' + row('__proto__', 'start'));
+  const index = new CanonicalChatIndex({ stateDirectory: path.join(root, 'growing-state') });
+  await index.listProjects([project]);
+  for (const size of [40_000, 1, 16_383, 16_384, 16_385, 70_000]) {
+    const id = 'message-' + size;
+    const previous = index.record.chats.growing;
+    const chunk = row(id, 'x'.repeat(Math.max(0, size - row(id, '').length)));
+    appendFileSync(file, chunk);
+    assert.equal(index.history('growing', { limit: 1 }).entries[0].id, id);
+    const current = index.record.chats.growing;
+    assert.equal(Object.hasOwn(previous.modelLineage, id), false, 'older checkpoints retain their own lineage');
+    assert.equal(current.modelLineage.__proto__, 0, 'entry IDs are data, including inherited property names');
+    assert.equal(current.entryOffsets[0], previous.entryOffsets[0], 'append reused validated offsets');
+    const fresh = new CanonicalChatIndex({ stateDirectory: path.join(root, 'growing-' + size) });
+    await fresh.listProjects([project]);
+    assert.deepEqual(current.fileRevision, fresh.record.chats.growing.fileRevision, 'incremental boundaries match a fresh scan');
+    await fresh.closeModelBackfill();
+  }
+  await index.closeModelBackfill();
 }

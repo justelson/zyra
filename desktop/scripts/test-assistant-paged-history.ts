@@ -18,6 +18,8 @@ import {
 } from '../src/main/assistant/persistence-history'
 import {
     ASSISTANT_ACTIVITY_PAYLOAD_MAX_CHARACTERS,
+    assistantActivityPayloadColumns,
+    assistantActivityPayloadFits,
     serializeAssistantActivityPayload
 } from '../src/main/assistant/persistence-activity-payload'
 import { initializeAssistantPersistenceSchema } from '../src/main/assistant/persistence-utils'
@@ -741,6 +743,39 @@ assert.deepEqual(parsedCompactedPayload.paths, ['assets/large-image.png'], 'payl
 assert.equal(parsedCompactedPayload.historyBodyRef.entryId, 'entry:oversized-read', 'payload compaction preserves deferred-output hydration identity')
 assert.equal(parsedCompactedPayload.toolCallId, 'oversized-read')
 assert.equal('result' in parsedCompactedPayload, false, 'payload compaction removes the embedded result body')
+
+const payloadRows = db.exec(`SELECT ${assistantActivityPayloadColumns('body')} FROM (SELECT NULL AS body UNION ALL SELECT '"猫"')`)
+assert.deepEqual(payloadRows[0]?.values, [[null, 0], ['"猫"', 3]], 'payload reads keep both columns and count characters even on the fast path')
+
+// Count scans on an isolated connection. The projected character count still needs its
+// own LENGTH, so measure only the cap test and keep the production database untouched.
+const scanDb = new SQL.Database() as typeof db & { create_function(name: string, fn: (value: string) => number): void }
+try {
+    let scans = 0
+    scanDb.create_function('length', (value: string) => { scans += 1; return [...value].length })
+    const fits = (body: string) => scanDb.exec(
+        `SELECT CASE WHEN ${assistantActivityPayloadFits('body')} THEN 1 ELSE 0 END FROM (SELECT ? AS body)`, [body]
+    )[0]?.values[0][0]
+    assert.equal(fits('x'.repeat(ASSISTANT_ACTIVITY_PAYLOAD_MAX_CHARACTERS)), 1)
+    assert.equal(scans, 0, 'a small byte count should avoid a character scan')
+    assert.equal(fits('猫'.repeat(ASSISTANT_ACTIVITY_PAYLOAD_MAX_CHARACTERS)), 1)
+    assert.equal(scans, 1, 'large byte counts still need the exact character count')
+} finally {
+    scanDb.close()
+}
+
+// The previous turn fits alongside a truncation marker but not a full payload at the cap.
+db.run(`UPDATE assistant_messages SET text = ? WHERE id = 'budget-user-6'`, ['x'.repeat(400_000)])
+const textAtCap = '😀' + 'x'.repeat(ASSISTANT_ACTIVITY_PAYLOAD_MAX_CHARACTERS - JSON.stringify({ text: '' }).length - 1)
+const updatePayload = `UPDATE assistant_activities SET payload_json = ? WHERE id = 'oversized-activity'`
+db.run(updatePayload, [JSON.stringify({ text: textAtCap })])
+const atCapPage = readAssistantHistoryPage(db, { threadId: thread.id, turnLimit: 2 })
+assert.equal(atCapPage.pageInfo.turnCount, 1, 'a multibyte payload at the character cap costs its full length')
+assert.equal(atCapPage.activities[0]?.payload?.text, textAtCap)
+db.run(updatePayload, [JSON.stringify({ text: textAtCap + 'x' })])
+const overCapPage = readAssistantHistoryPage(db, { threadId: thread.id, turnLimit: 2 })
+assert.equal(overCapPage.pageInfo.turnCount, 2)
+assert.equal(overCapPage.activities.at(-1)?.payload?.originalPayloadCharacters, ASSISTANT_ACTIVITY_PAYLOAD_MAX_CHARACTERS + 1)
 
 const serviceSource = readFileSync(new URL('../src/main/assistant/service.ts', import.meta.url), 'utf8')
 const assistantPageSource = readFileSync(new URL('../src/renderer/src/pages/assistant/AssistantPage.tsx', import.meta.url), 'utf8')

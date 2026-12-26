@@ -76,7 +76,7 @@ unsubscribe()
 assert.equal(reads, 1)
 assert.equal(confirmations, 1)
 assert.equal(store.getState().snapshot.selectedSessionId, target.id)
-assert.deepEqual(frames.find(([revision]) => revision === 52), [52, 52],
+assert.deepEqual(frames.find(([, acknowledgement]) => acknowledgement !== undefined), [52, 52],
     'the first store notification with confirmed settings also unlocks the composer before mount')
 assert.equal(store.getState().selectionShellRequestId, store.getState().selectionRequestId)
 assert.equal(await store.confirmSelectedConfiguration(target.id, threadId), 52)
@@ -166,6 +166,20 @@ for (const order of ['event-first', 'ack-first', 'offline']) {
     assert.equal(shared.getState().selectionConfiguration, next, 'late cleanup cannot invalidate the replacement visit')
     await shared.confirmSelectedConfiguration(target.id, threadId)
     assert.equal(lookups, 3, 'late cleanup preserves the replacement confirmation in flight')
+
+    // A host can change the active thread without a local selection request,
+    // even when no composer is mounted to clear the stale confirmation.
+    await shared.selectSession(target.id, { force: true })
+    const previous = shared.getState()
+    assert.ok(previous.selectionConfiguration)
+    const other = { ...target.threads.find(t => t.id === threadId)!, id: 'host-selected' }
+    const sessions = previous.snapshot.sessions.map(s => s.id === target.id
+        ? { ...s, activeThreadId: other.id, threads: [...s.threads, other] } : s)
+    impl.setState({ snapshot: { ...previous.snapshot, sessions } })
+    impl.setState({ snapshot: previous.snapshot })
+    assert.equal(shared.getState().selectionConfiguration, undefined, 'a host-only visit invalidates the earlier selection')
+    await shared.confirmSelectedConfiguration(target.id, threadId)
+    assert.equal(lookups, 5, 'the return visit must not reuse a pending acknowledgement')
 }
 
 const connections: Array<{ sessionId: string; voicePreparation?: { serviceTier?: string } }> = []

@@ -1759,9 +1759,19 @@ export class AssistantStore {
         }
         if (!changed) return
         const confirmed = mergedState.selectionConfiguration
-        if (confirmed && (confirmed.requestId !== mergedState.selectionRequestId
-            || confirmed.sessionId !== mergedState.snapshot.selectedSessionId)) {
-            mergedState.selectionConfiguration = undefined
+        const pending = this.selectedConfiguration
+        if ((confirmed || pending) && (previousState.snapshot.sessions !== mergedState.snapshot.sessions
+            || previousState.snapshot.selectedSessionId !== mergedState.snapshot.selectedSessionId
+            || previousState.selectionRequestId !== mergedState.selectionRequestId
+            || previousState.selectionConfiguration !== confirmed)) {
+            // Host-driven thread changes can leave the local request ID intact.
+            // Compare the session snapshot, since live runtime status can lag.
+            const { sessions, selectedSessionId } = mergedState.snapshot
+            const active = sessions.find(session => session.id === selectedSessionId)?.activeThreadId
+            const stale = (visit: { sessionId: string; threadId: string; requestId: number }) =>
+                visit.requestId !== mergedState.selectionRequestId || visit.sessionId !== selectedSessionId || visit.threadId !== active
+            if (confirmed && stale(confirmed)) mergedState.selectionConfiguration = undefined
+            if (pending && stale(pending)) this.selectedConfiguration = undefined
         }
         this.state = mergedState
         if (

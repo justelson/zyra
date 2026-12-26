@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { ZyraSessionManager } from '../src/agent-server/zyra-session-manager.mjs';
 import { CanonicalChatCatalog } from '../src/agent-server/catalog.mjs';
 import { getAgentServerPaths } from '../src/agent-server/paths.mjs';
 import { forkCanonicalChat, preflightCanonicalChatFork } from '../src/agent-server/chat-fork.mjs';
@@ -85,5 +87,76 @@ try {
   await catalog.updateChat('source', { title: 'New manual title' });
   await assert.rejects(catalog.updateChat('source', { title: 'Stale write', expectedTitle: 'Old title' }), /title changed/);
   assert.equal((await catalog.find('source', { project })).title, 'New manual title');
+
+  async function checkLegacyFork(chat, expected) {
+    const bytes = readFileSync(chat.sessionPath);
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const entryId = expected.at(-1).id;
+    const request = { operationId: `${chat.canonicalChatId}-${entryId}`, entryId };
+    const preview = await preflightCanonicalChatFork(server, chat, request);
+    assert.equal(preview.entryId, entryId);
+    assert.equal(preview.sourceSnapshotSha256, sha256);
+    const fork = await forkCanonicalChat(server, chat, request);
+    assert.equal(fork.origin.entryId, entryId);
+    assert.equal(fork.origin.sourceSnapshotSha256, sha256);
+    const [header, ...rows] = readFileSync(fork.sessionPath, 'utf8').trim().split('\n').map(JSON.parse);
+    assert.equal(header.version, 3);
+    assert.deepEqual(rows.slice(0, expected.length), expected);
+    assert.equal(rows[expected.length].customType, 'zyra_chat_fork');
+    assert.equal(rows[expected.length].parentId, entryId);
+    assert.equal((await forkCanonicalChat(server, chat, request)).canonicalChatId, fork.canonicalChatId);
+    assert.deepEqual(readFileSync(chat.sessionPath), bytes);
+  }
+
+  const question = { type: 'message', message: { role: 'user', content: 'Legacy question ✓' } };
+  const hook = { type: 'message', message: { role: 'hookMessage', content: 'Context' } };
+  const answer = { role: 'assistant', content: 'Answer', timestamp: 105 };
+  const v1Path = path.join(directory, 'legacy-v1.jsonl');
+  const v1 = [
+    { ...records[0], version: 1, id: 'legacy-v1' },
+    question, hook, { type: 'compaction', firstKeptEntryIndex: 1, summary: 'Prior' },
+    { ...question, id: 'legacy_1', parentId: null },
+  ];
+  const original = '\uFEFF' + v1.map(JSON.stringify).join('\r\n');
+  writeFileSync(v1Path, original);
+  const manager = ZyraSessionManager.open(v1Path, directory);
+  const [old, , compaction] = manager.getEntries();
+  assert.equal(old.id, 'legacy_1_1', 'reserve explicit IDs before assigning legacy IDs');
+  manager.branch(compaction.id);
+  const appended = manager.appendMessage(answer);
+  assert.ok(readFileSync(v1Path, 'utf8').startsWith(original + '\n'));
+  await catalog.index.refreshProject(project);
+  const legacy = await catalog.find('legacy-v1', { project });
+  await checkLegacyFork(legacy, manager.getBranch(old.id));
+  await checkLegacyFork(legacy, manager.getBranch(appended));
+
+  const v2 = [
+    { ...records[0], version: 2, id: 'legacy-v2' },
+    { ...question, id: 'old' },
+    { ...hook, id: 'hook' },
+    { type: 'message', id: 'answer', parentId: 'hook', message: answer },
+  ];
+  writeFileSync(path.join(directory, 'legacy-v2.jsonl'), v2.map(JSON.stringify).join('\r\n'));
+  await catalog.index.refreshProject(project);
+  await checkLegacyFork(await catalog.find('legacy-v2', { project }), [
+    { ...v2[1], parentId: null },
+    { ...v2[2], parentId: 'old', message: { ...hook.message, role: 'custom' } },
+    v2[3],
+  ]);
+
+  const invalid = { ...legacy, sessionPath: path.join(directory, 'invalid.jsonl') };
+  const prefix = [v1[0], { ...question, id: 'chosen' }].map(JSON.stringify).join('\n') + '\n';
+  for (const [tail, message] of [
+    ['{"type":', /incomplete or invalid persisted entries/],
+    ['null', /incomplete or invalid persisted entries/],
+    [JSON.stringify(v1[0]), /incomplete or invalid persisted entries/],
+    [JSON.stringify({ ...hook, id: '' }), /missing or duplicate persisted entry identities/],
+    [JSON.stringify({ ...hook, id: 'chosen' }), /missing or duplicate persisted entry identities/],
+  ]) {
+    writeFileSync(invalid.sessionPath, prefix + tail);
+    await assert.rejects(preflightCanonicalChatFork(server, invalid, { operationId: 'invalid-legacy', entryId: 'chosen' }),
+      { code: 'CHAT_FORK_INVALID', message });
+    assert.equal(readFileSync(invalid.sessionPath, 'utf8'), prefix + tail);
+  }
   console.log('Chat forks: real catalog, exact durable boundary/tool pairing, source immutability, configuration/profile inheritance, restart dedupe, pending scope and fail-closed uncertain completion passed');
 } finally { rmSync(temporary, { recursive: true, force: true }); }

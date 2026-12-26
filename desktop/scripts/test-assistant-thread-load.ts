@@ -64,12 +64,20 @@ Object.assign(globalThis, { window: {
 } })
 internal.requestSessionHydration = async () => {
     assert.equal(confirmations, reads, 'confirm settings before the history read can delay the toolbar')
+    if (reads === 1) assert.equal(store.getState().snapshot.snapshotSequence, 51, 'the selection event precedes confirmation')
 }
+const frames: Array<[number, number | undefined]> = []
+const unsubscribe = store.subscribe(() => {
+    const { snapshot, selectionConfiguration } = store.getState()
+    frames.push([snapshot.snapshotSequence, selectionConfiguration?.sequence])
+})
 await store.selectSession(target.id)
+unsubscribe()
 assert.equal(reads, 1)
 assert.equal(confirmations, 1)
 assert.equal(store.getState().snapshot.selectedSessionId, target.id)
-assert.equal(store.getState().snapshot.snapshotSequence, 51)
+assert.deepEqual(frames.find(([, acknowledgement]) => acknowledgement !== undefined), [52, 52],
+    'the first store notification with confirmed settings also unlocks the composer before mount')
 assert.equal(store.getState().selectionShellRequestId, store.getState().selectionRequestId)
 assert.equal(await store.confirmSelectedConfiguration(target.id, threadId), 52)
 assert.equal(confirmations, 1, 'the mounted composer reuses the selection request')
@@ -81,6 +89,98 @@ Object.assign(host, { selectSession: async () => { reads++; return { success: tr
 await store.selectSession(target.id, { force: true })
 assert.equal(current().runtimeMode, 'edits-only', 'a late shell cannot replace a newer permission')
 assert.equal(store.getState().snapshot.snapshotSequence, 52)
+
+// An A → A re-selection can have two replies for exactly the same IDs.
+// The confirmation and a batch of newer host settings can arrive in either order.
+for (const order of ['event-first', 'ack-first', 'offline']) {
+    const delayed = new AssistantStore()
+    const impl = delayed as any
+    impl.state = { ...delayed.getState(), snapshot: initial, loading: false }
+    impl.requestSessionHydration = async () => undefined
+    const old = Promise.withResolvers<number>()
+    const latest = Promise.withResolvers<number>()
+    const requests = [old, latest]
+    let receive!: (payload: { events: AssistantDomainEvent[] }) => void
+    Object.assign(host, {
+        selectedConfigurationSequence: () => requests.shift()!.promise,
+        onEvent: (callback: typeof receive) => { receive = callback; return () => undefined }
+    })
+    impl.ensureEventStream()
+    await delayed.selectSession(target.id)
+    await delayed.selectSession(target.id, { force: true })
+    old.resolve(51)
+    await old.promise
+    await Promise.resolve()
+    assert.equal(delayed.getState().selectionConfiguration, undefined, 'an earlier request cannot unlock a return visit')
+    const confirmation = delayed.confirmSelectedConfiguration(target.id, threadId)
+    const visible: number[] = []
+    delayed.subscribe(() => {
+        const { snapshot, selectionConfiguration } = delayed.getState()
+        if (selectionConfiguration && snapshot.snapshotSequence >= selectionConfiguration.sequence) visible.push(snapshot.snapshotSequence)
+    })
+    const batch = [patch, { ...patch, eventId: 'newer', sequence: 53, payload: { threadId, patch: { runtimeMode: 'approval-required' } } }]
+    if (order !== 'ack-first') receive({ events: batch })
+    if (order === 'offline') {
+        latest.reject(new Error('host disconnected'))
+        assert.equal(await confirmation, null)
+        assert.equal(delayed.getState().snapshot.snapshotSequence, 53, 'offline fallback uses already delivered settings')
+        assert.equal(delayed.getState().selectionConfiguration, undefined, 'offline fallback must not invent an acknowledgement')
+        delayed.release()
+        continue
+    }
+    const sequence = order === 'event-first' ? 51 : 52
+    latest.resolve(sequence)
+    assert.equal(await confirmation, sequence)
+    if (order === 'ack-first') {
+        assert.equal(delayed.getState().snapshot.snapshotSequence, 51, 'acknowledgement does not advance the snapshot')
+        receive({ events: batch })
+    }
+    assert.deepEqual(delayed.getState().selectionConfiguration,
+        { sessionId: target.id, threadId, requestId: delayed.getState().selectionRequestId, sequence })
+    assert.deepEqual(visible, [53], 'the first exposed snapshot must include newer permissions in the same event batch')
+    assert.equal(delayed.getState().snapshot.sessions.find(s => s.id === target.id)!.threads.find(t => t.id === threadId)!.runtimeMode, 'approval-required')
+    delayed.release()
+    assert.equal(delayed.getState().selectionConfiguration, undefined, 'closing the workspace drops the acknowledgement')
+}
+
+// Chat and Plugins share a store. Leaving only the composer must still
+// invalidate its receipt and any unconsumed promise for the next visit.
+{
+    const shared = new AssistantStore()
+    const impl = shared as any
+    impl.state = { ...shared.getState(), snapshot: initial, loading: false }
+    impl.requestSessionHydration = async () => undefined
+    let lookups = 0
+    Object.assign(host, { selectedConfigurationSequence: async () => { lookups++; return 51 } })
+    await shared.selectSession(target.id)
+    const first = shared.getState().selectionRequestId
+    assert.equal(shared.getState().selectionConfiguration?.requestId, first)
+    shared.releaseSelectedConfiguration(target.id, threadId, first)
+    assert.equal(shared.getState().selectionConfiguration, undefined)
+    await shared.confirmSelectedConfiguration(target.id, threadId)
+    assert.equal(lookups, 2, 'remounting after Plugins rechecks the host even without workspace release')
+    await shared.selectSession(target.id, { force: true })
+    const next = shared.getState().selectionConfiguration
+    assert.equal(next?.requestId, first + 1)
+    shared.releaseSelectedConfiguration(target.id, threadId, first)
+    assert.equal(shared.getState().selectionConfiguration, next, 'late cleanup cannot invalidate the replacement visit')
+    await shared.confirmSelectedConfiguration(target.id, threadId)
+    assert.equal(lookups, 3, 'late cleanup preserves the replacement confirmation in flight')
+
+    // A host can change the active thread without a local selection request,
+    // even when no composer is mounted to clear the stale confirmation.
+    await shared.selectSession(target.id, { force: true })
+    const previous = shared.getState()
+    assert.ok(previous.selectionConfiguration)
+    const other = { ...target.threads.find(t => t.id === threadId)!, id: 'host-selected' }
+    const sessions = previous.snapshot.sessions.map(s => s.id === target.id
+        ? { ...s, activeThreadId: other.id, threads: [...s.threads, other] } : s)
+    impl.setState({ snapshot: { ...previous.snapshot, sessions } })
+    impl.setState({ snapshot: previous.snapshot })
+    assert.equal(shared.getState().selectionConfiguration, undefined, 'a host-only visit invalidates the earlier selection')
+    await shared.confirmSelectedConfiguration(target.id, threadId)
+    assert.equal(lookups, 5, 'the return visit must not reuse a pending acknowledgement')
+}
 
 const connections: Array<{ sessionId: string; voicePreparation?: { serviceTier?: string } }> = []
 internal.state.status.available = true
@@ -172,4 +272,87 @@ const complete = await readCanonicalImportWindow({ read: anchored, pageSize: 160
 assert.equal(requests, 2, 'one more read reaches a known prompt within the import budget')
 assert.equal(complete?.entries.length, 1201)
 assert.equal(complete?.hasOlder, false)
-console.log('PASS selection events, deferred settings, race protection, page bounds, cursor continuity and one-pass lookup')
+
+// Search jumps have their own visit, even when the selected chat and its
+// confirmed settings never change. Exercise the actual detail and page merge.
+{
+    const jumps = new AssistantStore()
+    const confirmation = { requestId: 3, sessionId: target.id, threadId, sequence: 51 }
+    Object.assign(jumps, { state: { ...jumps.getState(), snapshot: state.snapshot,
+        selectionRequestId: 3, selectionShellRequestId: 3, selectionConfiguration: confirmation } })
+    const page = (id: string) => ({
+        threadId, snapshotSequence: 51, messages: [{ id, text: id, role: 'user', createdAt: target.updatedAt }],
+        activities: [], proposedPlans: [],
+        pageInfo: { oldestCursor: id + '-old', newestCursor: id + '-new', hasOlder: true, hasNewer: id !== 'tail', turnCount: 1 }
+    })
+    const tail = { ...page('tail'), initialLoading: false, loadingOlder: false, loadingNewer: false,
+        loadOlderError: null, loadNewerError: null, fullyLoaded: false }
+    type Result = { success: true; page: ReturnType<typeof page> } | { success: false; error: string }
+    const anchors: Array<{ id: string; reply: (result: Result) => void }> = []
+    const ranges: Array<{ before: string; reply: (result: Result) => void }> = []
+    let settingsReads = 0
+    Object.assign(window, { setTimeout, devscope: { assistant: {
+        selectedConfigurationSequence: async () => { settingsReads++; return 51 },
+        getThreadDetailBootstrap: async () => ({ success: true, detail: {
+            threadId, activePlan: null, pendingApprovals: [], pendingUserInputs: [], history: tail
+        } }),
+        getHistoryAroundMessage: ({ messageId }: { messageId: string }) =>
+            new Promise<Result>(reply => anchors.push({ id: messageId, reply })),
+        getHistoryPage: ({ before }: { before: string }) =>
+            new Promise<Result>(reply => ranges.push({ before, reply }))
+    } } })
+    const tick = () => new Promise<void>(resolve => setImmediate(resolve))
+    const history = () => jumps.getState().historyByThreadId[threadId]!
+    const visible = () => jumps.getState().snapshot.sessions.find(s => s.id === target.id)!.threads.find(t => t.id === threadId)!.messages.map(m => m.id)
+    const first = jumps.loadHistoryAroundMessage(threadId, 'A')
+    const duplicate = jumps.loadHistoryAroundMessage(threadId, 'A')
+    await tick()
+    const middle = jumps.loadHistoryAroundMessage(threadId, 'B')
+    await tick()
+    const last = jumps.loadHistoryAroundMessage(threadId, 'A')
+    await tick()
+    assert.deepEqual(anchors.map(read => read.id), ['A', 'B', 'A'], 'same-visit reads coalesce, returning to A needs a fresh query')
+    anchors[1]!.reply({ success: true, page: page('B') })
+    anchors[0]!.reply({ success: false, error: 'stale A failure' })
+    assert.deepEqual(await Promise.all([first, duplicate, middle]), [false, false, false])
+    assert.deepEqual(visible(), ['tail'])
+    assert.equal(history().loadOlderError, null, 'a superseded error cannot mark the new visit unavailable')
+    const lastDuplicate = jumps.loadHistoryAroundMessage(threadId, 'A')
+    await tick()
+    assert.equal(anchors.length, 3, 'old completion cannot clear the current request')
+    anchors[2]!.reply({ success: true, page: page('A') })
+    assert.deepEqual(await Promise.all([last, lastDuplicate]), [true, true])
+    assert.deepEqual(visible(), ['A'])
+    assert.equal(history().pageInfo.oldestCursor, 'A-old')
+
+    const oldRange = jumps.loadOlderHistory(threadId)
+    await tick()
+    const jumpB = jumps.loadHistoryAroundMessage(threadId, 'B')
+    await tick()
+    anchors[3]!.reply({ success: true, page: page('B') })
+    assert.equal(await jumpB, true)
+    const newRange = jumps.loadOlderHistory(threadId)
+    await tick()
+    assert.deepEqual(ranges.map(read => read.before), ['A-old', 'B-old'], 'pagination cannot reuse the previous search window')
+    ranges[0]!.reply({ success: false, error: 'old range' })
+    ranges[1]!.reply({ success: true, page: page('prior') })
+    assert.deepEqual(await Promise.all([oldRange, newRange]), [false, true])
+    assert.equal(history().pageInfo.oldestCursor, 'prior-old')
+
+    const visit = new AbortController()
+    const departed = jumps.loadHistoryAroundMessage(threadId, 'C', visit.signal)
+    await tick()
+    visit.abort()
+    const returned = jumps.loadHistoryAroundMessage(threadId, 'C', new AbortController().signal)
+    await tick()
+    assert.deepEqual(anchors.slice(4).map(read => read.id), ['C', 'C'])
+    anchors[5]!.reply({ success: false, error: 'current result missing' })
+    assert.equal(await returned, false)
+    anchors[4]!.reply({ success: true, page: page('C') })
+    assert.equal(await departed, false)
+    assert.equal(history().loadOlderError, 'current result missing', 'stale success cannot clear a real error')
+    assert.equal(visible().includes('C'), false)
+    assert.equal(settingsReads, 0)
+    assert.equal(jumps.getState().selectionConfiguration, confirmation)
+}
+console.log('PASS selection events, deferred settings, search visits, race protection, page bounds, cursor continuity and one-pass lookup')

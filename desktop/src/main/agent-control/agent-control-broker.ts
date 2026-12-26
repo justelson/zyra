@@ -1900,9 +1900,18 @@ export class AgentControlBroker extends EventEmitter {
         }
         return new Promise((resolve, reject) => {
             let settled = false
-            const expiryTimer = setTimeout(() => {
+            const expiresAt = Date.parse(pendingRequest.expiresAt)
+            const scheduleExpiry = (): NodeJS.Timeout => setTimeout(() => {
+                if (settled) return
+                // A timer can fire before the wall-clock deadline. Rearm first. The
+                // periodic sweep is unref'ed and may also run unrelated driver hooks.
+                if (Date.now() < expiresAt) {
+                    expiryTimer = scheduleExpiry()
+                    return
+                }
                 this.expireControlAuthority(true)
-            }, Math.max(1, Date.parse(pendingRequest.expiresAt) - Date.now()))
+            }, Math.max(1, expiresAt - Date.now()))
+            let expiryTimer = scheduleExpiry()
             const finish = <T>(callback: (value: T) => void, value: T) => {
                 if (settled) return
                 settled = true

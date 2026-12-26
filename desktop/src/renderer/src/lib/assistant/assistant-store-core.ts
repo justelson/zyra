@@ -128,7 +128,9 @@ export class AssistantStore {
     private readonly pendingSelectionHydrations = new Map<string, Promise<void>>()
     private readonly pendingCanonicalHistoryRehydrations = new Map<string, Promise<void>>()
     private readonly pendingHistoryLoads = new Map<string, Promise<boolean>>()
-    private readonly pendingHistoryAnchors = new Map<string, Promise<boolean>>()
+    private readonly pendingHistoryAnchors = new Map<string, {
+        messageId: string; navigation: number; signal?: AbortSignal; promise: Promise<boolean>
+    }>()
     private readonly historyReads = new AssistantHistoryReadJournal()
     private readonly pendingLatestHistoryLoads = new Map<string, Promise<boolean>>()
     private readonly historyNavigationRevisions = new Map<string, number>()
@@ -164,6 +166,7 @@ export class AssistantStore {
         if (this.retainCount === 0) {
             this.selectedConfiguration = undefined
             this.clearPendingAssistantEvents()
+            this.setState({ selectionConfiguration: undefined })
         }
     }
 
@@ -494,7 +497,36 @@ export class AssistantStore {
     private primeSelectedConfiguration = (sessionId: string, threadId: string, requestId: number) => {
         if (!window.devscope.assistant.selectedConfigurationSequence) return
         const ready = this.readSelectedConfiguration(sessionId, threadId)
-        this.selectedConfiguration = { requestId, sessionId, threadId, ready }
+        const pending = { requestId, sessionId, threadId, ready }
+        this.selectedConfiguration = pending
+        // Publish the host's acknowledgement with its queued settings patch.
+        // A mounting composer can consume that same snapshot without waiting
+        // for its layout effect, including when bootstrap won the race.
+        void ready.then(sequence => {
+            const { snapshot, selectionRequestId } = this.state
+            if (sequence === null || pending !== this.selectedConfiguration || requestId !== selectionRequestId
+                || snapshot.selectedSessionId !== sessionId
+                || snapshot.sessions.find(session => session.id === sessionId)?.activeThreadId !== threadId) return
+            const selectionConfiguration = { requestId, sessionId, threadId, sequence }
+            if (this.pendingAssistantEvents.length) {
+                this.flushPendingAssistantEvents(selectionConfiguration)
+            } else {
+                this.setState({ selectionConfiguration })
+            }
+        })
+    }
+
+    // Moving to Plugins unmounts the composer but keeps the workspace store alive.
+    // Only the exact visit that is leaving may discard its host confirmation.
+    releaseSelectedConfiguration(sessionId: string, threadId: string, requestId: number) {
+        const pending = this.selectedConfiguration
+        if (pending?.requestId === requestId && pending.sessionId === sessionId && pending.threadId === threadId) {
+            this.selectedConfiguration = undefined
+        }
+        const confirmed = this.state.selectionConfiguration
+        if (confirmed?.requestId === requestId && confirmed.sessionId === sessionId && confirmed.threadId === threadId) {
+            this.setState({ selectionConfiguration: undefined })
+        }
     }
 
     private async readSelectedConfiguration(sessionId: string, threadId: string) {
@@ -509,7 +541,13 @@ export class AssistantStore {
         const sequence = await (matches ? pending.ready : this.readSelectedConfiguration(sessionId, threadId))
         if (matches && this.selectedConfiguration === pending) this.selectedConfiguration = undefined
         if (requestId !== this.state.selectionRequestId) return null
-        if (sequence !== null && sequence > this.state.snapshot.snapshotSequence) this.flushPendingAssistantEvents()
+        // Even an offline fallback must apply newer settings already delivered
+        // for this visit before the composer can reveal the saved controls.
+        const { snapshot } = this.state
+        if (this.pendingAssistantEvents.length && snapshot.selectedSessionId === sessionId
+            && snapshot.sessions.find(session => session.id === sessionId)?.activeThreadId === threadId) {
+            this.flushPendingAssistantEvents()
+        }
         return sequence
     }
 
@@ -610,16 +648,20 @@ export class AssistantStore {
         return promise
     }
 
-    async loadHistoryAroundMessage(threadId: string, messageId: string): Promise<boolean> {
+    async loadHistoryAroundMessage(threadId: string, messageId: string, signal?: AbortSignal): Promise<boolean> {
         const normalizedThreadId = String(threadId || '').trim()
         const normalizedMessageId = String(messageId || '').trim()
-        if (!normalizedThreadId || !normalizedMessageId) return false
-        const requestKey = `${normalizedThreadId}:${normalizedMessageId}`
-        const existing = this.pendingHistoryAnchors.get(requestKey)
-        if (existing) return existing
-        const navigation = (this.historyNavigationRevisions.get(normalizedThreadId) || 0) + 1
+        if (!normalizedThreadId || !normalizedMessageId || signal?.aborted) return false
+        // Only the current visit can share an anchor. In A → B → A, the first
+        // A may still be reading, but its result already lost ownership to B.
+        const previous = this.historyNavigationRevisions.get(normalizedThreadId) || 0
+        const existing = this.pendingHistoryAnchors.get(normalizedThreadId)
+        if (existing?.messageId === normalizedMessageId && existing.navigation === previous && existing.signal === signal) return existing.promise
+        const navigation = previous + 1
+        const isCurrent = () => !signal?.aborted && this.historyNavigationRevisions.get(normalizedThreadId) === navigation
         this.historyNavigationRevisions.set(normalizedThreadId, navigation)
         this.pendingLatestHistoryLoads.delete(normalizedThreadId)
+        this.pendingHistoryLoads.delete(normalizedThreadId)
         const promise = (async () => {
             const targetSessionId = this.state.snapshot.sessions
                 .find((session) => session.threads.some((thread) => thread.id === normalizedThreadId))?.id || null
@@ -629,6 +671,7 @@ export class AssistantStore {
                     // Route selection may still have a cached or in-flight detail hydration. Force
                     // that authoritative bootstrap to settle before applying the centered page.
                     await this.requestSessionHydration(targetSessionId, normalizedThreadId, 0, true)
+                    if (!isCurrent()) return false
                     const currentHistory = this.state.historyByThreadId[normalizedThreadId]
                     if (!currentHistory) return false
                     const result = await window.devscope.assistant.getHistoryAroundMessage({
@@ -637,7 +680,7 @@ export class AssistantStore {
                         turnLimit: 4
                     })
                     if (!result.success) throw new Error(result.error)
-                    if (this.historyNavigationRevisions.get(normalizedThreadId) !== navigation) return false
+                    if (!isCurrent()) return false
                     let applied = false
                     this.setState((current) => {
                         const latest = current.historyByThreadId[normalizedThreadId]
@@ -659,13 +702,13 @@ export class AssistantStore {
                 // A route-triggered connection can begin one final detail hydration immediately
                 // after selection. Verify that it did not replace the anchor, and repair once if it did.
                 await new Promise((resolve) => window.setTimeout(resolve, 180))
-                if (this.historyNavigationRevisions.get(normalizedThreadId) !== navigation) return false
+                if (!isCurrent()) return false
                 const anchoredHistory = this.state.historyByThreadId[normalizedThreadId]
                 const stillAnchored = Boolean(anchoredHistory?.messages.some((message) => message.id === normalizedMessageId)
                     || anchoredHistory?.activities.some((activity) => activity.kind === 'thread-message' && activity.id === normalizedMessageId))
                 return stillAnchored || await applyAnchor()
             } catch (error) {
-                if (this.historyNavigationRevisions.get(normalizedThreadId) !== navigation) return false
+                if (!isCurrent()) return false
                 const message = formatAssistantHistoryLoadError(error)
                 this.setState((current) => {
                     const latest = current.historyByThreadId[normalizedThreadId]
@@ -684,9 +727,9 @@ export class AssistantStore {
                 return false
             }
         })().finally(() => {
-            if (this.pendingHistoryAnchors.get(requestKey) === promise) this.pendingHistoryAnchors.delete(requestKey)
+            if (this.pendingHistoryAnchors.get(normalizedThreadId)?.promise === promise) this.pendingHistoryAnchors.delete(normalizedThreadId)
         })
-        this.pendingHistoryAnchors.set(requestKey, promise)
+        this.pendingHistoryAnchors.set(normalizedThreadId, { messageId: normalizedMessageId, navigation, signal, promise })
         return promise
     }
 
@@ -1199,6 +1242,11 @@ export class AssistantStore {
                 return
             }
 
+            // If the acknowledgement beat its events, apply the entire delivery
+            // together. A later event in this batch may revise permissions again.
+            const sequence = this.state.selectionConfiguration?.sequence
+            const confirmsSelection = sequence !== undefined && sequence > this.state.snapshot.snapshotSequence
+                && events[events.length - 1]!.sequence >= sequence
             for (const event of events) {
                 const currentSequence = this.getExpectedSnapshotSequence()
                 if (event.sequence <= currentSequence) continue
@@ -1209,8 +1257,9 @@ export class AssistantStore {
                     return
                 }
                 assistantStreamPresentation.ingestEvent(event, this.getProjectedAssistantMessageText(event))
-                this.queueAssistantEvent(event)
+                this.queueAssistantEvent(event, confirmsSelection)
             }
+            if (confirmsSelection) this.flushPendingAssistantEvents()
         })
     }
 
@@ -1295,10 +1344,11 @@ export class AssistantStore {
         return true
     }
 
-    private queueAssistantEvent(event: AssistantDomainEvent) {
+    private queueAssistantEvent(event: AssistantDomainEvent, flushAfterBatch = false) {
         this.historyReads.record(event)
-        const streamRecordProjected = this.isStreamRecordProjected(event)
         this.pendingAssistantEvents.push(event)
+        if (flushAfterBatch) return
+        const streamRecordProjected = this.isStreamRecordProjected(event)
         if (isAssistantToolLifecycleStartEvent(event) || event.type === 'thread.latest-turn.updated') {
             this.flushPendingAssistantEvents()
             return
@@ -1336,7 +1386,7 @@ export class AssistantStore {
         })
     }
 
-    private flushPendingAssistantEvents() {
+    private flushPendingAssistantEvents(selectionConfiguration?: AssistantStoreState['selectionConfiguration']) {
         if (this.pendingAssistantEventFlushFrame !== null) {
             window.cancelAnimationFrame(this.pendingAssistantEventFlushFrame)
             this.pendingAssistantEventFlushFrame = null
@@ -1405,6 +1455,7 @@ export class AssistantStore {
             return {
                 snapshot,
                 historyByThreadId,
+                ...(selectionConfiguration ? { selectionConfiguration } : {}),
                 status: deriveAssistantRuntimeStatus(snapshot, current.status)
             }
         })
@@ -1714,6 +1765,21 @@ export class AssistantStore {
             ;(mergedState as Record<keyof AssistantStoreState, AssistantStoreState[keyof AssistantStoreState]>)[key] = nextValue as AssistantStoreState[keyof AssistantStoreState]
         }
         if (!changed) return
+        const confirmed = mergedState.selectionConfiguration
+        const pending = this.selectedConfiguration
+        if ((confirmed || pending) && (previousState.snapshot.sessions !== mergedState.snapshot.sessions
+            || previousState.snapshot.selectedSessionId !== mergedState.snapshot.selectedSessionId
+            || previousState.selectionRequestId !== mergedState.selectionRequestId
+            || previousState.selectionConfiguration !== confirmed)) {
+            // Host-driven thread changes can leave the local request ID intact.
+            // Compare the session snapshot, since live runtime status can lag.
+            const { sessions, selectedSessionId } = mergedState.snapshot
+            const active = sessions.find(session => session.id === selectedSessionId)?.activeThreadId
+            const stale = (visit: { sessionId: string; threadId: string; requestId: number }) =>
+                visit.requestId !== mergedState.selectionRequestId || visit.sessionId !== selectedSessionId || visit.threadId !== active
+            if (confirmed && stale(confirmed)) mergedState.selectionConfiguration = undefined
+            if (pending && stale(pending)) this.selectedConfiguration = undefined
+        }
         this.state = mergedState
         if (
             !Object.is(previousState.snapshot, mergedState.snapshot)

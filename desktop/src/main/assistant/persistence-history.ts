@@ -168,12 +168,10 @@ function mapPlan(row: SqlValue[]): AssistantProposedPlan {
     }
 }
 
-function readMessages(db: SqlDatabase, threadId: string, lower: AssistantTimelineOrderKey | null, upper: AssistantTimelineOrderKey | null, limit?: number): AssistantMessage[] {
+function readMessages(db: SqlDatabase, threadId: string, lower: AssistantTimelineOrderKey | null, upper: AssistantTimelineOrderKey | null): AssistantMessage[] {
     const range = keyRangeSql(threadId, 'message', lower, upper)
-    const descending = typeof limit === 'number'
-    const rows = db.exec(`SELECT id, role, text, turn_id, streaming, ${HISTORY_SEQUENCE}, created_at, updated_at, provider_item_id, modality, phase FROM assistant_messages WHERE thread_id = ?${range.sql} ORDER BY created_at ${descending ? 'DESC' : 'ASC'}, COALESCE(timeline_sequence, -1) ${descending ? 'DESC' : 'ASC'}, id ${descending ? 'DESC' : 'ASC'}${descending ? ' LIMIT ?' : ''}`, [threadId, ...range.params, ...(descending ? [limit!] : [])])[0]?.values || []
-    const records = rows.map(mapMessage)
-    return reconcileAssistantMessageReplays(descending ? records.reverse() : records)
+    const rows = db.exec(`SELECT id, role, text, turn_id, streaming, ${HISTORY_SEQUENCE}, created_at, updated_at, provider_item_id, modality, phase FROM assistant_messages WHERE thread_id = ?${range.sql} ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC`, [threadId, ...range.params])[0]?.values || []
+    return reconcileAssistantMessageReplays(rows.map(mapMessage))
 }
 
 function readMessageById(db: SqlDatabase, threadId: string, messageId: string): AssistantMessage | null {
@@ -181,12 +179,10 @@ function readMessageById(db: SqlDatabase, threadId: string, messageId: string): 
     return row ? mapMessage(row) : null
 }
 
-function readActivities(db: SqlDatabase, threadId: string, lower: AssistantTimelineOrderKey | null, upper: AssistantTimelineOrderKey | null, limit?: number): AssistantActivity[] {
+function readActivities(db: SqlDatabase, threadId: string, lower: AssistantTimelineOrderKey | null, upper: AssistantTimelineOrderKey | null): AssistantActivity[] {
     const range = keyRangeSql(threadId, 'activity', lower, upper)
-    const descending = typeof limit === 'number'
-    const rows = db.exec(`SELECT id, kind, tone, summary, detail, turn_id, ${assistantActivityTerminalOutcomeColumn()}, ${HISTORY_SEQUENCE}, created_at, ${assistantActivityPayloadColumns()} FROM assistant_activities WHERE thread_id = ?${range.sql} ORDER BY created_at ${descending ? 'DESC' : 'ASC'}, COALESCE(timeline_sequence, -1) ${descending ? 'DESC' : 'ASC'}, id ${descending ? 'DESC' : 'ASC'}${descending ? ' LIMIT ?' : ''}`, [threadId, ...range.params, ...(descending ? [limit!] : [])])[0]?.values || []
-    const records = rows.map(mapActivity)
-    return descending ? records.reverse() : records
+    const rows = db.exec(`SELECT id, kind, tone, summary, detail, turn_id, ${assistantActivityTerminalOutcomeColumn()}, ${HISTORY_SEQUENCE}, created_at, ${assistantActivityPayloadColumns()} FROM assistant_activities WHERE thread_id = ?${range.sql} ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC`, [threadId, ...range.params])[0]?.values || []
+    return rows.map(mapActivity)
 }
 
 /** Bounded metadata hydration for cold runtime attachment, without reading messages or tools. */
@@ -200,12 +196,10 @@ export function readAssistantActivity(db: SqlDatabase, threadId: string, activit
     return row ? mapActivity(row) : null
 }
 
-function readPlans(db: SqlDatabase, threadId: string, lower: AssistantTimelineOrderKey | null, upper: AssistantTimelineOrderKey | null, limit?: number): AssistantProposedPlan[] {
+function readPlans(db: SqlDatabase, threadId: string, lower: AssistantTimelineOrderKey | null, upper: AssistantTimelineOrderKey | null): AssistantProposedPlan[] {
     const range = keyRangeSql(threadId, 'plan', lower, upper)
-    const descending = typeof limit === 'number'
-    const rows = db.exec(`SELECT id, turn_id, plan_markdown, ${HISTORY_SEQUENCE}, created_at, updated_at FROM assistant_proposed_plans WHERE thread_id = ?${range.sql} ORDER BY created_at ${descending ? 'DESC' : 'ASC'}, COALESCE(timeline_sequence, -1) ${descending ? 'DESC' : 'ASC'}, id ${descending ? 'DESC' : 'ASC'}${descending ? ' LIMIT ?' : ''}`, [threadId, ...range.params, ...(descending ? [limit!] : [])])[0]?.values || []
-    const records = rows.map(mapPlan)
-    return descending ? records.reverse() : records
+    const rows = db.exec(`SELECT id, turn_id, plan_markdown, ${HISTORY_SEQUENCE}, created_at, updated_at FROM assistant_proposed_plans WHERE thread_id = ?${range.sql} ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC`, [threadId, ...range.params])[0]?.values || []
+    return rows.map(mapPlan)
 }
 
 const HISTORY_COST_COLUMNS = [
@@ -256,32 +250,50 @@ function hasRecordBefore(db: SqlDatabase, threadId: string, key: AssistantTimeli
     return false
 }
 
-function readLegacyFallbackPage(db: SqlDatabase, threadId: string, upper: AssistantTimelineOrderKey | null, turnLimit: number): AssistantHistoryPage {
-    const recordLimit = turnLimit * LEGACY_RECORDS_PER_TURN
-    const candidates = [
-        ...readMessages(db, threadId, null, upper, recordLimit).map((record) => ({ kind: 'message' as const, record })),
-        ...readActivities(db, threadId, null, upper, recordLimit).map((record) => ({ kind: 'activity' as const, record })),
-        ...readPlans(db, threadId, null, upper, recordLimit).map((record) => ({ kind: 'plan' as const, record }))
-    ].sort((left, right) => compareAssistantTimelineOrderKeys(
-        getAssistantTimelineOrderKey(left.kind, left.record),
-        getAssistantTimelineOrderKey(right.kind, right.record)
-    ))
-    const selected = candidates.slice(Math.max(0, candidates.length - recordLimit))
-    const selectedIds = new Set(selected.map(({ kind, record }) => `${kind}:${record.id}`))
-    const messages = selected.filter(({ kind, record }) => kind === 'message' && selectedIds.has(`${kind}:${record.id}`)).map(({ record }) => record as AssistantMessage)
-    const activities = selected.filter(({ kind }) => kind === 'activity').map(({ record }) => record as AssistantActivity)
-    const proposedPlans = selected.filter(({ kind }) => kind === 'plan').map(({ record }) => record as AssistantProposedPlan)
-    const oldest = selected[0]
-    const oldestKey = oldest ? getAssistantTimelineOrderKey(oldest.kind, oldest.record) : null
+// Merge a bounded index slice from each kind. SQLite must rank the raw
+// tuples before any ID or timestamp is decoded or a 64-bit sequence rounded.
+// Only the winning cursor needs to round-trip. An unrelated later damaged
+// row must not prevent opening a receipt with a valid immediate successor.
+function readAdjacentHistoryBoundary(
+    db: SqlDatabase, threadId: string, anchor: HistoryBoundary | null, direction: 'before' | 'after', count = 1
+): { key: HistoryBoundary | null; hasOlder: boolean } {
+    const edge = anchor && historyTuple(threadId, anchor)
+    const order = direction === 'before' ? 'DESC' : 'ASC'
+    // Only reverse paging needs an extra row to determine whether to continue.
+    const limit = direction === 'before' ? count + 1 : count
+    const params: SqlValue[] = []
+    const sources = HISTORY_COST_COLUMNS.map(([table, kind]) => {
+        const rank = ASSISTANT_TIMELINE_KIND_RANK[kind]
+        const filter = edge ? ` AND (created_at, COALESCE(timeline_sequence, -1), ${rank}, id) ${direction === 'before' ? '<' : '>'} ${edge.sql}` : ''
+        params.push(threadId, ...(edge?.params ?? []), limit)
+        return `SELECT * FROM (
+            SELECT id, timeline_sequence, created_at, ${rank} AS kind_rank FROM ${table}
+            WHERE thread_id = ?${filter}
+            ORDER BY created_at ${order}, COALESCE(timeline_sequence, -1) ${order}, id ${order} LIMIT ?
+        )`
+    })
+    const rows = db.exec(`SELECT ${HISTORY_BOUNDARY_COLUMNS}, kind_rank FROM (${sources.join(' UNION ALL ')})
+        ORDER BY created_at ${order}, COALESCE(timeline_sequence, -1) ${order}, kind_rank ${order}, id ${order} LIMIT ?`,
+        [...params, limit])[0]?.values || []
+    if (!rows.length) return { key: null, hasOlder: false }
+    const row = rows[Math.min(count, rows.length) - 1]!
+    const key = historyBoundaryKey(row)
+    key.kindRank = toNumber(row[4])
+    return { key, hasOlder: rows.length > count }
+}
+
+function readLegacyFallbackPage(db: SqlDatabase, threadId: string, upper: HistoryBoundary | null, turnLimit: number): AssistantHistoryPage {
+    const { key: oldestKey, hasOlder } = readAdjacentHistoryBoundary(db, threadId, upper, 'before', turnLimit * LEGACY_RECORDS_PER_TURN)
+    const messages = oldestKey ? readMessages(db, threadId, oldestKey, upper) : []
     return {
         threadId,
         messages,
-        activities,
-        proposedPlans,
+        activities: oldestKey ? readActivities(db, threadId, oldestKey, upper) : [],
+        proposedPlans: oldestKey ? readPlans(db, threadId, oldestKey, upper) : [],
         pageInfo: {
             oldestCursor: oldestKey ? encodeHistoryBoundary(threadId, oldestKey) : null,
             newestCursor: upper ? encodeHistoryBoundary(threadId, upper) : null,
-            hasOlder: oldestKey ? hasRecordBefore(db, threadId, oldestKey) : false,
+            hasOlder,
             hasNewer: Boolean(upper),
             turnCount: new Set(messages.map((message) => message.turnId).filter(Boolean)).size
         }
@@ -519,28 +531,8 @@ function readReverseHistoryPage(
     }
 }
 
-// Read one indexed successor per kind. Keep ordinary comparisons cheap and
-// ask SQLite only when a normalized key cannot reproduce the stored order.
 function nextHistoryBoundary(db: SqlDatabase, threadId: string, key: HistoryBoundary): HistoryBoundary | null {
-    const after = historyTuple(threadId, key)
-    let next: HistoryBoundary | null = null
-    for (const [table, kind] of HISTORY_COST_COLUMNS) {
-        const rank = ASSISTANT_TIMELINE_KIND_RANK[kind]
-        const row = db.exec(`SELECT ${HISTORY_BOUNDARY_COLUMNS} FROM ${table}
-            WHERE thread_id = ? AND (created_at, COALESCE(timeline_sequence, -1), ?, id) > ${after.sql}
-            ORDER BY created_at, COALESCE(timeline_sequence, -1), id LIMIT 1`, [threadId, rank, ...after.params])[0]?.values?.[0]
-        if (!row) continue
-        const candidate = historyBoundaryKey(row)
-        candidate.kindRank = rank
-        if (next && (candidate.storedMessageOrder || next.storedMessageOrder)) {
-            const left = historyTuple(threadId, candidate)
-            const right = historyTuple(threadId, next)
-            if (db.exec(`SELECT ${left.sql} < ${right.sql}`, [...left.params, ...right.params])[0]?.values[0]?.[0]) next = candidate
-        } else if (!next || compareAssistantTimelineOrderKeys(candidate, next) < 0) {
-            next = candidate
-        }
-    }
-    return next
+    return readAdjacentHistoryBoundary(db, threadId, key, 'after').key
 }
 
 function anchorPageFits(page: AssistantHistoryPage): boolean {

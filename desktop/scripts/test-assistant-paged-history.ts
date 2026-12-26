@@ -531,6 +531,12 @@ try {
     assert.deepEqual(ids(readAssistantHistoryPage(forwardDb, { threadId: thread.id, after: largeSequence.pageInfo.newestCursor })),
         ['next-plan', 'user-2'], 'the next prompt and later plan remain readable')
 
+    for (const damage of ["id = CAST(x'C181' AS TEXT)", "id = 'plan' || char(0) || 'tail'", "created_at = CAST(x'C181' AS TEXT)"]) {
+        forwardDb.run(`UPDATE assistant_proposed_plans SET ${damage}`)
+        assert.deepEqual(receiptPage(), largeSequence, 'a malformed later record cannot block the valid next prompt')
+        forwardDb.run("UPDATE assistant_proposed_plans SET id = 'next-plan', created_at = ?", [at(3)])
+    }
+
     forwardDb.run("DELETE FROM assistant_messages WHERE id = 'user-2'")
     forwardDb.run("UPDATE assistant_messages SET text = ?", ['x'.repeat(ASSISTANT_HISTORY_PAGE_MAX_CHARACTERS + 1)])
     forwardDb.run("UPDATE assistant_proposed_plans SET timeline_sequence = 9007199254740992")
@@ -558,6 +564,40 @@ try {
     assert.throws(receiptPage, /malformed or stale/, 'invalid UTF-8 must not silently resolve to a different ID')
     forwardDb.run("UPDATE assistant_proposed_plans SET id = 'plan' || char(0) || 'truncated'")
     assert.throws(receiptPage, /malformed or stale/, 'a truncated ID cannot identify the original stored row')
+
+    // Before the first prompt, the fallback has no prompt key for its lower
+    // edge. It must not build that cursor from a rounded or normalized plan.
+    const previousPage = (before?: string | null) => readAssistantHistoryPage(forwardDb, { threadId: thread.id, before, turnLimit: 1 })
+    for (const [timestamp, sequence] of [[at(0), '9007199254740995'], ['', '1']] as const) {
+        keepPrompts(1)
+        forwardDb.run(`INSERT INTO assistant_proposed_plans (id, thread_id, plan_markdown, timeline_sequence, created_at, updated_at)
+            VALUES ('prelude', ?, 'Plan', ?, ?, ?)`, [thread.id, sequence, timestamp, at(0)])
+        const prelude = previousPage(previousPage().pageInfo.oldestCursor)
+        assert.deepEqual(ids(prelude), ['prelude'])
+        assert.ok(prelude.pageInfo.oldestCursor)
+        assert.equal(prelude.pageInfo.hasOlder, false)
+        assert.deepEqual(ids(previousPage(prelude.pageInfo.oldestCursor)), [], 'the oldest plan is never its own predecessor')
+        assert.deepEqual(ids(readAssistantHistoryPage(forwardDb, { threadId: thread.id, after: prelude.pageInfo.oldestCursor })), ['prelude'])
+        forwardDb.run('DELETE FROM assistant_proposed_plans')
+        assert.throws(() => previousPage(prelude.pageInfo.oldestCursor), /malformed or stale/)
+    }
+
+    // Adjacent integers round to the same JS value. A kind-rank tiebreak
+    // would put the plan after the activities and split the page incorrectly.
+    keepPrompts(0)
+    forwardDb.run(`INSERT INTO assistant_proposed_plans (id, thread_id, plan_markdown, timeline_sequence, created_at, updated_at)
+        VALUES ('older-plan', ?, 'Plan', 9007199254740995, ?, ?)`, [thread.id, at(0), at(0)])
+    forwardDb.run(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 8)
+        INSERT INTO assistant_activities (id, thread_id, kind, tone, summary, timeline_sequence, created_at)
+        SELECT 'newer-' || i, ?, 'command', 'info', 'Output', 9007199254740996, ? FROM n`, [thread.id, at(0)])
+    const newer = previousPage()
+    assert.ok(newer.pageInfo.hasOlder && newer.pageInfo.oldestCursor)
+    assert.equal(newer.activities.length, 8)
+    assert.equal(newer.proposedPlans.length, 0)
+    const older = previousPage(newer.pageInfo.oldestCursor)
+    assert.deepEqual(ids(older), ['older-plan'])
+    assert.equal(older.pageInfo.hasOlder, false)
+    assert.deepEqual(ids(readAssistantHistoryPage(forwardDb, { threadId: thread.id, after: older.pageInfo.newestCursor })), ids(newer))
 
     // A receipt can end its page at an activity or plan, even when SQL orders
     // a damaged sequence after every numeric key at the same timestamp.

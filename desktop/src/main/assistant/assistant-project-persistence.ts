@@ -463,14 +463,13 @@ function readProject(db: SqlDatabase, projectId: string): AssistantProject | und
     return readProjects(db, projectId).find(project => project.id === projectId)
 }
 
-export function readAssistantProjectCatalog(db: SqlDatabase): AssistantProjectCatalog {
-    const projects = readProjects(db)
+function readProjectCandidates(db: SqlDatabase): AssistantProjectMigrationCandidate[] {
     const candidateRows = db.exec(`
         SELECT id, display_path, suggested_name, status, project_id, detected_at, updated_at
         FROM assistant_project_candidates
         ORDER BY status ASC, updated_at DESC, id DESC
     `)[0]?.values || []
-    const candidates: AssistantProjectMigrationCandidate[] = candidateRows.map((row) => ({
+    return candidateRows.map((row) => ({
         id: sqlString(row[0]),
         path: sqlString(row[1]),
         suggestedName: sqlString(row[2]) || projectName(sqlString(row[1])),
@@ -479,6 +478,11 @@ export function readAssistantProjectCatalog(db: SqlDatabase): AssistantProjectCa
         detectedAt: sqlString(row[5]),
         updatedAt: sqlString(row[6])
     }))
+}
+
+export function readAssistantProjectCatalog(db: SqlDatabase): AssistantProjectCatalog {
+    const projects = readProjects(db)
+    const candidates = readProjectCandidates(db)
     const migrationVersionValue = db.exec("SELECT value FROM assistant_meta WHERE key = 'projectMigrationVersion'")[0]?.values?.[0]?.[0]
     return {
         supportsFolderReplacement: true,
@@ -538,7 +542,7 @@ export function detectAssistantProjectCandidates(
             `, [candidate.id, canonicalPath, candidate.path, candidate.suggestedName, occurredAt, occurredAt])
         }
     })
-    return readAssistantProjectCatalog(db).candidates.filter((candidate) => candidate.status === 'pending')
+    return readProjectCandidates(db).filter((candidate) => candidate.status === 'pending')
 }
 
 export function findAssistantProjectByFolderPath(db: SqlDatabase, folderPath: string): AssistantProject | null {

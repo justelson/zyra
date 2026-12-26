@@ -77,6 +77,12 @@ function messageReplayTextIdentity(text: string): string {
     return `${parsed.body}\u0000${attachmentIdentity.join('\u0001')}`
 }
 
+// Ordinary identities contain no NUL separators. They can only be
+// matched by the exact same untransformed body.
+export function hasPlainReplayIdentity(text: string): boolean {
+    return !text.includes('\u0000') && messageReplayTextIdentity(text) === text
+}
+
 type ReplayMessage = Pick<AssistantMessage, 'id' | 'role' | 'text' | 'createdAt'>
     & Partial<Pick<AssistantMessage, 'turnId' | 'phase' | 'streaming'>>
 type TimedMessage = { message: ReplayMessage; at: number }

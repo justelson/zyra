@@ -101,8 +101,9 @@ function checkStreamingReplay(db: Database, backend: string) {
     assert.deepEqual(exec('SELECT id FROM assistant_messages ORDER BY id')[0]!.values, [
         ['assistant-message-earlier'], ['assistant-message-other'], ['assistant-message-user'], [incoming.id]
     ], backend + ': only the historic alias and matching local replay are removed')
-    assert.deepEqual(replayReads, [['id', 'role', 'text', 'created_at', 'turn_id', 'streaming', 'phase']],
-        backend + ': read only replay identity and user/response boundary fields on a delta')
+    const replayColumns = ['id', 'role', 'text', 'created_at', 'turn_id', 'streaming', 'phase']
+    assert.deepEqual(replayReads, [replayColumns, replayColumns],
+        backend + ': confirm the proposed replay removal against byte-exact identity and boundary fields')
     assert.equal(idGuards, 1, backend + ': verify stored IDs once before removing a confirmed duplicate')
 }
 
@@ -127,6 +128,21 @@ function checkReplayBoundaries(db: Database, backend: string) {
             [...expected].sort(), backend + ': ' + label + ' after hydration')
     }
     verify('different assigned turns', [local, { ...reply, turnId: 'turn-b' }])
+    for (const turnId of ['turn-a\u0000different', '\uFEFFturn-a']) {
+        verify('different assigned turns survive the driver decoder', [local, { ...reply, turnId }])
+        const rows = readAssistantTimelineProjectionRows(db, thread.id).messages
+        assert.deepEqual(rows.map(row => row.turnId), [local.turnId, turnId], backend + ': exact turn identities')
+    }
+    for (const raw of ["CAST(x'7475726e2d61ff' AS TEXT)", "x'7475726e2d61'"]) {
+        thread.messages = [local, reply]
+        replaceAssistantSnapshot(db, snapshot)
+        db.run('UPDATE assistant_messages SET turn_id = ' + raw + ' WHERE id = ?', [reply.id])
+        const original = db.exec('SELECT id, hex(turn_id) FROM assistant_messages ORDER BY id')
+        assert.throws(() => readAssistantTimelineProjectionRows(db, thread.id), /non-text|not valid UTF-8/)
+        upsertAssistantCanonicalTimelineProjection(db, { threadId: thread.id, messages: [], activities: [] })
+        assert.deepEqual(db.exec('SELECT id, hex(turn_id) FROM assistant_messages ORDER BY id'), original,
+            backend + ': an undecodable turn cannot authorize deletion')
+    }
     verify('different phases', [{ ...local, phase: 'commentary' }, { ...reply, phase: 'final_answer' }])
     verify('user separates answers', [local, prompt, reply])
     verify('invalid timestamp cannot be skipped', [local, { ...prompt, createdAt: 'broken' }, reply])
@@ -194,11 +210,101 @@ function checkTimelineBatches(db: Database, backend: string) {
     } finally { db.prepare = prepare }
 }
 
+function checkLosslessMessageUpdates(db: Database, backend: string) {
+    const thread = createAssistantThread(at)
+    const snapshot = createDefaultAssistantSnapshot()
+    const session = createAssistantSessionRecord({ sessionId: 'lossless', title: 'Lossless', projectPath: null, createdAt: at, thread })
+    snapshot.sessions = [session]
+    const row = (id: string, text: string) => ({ id, text, role: 'user' as const, turnId: null,
+        streaming: false, createdAt: at, updatedAt: at })
+    const original = [
+        row('key', 'original'),
+        row('\uFEFFkey', '\uFEFFbegins with BOM'),
+        row('key\u0000more', 'before\u0000after'),
+        row('normal-🔬', 'e\u0301'),
+        row('replacement-\uFFFD', 'replacement')
+    ]
+    thread.messages = original
+    replaceAssistantSnapshot(db, snapshot)
+    const stored = () => db.exec("SELECT hex(id), hex(text) FROM assistant_messages WHERE id <> 'additional' ORDER BY id")[0]?.values
+    const before = stored()
+    thread.messages = readAssistantTimelineProjectionRows(db, thread.id).messages
+    const body = new Map(thread.messages.map(m => [m.id, m.text]))
+    for (const { id, text } of original) assert.equal(body.get(id), text, backend + ': decode the complete ID and body')
+    // This older view must not write back other rows that changed since hydration.
+    thread.messages.find(m => m.id === 'normal-🔬')!.text = 'stale'
+    const additional = row('additional', 'new')
+    const event: AssistantDomainEvent = { type: 'thread.updated', eventId: 'one-message', threadId: thread.id,
+        sessionId: session.id, sequence: 1, occurredAt: at, payload: { threadId: thread.id, patch: { messages: [additional] } } }
+    const updated = applyAssistantDomainEvent(snapshot, event)
+    persistAssistantEvent(db, event, updated)
+    assert.deepEqual(stored(), before, backend + ': persist only the touched message on an unrelated update')
+    assert.deepEqual(db.exec("SELECT text FROM assistant_messages WHERE id = 'additional'")[0]?.values, [['new']])
+    thread.messages = [row('duplicate', 'first'), row('duplicate', 'second')]
+    assert.throws(() => replaceAssistantSnapshot(db, snapshot), /duplicate message ID/)
+    assert.deepEqual(stored(), before, backend + ': ambiguous replacement cannot clear the original rows')
+
+    for (const [field, expression] of [['id', "CAST(x'C181' AS TEXT)"], ['text', "CAST(x'C181' AS TEXT)"],
+        ['id', "x'4142'"], ['text', "x'4142'"]]) {
+        thread.messages = [row('victim', 'original'), row('broken', 'damaged')]
+        replaceAssistantSnapshot(db, snapshot)
+        db.run("UPDATE assistant_messages SET " + field + " = " + expression + " WHERE id = 'broken'")
+        const saved = stored()
+        assert.throws(() => readAssistantTimelineProjectionRows(db, thread.id), /non-text|not valid UTF-8/)
+        upsertAssistantCanonicalTimelineProjection(db, { threadId: thread.id, messages: [additional], activities: [] })
+        assert.deepEqual(stored(), saved, backend + ': damaged rows are never rewritten through a lossy projection')
+    }
+
+    for (const prefix of ['same\u0000different', '\uFEFFsame']) {
+        thread.messages = [row('assistant-message-pending', 'same'), row('zyra-message:user:900', prefix)]
+        replaceAssistantSnapshot(db, snapshot)
+        const saved = stored()
+        upsertAssistantCanonicalTimelineProjection(db, { threadId: thread.id, messages: [], activities: [] })
+        assert.deepEqual(stored(), saved, backend + ': different bodies cannot authorize a replay deletion')
+    }
+}
+
+function checkDenseReplay(db: Database, backend: string) {
+    const thread = createAssistantThread(at)
+    const snapshot = createDefaultAssistantSnapshot()
+    snapshot.sessions = [createAssistantSessionRecord({ sessionId: 'dense', title: 'Dense', projectPath: null, createdAt: at, thread })]
+    const local = { id: 'assistant-message-local', role: 'assistant' as const, text: 'a new streamed answer',
+        turnId: 'one', streaming: true, createdAt: at, updatedAt: at }
+    const canonical = Array.from({ length: 510 }, (_, index) => ({
+        ...local, id: 'assistant-message-zyra-message:assistant:' + index, text: 'old ' + index
+    }))
+    thread.messages = [...canonical, local]
+    replaceAssistantSnapshot(db, snapshot)
+    const exec = db.exec.bind(db)
+    let bodiesRead = 0
+    db.exec = (...args: Parameters<typeof exec>) => {
+        const result = exec(...args)
+        if (/FROM assistant_messages\b/i.test(args[0]) && result[0]?.columns.includes('text')) bodiesRead += result[0].values.length
+        return result
+    }
+    const save = (messages: typeof thread.messages) => upsertAssistantCanonicalTimelineProjection(db, { threadId: thread.id, messages, activities: [] })
+    const count = () => exec('SELECT count(*) FROM assistant_messages')[0]!.values[0]![0]
+    try {
+        save([local])
+        assert.equal(count(), 511)
+        assert.ok(bodiesRead <= 1, backend + ': a burst with a unique local answer does not load the whole transcript')
+        save([{ ...canonical[0]!, text: local.text }])
+        assert.equal(count(), 510, backend + ': confirm a real replay before deleting')
+        const attachment = (path: string) => 'picture\n\nAttached files (1):\n1. a.png [IMAGE]\npath: ' + path + '\nmime: image/png\nsize: 22'
+        save([{ ...local, text: attachment('original') }, { ...canonical[1]!, text: attachment('projected') }])
+        assert.equal(count(), 510, backend + ': a serialized attachment still uses normalized replay comparison')
+        save([local, { ...canonical[0]!, text: 'changed' }, { ...canonical[2]!, id: 'zyra-message:assistant:2', text: 'old alias' }])
+        assert.equal(count(), 511, backend + ': a bare canonical alias with another body must not bypass matching')
+    } finally { db.exec = exec }
+}
+
 function checkPersistence(db: Database, backend: string) {
     initializeAssistantPersistenceSchema(db)
     checkTimelineBatches(db, backend)
     checkStreamingReplay(db, backend)
     checkReplayBoundaries(db, backend)
+    checkDenseReplay(db, backend)
+    checkLosslessMessageUpdates(db, backend)
     checkMetadataWrites(db, backend)
     const thread = createAssistantThread(at)
     thread.id = 'request-thread'

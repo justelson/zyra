@@ -225,10 +225,16 @@ try {
         clearTimeout(timer: TestTimer) { timers.delete(timer) }
     })
     const request = broker.handleToolOperation(principal, expiringRequest)
-    now += 998
-    fireExpiryTimer(1_000)
-    now += 1
-    fireExpiryTimer(2)
+    const originalSweep = broker.grants.expire
+    try {
+        broker.grants.expire = () => assert.fail('an early timer must rearm before unrelated expiry hooks can run')
+        now += 998
+        fireExpiryTimer(1_000)
+        now += 1
+        fireExpiryTimer(2)
+    } finally {
+        broker.grants.expire = originalSweep
+    }
     assert.equal(broker.grants.listPending().length, 1, 'early callbacks cannot expire a valid approval request')
     assert.equal(windowsDriver.retainedTargetCount(), 1)
     now += 1

@@ -17,17 +17,20 @@ export function createAssistantComposerConfigurationPublisher(
     let revision = 0
     const pending = new Map<string, Map<string, { revision: number; value: unknown }>>()
     const keyFor = (sessionId: string, threadId: string) => JSON.stringify([sessionId, threadId])
-    let observed: { key: string; speed: AssistantSpeedPreference } | undefined
+    let observed: { key: string; speed: AssistantSpeedPreference; lastEdit?: number } | undefined
     const publish = (input: AssistantUpdateSessionConfigurationInput): Promise<void> => {
         const key = keyFor(input.sessionId, input.threadId)
         const id = ++revision
-        const baseline = observed
         const tier = input.codexServiceTier
         const speed = tier === 'ultrafast' ? tier : tier === 'priority'
+        if (tier && observed?.key === key) observed.lastEdit = id
         const values = pending.get(key) || new Map()
         for (const field of fields) if (input[field] !== undefined) values.set(field, { revision: id, value: input[field] })
         pending.set(key, values)
         const next = tail.catch(() => undefined).then(async () => {
+            // An earlier write can broadcast while this one is still queued.
+            // Only host observations after transport starts supersede its reply.
+            const baseline = observed
             try {
                 const result = await transport(input)
                 if (!result.success) throw new Error(result.error || 'Could not update this chat. Please try again.')
@@ -36,8 +39,11 @@ export function createAssistantComposerConfigurationPublisher(
                 if (tier && baseline?.key === key && baseline === observed) baseline.speed = speed
             } catch (error) {
                 if (tier && observed?.key === key && values.get('codexServiceTier')?.revision === id) {
-                    const confirmed = observed.speed
-                    restoreSpeed?.(current => current === speed ? confirmed : current)
+                    // React may defer the updater until another visit or edit.
+                    const owner = observed
+                    const { speed: confirmed, lastEdit } = owner
+                    restoreSpeed?.(current => observed === owner && owner.lastEdit === lastEdit && current === speed
+                        ? confirmed : current)
                 }
                 throw error
             } finally {

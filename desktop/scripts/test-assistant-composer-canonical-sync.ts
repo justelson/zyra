@@ -116,4 +116,51 @@ assert.deepEqual(modelQueue.pending(owner.sessionId, owner.threadId), {})
     await assert.rejects(closed)
     assert.equal(restores, beforeClose, 'closing the composer releases the rollback target')
 }
+{
+    let selected: boolean | 'ultrafast' = false
+    const firstWrite = Promise.withResolvers<{ success: boolean }>()
+    const speed = publisher(async input => {
+        if (input.codexServiceTier === 'priority') return firstWrite.promise
+        return { success: input.codexServiceTier !== 'default' }
+    }, update => { selected = update(selected) })
+    speed.observeSpeed(owner.sessionId, owner.threadId, false)
+    const fast = speed({ ...owner, codexServiceTier: 'priority' })
+    const ultra = speed({ ...owner, codexServiceTier: 'ultrafast' })
+    const standard = speed({ ...owner, codexServiceTier: 'default' })
+    await new Promise<void>(resolve => setImmediate(resolve))
+    speed.observeSpeed(owner.sessionId, owner.threadId, true)
+    firstWrite.resolve({ success: true })
+    await Promise.all([fast, ultra, assert.rejects(standard)])
+    assert.equal(selected, 'ultrafast', 'the queued Ultra Fast acknowledgement supersedes the earlier Fast broadcast')
+}
+{
+    let selected: boolean | 'ultrafast' = false
+    const inFlight = Promise.withResolvers<{ success: boolean }>()
+    const speed = publisher(async input => input.codexServiceTier === 'priority' ? inFlight.promise : { success: false },
+        update => { selected = update(selected) })
+    speed.observeSpeed(owner.sessionId, owner.threadId, false)
+    const fast = speed({ ...owner, codexServiceTier: 'priority' })
+    const standard = speed({ ...owner, codexServiceTier: 'default' })
+    await new Promise<void>(resolve => setImmediate(resolve))
+    speed.observeSpeed(owner.sessionId, owner.threadId, 'ultrafast')
+    inFlight.resolve({ success: true })
+    await Promise.all([fast, assert.rejects(standard)])
+    assert.equal(selected, 'ultrafast', 'a host change during transport takes precedence over an older acknowledgement')
+}
+{
+    type Speed = boolean | 'ultrafast'
+    const deferred: Array<(current: Speed) => Speed> = []
+    const speed = publisher(async () => ({ success: false }), update => deferred.push(update))
+    speed.observeSpeed(owner.sessionId, owner.threadId, false)
+    await assert.rejects(speed({ ...owner, codexServiceTier: 'priority' }))
+    speed.observeSpeed(owner.sessionId, 'thread-b', true)
+    assert.equal(deferred[0]!(true), true, 'a rollback applied after navigation must leave the new thread alone')
+    speed.observeSpeed(owner.sessionId, owner.threadId, 'ultrafast')
+    assert.equal(deferred[0]!(true), true, 'revisiting the original thread does not revive a deferred rollback')
+    await assert.rejects(speed({ ...owner, codexServiceTier: 'priority' }))
+    const again = speed({ ...owner, codexServiceTier: 'priority' })
+    assert.equal(deferred[1]!(true), true, 'a newer selection of the same tier supersedes an enqueued rollback')
+    await assert.rejects(again)
+    assert.equal(deferred[2]!(true), 'ultrafast', 'the latest rejected choice still rolls back on its original visit')
+}
 console.log('Composer canonical synchronization and rejected speed changes passed')

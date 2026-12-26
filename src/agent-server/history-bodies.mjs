@@ -1,4 +1,5 @@
 import { projectHistoryMedia } from './history-media.mjs';
+import { mobileHistoryStart } from './mobile-history-window.mjs';
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, openSync, readSync } from "node:fs";
 import { open as openFile } from "node:fs/promises";
@@ -73,38 +74,73 @@ export async function searchIndexedToolResults(file, records, offsets, query, li
   return matches;
 }
 
-export function readIndexedHistoryRecord(file, offset) {
-  if (!existsSync(file)) return null;
-  const start = Number(offset?.[0]);
-  const length = Number(offset?.[1]);
-  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(length) || length <= 0) return null;
-  const fd = openSync(file, "r");
+function validRange(start, length) {
+  return Number.isSafeInteger(start) && start >= 0 && Number.isSafeInteger(length) && length > 0 && Number.isSafeInteger(start + length);
+}
+
+function readIndexedLine(fd, start, length) {
   try {
     const buffer = Buffer.allocUnsafe(length);
     if (readSync(fd, buffer, 0, length, start) !== length) return null;
     const rawLine = buffer.toString("utf8");
-    return { entry: JSON.parse(rawLine), entrySha256: sha256(rawLine) };
+    return { entry: JSON.parse(rawLine), rawLine };
   } catch {
     return null;
+  }
+}
+
+export function readIndexedHistoryRecord(file, offset) {
+  const start = Number(offset?.[0]);
+  const length = Number(offset?.[1]);
+  if (!validRange(start, length) || !existsSync(file)) return null;
+  const fd = openSync(file, "r");
+  try {
+    const line = readIndexedLine(fd, start, length);
+    return line && { entry: line.entry, entrySha256: sha256(line.rawLine) };
   } finally {
     closeSync(fd);
   }
 }
 
+// Prompt lookup needs the role only. Keep the byte/entry budgets and skip
+// collapsed tools without reopening and hashing each row as an identity check.
+export function indexedMobileHistoryStart({ sessionPath, entryOffsets, deferredToolResults }, start, end) {
+  if (!existsSync(sessionPath)) return start;
+  let fd;
+  try {
+    return mobileHistoryStart({
+      start, end,
+      bytesAt: index => Number(entryOffsets[index]?.[1]),
+      isDeferredTool: index => Boolean(findRecordByEntryIndex(deferredToolResults || [], index)),
+      readEntry(index) {
+        const at = Number(entryOffsets[index]?.[0]);
+        const length = Number(entryOffsets[index]?.[1]);
+        if (!validRange(at, length)) return null;
+        fd ??= openSync(sessionPath, "r");
+        return readIndexedLine(fd, at, length)?.entry;
+      }
+    });
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
 export function projectIndexedHistoryEntries(input = {}) {
   const options = normalizeHistoryBodyOptions(input.options);
-  if (!options.deferToolResults) return readSelectedEntries(input.file, input.selected, null, input.options?.entryLocators === true, input.options?.mediaBodies === "lazy-v1");
+  if (!options.deferToolResults) return readSelectedEntries(input);
   const deferredRecords = input.deferredToolResults || [];
   const questionCallIds = new Set();
   const eagerIndexes = eagerToolResultIndexSet(input.toolResultEntryIndexes, deferredRecords, options.deferAll);
-  return readSelectedEntries(input.file, input.selected, (selection) => {
-    if (eagerIndexes.has(selection.entryIndex)) return null;
-    const record = findRecordByEntryIndex(deferredRecords, selection.entryIndex);
-    return record && !requiresInlineControlResult(record, input.options, questionCallIds) ? createDeferredEntry(record) : null;
-  }, input.options?.entryLocators === true, input.options?.mediaBodies === "lazy-v1",
-  input.options?.toolResultBodies === HISTORY_ON_DEMAND_BODY_POLICY ? entry => trackQuestionCalls(entry, questionCallIds) : null,
-  (entry, selection) => requiresInlineControlResult(findRecordByEntryIndex(deferredRecords, selection.entryIndex), input.options, questionCallIds)
-    ? projectQuestionResult(entry) : entry);
+  return readSelectedEntries(input, {
+    replacement(selection) {
+      if (eagerIndexes.has(selection.entryIndex)) return null;
+      const record = findRecordByEntryIndex(deferredRecords, selection.entryIndex);
+      return record && !requiresInlineControlResult(record, input.options, questionCallIds) ? createDeferredEntry(record) : null;
+    },
+    visit: input.options?.toolResultBodies === HISTORY_ON_DEMAND_BODY_POLICY ? entry => trackQuestionCalls(entry, questionCallIds) : null,
+    transform: (entry, selection) => requiresInlineControlResult(findRecordByEntryIndex(deferredRecords, selection.entryIndex), input.options, questionCallIds)
+      ? projectQuestionResult(entry) : entry
+  });
 }
 
 export function projectLoadedHistoryEntries(entries, startIndex, options = {}) {
@@ -249,12 +285,34 @@ function createEnvelope(entry, message) {
   };
 }
 
-function readSelectedEntries(file, selected, replacement, locators = false, media = false, visit = null, transform = null) {
+// A JSONL range includes a possible CR but excludes LF. Never speculate past
+// a gap or tool descriptor. Earlier calls can still affect question ownership.
+function readPageBlock(fd, selected, index, at, length, deferred) {
+  let size = length, last = index;
+  for (let i = index + 1; i < selected.length; i++) {
+    const next = selected[i];
+    const offset = Number(next.offset?.[0]);
+    const bytes = Number(next.offset?.[1]);
+    if (next.entryIndex !== selected[i - 1].entryIndex + 1 || !validRange(offset, bytes)
+      || offset !== at + size + 1 || size + 1 + bytes > 128 * 1024
+      || (deferred && findRecordByEntryIndex(deferred, next.entryIndex))) break;
+    size += 1 + bytes;
+    last = i;
+  }
+  const buffer = Buffer.allocUnsafe(size);
+  const bytesRead = readSync(fd, buffer, 0, size, at);
+  return { buffer, at, last, bytesRead, batched: last > index };
+}
+
+function readSelectedEntries({ file, selected, options, deferredToolResults }, { replacement, visit, transform } = {}) {
+  const locators = options?.entryLocators === true;
+  const media = options?.mediaBodies === "lazy-v1";
   const entries = [];
   if (!Array.isArray(selected) || selected.length === 0 || !existsSync(file)) return entries;
   const fd = openSync(file, "r");
   try {
-    for (const selection of selected) {
+    let block;
+    for (const [index, selection] of selected.entries()) {
       const projected = replacement?.(selection);
       if (projected) {
         visit?.(projected);
@@ -263,11 +321,22 @@ function readSelectedEntries(file, selected, replacement, locators = false, medi
       }
       const offset = Number(selection.offset?.[0]);
       const length = Number(selection.offset?.[1]);
-      if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(length) || length <= 0) continue;
-      const buffer = Buffer.allocUnsafe(length);
-      if (readSync(fd, buffer, 0, length, offset) !== length) continue;
+      if (!validRange(offset, length)) continue;
+      if (!block || index > block.last) {
+        block = readPageBlock(fd, selected, index, offset, length, replacement && deferredToolResults);
+      }
+      let from = offset - block.at;
+      let buffer = block.buffer;
+      // A short batch keeps its valid prefix. Retry the remaining rows
+      // individually, without requesting the same truncated range repeatedly.
+      if (from + length > block.bytesRead) {
+        if (!block.batched) continue;
+        buffer = Buffer.allocUnsafe(length);
+        if (readSync(fd, buffer, 0, length, offset) !== length) continue;
+        from = 0;
+      }
       try {
-        const parsed = JSON.parse(buffer.toString("utf8"));
+        const parsed = JSON.parse(buffer.toString("utf8", from, from + length));
         const raw = transform ? transform(parsed, selection) : parsed;
         const entry = media ? projectHistoryMedia(raw, selection.entryIndex) : raw;
         visit?.(entry);

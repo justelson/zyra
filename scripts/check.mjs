@@ -8,7 +8,7 @@
  *   node scripts/check.mjs desktop  heavyweight desktop integration suites
  *   node scripts/check.mjs full     core + desktop + doctor (default)
  *
- * Independent syntax checks and core tests use bounded concurrency. Desktop
+ * Syntax checks share a parser process. Core tests use bounded concurrency. Desktop
  * suites remain serial because they can share Electron, browser, and process
  * resources. Set ZYRA_CHECK_CONCURRENCY=1 when diagnosing an order-sensitive
  * failure; do not raise it casually on memory-constrained machines.
@@ -176,6 +176,8 @@ const syntaxTargets = [
   "src/tui/components/message-components.mjs",
   "src/tui/components/static-panels.mjs",
   "scripts/check.mjs",
+  "scripts/check-module-syntax.mjs",
+  "scripts/test-check-module-syntax.mjs",
   "scripts/build-release.mjs",
   "scripts/build-tui-release.mjs",
   "scripts/sign-standalone-tui.mjs",
@@ -246,6 +248,7 @@ const syntaxTargets = [
 ];
 
 const coreTests = [
+  "scripts/test-check-module-syntax.mjs",
   "scripts/test-reasoning-startup-recovery.mjs",
   "scripts/test-reasoning-startup-bridge.mjs",
   'scripts/test-chat-latency-metrics.mjs',
@@ -612,10 +615,9 @@ async function main() {
   console.log(`[check] mode=${requestedMode} concurrency=${taskConcurrency}`);
 
   if (["quick", "core", "syntax", "full"].includes(requestedMode)) {
-    await runGroup("syntax", syntaxTargets.map((target) => ({
-      ...nodeTask(target, ["--check"]),
-      quiet: true,
-    })), taskConcurrency);
+    console.log(`[check] syntax (${syntaxTargets.length} files)`);
+    const parser = nodeTask("scripts/check-module-syntax.mjs", ["--experimental-vm-modules", "--disable-warning=ExperimentalWarning"]);
+    await runTask({ ...parser, args: [...parser.args, ...syntaxTargets], quiet: true });
   }
 
   if (requestedMode === "quick") {

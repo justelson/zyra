@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { appendCanonicalMessage, findCanonicalMessageReceipt } from "../src/agent-server/canonical-message-ledger.mjs";
 import { ZyraSessionFileManager } from "../src/agent-server/zyra-session-file.mjs";
+import { ZyraSessionManager } from "../src/agent-server/zyra-session-manager.mjs";
 
 const fixture = mkdtempSync(path.join(os.tmpdir(), "zyra-session-file-"));
 const sessions = path.join(fixture, "sessions");
@@ -38,6 +39,67 @@ function input(sequence) {
 }
 
 try {
+  const legacyFile = path.join(sessions, "legacy.jsonl");
+  const legacyHeader = JSON.stringify({ ...header, version: 2 });
+  const firstRow = JSON.stringify(entries[0]);
+  const secondRow = JSON.stringify(entries[1]);
+  writeFileSync(legacyFile, " \r\n");
+  const blank = ZyraSessionFileManager.open(legacyFile, sessions, { sessionId: header.id, cwd: fixture });
+  assert.throws(() => blank.rewrite(header, entries), /header/);
+  assert.equal(readFileSync(legacyFile, "utf8"), " \r\n");
+  for (const damaged of [
+    Buffer.from([legacyHeader, firstRow, "invalid", secondRow].join("\r\n")),
+    Buffer.from([legacyHeader, firstRow, "false", secondRow].join("\n")),
+    Buffer.from([legacyHeader, firstRow, '{"type":"message","id":"unfinished'].join("\n")),
+    // Buffer.toString would silently replace this invalid byte inside otherwise valid JSON.
+    Buffer.concat([Buffer.from(legacyHeader + '\n{"type":"label","label":"'), Buffer.from([0xff]), Buffer.from('"}\n')]),
+  ]) {
+    writeFileSync(legacyFile, damaged);
+    assert.equal(ZyraSessionFileManager.open(legacyFile, sessions).getHeader().version, 2, "reading stays tolerant");
+    assert.throws(() => ZyraSessionManager.open(legacyFile, sessions), /unreadable records/);
+    assert.deepEqual(readFileSync(legacyFile), damaged, "failed upgrade must preserve every original byte");
+  }
+
+  const intact = [legacyHeader, firstRow, ""].join("\n");
+  const appended = secondRow + "\n";
+  writeFileSync(legacyFile, intact);
+  const stale = ZyraSessionFileManager.open(legacyFile, sessions);
+  const staleEntries = stale.getEntries();
+  appendFileSync(legacyFile, appended);
+  assert.throws(() => stale.rewrite(stale.getHeader(), staleEntries), /changed/);
+  assert.equal(readFileSync(legacyFile, "utf8"), intact + appended);
+
+  writeFileSync(legacyFile, intact);
+  const originalSync = fs.fsyncSync;
+  let injected = false;
+  fs.fsyncSync = descriptor => {
+    originalSync(descriptor);
+    if (!injected) {
+      injected = true;
+      appendFileSync(legacyFile, appended);
+    }
+  };
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => ZyraSessionManager.open(legacyFile, sessions), /changed/);
+  } finally {
+    fs.fsyncSync = originalSync;
+    syncBuiltinESMExports();
+  }
+  assert.ok(injected);
+  assert.equal(readFileSync(legacyFile, "utf8"), intact + appended);
+  assert.equal(fs.readdirSync(sessions).some(name => name.endsWith(".tmp")), false);
+
+  const label = { type: "label", id: "label", targetId: entries[0].id, label: "Café ✓ \uFFFD" };
+  writeFileSync(legacyFile, ["\uFEFF" + legacyHeader, firstRow, " \t", JSON.stringify(label)].join("\r\n"));
+  const upgraded = ZyraSessionManager.open(legacyFile, sessions);
+  assert.equal(upgraded.getHeader().version, 3);
+  assert.deepEqual(upgraded.getEntries().at(-1), label);
+  const modernWithGap = [JSON.stringify(header), firstRow, "malformed", secondRow].join("\n");
+  writeFileSync(legacyFile, modernWithGap);
+  assert.deepEqual(ZyraSessionManager.open(legacyFile, sessions).getEntries(), entries);
+  assert.equal(readFileSync(legacyFile, "utf8"), modernWithGap);
+
   const firstManager = ZyraSessionFileManager.open(sessionFile, sessions);
   const secondManager = ZyraSessionFileManager.open(sessionFile, sessions);
   assert.equal(firstManager.getHeader().id, header.id);

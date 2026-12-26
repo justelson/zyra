@@ -3,6 +3,7 @@ import { normalizeReasoningChoice } from '../reasoning-choices.mjs';
 import { normalizeZyraPermissionMode } from '../permission-mode.mjs';
 import { normalizeCodexServiceTierPreference } from '../codex-service-tier-preference.mjs';
 import { normalizeChatModel } from './chat-model.mjs';
+import { rememberIndexRevision, unchangedFile } from './index-revision.mjs';
 
 const marker = Buffer.from('zyra.chat-config.v1');
 const pageSize = 512 * 1024;
@@ -39,9 +40,8 @@ function normalizeConfiguration(entry) {
 }
 
 function matchesIndex(index, path, stats) {
-  return index?.sessionPath === path && index.fileSize === stats.size
-    && index.scanOffset === stats.size && index.fileMtimeMs === stats.mtimeMs
-    && stats.ctimeMs <= Date.parse(index.indexedAt) + 1 && Array.isArray(index.entryOffsets);
+  return index?.sessionPath === path && index.scanOffset === stats.size
+    && Array.isArray(index.entryOffsets) && unchangedFile(index, stats);
 }
 
 // After restart the v3 index still knows the byte ranges of tool outputs.
@@ -127,7 +127,10 @@ async function readRevision(path, revision, index) {
     if (config) {
       // A post-restart search can recover the same hint a live scan would
       // have recorded. Publish it only after the file revision is rechecked.
-      if (validIndex && found.position) knownOffsets.set(validIndex.entryOffsets, found.position);
+      if (validIndex && found.position) {
+        rememberIndexRevision(validIndex.entryOffsets, before);
+        knownOffsets.set(validIndex.entryOffsets, found.position);
+      }
       if (recent.size >= 128) recent.delete(recent.keys().next().value);
       recent.set(path, { revision, config });
     }

@@ -355,10 +355,15 @@ assert.deepEqual(titleReads, [{ binds: 1, rows: 4 }], 'only the default-titled s
 // The drafts share a timestamp, so draft-1 sorts last by descending ID.
 const tailThread = {
     ...thread, id: 'tail-thread', providerThreadId: null, activities: [],
-    messageCount: 1, messages: [{ ...oldMessage, id: 'tail-message' }]
+    messageCount: 3, messages: [
+        { ...oldMessage, id: 'tail-blank', text: '\t\u00a0\ufeff' },
+        { ...oldMessage, id: 'tail-first', text: '\u200b' },
+        { ...oldMessage, id: 'tail-a', createdAt: currentMessage.createdAt, updatedAt: currentMessage.updatedAt }
+    ]
 }
 const tail = {
-    ...session, id: 'draft-1', title: 'New Chat', updatedAt: createdAt,
+    ...session, id: 'draft-1', title: '\ufeffNew Chat\t\u00a0', updatedAt: createdAt,
+    archived: true, titleManuallySet: false,
     activeThreadId: tailThread.id, threads: [tailThread], threadIds: [tailThread.id]
 }
 replaceAssistantSnapshot(catalog, { ...snapshot, sessions: [session, legacy, tail] })
@@ -367,15 +372,20 @@ for (let i = 3; i <= 501; i++) {
         ['draft-' + i, i % 2 ? 'New Chat' : 'New Session', session.projectPath!, createdAt, createdAt])
     if (i === 500 || i === 501) {
         titleReads.length = 0
+        metaReads = 0
         const large = readAssistantPersistenceRecord(catalog).snapshot
         assert.equal(large.sessions.length, i + 1)
         assert.equal(large.sessions.find(row => row.id === legacyId)?.title, 'First valid prompt')
         assert.equal(large.sessions.find(row => row.id === session.id)?.title, session.title)
-        assert.equal(large.sessions.at(-1)?.id, tail.id)
-        assert.equal(large.sessions.at(-1)?.title, oldMessage.text)
+        const last = large.sessions.at(-1)
+        assert.equal(last?.id, tail.id)
+        assert.equal(last?.archived, true)
+        assert.equal(last?.title, '\u200b', 'trim skips BOM but keeps a zero-width space before a later prompt')
+        assert.equal(last?.titleManuallySet, false)
+        assert.equal(metaReads, 1, 'title batches share one metadata read')
         assert.deepEqual(titleReads, i === 500
-            ? [{ binds: 500, rows: 5 }]
-            : [{ binds: 500, rows: 4 }, { binds: 1, rows: 1 }], 'bind at most 500 default session IDs per query')
+            ? [{ binds: 500, rows: 7 }]
+            : [{ binds: 500, rows: 4 }, { binds: 1, rows: 3 }], 'bind at most 500 default session IDs per query')
     }
 }
 catalog.close()

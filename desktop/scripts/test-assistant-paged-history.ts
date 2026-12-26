@@ -472,6 +472,32 @@ try {
     const decoded = JSON.parse(Buffer.from(fractional.pageInfo.newestCursor!, 'base64url').toString())
     assert.equal(decoded.timelineSequence, 20.5)
     assert.equal(decoded.storedMessageOrder, undefined, 'finite fractional values round-trip through ordinary cursors')
+
+    // A receipt can end its page at an activity or plan, even when SQL orders
+    // a damaged sequence after every numeric key at the same timestamp.
+    for (const [table, id] of [['assistant_activities', 'activity-1'], ['assistant_proposed_plans', 'plan-3']] as const) {
+        replaceAssistantSnapshot(forwardDb, snapshot)
+        const receipt = 'zyra-thread-message:fixture'
+        forwardDb.run(`INSERT INTO assistant_activities (id, thread_id, kind, tone, summary, turn_id, timeline_sequence, created_at)
+            VALUES (?, ?, 'thread-message', 'info', 'Receipt', 'turn-1', 13, ?)`, [receipt, thread.id, at(1)])
+        forwardDb.run(`UPDATE ${table} SET created_at = ?, timeline_sequence = 'invalid', turn_id = 'turn-1' WHERE id = ?`, [at(1), id])
+        const openReceipt = () => readAssistantHistoryAroundMessage(forwardDb, { threadId: thread.id, messageId: receipt }).page
+        const page = openReceipt()
+        assert.ok(ids(page).includes(receipt) && ids(page).includes('user-1'), 'the receipt opens with its original prompt')
+        assert.ok(!ids(page).includes(id) && page.pageInfo.newestCursor)
+        const after = page.pageInfo.newestCursor
+        assert.deepEqual(ids(readAssistantHistoryPage(forwardDb, { threadId: thread.id, after, turnLimit: 1 })), [id],
+            'the next page starts at the exact record without repeating the receipt')
+        if (table === 'assistant_activities') {
+            forwardDb.run("UPDATE assistant_proposed_plans SET created_at = ?, timeline_sequence = 14 WHERE id = 'plan-3'", [at(1)])
+            const firstPage = openReceipt()
+            assert.ok(!ids(firstPage).includes('plan-3'), 'the numeric plan precedes the invalid activity key in SQLite')
+            const tail = readAssistantHistoryPage(forwardDb, { threadId: thread.id, after: firstPage.pageInfo.newestCursor, turnLimit: 1 })
+            assert.deepEqual(ids(tail), ['activity-1', 'plan-3'])
+        }
+        forwardDb.run(`DELETE FROM ${table} WHERE id = ?`, [id])
+        assert.throws(() => readAssistantHistoryPage(forwardDb, { threadId: thread.id, after }), /malformed or stale/)
+    }
 } finally {
     forwardDb.close()
 }

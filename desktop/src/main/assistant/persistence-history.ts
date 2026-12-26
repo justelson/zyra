@@ -390,16 +390,17 @@ function lastAffordableHistoryBoundary(
     const keys = boundaries.map(historyBoundaryKey)
     // Most opens fit all three turns. Check just their costs, avoiding the
     // extra sort and copying ids and timestamps out of SQL.js for each row.
-    if (keys.length <= INITIAL_ASSISTANT_HISTORY_TURN_LIMIT || keys.some(key => key.storedMessageOrder)) {
+    const probeRanges = () => {
         for (let index = keys.length - 1; index > 0; index--) {
             if (!historyRangeExceedsBudget(db, threadId, keys[index]!, upper, maxRecords, maxCharacters)) return index
         }
         return 0
     }
+    if (keys.length <= INITIAL_ASSISTANT_HISTORY_TURN_LIMIT || keys.some(key => key.storedMessageOrder)) return probeRanges()
     // For deeper reads, walk one ordered prefix per table with a sentinel.
     const sources = HISTORY_COST_COLUMNS.map(([table, kind, cost]) => {
         const range = keyRangeSql(threadId, kind, keys[keys.length - 1]!, upper)
-        const rows = db.exec(`SELECT created_at, COALESCE(timeline_sequence, -1), id, ${cost}
+        const rows = db.exec(`SELECT ${HISTORY_BOUNDARY_COLUMNS}, ${cost}
             FROM ${table} WHERE thread_id = ?${range.sql}
             ORDER BY created_at DESC, COALESCE(timeline_sequence, -1) DESC, id DESC LIMIT ?`,
             [threadId, ...range.params, maxRecords + 1])[0]?.values || []
@@ -411,11 +412,15 @@ function lastAffordableHistoryBoundary(
         for (const source of sources) {
             while (source.offset < source.rows.length) {
                 const row = source.rows[source.offset]!
-                const rowKey = { createdAt: String(row[0]), timelineSequence: Number(row[1]), kindRank: source.kindRank, id: String(row[2]) }
+                const rowKey = historyBoundaryKey(row)
+                // SQL sorts malformed activity and plan keys too. A normalized
+                // JS key could leave their rows uncharged in this prefix.
+                if (rowKey.storedMessageOrder) return probeRanges()
+                rowKey.kindRank = source.kindRank
                 if (compareAssistantTimelineOrderKeys(rowKey, key) < 0) break
                 source.offset++
                 records++
-                characters += toNumber(row[3])
+                characters += toNumber(row[4])
                 if (records > maxRecords || characters > maxCharacters) return Math.max(0, index - 1)
             }
         }
@@ -442,19 +447,25 @@ function readAssistantHistoryPageRows(db: SqlDatabase, input: AssistantGetHistor
     )[0]?.values[0]) {
         throw new Error('Assistant history cursor is malformed or stale. Reload the newest page.')
     }
-    const maxRecords = input.before ? ASSISTANT_HISTORY_PAGE_MAX_RECORDS : INITIAL_ASSISTANT_HISTORY_PAGE_MAX_RECORDS
-    const maxCharacters = input.before ? ASSISTANT_HISTORY_PAGE_MAX_CHARACTERS : INITIAL_ASSISTANT_HISTORY_PAGE_MAX_CHARACTERS
-    const turnLimit = clampTurnLimit(input.turnLimit, input.before || input.after ? OLDER_ASSISTANT_HISTORY_TURN_LIMIT : INITIAL_ASSISTANT_HISTORY_TURN_LIMIT)
     if (forwardLower) {
         return readForwardAssistantHistoryPage(
             db,
             threadId,
             forwardLower,
-            turnLimit,
+            clampTurnLimit(input.turnLimit, OLDER_ASSISTANT_HISTORY_TURN_LIMIT),
             ASSISTANT_HISTORY_PAGE_MAX_RECORDS,
             ASSISTANT_HISTORY_PAGE_MAX_CHARACTERS
         )
     }
+    return readReverseHistoryPage(db, threadId, upper, input.turnLimit)
+}
+
+function readReverseHistoryPage(
+    db: SqlDatabase, threadId: string, upper: HistoryBoundary | null, requestedTurns?: number
+): AssistantHistoryPage {
+    const maxRecords = upper ? ASSISTANT_HISTORY_PAGE_MAX_RECORDS : INITIAL_ASSISTANT_HISTORY_PAGE_MAX_RECORDS
+    const maxCharacters = upper ? ASSISTANT_HISTORY_PAGE_MAX_CHARACTERS : INITIAL_ASSISTANT_HISTORY_PAGE_MAX_CHARACTERS
+    const turnLimit = clampTurnLimit(requestedTurns, upper ? OLDER_ASSISTANT_HISTORY_TURN_LIMIT : INITIAL_ASSISTANT_HISTORY_TURN_LIMIT)
     const end = upper ? historyTuple(threadId, upper) : null
     const beforeClause = end ? ` AND (created_at, COALESCE(timeline_sequence, -1), 0, id) < ${end.sql}` : ''
     const boundaryRows = db.exec(`SELECT ${HISTORY_BOUNDARY_COLUMNS} FROM assistant_messages WHERE thread_id = ? AND role = 'user' AND ${USER_TURN_BOUNDARY_SQL}${beforeClause} ORDER BY created_at DESC, COALESCE(timeline_sequence, -1) DESC, id DESC LIMIT ?`, [threadId, ...(end?.params ?? []), turnLimit])[0]?.values || []
@@ -479,56 +490,71 @@ function readAssistantHistoryPageRows(db: SqlDatabase, input: AssistantGetHistor
     }
 }
 
-function constrainAssistantHistoryAnchorPage(
-    page: AssistantHistoryPage,
-    messageId: string
-): AssistantHistoryPage {
-    const recordCount = page.messages.length + page.activities.length + page.proposedPlans.length
-    if (recordCount <= ASSISTANT_HISTORY_PAGE_MAX_RECORDS
-        && JSON.stringify(page).length <= ASSISTANT_HISTORY_PAGE_MAX_CHARACTERS) {
-        return page
+// Read one indexed successor per kind. Keep ordinary comparisons cheap and
+// ask SQLite only when a normalized key cannot reproduce the stored order.
+function nextHistoryBoundary(db: SqlDatabase, threadId: string, key: HistoryBoundary): HistoryBoundary | null {
+    const after = historyTuple(threadId, key)
+    let next: HistoryBoundary | null = null
+    for (const [table, kind] of HISTORY_COST_COLUMNS) {
+        const rank = ASSISTANT_TIMELINE_KIND_RANK[kind]
+        const row = db.exec(`SELECT ${HISTORY_BOUNDARY_COLUMNS} FROM ${table}
+            WHERE thread_id = ? AND (created_at, COALESCE(timeline_sequence, -1), ?, id) > ${after.sql}
+            ORDER BY created_at, COALESCE(timeline_sequence, -1), id LIMIT 1`, [threadId, rank, ...after.params])[0]?.values?.[0]
+        if (!row) continue
+        const candidate = historyBoundaryKey(row)
+        candidate.kindRank = rank
+        if (next && (candidate.storedMessageOrder || next.storedMessageOrder)) {
+            const left = historyTuple(threadId, candidate)
+            const right = historyTuple(threadId, next)
+            if (db.exec(`SELECT ${left.sql} < ${right.sql}`, [...left.params, ...right.params])[0]?.values[0]?.[0]) next = candidate
+        } else if (!next || compareAssistantTimelineOrderKeys(candidate, next) < 0) {
+            next = candidate
+        }
     }
-    const targetMessage = page.messages.find((message) => message.id === messageId)
-    if (!targetMessage) throw new Error('Assistant search message was not found.')
-    const targetOnlyPage: AssistantHistoryPage = {
-        ...page,
-        messages: [targetMessage],
-        activities: [],
-        proposedPlans: [],
-        pageInfo: { ...page.pageInfo, turnCount: 1 }
-    }
-    if (JSON.stringify(targetOnlyPage).length > ASSISTANT_HISTORY_PAGE_MAX_CHARACTERS) {
-        throw new Error('Assistant search message was not found.')
-    }
-    return targetOnlyPage
+    return next
 }
 
-function readAssistantTargetOnlyPage(
+function anchorPageFits(page: AssistantHistoryPage): boolean {
+    return page.messages.length + page.activities.length + page.proposedPlans.length <= ASSISTANT_HISTORY_PAGE_MAX_RECORDS
+        && JSON.stringify(page).length <= ASSISTANT_HISTORY_PAGE_MAX_CHARACTERS
+}
+
+function constrainAssistantHistoryAnchorPage(
     db: SqlDatabase,
     threadId: string,
-    messageId: string,
-    lower: AssistantTimelineOrderKey,
-    upper: AssistantTimelineOrderKey | null
+    target: HistoryBoundary,
+    page?: AssistantHistoryPage,
+    knownSuccessor?: HistoryBoundary | null
 ): AssistantHistoryPage {
-    const targetMessage = readMessageById(db, threadId, messageId)
-    if (!targetMessage) throw new Error('Assistant search message was not found.')
-    const page: AssistantHistoryPage = {
+    const receipt = target.kindRank === ASSISTANT_TIMELINE_KIND_RANK.activity
+    const activity = receipt ? page?.activities.find(item => item.id === target.id) : null
+    if (page && (!receipt || activity) && anchorPageFits(page)) return page
+
+    // A compact page contains one record. Its cursors must not skip the rest
+    // of the turn or later turns that only fit before JSON serialization.
+    const message = receipt ? null : page
+        ? page.messages.find(item => item.id === target.id)
+        : readMessageById(db, threadId, target.id)
+    const exactActivity = receipt ? activity ?? readAssistantActivity(db, threadId, target.id) : null
+    const missing = receipt ? 'Assistant thread message was not found.' : 'Assistant search message was not found.'
+    if (!message && !exactActivity) throw new Error(missing)
+    const upper = knownSuccessor === undefined ? nextHistoryBoundary(db, threadId, target) : knownSuccessor
+    const compact: AssistantHistoryPage = {
         threadId,
-        messages: [targetMessage],
-        activities: [],
+        ...(page?.snapshotSequence === undefined ? {} : { snapshotSequence: page.snapshotSequence }),
+        messages: message ? [message] : [],
+        activities: exactActivity ? [exactActivity] : [],
         proposedPlans: [],
         pageInfo: {
-            oldestCursor: encodeAssistantHistoryCursor(threadId, lower),
+            oldestCursor: encodeAssistantHistoryCursor(threadId, target),
             newestCursor: upper ? encodeAssistantHistoryCursor(threadId, upper) : null,
-            hasOlder: hasRecordBefore(db, threadId, lower),
+            hasOlder: hasRecordBefore(db, threadId, target),
             hasNewer: Boolean(upper),
             turnCount: 1
         }
     }
-    if (JSON.stringify(page).length > ASSISTANT_HISTORY_PAGE_MAX_CHARACTERS) {
-        throw new Error('Assistant search message was not found.')
-    }
-    return page
+    if (!anchorPageFits(compact)) throw new Error(missing)
+    return compact
 }
 
 export function readAssistantHistoryAroundMessage(
@@ -539,32 +565,17 @@ export function readAssistantHistoryAroundMessage(
     const requestedMessageId = String(input.messageId || '').trim()
     if (!threadId || !requestedMessageId) throw new Error('Assistant thread and message ids are required.')
     if (requestedMessageId.startsWith('zyra-thread-message:')) {
-        const activity = readAssistantActivity(db, threadId, requestedMessageId)
-        if (!activity || activity.kind !== 'thread-message') throw new Error('Assistant thread message was not found.')
-        const targetKey = getAssistantTimelineOrderKey('activity', activity)
-        const target = historyTuple(threadId, targetKey)
-        // Compare the three indexed successors in SQLite, before a damaged key
-        // can lose its ordering in JavaScript and hide an earlier successor.
-        const params: SqlValue[] = []
-        const successors = HISTORY_COST_COLUMNS.map(([table, kind]) => {
-            const rank = ASSISTANT_TIMELINE_KIND_RANK[kind]
-            params.push(rank, threadId, rank, ...target.params)
-            return `SELECT * FROM (
-                SELECT id, timeline_sequence, created_at, ? AS kind_rank FROM ${table}
-                WHERE thread_id = ? AND (created_at, COALESCE(timeline_sequence, -1), ?, id) > ${target.sql}
-                ORDER BY created_at, COALESCE(timeline_sequence, -1), id LIMIT 1
-            )`
-        })
-        const row = db.exec(`SELECT ${HISTORY_BOUNDARY_COLUMNS}, kind_rank FROM (${successors.join(' UNION ALL ')})
-            ORDER BY created_at, COALESCE(timeline_sequence, -1), kind_rank, id LIMIT 1`, params)[0]?.values?.[0]
-        const upper = row ? { ...historyBoundaryKey(row), kindRank: Number(row[4]) } : null
-        const page = readAssistantHistoryPage(db, { threadId, before: upper ? encodeAssistantHistoryCursor(threadId, upper) : undefined, turnLimit: input.turnLimit })
-        if (page.activities.some(item => item.id === activity.id)) return { messageId: activity.id, page }
-        return { messageId: activity.id, page: {
-            threadId, messages: [], activities: [activity], proposedPlans: [],
-            pageInfo: { oldestCursor: encodeAssistantHistoryCursor(threadId, targetKey), newestCursor: upper ? encodeAssistantHistoryCursor(threadId, upper) : null,
-                hasOlder: hasRecordBefore(db, threadId, targetKey), hasNewer: Boolean(upper), turnCount: 1 }
-        } }
+        const row = db.exec(`SELECT ${HISTORY_BOUNDARY_COLUMNS} FROM assistant_activities
+            WHERE thread_id = ? AND id = ? AND kind = 'thread-message' LIMIT 1`, [threadId, requestedMessageId])[0]?.values?.[0]
+        if (!row) throw new Error('Assistant thread message was not found.')
+        const target = historyBoundaryKey(row)
+        target.kindRank = ASSISTANT_TIMELINE_KIND_RANK.activity
+        const upper = nextHistoryBoundary(db, threadId, target)
+        // This boundary was just read from the same database. Avoid a cursor
+        // encode/decode cycle and repeated validation of an external request.
+        const page = readReverseHistoryPage(db, threadId, upper, input.turnLimit)
+        page.snapshotSequence = Number(readAssistantMetaValue(db, 'snapshotSequence') || 0)
+        return { messageId: requestedMessageId, page: constrainAssistantHistoryAnchorPage(db, threadId, target, page, upper) }
     }
     const canonicalMessageId = normalizeAssistantMessageReferenceId(requestedMessageId) || requestedMessageId
     const targetRow = db.exec(`
@@ -625,7 +636,7 @@ export function readAssistantHistoryAroundMessage(
             ASSISTANT_HISTORY_PAGE_MAX_CHARACTERS,
             checkedFirstTurn
         )) {
-            return { messageId, page: readAssistantTargetOnlyPage(db, threadId, messageId, lower, firstUpper) }
+            return { messageId, page: constrainAssistantHistoryAnchorPage(db, threadId, targetKey) }
         }
         const page = readForwardAssistantHistoryPage(
             db,
@@ -638,7 +649,7 @@ export function readAssistantHistoryAroundMessage(
         )
         return {
             messageId,
-            page: constrainAssistantHistoryAnchorPage(page, messageId)
+            page: constrainAssistantHistoryAnchorPage(db, threadId, targetKey, page)
         }
     }
 
@@ -661,7 +672,7 @@ export function readAssistantHistoryAroundMessage(
         ASSISTANT_HISTORY_PAGE_MAX_RECORDS,
         ASSISTANT_HISTORY_PAGE_MAX_CHARACTERS
     )) {
-        return { messageId, page: readAssistantTargetOnlyPage(db, threadId, messageId, targetKey, upper) }
+        return { messageId, page: constrainAssistantHistoryAnchorPage(db, threadId, targetKey) }
     }
     const page: AssistantHistoryPage = {
         threadId,
@@ -676,7 +687,7 @@ export function readAssistantHistoryAroundMessage(
             turnCount: 1
         }
     }
-    return { messageId, page: constrainAssistantHistoryAnchorPage(page, messageId) }
+    return { messageId, page: constrainAssistantHistoryAnchorPage(db, threadId, targetKey, page) }
 }
 
 function readPendingApprovals(db: SqlDatabase, threadId: string): AssistantPendingApproval[] {

@@ -383,8 +383,13 @@ try {
     assert.equal(jump().pageInfo.turnCount, 2, 'one extra tied activity excludes the entire third turn')
     forwardDb.run("UPDATE assistant_activities SET detail = ? WHERE id = 'activity-1'", ['x'.repeat(ASSISTANT_HISTORY_PAGE_MAX_CHARACTERS)])
     charged.length = 0
-    assert.deepEqual(jump().messages.map(item => item.id), ['user-1'], 'an oversized search target keeps only the anchor')
+    const compactTurn = jump()
+    assert.deepEqual(compactTurn.messages.map(item => item.id), ['user-1'], 'an oversized search target keeps only the anchor')
     assert.deepEqual(charged, ['Response 1'], 'the anchor guard stops before reading later responses')
+    assert.ok(compactTurn.pageInfo.newestCursor)
+    const suffix = readAssistantHistoryPage(forwardDb, { threadId: thread.id, after: compactTurn.pageInfo.newestCursor })
+    assert.deepEqual(suffix.activities.map(item => item.id), ['activity-1'], 'a compact search result keeps its own turn suffix reachable')
+    assert.deepEqual(suffix.messages.map(item => item.id), ['assistant-1'])
 
     // SQL.js normalizes some damaged keys differently from SQLite's ORDER BY.
     // In the unsafe pair, the reply sorts between the rounded IDs, before both prompts.
@@ -472,6 +477,49 @@ try {
     const decoded = JSON.parse(Buffer.from(fractional.pageInfo.newestCursor!, 'base64url').toString())
     assert.equal(decoded.timelineSequence, 20.5)
     assert.equal(decoded.storedMessageOrder, undefined, 'finite fractional values round-trip through ordinary cursors')
+
+    const keepPrompts = (count: number) => {
+        replaceAssistantSnapshot(forwardDb, snapshot)
+        forwardDb.run("DELETE FROM assistant_messages WHERE role != 'user' OR timeline_sequence > ?", [count * 10])
+        forwardDb.run('DELETE FROM assistant_activities')
+        forwardDb.run('DELETE FROM assistant_proposed_plans')
+    }
+    keepPrompts(2)
+    forwardDb.run("UPDATE assistant_messages SET text = CASE WHEN id = 'user-1' THEN 'a' ELSE ? END",
+        ['x'.repeat(ASSISTANT_HISTORY_PAGE_MAX_CHARACTERS - 1)])
+    const compact = readAssistantHistoryAroundMessage(forwardDb, { threadId: thread.id, messageId: 'user-1', turnLimit: 2 }).page
+    assert.deepEqual(ids(compact), ['user-1'], 'serialization overhead can reduce an exact text budget to the anchor')
+    assert.ok(compact.pageInfo.hasNewer && compact.pageInfo.newestCursor, 'discarded records remain reachable')
+    assert.deepEqual(ids(readAssistantHistoryPage(forwardDb, { threadId: thread.id, after: compact.pageInfo.newestCursor })), ['user-2'])
+
+    keepPrompts(4)
+    forwardDb.run('UPDATE assistant_messages SET created_at = ?', [at(1)])
+    forwardDb.run(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 117)
+        INSERT INTO assistant_activities (id, thread_id, kind, tone, summary, turn_id, timeline_sequence, created_at)
+        SELECT 'invalid-' || i, ?, 'command', 'info', 'Output', 'turn-4', 'bad', ? FROM n`, [thread.id, at(1)])
+    const deep = readAssistantHistoryPage(forwardDb, { threadId: thread.id, turnLimit: 4 })
+    assert.equal(ids(deep).length, INITIAL_ASSISTANT_HISTORY_PAGE_MAX_RECORDS, 'invalid activity sequences count against the reverse budget')
+    assert.deepEqual(ids(readAssistantHistoryPage(forwardDb, { threadId: thread.id, before: deep.pageInfo.oldestCursor })), ['user-1'])
+
+    keepPrompts(2)
+    const receiptId = 'zyra-thread-message:damaged'
+    forwardDb.run(`INSERT INTO assistant_activities (id, thread_id, kind, tone, summary, turn_id, timeline_sequence, created_at)
+        VALUES (?, ?, 'thread-message', 'info', 'Receipt', 'turn-1', 'bad', ?)`, [receiptId, thread.id, at(1.5)])
+    const receiptPage = () => readAssistantHistoryAroundMessage(forwardDb, { threadId: thread.id, messageId: receiptId }).page
+    const damagedReceipt = receiptPage()
+    assert.deepEqual(ids(damagedReceipt), ['user-1', receiptId])
+    assert.ok(damagedReceipt.pageInfo.newestCursor)
+    assert.deepEqual(ids(readAssistantHistoryPage(forwardDb, { threadId: thread.id, after: damagedReceipt.pageInfo.newestCursor })),
+        ['user-2'], 'a damaged receipt cannot be its own successor')
+    forwardDb.run("UPDATE assistant_messages SET text = ? WHERE id = 'user-1'", ['a'.repeat(ASSISTANT_HISTORY_PAGE_MAX_CHARACTERS + 1)])
+    const compactReceipt = receiptPage()
+    assert.deepEqual(ids(compactReceipt), [receiptId], 'receipt navigation must not return an oversized prompt')
+    assert.ok(JSON.stringify(compactReceipt).length <= ASSISTANT_HISTORY_PAGE_MAX_CHARACTERS)
+    assert.ok(compactReceipt.pageInfo.hasOlder && compactReceipt.pageInfo.hasNewer)
+    assert.deepEqual(ids(readAssistantHistoryPage(forwardDb, { threadId: thread.id, before: compactReceipt.pageInfo.oldestCursor })), ['user-1'])
+    assert.deepEqual(ids(readAssistantHistoryPage(forwardDb, { threadId: thread.id, after: compactReceipt.pageInfo.newestCursor })), ['user-2'])
+    forwardDb.run('UPDATE assistant_activities SET summary = ?', ['x'.repeat(ASSISTANT_HISTORY_PAGE_MAX_CHARACTERS)])
+    assert.throws(receiptPage, /not found/, 'a receipt too large to send alone must not cross the transfer limit')
 
     // A receipt can end its page at an activity or plan, even when SQL orders
     // a damaged sequence after every numeric key at the same timestamp.

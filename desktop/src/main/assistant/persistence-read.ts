@@ -1,4 +1,5 @@
 import { decodeMessageBytes, messageBytesSql } from './persistence-message-fields'
+import { logicalTimelineId } from './persistence-timeline-identity'
 import { decodeApprovalScope } from './approval-persistence'
 import { readChatWorkContext } from '../../shared/assistant/work-context'
 import type { Database as SqlDatabase, SqlValue } from 'sql.js/dist/sql-asm.js'
@@ -149,7 +150,7 @@ function readAssistantMessages(db: SqlDatabase, threadId: string): AssistantMess
         messageBytesSql('id'), 'role', messageBytesSql('text'), messageBytesSql('turn_id'), 'streaming', 'timeline_sequence',
         'created_at', 'updated_at', 'provider_item_id', 'modality', 'phase'
     ], (row) => ({
-        id: decodeMessageBytes(row[0]),
+        id: logicalTimelineId(threadId, decodeMessageBytes(row[0])),
         role: String(row[1] || 'assistant') as AssistantMessage['role'],
         text: decodeMessageBytes(row[2]),
         turnId: row[3] === null ? null : decodeMessageBytes(row[3]),
@@ -173,7 +174,7 @@ function readAssistantActivities(db: SqlDatabase, threadId: string, includePaylo
         const detail = toNullableString(row[4]) || undefined
         const turnTerminalOutcome = parseAssistantActivityTerminalOutcome(row[6], kind, payload, detail)
         return {
-            id: String(row[0] || ''),
+            id: logicalTimelineId(threadId, String(row[0] || '')),
             kind,
             tone: String(row[2] || 'info') as AssistantActivity['tone'],
             summary: String(row[3] || ''),
@@ -283,7 +284,7 @@ export function readAssistantSessionTurnUsage(db: SqlDatabase, sessionId?: strin
         requestedAt: String(row[5] || new Date(0).toISOString()),
         startedAt: toNullableString(row[6]),
         completedAt: toNullableString(row[7]),
-        assistantMessageId: toNullableString(row[8]),
+        assistantMessageId: logicalTimelineId(String(row[2] || ''), String(row[8] || '')) || null,
         effort: toNullableString(row[9]) as AssistantLatestTurn['effort'],
         serviceTier: toNullableString(row[10]) as AssistantLatestTurn['serviceTier'],
         usage: parseJson(row[11], null),

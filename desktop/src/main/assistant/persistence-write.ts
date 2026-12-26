@@ -1,5 +1,8 @@
 import { encodeApprovalScope } from './approval-persistence'
 import { decodeMessageBytes, messageBytesSql } from './persistence-message-fields'
+import {
+    logicalTimelineId, repairTimelineReferences, storedTimelineId, timelineInsertKeySql, timelineInsertKeyValues, timelineKeys, transferTimelineRows
+} from './persistence-timeline-identity'
 import { readChatWorkContext } from '../../shared/assistant/work-context'
 import { reconcileAssistantPersistedRequestIdentity } from './persistence-request-identity'
 import { readFleetSnapshot, writeFleetSnapshot } from './fleet-persistence'
@@ -96,7 +99,9 @@ export function persistAssistantEvent(db: SqlDatabase, event: AssistantDomainEve
                 }
                 // Move even unloaded history before cascading away the redundant cache.
                 // Never call the canonical delete/archive API for an identity repair.
-                for (const table of ['assistant_turns', 'assistant_messages', 'assistant_activities', 'assistant_proposed_plans', 'assistant_pending_approvals', 'assistant_pending_user_inputs']) {
+                transferTimelineRows(db, 'assistant_messages', duplicateThreadId, thread.thread.id)
+                transferTimelineRows(db, 'assistant_activities', duplicateThreadId, thread.thread.id)
+                for (const table of ['assistant_turns', 'assistant_proposed_plans', 'assistant_pending_approvals', 'assistant_pending_user_inputs']) {
                     db.run(`UPDATE ${table} SET thread_id = ? WHERE thread_id = ?`, [thread.thread.id, duplicateThreadId])
                 }
                 db.run('UPDATE assistant_threads SET parent_thread_id = ? WHERE parent_thread_id = ?', [thread.thread.id, duplicateThreadId])
@@ -263,12 +268,12 @@ export function persistAssistantEvent(db: SqlDatabase, event: AssistantDomainEve
 
 export function replaceAssistantSnapshot(db: SqlDatabase, snapshot: AssistantSnapshot): void {
     runSqlTransaction(db, () => {
-        // These primary keys are global. Ambiguous snapshots cannot safely
-        // replace history, even when the two IDs came from different threads.
-        const seenMessageIds = new Set<string>()
+        // A fork can share its parent's keys, but two copies within one
+        // thread would still overwrite each other during replacement.
         for (const session of snapshot.sessions) {
             if (!shouldPersistAssistantSession(session)) continue
             for (const thread of session.threads) {
+                const seenMessageIds = new Set<string>()
                 for (const message of thread.messages) {
                     if (!message.id || seenMessageIds.has(message.id)) throw new Error('Invalid or duplicate message ID in assistant snapshot.')
                     seenMessageIds.add(message.id)
@@ -296,8 +301,8 @@ export function replaceAssistantSnapshot(db: SqlDatabase, snapshot: AssistantSna
             if (!syncAssistantSessionPersistence(db, session)) continue
             for (const thread of session.threads) {
                 upsertAssistantThreadSummary(db, session.id, thread)
-                if (thread.latestTurn) upsertAssistantTurn(db, thread.id, thread.model, thread.latestTurn)
                 replaceAssistantMessages(db, thread)
+                if (thread.latestTurn) upsertAssistantTurn(db, thread.id, thread.model, thread.latestTurn)
                 replaceAssistantActivities(db, thread)
                 replaceAssistantProposedPlans(db, thread)
                 replaceAssistantPendingApprovals(db, thread)
@@ -485,14 +490,21 @@ function deleteAssistantThreadRowsById(db: SqlDatabase, tableName: string, threa
             if (!canonicalId || canonicalId === oldId) continue
             // Preserve final-answer ownership and the existing search-index
             // triggers before removing a legacy replay of the same response.
-            db.run(`UPDATE assistant_turns SET assistant_message_id = ?
-                WHERE thread_id = ? AND assistant_message_id = ?
-                  AND EXISTS (SELECT 1 FROM assistant_messages WHERE thread_id = ? AND id = ? AND role = 'assistant')`,
-            [canonicalId, threadId, oldId, threadId, canonicalId])
+            const keys = timelineKeys(threadId, canonicalId)
+            db.run(`UPDATE assistant_turns SET assistant_message_id = (
+                    SELECT id FROM assistant_messages WHERE thread_id = ? AND id IN (?, ?) AND role = 'assistant'
+                ) WHERE thread_id = ? AND assistant_message_id IN (?, ?)
+                  AND EXISTS (SELECT 1 FROM assistant_messages WHERE thread_id = ? AND id IN (?, ?) AND role = 'assistant')`,
+            [threadId, ...keys, threadId, ...timelineKeys(threadId, oldId), threadId, ...keys])
         }
     }
-    const placeholders = rowIds.map(() => '?').join(', ')
-    db.run(`DELETE FROM ${tableName} WHERE thread_id = ? AND id IN (${placeholders})`, [threadId, ...rowIds])
+    const keys = tableName === 'assistant_messages' || tableName === 'assistant_activities'
+        ? rowIds.flatMap(id => timelineKeys(threadId, id)) : rowIds
+    for (let start = 0; start < keys.length; start += 900) {
+        const batch = keys.slice(start, start + 900)
+        const placeholders = batch.map(() => '?').join(', ')
+        db.run(`DELETE FROM ${tableName} WHERE thread_id = ? AND id IN (${placeholders})`, [threadId, ...batch])
+    }
 }
 
 // When a burst fills a whole replay window, check the small set of local
@@ -602,7 +614,7 @@ function readAssistantMessageReplayDuplicateIds(db: SqlDatabase, thread: Pick<As
         ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, assistant_messages.id ASC
     `, [thread.id, ...(rowIds || [])])[0]?.values || []
     const match = (rows: SqlValue[][]) => findAssistantMessageReplayDuplicateIds(rows.map(row => ({
-        id: String(row[0] || ''),
+        id: logicalTimelineId(thread.id, String(row[0] || '')),
         role: String(row[1] || 'assistant') as AssistantMessage['role'],
         text: String(row[2] || ''),
         createdAt: String(row[3] || ''),
@@ -668,6 +680,7 @@ function upsertTimelineRows<T>(
 
 function upsertAssistantMessages(db: SqlDatabase, thread: Pick<AssistantThread, 'id' | 'messages'>): void {
     upsertTimelineRows(db, thread.id, thread.messages, UPSERT_MESSAGE, assistantMessageValues)
+    repairTimelineReferences(db, thread.id, thread.messages.filter(item => item.role === 'assistant' && !item.streaming).map(item => item.id))
 }
 
 function upsertAssistantActivities(db: SqlDatabase, thread: Pick<AssistantThread, 'id' | 'activities'>): void {
@@ -756,9 +769,13 @@ function upsertAssistantTurn(db: SqlDatabase, threadId: string, model: string, t
 
 function resolvePersistedAssistantMessageReference(db: SqlDatabase, threadId: string, reference: string | null): string | null {
     const canonical = normalizeAssistantMessageReferenceId(reference)
-    if (!canonical || canonical === reference) return reference
-    return db.exec('SELECT id FROM assistant_messages WHERE thread_id = ? AND id = ? AND role = ? LIMIT 1', [threadId, canonical, 'assistant'])[0]?.values?.length
-        ? canonical : reference
+    if (!reference) return reference
+    if (canonical && canonical !== reference) {
+        const stored = storedTimelineId(db, 'assistant_messages', threadId, canonical)
+        if (db.exec('SELECT id FROM assistant_messages WHERE thread_id = ? AND id = ? AND role = ? LIMIT 1',
+            [threadId, stored, 'assistant'])[0]?.values?.length) return stored
+    }
+    return storedTimelineId(db, 'assistant_messages', threadId, reference)
 }
 
 function deleteAssistantTurns(db: SqlDatabase, turnIds: string[]): void {
@@ -769,9 +786,9 @@ function deleteAssistantTurns(db: SqlDatabase, turnIds: string[]): void {
 
 const UPSERT_MESSAGE = `
         INSERT INTO assistant_messages (id, thread_id, role, text, turn_id, streaming, timeline_sequence, provider_item_id, modality, phase, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (${timelineInsertKeySql('assistant_messages')}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
-            thread_id = excluded.thread_id,
+            thread_id = CASE WHEN assistant_messages.thread_id = excluded.thread_id THEN excluded.thread_id END,
             role = excluded.role,
             text = excluded.text,
             turn_id = excluded.turn_id,
@@ -786,7 +803,7 @@ const UPSERT_MESSAGE = `
 
 function assistantMessageValues(threadId: string, message: AssistantMessage): SqlValue[] {
     return [
-        message.id,
+        ...timelineInsertKeyValues(threadId, message.id),
         threadId,
         message.role,
         message.text,
@@ -803,6 +820,7 @@ function assistantMessageValues(threadId: string, message: AssistantMessage): Sq
 
 function upsertAssistantMessage(db: SqlDatabase, threadId: string, message: AssistantMessage): void {
     db.run(UPSERT_MESSAGE, assistantMessageValues(threadId, message))
+    if (message.role === 'assistant' && !message.streaming) repairTimelineReferences(db, threadId, [message.id])
 }
 
 function updateAssistantThreadMessageCount(db: SqlDatabase, threadId: string): void {
@@ -819,9 +837,9 @@ function updateAssistantThreadMessageCount(db: SqlDatabase, threadId: string): v
 
 const UPSERT_ACTIVITY = `
         INSERT INTO assistant_activities (id, thread_id, kind, tone, summary, detail, turn_id, turn_terminal_outcome, timeline_sequence, created_at, payload_json)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (${timelineInsertKeySql('assistant_activities')}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
-            thread_id = excluded.thread_id,
+            thread_id = CASE WHEN assistant_activities.thread_id = excluded.thread_id THEN excluded.thread_id END,
             kind = excluded.kind,
             tone = excluded.tone,
             summary = excluded.summary,
@@ -835,7 +853,7 @@ const UPSERT_ACTIVITY = `
 
 function assistantActivityValues(threadId: string, activity: AssistantActivity): SqlValue[] {
     return [
-        activity.id,
+        ...timelineInsertKeyValues(threadId, activity.id),
         threadId,
         activity.kind,
         activity.tone,

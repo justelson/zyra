@@ -26,6 +26,7 @@ import {
 import { reconcileAssistantMessageReplays } from '../../shared/assistant/message-reconciliation'
 import { reconcileAssistantReviewResponses, reconcileAssistantReviewUsers } from './persistence-review-users'
 import { decodeMessageBytes, messageBytesSql } from './persistence-message-fields'
+import { logicalTimelineId, storedTimelineId, timelineKeys } from './persistence-timeline-identity'
 import {
     findAssistantPersistedTurnAt,
     reconcileAssistantUserTurnIds,
@@ -149,9 +150,9 @@ function keyRangeSql(threadId: string, kind: AssistantTimelineRecordKind, lower:
     return { sql: clauses.length ? ` AND ${clauses.join(' AND ')}` : '', params }
 }
 
-function mapMessage(row: SqlValue[]): AssistantMessage {
+function mapMessage(row: SqlValue[], threadId: string): AssistantMessage {
     return {
-        id: historyText(row[0]),
+        id: logicalTimelineId(threadId, historyText(row[0])),
         role: String(row[1] || 'assistant') as AssistantMessage['role'],
         text: historyText(row[2]),
         turnId: historyTurnId(row[3]),
@@ -165,13 +166,13 @@ function mapMessage(row: SqlValue[]): AssistantMessage {
     }
 }
 
-function mapActivity(row: SqlValue[]): AssistantActivity {
+function mapActivity(row: SqlValue[], threadId: string): AssistantActivity {
     const kind = String(row[1] || '')
     const payload = parseAssistantActivityPayload(row[9], row[10])
     const detail = toNullableString(row[4]) || undefined
     const turnTerminalOutcome = parseAssistantActivityTerminalOutcome(row[6], kind, payload, detail)
     return {
-        id: String(row[0] || ''),
+        id: logicalTimelineId(threadId, String(row[0] || '')),
         kind,
         tone: String(row[2] || 'info') as AssistantActivity['tone'],
         summary: String(row[3] || ''),
@@ -198,29 +199,29 @@ function mapPlan(row: SqlValue[]): AssistantProposedPlan {
 function readMessages(db: SqlDatabase, threadId: string, lower: AssistantTimelineOrderKey | null, upper: AssistantTimelineOrderKey | null): AssistantMessage[] {
     const range = keyRangeSql(threadId, 'message', lower, upper)
     const rows = db.exec(`SELECT ${HISTORY_MESSAGE_COLUMNS} FROM assistant_messages WHERE thread_id = ?${range.sql} ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC`, [threadId, ...range.params])[0]?.values || []
-    return reconcileAssistantMessageReplays(rows.map(mapMessage))
+    return reconcileAssistantMessageReplays(rows.map(row => mapMessage(row, threadId)))
 }
 
 function readMessageById(db: SqlDatabase, threadId: string, messageId: string): AssistantMessage | null {
-    const row = db.exec(`SELECT ${HISTORY_MESSAGE_COLUMNS} FROM assistant_messages WHERE thread_id = ? AND id = ? LIMIT 1`, [threadId, messageId])[0]?.values?.[0]
-    return row ? mapMessage(row) : null
+    const row = db.exec(`SELECT ${HISTORY_MESSAGE_COLUMNS} FROM assistant_messages WHERE thread_id = ? AND id IN (?, ?) LIMIT 1`, [threadId, ...timelineKeys(threadId, messageId)])[0]?.values?.[0]
+    return row ? mapMessage(row, threadId) : null
 }
 
 function readActivities(db: SqlDatabase, threadId: string, lower: AssistantTimelineOrderKey | null, upper: AssistantTimelineOrderKey | null): AssistantActivity[] {
     const range = keyRangeSql(threadId, 'activity', lower, upper)
     const rows = db.exec(`SELECT id, kind, tone, summary, detail, ${HISTORY_TURN_ID}, ${assistantActivityTerminalOutcomeColumn()}, ${HISTORY_SEQUENCE}, created_at, ${assistantActivityPayloadColumns()} FROM assistant_activities WHERE thread_id = ?${range.sql} ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC`, [threadId, ...range.params])[0]?.values || []
-    return rows.map(mapActivity)
+    return rows.map(row => mapActivity(row, threadId))
 }
 
 /** Bounded metadata hydration for cold runtime attachment, without reading messages or tools. */
 export function readAssistantCompactionActivities(db: SqlDatabase, threadId: string): AssistantActivity[] {
     const rows = db.exec(`SELECT id, kind, tone, summary, detail, turn_id, ${assistantActivityTerminalOutcomeColumn()}, ${HISTORY_SEQUENCE}, created_at, ${assistantActivityPayloadColumns()} FROM assistant_activities WHERE thread_id = ? AND kind IN (?, ?) ORDER BY created_at DESC, COALESCE(timeline_sequence, -1) DESC, id DESC LIMIT ?`, [threadId, 'context.compaction', 'context-compaction', 256])[0]?.values || []
-    return rows.map(mapActivity).reverse()
+    return rows.map(row => mapActivity(row, threadId)).reverse()
 }
 
 export function readAssistantActivity(db: SqlDatabase, threadId: string, activityId: string): AssistantActivity | null {
-    const row = db.exec(`SELECT id, kind, tone, summary, detail, ${HISTORY_TURN_ID}, ${assistantActivityTerminalOutcomeColumn()}, ${HISTORY_SEQUENCE}, created_at, ${assistantActivityPayloadColumns()} FROM assistant_activities WHERE thread_id = ? AND id = ? LIMIT 1`, [threadId, activityId])[0]?.values?.[0]
-    return row ? mapActivity(row) : null
+    const row = db.exec(`SELECT id, kind, tone, summary, detail, ${HISTORY_TURN_ID}, ${assistantActivityTerminalOutcomeColumn()}, ${HISTORY_SEQUENCE}, created_at, ${assistantActivityPayloadColumns()} FROM assistant_activities WHERE thread_id = ? AND id IN (?, ?) LIMIT 1`, [threadId, ...timelineKeys(threadId, activityId)])[0]?.values?.[0]
+    return row ? mapActivity(row, threadId) : null
 }
 
 function readPlans(db: SqlDatabase, threadId: string, lower: AssistantTimelineOrderKey | null, upper: AssistantTimelineOrderKey | null): AssistantProposedPlan[] {
@@ -355,9 +356,10 @@ function readLegacyFallbackPage(db: SqlDatabase, threadId: string, upper: Histor
         const visible = new Map<string, string>()
         for (const key of keys) {
             if (key.kindRank !== ASSISTANT_TIMELINE_KIND_RANK.message) continue
-            const normalized = normalizeAssistantMessageReferenceId(key.id)
-            if (normalized && (key.id !== normalized || normalized.startsWith('assistant-message-zyra-message:'))) {
-                visible.set(normalized, key.id)
+            const id = logicalTimelineId(threadId, key.id)
+            const normalized = normalizeAssistantMessageReferenceId(id)
+            if (normalized && (id !== normalized || normalized.startsWith('assistant-message-zyra-message:'))) {
+                visible.set(normalized, id)
             }
         }
         if (visible.size) {
@@ -367,8 +369,9 @@ function readLegacyFallbackPage(db: SqlDatabase, threadId: string, upper: Histor
             for (let i = count; i < candidates.length; i++) {
                 const key = candidates[i]!
                 if (key.kindRank !== ASSISTANT_TIMELINE_KIND_RANK.message) continue
-                const partner = visible.get(normalizeAssistantMessageReferenceId(key.id) || '')
-                if (partner && partner !== key.id) {
+                const id = logicalTimelineId(threadId, key.id)
+                const partner = visible.get(normalizeAssistantMessageReferenceId(id) || '')
+                if (partner && partner !== id) {
                     oldestKey = key
                     hasOlder = i + 1 < more.length
                 }
@@ -696,15 +699,16 @@ function constrainAssistantHistoryAnchorPage(
     knownSuccessor?: HistoryBoundary | null
 ): AssistantHistoryPage {
     const receipt = target.kindRank === ASSISTANT_TIMELINE_KIND_RANK.activity
-    const activity = receipt ? page?.activities.find(item => item.id === target.id) : null
+    const targetId = logicalTimelineId(threadId, target.id)
+    const activity = receipt ? page?.activities.find(item => item.id === targetId) : null
     if (page && (!receipt || activity) && anchorPageFits(page)) return page
 
     // A compact page contains one record. Its cursors must not skip the rest
     // of the turn or later turns that only fit before JSON serialization.
     const message = receipt ? null : page
-        ? page.messages.find(item => item.id === target.id)
-        : readMessageById(db, threadId, target.id)
-    const exactActivity = receipt ? activity ?? readAssistantActivity(db, threadId, target.id) : null
+        ? page.messages.find(item => item.id === targetId)
+        : readMessageById(db, threadId, targetId)
+    const exactActivity = receipt ? activity ?? readAssistantActivity(db, threadId, targetId) : null
     const missing = receipt ? 'Assistant thread message was not found.' : 'Assistant search message was not found.'
     if (!message && !exactActivity) throw new Error(missing)
     const upper = knownSuccessor === undefined ? nextHistoryBoundary(db, threadId, target) : knownSuccessor
@@ -735,7 +739,7 @@ export function readAssistantHistoryAroundMessage(
     if (!threadId || !requestedMessageId) throw new Error('Assistant thread and message ids are required.')
     if (requestedMessageId.startsWith('zyra-thread-message:')) {
         const row = db.exec(`SELECT ${HISTORY_BOUNDARY_COLUMNS}, (SELECT value FROM assistant_meta WHERE key = 'snapshotSequence')
-            FROM assistant_activities WHERE thread_id = ? AND id = ? AND kind = 'thread-message' LIMIT 1`, [threadId, requestedMessageId])[0]?.values?.[0]
+            FROM assistant_activities WHERE thread_id = ? AND id IN (?, ?) AND kind = 'thread-message' LIMIT 1`, [threadId, ...timelineKeys(threadId, requestedMessageId)])[0]?.values?.[0]
         if (!row) throw new Error('Assistant thread message was not found.')
         const target = historyBoundaryKey(row)
         target.kindRank = ASSISTANT_TIMELINE_KIND_RANK.activity
@@ -750,7 +754,7 @@ export function readAssistantHistoryAroundMessage(
     const targetRow = db.exec(`
         SELECT ${HISTORY_BOUNDARY_COLUMNS}
         FROM assistant_messages
-        WHERE thread_id = ? AND id IN (?, ?) AND streaming = 0
+        WHERE thread_id = ? AND id IN (?, ?, ?, ?) AND streaming = 0
           AND ${HISTORY_MESSAGE_COST} <= ${ASSISTANT_CHAT_SEARCH_MAX_INDEXED_MESSAGE_CHARACTERS}
           AND (
             role = 'user'
@@ -763,12 +767,13 @@ export function readAssistantHistoryAroundMessage(
               )
             )
           )
-        ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END
+        ORDER BY CASE WHEN id IN (?, ?) THEN 0 ELSE 1 END
         LIMIT 1
-    `, [threadId, canonicalMessageId, requestedMessageId, canonicalMessageId])[0]?.values?.[0]
+    `, [threadId, ...timelineKeys(threadId, canonicalMessageId), ...timelineKeys(threadId, requestedMessageId),
+        ...timelineKeys(threadId, canonicalMessageId)])[0]?.values?.[0]
     if (!targetRow) throw new Error('Assistant search message was not found.')
     const targetKey = historyBoundaryKey(targetRow)
-    const messageId = targetKey.id
+    const messageId = logicalTimelineId(threadId, targetKey.id)
     const target = historyTuple(threadId, targetKey)
     const boundaryRow = db.exec(`
         SELECT ${HISTORY_BOUNDARY_COLUMNS}
@@ -1006,12 +1011,12 @@ function decodeReviewReference(value: SqlValue): string | null {
     return value === null ? null : decodeMessageBytes(value)
 }
 
-function mapReviewMessage(row: SqlValue[]): AssistantMessage {
+function mapReviewMessage(row: SqlValue[], threadId: string): AssistantMessage {
     const values = row.slice()
     values[0] = decodeMessageBytes(row[0])
     values[2] = decodeMessageBytes(row[2])
     values[3] = decodeReviewReference(row[3])
-    return mapMessage(values)
+    return mapMessage(values, threadId)
 }
 
 export function readAssistantReviewIndex(db: SqlDatabase, threadId: string): AssistantReviewIndex {
@@ -1038,7 +1043,7 @@ export function readAssistantReviewIndex(db: SqlDatabase, threadId: string): Ass
             state: String(row[1] || 'completed') as MutableReviewIndexTurn['state'],
             requestedAt,
             updatedAt: String(row[3] || requestedAt),
-            assistantMessageId: decodeReviewReference(row[5]),
+            assistantMessageId: logicalTimelineId(normalizedThreadId, decodeReviewReference(row[5]) || '') || null,
             prompt: null,
             response: null,
             changes: []
@@ -1074,7 +1079,7 @@ export function readAssistantReviewIndex(db: SqlDatabase, threadId: string): Ass
         WHERE thread_id = ? AND role = 'user'
         ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC
     `, [normalizedThreadId])[0]?.values || []
-    const users = reconcileAssistantReviewUsers(db, normalizedThreadId, userRows.map(mapReviewMessage))
+    const users = reconcileAssistantReviewUsers(db, normalizedThreadId, userRows.map(row => mapReviewMessage(row, normalizedThreadId)))
     const { resolvedTurnIdByMessageId, turnIdAliases } = reconcileAssistantUserTurnIds(users, persistedTurns)
 
     for (const user of users) {
@@ -1103,7 +1108,7 @@ export function readAssistantReviewIndex(db: SqlDatabase, threadId: string): Ass
         FROM assistant_messages
         WHERE thread_id = ? AND role = 'assistant' AND turn_id IS NULL
         ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC
-    `, [normalizedThreadId])[0]?.values || []).map(mapReviewMessage)
+    `, [normalizedThreadId])[0]?.values || []).map(row => mapReviewMessage(row, normalizedThreadId))
     const resolveTimelineTurnId = (createdAt: string): string | null => {
         for (let index = users.length - 1; index >= 0; index -= 1) {
             const user = users[index]
@@ -1112,7 +1117,7 @@ export function readAssistantReviewIndex(db: SqlDatabase, threadId: string): Ass
         return null
     }
 
-    for (const response of reconcileAssistantReviewResponses(users, [...responseRows.map(mapReviewMessage), ...nullTurnResponses])) {
+    for (const response of reconcileAssistantReviewResponses(users, [...responseRows.map(row => mapReviewMessage(row, normalizedThreadId)), ...nullTurnResponses])) {
         const sourceTurnId = resolveAssistantTurnIdAlias(response.turnId, turnIdAliases)
         const sourceTurnAlreadyKnown = Boolean(sourceTurnId && turnsById.has(sourceTurnId))
         const persistedTurn = sourceTurnAlreadyKnown
@@ -1137,7 +1142,7 @@ export function readAssistantReviewIndex(db: SqlDatabase, threadId: string): Ass
         FROM assistant_activities
         WHERE thread_id = ? AND kind = 'file-change'
         ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC
-    `, [normalizedThreadId])[0]?.values || []).map(mapActivity)
+    `, [normalizedThreadId])[0]?.values || []).map(row => mapActivity(row, normalizedThreadId))
     for (const activity of fileActivities) {
         const sourceTurnId = resolveAssistantTurnIdAlias(activity.turnId, turnIdAliases)
         const sourceTurnAlreadyKnown = Boolean(sourceTurnId && turnsById.has(sourceTurnId))
@@ -1222,7 +1227,8 @@ export function mergeAssistantSearchTurnIds(
     if (activityIds.length === 0) return { threadId, turnIds: existingTurnIds }
     const limit = Math.max(1, Math.min(200, Math.floor(requestedLimit || 100)))
     const turnPlaceholders = existingTurnIds.map(() => '?').join(', ')
-    const activityPlaceholders = activityIds.map(() => '?').join(', ')
+    const keys = activityIds.flatMap(id => timelineKeys(threadId, id))
+    const activityPlaceholders = keys.map(() => '?').join(', ')
     const existingCandidates = existingTurnIds.length > 0
         ? `UNION SELECT id FROM assistant_turns WHERE thread_id = ? AND id IN (${turnPlaceholders})`
         : ''
@@ -1241,8 +1247,12 @@ export function mergeAssistantSearchTurnIds(
             ''
         ) DESC, turn_id DESC
         LIMIT ?
-    `, [threadId, ...activityIds, ...(existingTurnIds.length > 0 ? [threadId, ...existingTurnIds] : []), threadId, threadId, limit])[0]?.values || []
+    `, [threadId, ...keys, ...(existingTurnIds.length > 0 ? [threadId, ...existingTurnIds] : []), threadId, threadId, limit])[0]?.values || []
     return { threadId, turnIds: rows.map((row) => String(row[0] || '')).filter(Boolean) }
+}
+
+function storedReviewBoundary(db: SqlDatabase, threadId: string, message: AssistantMessage) {
+    return { ...getAssistantTimelineOrderKey('message', message), id: storedTimelineId(db, 'assistant_messages', threadId, message.id) }
 }
 
 export function readAssistantTurnDetail(db: SqlDatabase, threadId: string, turnId: string): AssistantTurnDetail {
@@ -1253,7 +1263,7 @@ export function readAssistantTurnDetail(db: SqlDatabase, threadId: string, turnI
 
     if (turnRow || directMessageRows.length > 0 || directActivityRows.length > 0 || directPlanRows.length > 0) {
         const requestedAt = String(turnRow?.[0] || directMessageRows[0]?.[6] || directActivityRows[0]?.[8] || directPlanRows[0]?.[4] || '')
-        const messages = directMessageRows.map(mapReviewMessage)
+        const messages = directMessageRows.map(row => mapReviewMessage(row, threadId))
         if (!messages.some((message) => message.role === 'user')) {
             const userRows = db.exec(`
                 SELECT ${reviewMessageColumns}
@@ -1261,7 +1271,7 @@ export function readAssistantTurnDetail(db: SqlDatabase, threadId: string, turnI
                 WHERE thread_id = ? AND role = 'user'
                 ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC
             `, [threadId])[0]?.values || []
-            const users = reconcileAssistantReviewUsers(db, threadId, userRows.map(mapReviewMessage))
+            const users = reconcileAssistantReviewUsers(db, threadId, userRows.map(row => mapReviewMessage(row, threadId)))
             const persistedTurnRows = db.exec(`
                 SELECT ${messageBytesSql('id')}, requested_at
                 FROM assistant_turns
@@ -1274,8 +1284,8 @@ export function readAssistantTurnDetail(db: SqlDatabase, threadId: string, turnI
             if (promptIndex >= 0) {
                 const prompt = users[promptIndex]!
                 const nextPrompt = users[promptIndex + 1] || null
-                const lower = getAssistantTimelineOrderKey('message', prompt)
-                const upper = nextPrompt ? getAssistantTimelineOrderKey('message', nextPrompt) : null
+                const lower = storedReviewBoundary(db, threadId, prompt)
+                const upper = nextPrompt ? storedReviewBoundary(db, threadId, nextPrompt) : null
                 return {
                     threadId,
                     turnId,
@@ -1285,24 +1295,24 @@ export function readAssistantTurnDetail(db: SqlDatabase, threadId: string, turnI
                 }
             }
             const promptRow = db.exec(`SELECT ${reviewMessageColumns} FROM assistant_messages WHERE thread_id = ? AND role = 'user' AND created_at <= ? ORDER BY created_at DESC, COALESCE(timeline_sequence, -1) DESC, id DESC LIMIT 1`, [threadId, requestedAt])[0]?.values?.[0]
-            if (promptRow) messages.unshift(mapReviewMessage(promptRow))
+            if (promptRow) messages.unshift(mapReviewMessage(promptRow, threadId))
         }
         return {
             threadId,
             turnId,
             messages,
-            activities: directActivityRows.map(mapActivity),
+            activities: directActivityRows.map(row => mapActivity(row, threadId)),
             proposedPlans: directPlanRows.map(mapPlan)
         }
     }
 
     const syntheticMessageId = turnId.startsWith('message:') ? turnId.slice('message:'.length) : ''
     const promptRow = syntheticMessageId
-        ? db.exec(`SELECT ${reviewMessageColumns} FROM assistant_messages WHERE thread_id = ? AND id = ? AND role = 'user' LIMIT 1`, [threadId, syntheticMessageId])[0]?.values?.[0]
+        ? db.exec(`SELECT ${reviewMessageColumns} FROM assistant_messages WHERE thread_id = ? AND id IN (?, ?) AND role = 'user' LIMIT 1`, [threadId, ...timelineKeys(threadId, syntheticMessageId)])[0]?.values?.[0]
         : null
     if (!promptRow) throw new Error('Assistant turn not found.')
-    const prompt = mapReviewMessage(promptRow)
-    const lower = getAssistantTimelineOrderKey('message', prompt)
+    const prompt = mapReviewMessage(promptRow, threadId)
+    const lower = storedReviewBoundary(db, threadId, prompt)
     const nextPromptRow = db.exec(`
         SELECT ${reviewMessageColumns}
         FROM assistant_messages
@@ -1310,8 +1320,8 @@ export function readAssistantTurnDetail(db: SqlDatabase, threadId: string, turnI
           AND (created_at, COALESCE(timeline_sequence, -1), id) > (?, ?, ?)
         ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC
         LIMIT 1
-    `, [threadId, prompt.createdAt, normalizeAssistantTimelineSequence(prompt.timelineSequence), prompt.id])[0]?.values?.[0]
-    const upper = nextPromptRow ? getAssistantTimelineOrderKey('message', mapReviewMessage(nextPromptRow)) : null
+    `, [threadId, prompt.createdAt, normalizeAssistantTimelineSequence(prompt.timelineSequence), lower.id])[0]?.values?.[0]
+    const upper = nextPromptRow ? storedReviewBoundary(db, threadId, mapReviewMessage(nextPromptRow, threadId)) : null
     return {
         threadId,
         turnId,

@@ -1,3 +1,4 @@
+import { logicalTimelineId } from './persistence-timeline-identity'
 import type { Database as SqlDatabase } from 'sql.js/dist/sql-asm.js'
 import { stripSidebarBrowserContext } from '../../shared/assistant/browser-context'
 import type {
@@ -446,7 +447,7 @@ export function searchAssistantChatsFallback(
         matches.push({
             sessionId,
             threadId: String(row[1] || ''),
-            messageId: String(row[2] || ''),
+            messageId: logicalTimelineId(String(row[1] || ''), String(row[2] || '')),
             role: String(row[3] || '') === 'user' ? 'user' : 'assistant',
             title: String(row[4] || 'Untitled chat'),
             projectPath: row[5] == null ? null : String(row[5]),

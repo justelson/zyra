@@ -1,3 +1,4 @@
+import { logicalTimelineId } from './persistence-timeline-identity'
 import type { Database as SqlDatabase } from 'sql.js/dist/sql-asm.js'
 import type { AssistantMessage } from '../../shared/assistant/contracts'
 import { reconcileAssistantMessageReplays } from '../../shared/assistant/message-reconciliation'
@@ -23,7 +24,7 @@ export function reconcileAssistantReviewUsers(
     for (const [id, turnId, at] of rows) {
         try {
             answers.push({
-                id: decodeMessageBytes(id),
+                id: logicalTimelineId(threadId, decodeMessageBytes(id)),
                 turnId: turnId === null ? null : decodeMessageBytes(turnId),
                 role: 'assistant',
                 text: '',

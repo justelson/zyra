@@ -11,19 +11,39 @@ const root = await mkdtemp(join(tmpdir(), 'zyra-google-profile-test-'))
 async function run(profile, mode) {
     const env = { ...process.env, ZYRA_CREDENTIAL_TEST_PROFILE: join(root, profile), ZYRA_CREDENTIAL_TEST_FILE: join(root, 'registration.enc'), ZYRA_CREDENTIAL_TEST_MODE: mode }
     delete env.ELECTRON_RUN_AS_NODE
-    await mkdir(env.ZYRA_CREDENTIAL_TEST_PROFILE, { recursive: true })
+    await mkdir(join(env.ZYRA_CREDENTIAL_TEST_PROFILE, 'session'), { recursive: true })
     return new Promise((resolve, reject) => {
         const child = spawn(electron, [join(desktop, 'scripts/fixtures/plugin-credential-profile-electron.cjs')], { cwd: desktop, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
         let output = ''
         let diagnosticOutput = ''
         child.stdout.on('data', chunk => { output += chunk })
         child.stderr.on('data', chunk => { diagnosticOutput = (diagnosticOutput + chunk).slice(-4_000) })
-        const timer = setTimeout(() => { child.kill(); reject(new Error('Credential profile fixture timed out.')) }, 20_000)
-        child.once('error', error => { clearTimeout(timer); reject(error) })
-        child.once('exit', code => {
+        let timedOut = false
+        let processError = false
+        const timer = setTimeout(() => {
+            timedOut = true
+            child.kill()
+            child.stdout.destroy()
+            child.stderr.destroy()
+        }, 20_000)
+        child.once('error', () => { processError = true })
+        // Wait for both shutdown and the output pipes before reusing the profile
+        // or letting the finally block remove the temporary test directory.
+        child.once('close', (code, signal) => {
             clearTimeout(timer)
-            const diagnostic = diagnosticOutput.match(/Synthetic credential profile fixture failed\.[^\r\n]*/)?.[0] || ''
-            code === 0 ? resolve(output.trim()) : reject(new Error(`Credential profile fixture exited ${code}. ${diagnostic}`))
+            const value = output.trim()
+            const valid = ['ENCRYPTED', 'READABLE', 'UNREADABLE'].includes(value)
+            const phase = valid ? 'shutdown' : diagnosticOutput.includes('PROFILE_STORAGE') ? 'storage'
+                : diagnosticOutput.includes('PROFILE_READY') ? 'ready' : 'startup'
+            const where = `Credential profile fixture ${profile}/${mode} (${phase})`
+            if (timedOut) return reject(new Error(`${where} timed out.`))
+            if (processError) return reject(new Error(`${where} process error.`))
+            if (code !== 0) {
+                const diagnostic = diagnosticOutput.match(/Synthetic credential profile fixture failed\. \{"encryptionAvailable":(?:true|false),"storageBackend":"(?:win32|darwin|basic_text|gnome_libsecret|kwallet5?|kwallet6|unknown)"\}/)?.[0] || ''
+                return reject(new Error(`${where} exited ${signal || code}. ${diagnostic}`))
+            }
+            if (!valid) return reject(new Error(`${where} unexpected output.`))
+            resolve(value)
         })
     })
 }

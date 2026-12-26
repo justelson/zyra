@@ -71,8 +71,13 @@ void app.whenReady().then(async () => {
         await run("document.querySelectorAll('[data-audio-action=play]')[1].click()")
         await untilHandoff(`mp3.paused && wav.paused && !wav.ended &&
             wav.closest('[data-audio-player]').dataset.mediaState === 'paused'`, 'custom WAV Pause')
-        // Switch back as soon as WAV owns playback, without waiting for its
-        // clock to advance again. Neither a stopped nor a finished WAV can pass.
+        const wavPausedAt = await run("window.__individualAudio[1].currentTime")
+        await pointer('[data-audio-action="play"]', 0.5, 1)
+        await untilHandoff(`mp3.paused && !wav.paused && wav.currentTime > ${wavPausedAt + 0.1} &&
+            wav.closest('[data-audio-player]').dataset.mediaState === 'playing'`, 'resume WAV advances its playhead')
+        await pointer('[data-audio-action="play"]', 0.5, 1)
+        await untilHandoff('mp3.paused && wav.paused && !wav.ended', 'pause WAV before the rapid handoff')
+        // Independently test an immediate handoff as soon as the WAV owns playback.
         const switchBackAt = await run("window.__individualAudio[0].currentTime")
         await pointer('[data-audio-action="play"]', 0.5, 1)
         await untilHandoff(`mp3.paused && !wav.paused &&

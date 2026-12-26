@@ -65,12 +65,26 @@ function clampTurnLimit(value: number | undefined, fallback: number): number {
 
 type HistoryBoundary = AssistantTimelineOrderKey & { storedMessageOrder?: true }
 
+const STALE_HISTORY_CURSOR = 'Assistant history cursor is malformed or stale. Reload the newest page.'
+
+function encodeHistoryBoundary(threadId: string, key: HistoryBoundary) {
+    const cursor = encodeAssistantHistoryCursor(threadId, key)
+    // Never return a continuation the shared decoder would reject.
+    if (cursor.length > 4_096) throw new Error(STALE_HISTORY_CURSOR)
+    return cursor
+}
+
+// Native SQLite refuses to materialize 64-bit integers outside JS's safe
+// range. Convert only the returned number. SQL comparisons and indexes keep
+// the original integer, and unsafe cursor values use the stored tuple.
+const HISTORY_SEQUENCE = "CASE WHEN typeof(timeline_sequence) = 'integer' THEN CAST(timeline_sequence AS REAL) ELSE timeline_sequence END"
+
 // Receipt cursors can carry the same stored-order flag for an activity or
 // plan. Resolve the kind from the fixed table list for both reads and checks.
 function storedHistoryTable(key: HistoryBoundary) {
     if (key.storedMessageOrder !== true) return null
     const source = HISTORY_COST_COLUMNS.find(([, kind]) => ASSISTANT_TIMELINE_KIND_RANK[kind] === key.kindRank)
-    if (!source) throw new Error('Assistant history cursor is malformed or stale. Reload the newest page.')
+    if (!source) throw new Error(STALE_HISTORY_CURSOR)
     return source[0]
 }
 
@@ -157,39 +171,39 @@ function mapPlan(row: SqlValue[]): AssistantProposedPlan {
 function readMessages(db: SqlDatabase, threadId: string, lower: AssistantTimelineOrderKey | null, upper: AssistantTimelineOrderKey | null, limit?: number): AssistantMessage[] {
     const range = keyRangeSql(threadId, 'message', lower, upper)
     const descending = typeof limit === 'number'
-    const rows = db.exec(`SELECT id, role, text, turn_id, streaming, timeline_sequence, created_at, updated_at, provider_item_id, modality, phase FROM assistant_messages WHERE thread_id = ?${range.sql} ORDER BY created_at ${descending ? 'DESC' : 'ASC'}, COALESCE(timeline_sequence, -1) ${descending ? 'DESC' : 'ASC'}, id ${descending ? 'DESC' : 'ASC'}${descending ? ' LIMIT ?' : ''}`, [threadId, ...range.params, ...(descending ? [limit!] : [])])[0]?.values || []
+    const rows = db.exec(`SELECT id, role, text, turn_id, streaming, ${HISTORY_SEQUENCE}, created_at, updated_at, provider_item_id, modality, phase FROM assistant_messages WHERE thread_id = ?${range.sql} ORDER BY created_at ${descending ? 'DESC' : 'ASC'}, COALESCE(timeline_sequence, -1) ${descending ? 'DESC' : 'ASC'}, id ${descending ? 'DESC' : 'ASC'}${descending ? ' LIMIT ?' : ''}`, [threadId, ...range.params, ...(descending ? [limit!] : [])])[0]?.values || []
     const records = rows.map(mapMessage)
     return reconcileAssistantMessageReplays(descending ? records.reverse() : records)
 }
 
 function readMessageById(db: SqlDatabase, threadId: string, messageId: string): AssistantMessage | null {
-    const row = db.exec(`SELECT id, role, text, turn_id, streaming, timeline_sequence, created_at, updated_at, provider_item_id, modality, phase FROM assistant_messages WHERE thread_id = ? AND id = ? LIMIT 1`, [threadId, messageId])[0]?.values?.[0]
+    const row = db.exec(`SELECT id, role, text, turn_id, streaming, ${HISTORY_SEQUENCE}, created_at, updated_at, provider_item_id, modality, phase FROM assistant_messages WHERE thread_id = ? AND id = ? LIMIT 1`, [threadId, messageId])[0]?.values?.[0]
     return row ? mapMessage(row) : null
 }
 
 function readActivities(db: SqlDatabase, threadId: string, lower: AssistantTimelineOrderKey | null, upper: AssistantTimelineOrderKey | null, limit?: number): AssistantActivity[] {
     const range = keyRangeSql(threadId, 'activity', lower, upper)
     const descending = typeof limit === 'number'
-    const rows = db.exec(`SELECT id, kind, tone, summary, detail, turn_id, ${assistantActivityTerminalOutcomeColumn()}, timeline_sequence, created_at, ${assistantActivityPayloadColumns()} FROM assistant_activities WHERE thread_id = ?${range.sql} ORDER BY created_at ${descending ? 'DESC' : 'ASC'}, COALESCE(timeline_sequence, -1) ${descending ? 'DESC' : 'ASC'}, id ${descending ? 'DESC' : 'ASC'}${descending ? ' LIMIT ?' : ''}`, [threadId, ...range.params, ...(descending ? [limit!] : [])])[0]?.values || []
+    const rows = db.exec(`SELECT id, kind, tone, summary, detail, turn_id, ${assistantActivityTerminalOutcomeColumn()}, ${HISTORY_SEQUENCE}, created_at, ${assistantActivityPayloadColumns()} FROM assistant_activities WHERE thread_id = ?${range.sql} ORDER BY created_at ${descending ? 'DESC' : 'ASC'}, COALESCE(timeline_sequence, -1) ${descending ? 'DESC' : 'ASC'}, id ${descending ? 'DESC' : 'ASC'}${descending ? ' LIMIT ?' : ''}`, [threadId, ...range.params, ...(descending ? [limit!] : [])])[0]?.values || []
     const records = rows.map(mapActivity)
     return descending ? records.reverse() : records
 }
 
 /** Bounded metadata hydration for cold runtime attachment, without reading messages or tools. */
 export function readAssistantCompactionActivities(db: SqlDatabase, threadId: string): AssistantActivity[] {
-    const rows = db.exec(`SELECT id, kind, tone, summary, detail, turn_id, ${assistantActivityTerminalOutcomeColumn()}, timeline_sequence, created_at, ${assistantActivityPayloadColumns()} FROM assistant_activities WHERE thread_id = ? AND kind IN (?, ?) ORDER BY created_at DESC, COALESCE(timeline_sequence, -1) DESC, id DESC LIMIT ?`, [threadId, 'context.compaction', 'context-compaction', 256])[0]?.values || []
+    const rows = db.exec(`SELECT id, kind, tone, summary, detail, turn_id, ${assistantActivityTerminalOutcomeColumn()}, ${HISTORY_SEQUENCE}, created_at, ${assistantActivityPayloadColumns()} FROM assistant_activities WHERE thread_id = ? AND kind IN (?, ?) ORDER BY created_at DESC, COALESCE(timeline_sequence, -1) DESC, id DESC LIMIT ?`, [threadId, 'context.compaction', 'context-compaction', 256])[0]?.values || []
     return rows.map(mapActivity).reverse()
 }
 
 export function readAssistantActivity(db: SqlDatabase, threadId: string, activityId: string): AssistantActivity | null {
-    const row = db.exec(`SELECT id, kind, tone, summary, detail, turn_id, ${assistantActivityTerminalOutcomeColumn()}, timeline_sequence, created_at, ${assistantActivityPayloadColumns()} FROM assistant_activities WHERE thread_id = ? AND id = ? LIMIT 1`, [threadId, activityId])[0]?.values?.[0]
+    const row = db.exec(`SELECT id, kind, tone, summary, detail, turn_id, ${assistantActivityTerminalOutcomeColumn()}, ${HISTORY_SEQUENCE}, created_at, ${assistantActivityPayloadColumns()} FROM assistant_activities WHERE thread_id = ? AND id = ? LIMIT 1`, [threadId, activityId])[0]?.values?.[0]
     return row ? mapActivity(row) : null
 }
 
 function readPlans(db: SqlDatabase, threadId: string, lower: AssistantTimelineOrderKey | null, upper: AssistantTimelineOrderKey | null, limit?: number): AssistantProposedPlan[] {
     const range = keyRangeSql(threadId, 'plan', lower, upper)
     const descending = typeof limit === 'number'
-    const rows = db.exec(`SELECT id, turn_id, plan_markdown, timeline_sequence, created_at, updated_at FROM assistant_proposed_plans WHERE thread_id = ?${range.sql} ORDER BY created_at ${descending ? 'DESC' : 'ASC'}, COALESCE(timeline_sequence, -1) ${descending ? 'DESC' : 'ASC'}, id ${descending ? 'DESC' : 'ASC'}${descending ? ' LIMIT ?' : ''}`, [threadId, ...range.params, ...(descending ? [limit!] : [])])[0]?.values || []
+    const rows = db.exec(`SELECT id, turn_id, plan_markdown, ${HISTORY_SEQUENCE}, created_at, updated_at FROM assistant_proposed_plans WHERE thread_id = ?${range.sql} ORDER BY created_at ${descending ? 'DESC' : 'ASC'}, COALESCE(timeline_sequence, -1) ${descending ? 'DESC' : 'ASC'}, id ${descending ? 'DESC' : 'ASC'}${descending ? ' LIMIT ?' : ''}`, [threadId, ...range.params, ...(descending ? [limit!] : [])])[0]?.values || []
     const records = rows.map(mapPlan)
     return descending ? records.reverse() : records
 }
@@ -265,8 +279,8 @@ function readLegacyFallbackPage(db: SqlDatabase, threadId: string, upper: Assist
         activities,
         proposedPlans,
         pageInfo: {
-            oldestCursor: oldestKey ? encodeAssistantHistoryCursor(threadId, oldestKey) : null,
-            newestCursor: upper ? encodeAssistantHistoryCursor(threadId, upper) : null,
+            oldestCursor: oldestKey ? encodeHistoryBoundary(threadId, oldestKey) : null,
+            newestCursor: upper ? encodeHistoryBoundary(threadId, upper) : null,
             hasOlder: oldestKey ? hasRecordBefore(db, threadId, oldestKey) : false,
             hasNewer: Boolean(upper),
             turnCount: new Set(messages.map((message) => message.turnId).filter(Boolean)).size
@@ -274,17 +288,32 @@ function readLegacyFallbackPage(db: SqlDatabase, threadId: string, upper: Assist
     }
 }
 
-const HISTORY_BOUNDARY_COLUMNS = 'id, timeline_sequence, created_at, instr(created_at, char(0))'
+// Retrieve the original bytes for cursor keys. Text projections can truncate
+// at NUL or silently substitute a different ID for malformed UTF-8.
+const HISTORY_BOUNDARY_COLUMNS = `CAST(id AS BLOB), ${HISTORY_SEQUENCE}, CAST(created_at AS BLOB),
+    typeof(id) = 'text' AND typeof(created_at) = 'text'`
+const historyKeyDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 
 function historyBoundaryKey(row: SqlValue[]): HistoryBoundary {
-    const [id, sequence, createdAt, nul] = row
-    const exact = typeof id === 'string' && (sequence === null
-        || (typeof sequence === 'number' && Math.abs(sequence) <= Number.MAX_SAFE_INTEGER))
-        && typeof createdAt === 'string' && createdAt.length > 0 && !nul
+    const [idBytes, sequence, timeBytes, textKeys] = row
+    if (!textKeys || !(idBytes instanceof Uint8Array) || !(timeBytes instanceof Uint8Array)) throw new Error(STALE_HISTORY_CURSOR)
+    let id: string
+    let createdAt: string
+    try {
+        id = historyKeyDecoder.decode(idBytes)
+        createdAt = historyKeyDecoder.decode(timeBytes)
+    } catch {
+        throw new Error(STALE_HISTORY_CURSOR)
+    }
+    if (!id || id.includes('\0')) throw new Error(STALE_HISTORY_CURSOR)
+    // SQLite orders UTF-8 bytes, JS compares UTF-16 code units. Only compare
+    // ordinary ASCII keys in JS, even when a Unicode key round-trips intact.
+    const exact = (sequence === null || (typeof sequence === 'number' && Math.abs(sequence) <= Number.MAX_SAFE_INTEGER))
+        && createdAt.length > 0 && !/[^ -~]/.test(createdAt) && !/[^ -~]/.test(id)
     return {
-        id: String(id || ''),
+        id,
         timelineSequence: typeof sequence === 'number' ? sequence : null,
-        createdAt: String(createdAt || new Date(0).toISOString()),
+        createdAt: createdAt || new Date(0).toISOString(),
         kindRank: ASSISTANT_TIMELINE_KIND_RANK.message,
         ...(exact ? {} : { storedMessageOrder: true })
     }
@@ -329,7 +358,7 @@ function readForwardAssistantHistoryPage(
             activities: [],
             proposedPlans: [],
             pageInfo: {
-                oldestCursor: encodeAssistantHistoryCursor(threadId, lower),
+                oldestCursor: encodeHistoryBoundary(threadId, lower),
                 newestCursor: null,
                 hasOlder: hasRecordBefore(db, threadId, lower),
                 hasNewer: false,
@@ -363,8 +392,8 @@ function readForwardAssistantHistoryPage(
         activities: readActivities(db, threadId, pageLower, pageUpper),
         proposedPlans: readPlans(db, threadId, pageLower, pageUpper),
         pageInfo: {
-            oldestCursor: encodeAssistantHistoryCursor(threadId, pageLower),
-            newestCursor: pageUpper ? encodeAssistantHistoryCursor(threadId, pageUpper) : null,
+            oldestCursor: encodeHistoryBoundary(threadId, pageLower),
+            newestCursor: pageUpper ? encodeHistoryBoundary(threadId, pageUpper) : null,
             hasOlder: hasRecordBefore(db, threadId, pageLower),
             hasNewer: Boolean(pageUpper),
             turnCount: selectedTurnCount
@@ -383,11 +412,10 @@ export function readAssistantHistoryPage(db: SqlDatabase, input: AssistantGetHis
 
 // The first turn is always kept, even when it alone exceeds the budget.
 function lastAffordableHistoryBoundary(
-    db: SqlDatabase, threadId: string, boundaries: SqlValue[][], upper: AssistantTimelineOrderKey | null,
+    db: SqlDatabase, threadId: string, keys: HistoryBoundary[], upper: AssistantTimelineOrderKey | null,
     maxRecords: number, maxCharacters: number
 ): number {
-    if (boundaries.length < 2) return 0
-    const keys = boundaries.map(historyBoundaryKey)
+    if (keys.length < 2) return 0
     // Most opens fit all three turns. Check just their costs, avoiding the
     // extra sort and copying ids and timestamps out of SQL.js for each row.
     const probeRanges = () => {
@@ -445,7 +473,7 @@ function readAssistantHistoryPageRows(db: SqlDatabase, input: AssistantGetHistor
     if (anchor && anchorTable && !db.exec(
         `SELECT 1 FROM ${anchorTable} WHERE thread_id = ? AND id = ? LIMIT 1`, [threadId, anchor.id]
     )[0]?.values[0]) {
-        throw new Error('Assistant history cursor is malformed or stale. Reload the newest page.')
+        throw new Error(STALE_HISTORY_CURSOR)
     }
     if (forwardLower) {
         return readForwardAssistantHistoryPage(
@@ -472,17 +500,18 @@ function readReverseHistoryPage(
 
     if (boundaryRows.length === 0) return readLegacyFallbackPage(db, threadId, upper, turnLimit)
 
-    const selectedBoundaryIndex = lastAffordableHistoryBoundary(db, threadId, boundaryRows, upper, maxRecords, maxCharacters)
+    const keys = boundaryRows.map(historyBoundaryKey)
+    const selectedBoundaryIndex = lastAffordableHistoryBoundary(db, threadId, keys, upper, maxRecords, maxCharacters)
     const selectedTurnCount = selectedBoundaryIndex + 1
-    const lower = historyBoundaryKey(boundaryRows[selectedBoundaryIndex]!)
+    const lower = keys[selectedBoundaryIndex]!
     return {
         threadId,
         messages: readMessages(db, threadId, lower, upper),
         activities: readActivities(db, threadId, lower, upper),
         proposedPlans: readPlans(db, threadId, lower, upper),
         pageInfo: {
-            oldestCursor: encodeAssistantHistoryCursor(threadId, lower),
-            newestCursor: upper ? encodeAssistantHistoryCursor(threadId, upper) : null,
+            oldestCursor: encodeHistoryBoundary(threadId, lower),
+            newestCursor: upper ? encodeHistoryBoundary(threadId, upper) : null,
             hasOlder: hasRecordBefore(db, threadId, lower),
             hasNewer: Boolean(upper),
             turnCount: selectedTurnCount
@@ -546,8 +575,8 @@ function constrainAssistantHistoryAnchorPage(
         activities: exactActivity ? [exactActivity] : [],
         proposedPlans: [],
         pageInfo: {
-            oldestCursor: encodeAssistantHistoryCursor(threadId, target),
-            newestCursor: upper ? encodeAssistantHistoryCursor(threadId, upper) : null,
+            oldestCursor: encodeHistoryBoundary(threadId, target),
+            newestCursor: upper ? encodeHistoryBoundary(threadId, upper) : null,
             hasOlder: hasRecordBefore(db, threadId, target),
             hasNewer: Boolean(upper),
             turnCount: 1
@@ -565,8 +594,8 @@ export function readAssistantHistoryAroundMessage(
     const requestedMessageId = String(input.messageId || '').trim()
     if (!threadId || !requestedMessageId) throw new Error('Assistant thread and message ids are required.')
     if (requestedMessageId.startsWith('zyra-thread-message:')) {
-        const row = db.exec(`SELECT ${HISTORY_BOUNDARY_COLUMNS} FROM assistant_activities
-            WHERE thread_id = ? AND id = ? AND kind = 'thread-message' LIMIT 1`, [threadId, requestedMessageId])[0]?.values?.[0]
+        const row = db.exec(`SELECT ${HISTORY_BOUNDARY_COLUMNS}, (SELECT value FROM assistant_meta WHERE key = 'snapshotSequence')
+            FROM assistant_activities WHERE thread_id = ? AND id = ? AND kind = 'thread-message' LIMIT 1`, [threadId, requestedMessageId])[0]?.values?.[0]
         if (!row) throw new Error('Assistant thread message was not found.')
         const target = historyBoundaryKey(row)
         target.kindRank = ASSISTANT_TIMELINE_KIND_RANK.activity
@@ -574,7 +603,7 @@ export function readAssistantHistoryAroundMessage(
         // This boundary was just read from the same database. Avoid a cursor
         // encode/decode cycle and repeated validation of an external request.
         const page = readReverseHistoryPage(db, threadId, upper, input.turnLimit)
-        page.snapshotSequence = Number(readAssistantMetaValue(db, 'snapshotSequence') || 0)
+        page.snapshotSequence = Number(typeof row[4] === 'string' ? row[4] : 0)
         return { messageId: requestedMessageId, page: constrainAssistantHistoryAnchorPage(db, threadId, target, page, upper) }
     }
     const canonicalMessageId = normalizeAssistantMessageReferenceId(requestedMessageId) || requestedMessageId
@@ -598,8 +627,8 @@ export function readAssistantHistoryAroundMessage(
         LIMIT 1
     `, [threadId, canonicalMessageId, requestedMessageId, canonicalMessageId])[0]?.values?.[0]
     if (!targetRow) throw new Error('Assistant search message was not found.')
-    const messageId = String(targetRow[0])
     const targetKey = historyBoundaryKey(targetRow)
+    const messageId = targetKey.id
     const target = historyTuple(threadId, targetKey)
     const boundaryRow = db.exec(`
         SELECT ${HISTORY_BOUNDARY_COLUMNS}
@@ -680,8 +709,8 @@ export function readAssistantHistoryAroundMessage(
         activities: readActivities(db, threadId, targetKey, upper),
         proposedPlans: readPlans(db, threadId, targetKey, upper),
         pageInfo: {
-            oldestCursor: encodeAssistantHistoryCursor(threadId, targetKey),
-            newestCursor: upper ? encodeAssistantHistoryCursor(threadId, upper) : null,
+            oldestCursor: encodeHistoryBoundary(threadId, targetKey),
+            newestCursor: upper ? encodeHistoryBoundary(threadId, upper) : null,
             hasOlder: hasRecordBefore(db, threadId, targetKey),
             hasNewer: Boolean(upper),
             turnCount: 1

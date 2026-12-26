@@ -521,6 +521,44 @@ try {
     forwardDb.run('UPDATE assistant_activities SET summary = ?', ['x'.repeat(ASSISTANT_HISTORY_PAGE_MAX_CHARACTERS)])
     assert.throws(receiptPage, /not found/, 'a receipt too large to send alone must not cross the transfer limit')
 
+    keepPrompts(2)
+    forwardDb.run(`INSERT INTO assistant_activities (id, thread_id, kind, tone, summary, timeline_sequence, created_at)
+        VALUES (?, ?, 'thread-message', 'info', 'Receipt', 15, ?)`, [receiptId, thread.id, at(1.5)])
+    forwardDb.run(`INSERT INTO assistant_proposed_plans (id, thread_id, plan_markdown, timeline_sequence, created_at, updated_at)
+        VALUES ('next-plan', ?, 'Plan', 9007199254740993, ?, ?)`, [thread.id, at(3), at(3)])
+    const largeSequence = receiptPage()
+    assert.deepEqual(ids(largeSequence), ['user-1', receiptId], 'a later unsafe sequence must not block receipt lookup')
+    assert.deepEqual(ids(readAssistantHistoryPage(forwardDb, { threadId: thread.id, after: largeSequence.pageInfo.newestCursor })),
+        ['next-plan', 'user-2'], 'the next prompt and later plan remain readable')
+
+    forwardDb.run("DELETE FROM assistant_messages WHERE id = 'user-2'")
+    forwardDb.run("UPDATE assistant_messages SET text = ?", ['x'.repeat(ASSISTANT_HISTORY_PAGE_MAX_CHARACTERS + 1)])
+    forwardDb.run("UPDATE assistant_proposed_plans SET timeline_sequence = 9007199254740992")
+    forwardDb.run(`INSERT INTO assistant_activities (id, thread_id, kind, tone, summary, timeline_sequence, created_at)
+        VALUES ('other', ?, 'command', 'info', 'Next', 9007199254740993, ?)`, [thread.id, at(3)])
+    const assertPlanFirst = () => {
+        const page = receiptPage()
+        assert.deepEqual(ids(page), [receiptId])
+        assert.ok(page.pageInfo.newestCursor)
+        assert.equal(JSON.parse(Buffer.from(page.pageInfo.newestCursor, 'base64url').toString()).id, 'next-plan')
+        assert.deepEqual(ids(readAssistantHistoryPage(forwardDb, { threadId: thread.id, after: page.pageInfo.newestCursor })),
+            ['next-plan', 'other'], 'SQLite must select the first successor before compacting to the receipt')
+    }
+    assertPlanFirst() // Adjacent integers that round to the same JS number.
+    forwardDb.run('UPDATE assistant_proposed_plans SET created_at = ?, timeline_sequence = 10', ['\uE000'])
+    forwardDb.run("UPDATE assistant_activities SET created_at = ?, timeline_sequence = 10 WHERE id = 'other'", ['\u{10000}'])
+    assertPlanFirst() // Binary UTF-8 order is the reverse of JS string order here.
+
+    forwardDb.run("DELETE FROM assistant_activities WHERE id = 'other'")
+    forwardDb.run('UPDATE assistant_proposed_plans SET created_at = ?', ['z'.repeat(4_096)])
+    assert.throws(receiptPage, /malformed or stale/, 'do not emit a continuation longer than the cursor decoder accepts')
+    forwardDb.run("UPDATE assistant_proposed_plans SET created_at = CAST(x'C181' AS TEXT)")
+    assert.throws(receiptPage, /malformed or stale/, 'invalid UTF-8 must not silently resolve to a different timestamp')
+    forwardDb.run("UPDATE assistant_proposed_plans SET created_at = ?, id = CAST(x'C181' AS TEXT)", [at(3)])
+    assert.throws(receiptPage, /malformed or stale/, 'invalid UTF-8 must not silently resolve to a different ID')
+    forwardDb.run("UPDATE assistant_proposed_plans SET id = 'plan' || char(0) || 'truncated'")
+    assert.throws(receiptPage, /malformed or stale/, 'a truncated ID cannot identify the original stored row')
+
     // A receipt can end its page at an activity or plan, even when SQL orders
     // a damaged sequence after every numeric key at the same timestamp.
     for (const [table, id] of [['assistant_activities', 'activity-1'], ['assistant_proposed_plans', 'plan-3']] as const) {

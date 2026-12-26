@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { renderToStaticMarkup } from 'react-dom/server'
+import { mock } from 'bun:test'
+import * as React from 'react'
+import * as jsx from 'react/jsx-runtime'
+import { renderToReadableStream, renderToStaticMarkup } from 'react-dom/server'
+import { JsxEmit, ModuleKind, ScriptTarget, transpileModule } from 'typescript'
 import { AssistantRouteShell } from '../src/renderer/src/pages/assistant/AssistantRouteShell'
 import { isChatLaunch } from '../src/renderer/src/components/ui/chat-launch'
 import { createPreloadedModule } from '../src/renderer/src/lib/preloaded-module'
@@ -138,5 +142,57 @@ assert.equal(
     true,
     'the title-bar end-region publisher must not subscribe to published title-bar state'
 )
+
+// Render the two real consumers together. Make App's private route visible
+// only in this in-memory copy, without starting the desktop or its services.
+const settings = { useSettings: () => ({ settings: { accentColor: { primary: '#111', secondary: '#222' } } }) }
+mock.module('@/lib/settings', () => settings)
+let blocked: { target: 'route' | 'timeline'; promise: Promise<void> } | undefined
+mock.module('../src/renderer/src/pages/assistant/AssistantTimeline', () => ({
+    AssistantTimeline: ({ threadId }: { threadId: string }) => {
+        if (blocked?.target === 'timeline') throw blocked.promise
+        return <span data-visible-thread={threadId} />
+    }
+}))
+const { AssistantConversationTimelinePane } = await import('../src/renderer/src/pages/assistant/AssistantConversationTimelinePane')
+const { preloadAssistantTimeline } = await import('../src/renderer/src/pages/assistant/assistant-timeline-loader')
+const noop = () => {}
+function TestChat() {
+    if (blocked?.target === 'route') throw blocked.promise
+    return <AssistantConversationTimelinePane threadId="prefetched" windowKey="prefetched" loading={false}
+        timelineScrollRef={{ current: null }} timelineContentRef={{ current: null }} messages={[]} activities={[]} userInputs={[]}
+        sessionMode="work" latestProjectLabel="" projectTitle={null} isWorking={false} activeStatusLabel="" isConnecting={false}
+        activeWorkStartedAt={null} latestAssistantMessageId={null} latestTurnStartedAt={null} deletingMessageId={null}
+        loadingChats={false} selectionHydrating={false} assistantTextStreamingMode="stream" assistantToolOutputDefaultMode="minimized"
+        assistantChatDisplayMode="minimal" showScrollToBottom={false} onScrollTimeline={noop} onScrollToBottom={noop}
+        onRequestDeleteUserMessage={noop} />
+}
+const routeImports: Record<string, unknown> = {
+    react: React, 'react/jsx-runtime': jsx, './lib/settings': settings,
+    './lib/preloaded-module': { createPreloadedModule }, './pages/assistant/AssistantRouteShell': { AssistantRouteShell },
+    './components/ui/DesktopBoot': { BootContentReady: () => null }, './pages/Assistant': { default: TestChat }
+}
+const route = {} as { AssistantRoute: React.ComponentType; loadAssistantRoute(): Promise<unknown> }
+const { outputText } = transpileModule(appSource.replaceAll('import.meta.env.DEV', 'false') + '\nexport { AssistantRoute, loadAssistantRoute }', {
+    fileName: 'App.tsx', compilerOptions: { module: ModuleKind.CommonJS, target: ScriptTarget.ES2022, jsx: JsxEmit.ReactJSX }
+})
+new Function('exports', 'require', outputText)(route, (id: string) => routeImports[id] ?? {})
+const firstRender = () => renderToStaticMarkup(<route.AssistantRoute />)
+assert.match(firstRender(), /data-assistant-route-shell="true"/)
+await route.loadAssistantRoute()
+assert.match(firstRender(), /Loading conversation/, 'the warm route renders the pane while its chunk is cold')
+await preloadAssistantTimeline()
+assert.match(firstRender(), /data-visible-thread="prefetched"/, 'both warm consumers render on the first pass, before effects')
+
+for (const target of ['route', 'timeline'] as const) {
+    const child = Promise.withResolvers<void>()
+    blocked = { target, promise: child.promise }
+    assert.match(firstRender(), target === 'route' ? /data-assistant-route-shell/ : /Loading conversation/, `genuine ${target} suspension keeps its fallback`)
+    const stream = await renderToReadableStream(<route.AssistantRoute />)
+    blocked = undefined
+    child.resolve()
+    await stream.allReady
+    assert.match(await new Response(stream).text(), /data-visible-thread="prefetched"/, `Suspense retries the ready ${target}`)
+}
 
 console.log('Assistant immediate shell startup: ok')

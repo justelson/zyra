@@ -32,32 +32,44 @@ function possiblePair(left: ReplayMetadata, right: ReplayMetadata): boolean {
 const metadataSql = ['id', 'role', 'created_at', 'turn_id'] as const
 const candidateColumns = metadataSql.map(messageBytesSql).join(', ')
 
+const PROBE_ROWS = 32
+const PROBE_BYTES = 256 * 1024
+
 // Check the smaller side of the pairing in SQLite. An ordinary identity
 // can only match another stored row with the same bytes. Previous identical
 // prompts are common, so check their direction and turn before reading bodies.
 // A negative result only skips work. No inferred deletion is authorized here.
 function noPlainReplayTargets(db: SqlDatabase, threadId: string, ids: string[]): boolean {
-    if (!ids.length || ids.length > 4) return false
+    if (!ids.length || ids.length > PROBE_ROWS) return false
     const placeholders = ids.map(() => '?').join(', ')
+    // A larger probe should not materialize more total text than the old
+    // four 64 KiB bodies, even if all of the candidates are large.
+    const perMessage = Math.min(64 * 1024, Math.floor(PROBE_BYTES / ids.length))
     const rows = db.exec(`
         SELECT ${candidateColumns}, ${messageBytesSql('text')} FROM assistant_messages
-        WHERE thread_id = ? AND id IN (${placeholders}) AND length(CAST(text AS BLOB)) <= 65536
-    `, [threadId, ...ids])[0]?.values || []
+        WHERE thread_id = ? AND id IN (${placeholders}) AND length(CAST(text AS BLOB)) <= ?
+    `, [threadId, ...ids, perMessage])[0]?.values || []
     if (rows.length !== ids.length) return false
-    let keys: ReplayMetadata[]
+    const keys: ReplayMetadata[] = []
+    const bodies: string[] = []
     try {
-        if (rows.some(row => !ids.includes(decodeMessageBytes(row[0])) || !hasPlainReplayIdentity(decodeMessageBytes(row[4])))) return false
-        keys = rows.map(row => replayMetadata(row, threadId))
+        for (const row of rows) {
+            const body = decodeMessageBytes(row[4])
+            if (!ids.includes(decodeMessageBytes(row[0])) || !hasPlainReplayIdentity(body)) return false
+            keys.push(replayMetadata(row, threadId))
+            bodies.push(body)
+        }
     } catch {
         return false
     }
+    // The probe rows themselves have the same provenance, so possiblePair
+    // rejects them without a separate NOT IN check on every stored message.
     const matches = db.exec(`
         SELECT ${candidateColumns} FROM assistant_messages
-        WHERE thread_id = ? AND id NOT IN (${placeholders})
-          AND text IN (SELECT text FROM assistant_messages WHERE thread_id = ? AND id IN (${placeholders}))
-        LIMIT 33
-    `, [threadId, ...ids, threadId, ...ids])[0]?.values || []
-    if (matches.length > 32) return false
+        WHERE thread_id = ? AND text IN (${placeholders})
+        LIMIT ${PROBE_ROWS + ids.length + 1}
+    `, [threadId, ...bodies])[0]?.values || []
+    if (matches.length > PROBE_ROWS + ids.length) return false
     try {
         return matches.every(row => {
             const other = replayMetadata(row, threadId)
@@ -83,19 +95,20 @@ const unusualIdsSql = "id NOT GLOB 'assistant-message-*zyra-message:*' AND id NO
 // replies may still be present after a reconnect. Prove absence symmetrically.
 function checkFewCanonical(db: SqlDatabase, threadId: string, tryLocal = false): Candidates | null {
     let rows = db.exec(`
-        SELECT id FROM assistant_messages WHERE thread_id = ?
+        SELECT id, created_at FROM assistant_messages WHERE thread_id = ?
           AND (id NOT GLOB 'assistant-message-*' OR instr(id, 'zyra-message:') > 0 OR instr(id, 'pi-message:') > 0)
-        LIMIT 5
+        LIMIT ${PROBE_ROWS + 1}
     `, [threadId])[0]?.values || []
     // A burst of local messages can be the only cached rows in a long
     // canonical transcript. Probe the other side once before fetching bodies.
-    const probingLocals = tryLocal && rows.length > 4
+    const probingLocals = tryLocal && rows.length > PROBE_ROWS
     if (probingLocals) {
         rows = db.exec(`
-            SELECT id FROM assistant_messages WHERE thread_id = ? AND ${unusualIdsSql} LIMIT 5
+            SELECT id, created_at FROM assistant_messages WHERE thread_id = ? AND ${unusualIdsSql} LIMIT ${PROBE_ROWS + 1}
         `, [threadId])[0]?.values || []
     }
-    if (rows.length > 4 || rows.some(([id]) => isAlias(threadId, id))) return null
+    if (rows.some(([id]) => isAlias(threadId, id))) return null
+    if (rows.length > PROBE_ROWS) return windowedCandidates(db, threadId, rows[0]?.[1])
     // A non-numeric Pi ID can be canonical without being a remappable alias.
     // Keep it on the opposite side of the comparison, even within this batch.
     const ids = rows.map(([id]) => String(id))
@@ -112,19 +125,22 @@ function readReplayCandidates(db: SqlDatabase, threadId: string, loaded: readonl
     const unusual = db.exec(`
         SELECT id, created_at FROM assistant_messages
         WHERE thread_id = ? AND ${unusualIdsSql}
-        ORDER BY created_at DESC LIMIT 33
+        ORDER BY created_at DESC LIMIT ${PROBE_ROWS + 1}
     `, [threadId])[0]?.values || []
-    if (unusual.length > 32) return checkFewCanonical(db, threadId)
+    if (unusual.length > PROBE_ROWS) return checkFewCanonical(db, threadId)
     if (unusual.some(([id]) => isAlias(threadId, id))) return null
 
     const local = unusual.map(([id]) => String(id)).filter(id => !isCanonicalProjectedMessage({ id }))
     if (!local.length || noPlainReplayTargets(db, threadId, local)) return empty()
+    return windowedCandidates(db, threadId, unusual.find(([id]) => local[0] === id)?.[1])
+}
+
+function windowedCandidates(db: SqlDatabase, threadId: string, hint: SqlValue | undefined): Candidates | null {
     // Use a dense-window hint only to opt into the full matcher. Its ordering
     // need not agree with parsed timestamps in legacy offset formats.
-    const hint = unusual.find(([id]) => local[0] === id)
     if (hint) {
         const span = MAX_MESSAGE_REPLAY_WINDOW_MS
-        const bucketStart = Math.floor(Date.parse(String(hint[1])) / span) * span
+        const bucketStart = Math.floor(Date.parse(String(hint)) / span) * span
         const from = new Date(bucketStart - span)
         const to = new Date(bucketStart + 2 * span)
         if (!Number.isFinite(from.getTime()) || !Number.isFinite(to.getTime())) return null
@@ -143,7 +159,9 @@ function readReplayCandidates(db: SqlDatabase, threadId: string, loaded: readonl
         SELECT CAST(rowid AS REAL), id, created_at FROM assistant_messages WHERE thread_id = ?
     `, [threadId])[0]?.values || []
     const seen = new Set<string>()
-    const windows = new Set<number>()
+    const local = new Set<number>()
+    const projected = new Set<number>()
+    const buckets: number[] = []
     const bucket = (date: SqlValue) => Math.floor(Date.parse(String(date || '')) / MAX_MESSAGE_REPLAY_WINDOW_MS)
     for (const [rowId, id, date] of keys) {
         // Aliases and decoded ID collisions can affect matches at any distance.
@@ -152,22 +170,23 @@ function readReplayCandidates(db: SqlDatabase, threadId: string, loaded: readonl
         seen.add(id)
         const at = bucket(date)
         if (!Number.isFinite(at)) return null
-        if (isCanonicalProjectedMessage({ id })) continue
+        buckets.push(at)
+        const windows = isCanonicalProjectedMessage({ id }) ? projected : local
         windows.add(at - 1)
         windows.add(at)
         windows.add(at + 1)
     }
     const rowIds: number[] = []
     const expected = new Set<string>()
-    // A match is at most one bucket away. Include every intervening user,
-    // even when their own text cannot match. Dense windows favor one scan.
-    if (windows.size) {
-        for (const [rowId, id, date] of keys) {
-            if (!windows.has(bucket(date))) continue
-            rowIds.push(Number(rowId))
-            expected.add(String(id))
-            if (rowIds.length > 500) return null
-        }
+    // A pair is at most one bucket apart. Its endpoints and every
+    // intervening boundary lie in reach of both kinds of message.
+    for (let i = 0; i < keys.length; i++) {
+        const at = buckets[i]!
+        if (!local.has(at) || !projected.has(at)) continue
+        const [rowId, id] = keys[i]!
+        rowIds.push(Number(rowId))
+        expected.add(String(id))
+        if (rowIds.length > 500) return null
     }
     return { rowIds, expected }
 }

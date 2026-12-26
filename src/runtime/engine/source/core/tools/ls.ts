@@ -25,6 +25,7 @@ export const lsToolSystemPromptContribution = {
 export type LsToolInput = Static<typeof lsSchema>;
 
 const DEFAULT_LIMIT = 500;
+const LOCAL_STAT_BATCH_SIZE = 16;
 
 export interface LsToolDetails {
 	truncation?: TruncationResult;
@@ -135,6 +136,7 @@ export function createLsToolDefinition(
 							reject(new Error(`Path not found: ${dirPath}`));
 							return;
 						}
+						if (signal?.aborted) return;
 
 						// Check if path is a directory.
 						const stat = await ops.stat(dirPath);
@@ -142,6 +144,7 @@ export function createLsToolDefinition(
 							reject(new Error(`Not a directory: ${dirPath}`));
 							return;
 						}
+						if (signal?.aborted) return;
 
 						// Read directory entries.
 						let entries: string[];
@@ -151,32 +154,38 @@ export function createLsToolDefinition(
 							reject(new Error(`Cannot read directory: ${e.message}`));
 							return;
 						}
+						if (signal?.aborted) return;
 
 						// Sort alphabetically, case-insensitive.
 						entries.sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
 
-						// Format entries with directory indicators.
+						// Stat follows directory links and skips inaccessible entries. Only the local
+						// backend is known to support concurrent calls, and each batch respects the limit.
+						const batchSize = ops === defaultLsOperations ? LOCAL_STAT_BATCH_SIZE : 1;
 						const results: string[] = [];
 						let entryLimitReached = false;
-						for (const entry of entries) {
+						for (let index = 0; index < entries.length; ) {
 							if (results.length >= effectiveLimit) {
 								entryLimitReached = true;
 								break;
 							}
-
-							const fullPath = nodePath.join(dirPath, entry);
-							let suffix = "";
-							try {
-								const entryStat = await ops.stat(fullPath);
-								if (entryStat.isDirectory()) suffix = "/";
-							} catch {
-								// Skip entries we cannot stat.
-								continue;
-							}
-							results.push(entry + suffix);
+							const count = Math.min(batchSize, Math.ceil(effectiveLimit - results.length)) || 1;
+							const batch = entries.slice(index, index + count);
+							index += batch.length;
+							const formatted = await Promise.all(
+								batch.map(async (entry) => {
+									const fullPath = nodePath.join(dirPath, entry);
+									try {
+										const entryStat = await ops.stat(fullPath);
+										return entryStat.isDirectory() ? entry + "/" : entry;
+									} catch {
+										return undefined;
+									}
+								}),
+							);
+							if (signal?.aborted) return;
+							for (const entry of formatted) if (entry !== undefined) results.push(entry);
 						}
-
-						signal?.removeEventListener("abort", onAbort);
 
 						if (results.length === 0) {
 							resolve({ content: [{ type: "text", text: "(empty directory)" }], details: undefined });
@@ -207,8 +216,9 @@ export function createLsToolDefinition(
 							details: Object.keys(details).length > 0 ? details : undefined,
 						});
 					} catch (e: any) {
-						signal?.removeEventListener("abort", onAbort);
 						reject(e);
+					} finally {
+						signal?.removeEventListener("abort", onAbort);
 					}
 				})();
 			});

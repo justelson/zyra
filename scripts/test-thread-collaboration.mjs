@@ -122,6 +122,24 @@ try {
   server.send = () => true;
   const attached = await server.attachSession(client, { project, session: rootManager.getSessionFile(), model: `${model.provider}/${model.id}`, memoryEnabled: false, noSession: true });
   owner = server.sessions.get(attached.sessionKey);
+  // fleet.wait settles the run. The coordinator marks the transcript registered
+  // only after the separate catalog write has completed.
+  const readRegisteredThread = async ({ providerSessionId, agentRunId }) => {
+    assert.ok(providerSessionId, 'The fleet run has a child transcript');
+    const deadline = Date.now() + 10_000;
+    while (!server.threads.registered.has(providerSessionId)) {
+      assert.ok(Date.now() < deadline, `Catalog registration timed out for ${agentRunId}`);
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    const chat = await server.catalog.find(providerSessionId, { project });
+    assert.ok(chat, 'The child transcript is indexed in the owning project');
+    assert.equal(chat.canonicalChatId, providerSessionId);
+    assert.equal(chat.agentConversationKind, 'thread', 'The child transcript is indexed as a conversation');
+    assert.equal(chat.agentThread, true);
+    assert.equal(chat.agentRunId, agentRunId, 'The indexed thread remains linked to the owning fleet run');
+    assert.equal(chat.agentCreatedBy, owner.sessionKey, 'Conversation visibility retains owned-child provenance');
+    return chat;
+  };
   fleet.subscribe(({ snapshot }) => worker.emit('event', { type: 'fleet.updated', fleet: { ...snapshot, agents: Object.fromEntries(Object.values(snapshot.agents).map(run => [run.agentRunId, { ...run, grantedTools: run.tools }])) } }));
   fleet.subscribeSessionEvents(({ agentRunId, event }) => worker.emit('event', { type: 'zyra_child_session_event', agentRunId, event }));
   const tool = createThreadTool({ request: input => server.threads.request(owner, { input }) })[0];
@@ -129,16 +147,12 @@ try {
   assert(options.models.some(option => option.id === `${model.provider}/${model.id}` && option.supportedEfforts.includes('high')));
   assert.deepEqual(options.permissionModes, ['read-only']);
   const configured = JSON.parse((await tool.execute('configured-start', { action: 'start', prompt: 'Configured independent task', label: 'Configured', model: `${model.provider}/${model.id}`, effort: 'high', permissionMode: 'read-only' })).content[0].text);
-  await fleet.wait(configured.agentRunId);
-  assert.equal(fleet.status(configured.agentRunId).effort, 'high');
-  assert.equal(fleet.status(configured.agentRunId).conversationKind, 'thread', 'thread:start preserves explicit conversation intent in the real fleet');
-  const configuredChat = await server.catalog.find(fleet.status(configured.agentRunId).providerSessionId, { project });
-  assert.ok(configuredChat, 'The child transcript is indexed in the owning project');
-  assert.equal(configuredChat.agentConversationKind, 'thread', 'The child transcript is indexed as a conversation');
-  assert.equal(configuredChat.agentThread, true);
-  assert.equal(configuredChat.agentRunId, configured.agentRunId, 'The indexed thread remains linked to the owning fleet run');
-  assert.equal(configuredChat.agentCreatedBy, owner.sessionKey, 'Conversation visibility retains owned-child provenance');
-  assert.equal(fleet.status(configured.agentRunId).selectedModel, `${model.provider}/${model.id}`);
+  const configuredRun = await fleet.wait(configured.agentRunId);
+  assert.equal(configuredRun.agentRunId, configured.agentRunId);
+  assert.equal(configuredRun.effort, 'high');
+  assert.equal(configuredRun.conversationKind, 'thread', 'thread:start preserves explicit conversation intent in the real fleet');
+  await readRegisteredThread(configuredRun);
+  assert.equal(configuredRun.selectedModel, `${model.provider}/${model.id}`);
   assert.equal(configured.configuration.permissionMode, 'read-only');
   const beforeRejected = Object.keys(fleet.snapshot().agents).length;
   await assert.rejects(tool.execute('wrong-effort', { action: 'start', prompt: 'Invalid effort', effort: 'max' }), /Thinking effort .* unavailable/);
@@ -273,9 +287,8 @@ try {
   console.log('PASS agent stop provenance and atomic interrupt-with-new-instruction retain canonical outcomes and resume correctly');
 
   const bRun = fleet.status(b.agentRunId);
-  // Await catalog metadata publication before exercising the public attach path.
-  while (!(await server.catalog.find(bRun.providerSessionId, { project }))?.agentCreatedBy) await new Promise(resolve => setTimeout(resolve, 10));
-  const view = await server.attachSession(client, { project, session: bRun.providerSessionId, noSession: true, memoryEnabled: false });
+  const bChat = await readRegisteredThread(bRun);
+  const view = await server.attachSession(client, { project, session: bChat.canonicalChatId, noSession: true, memoryEnabled: false });
   assert.equal(workersCreated, 1, 'Viewing a child must reuse its owner, never start another full worker');
   assert.equal(view.connected.agentPermissionMode, bRun.permissionMode);
   assert.equal(bRun.permissionMode, 'read-only');

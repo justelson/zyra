@@ -358,7 +358,8 @@ Instructions`);
       });
       const skill = loader.getSkills().skills.find((entry) => entry.name === 'approved');
       assert.ok(skill, 'Real Zyra/Pi loading must expose the approved plugin Skill');
-      assert.equal(skill.baseDir, skillDir);
+      // Windows runners can supply an 8.3 TEMP alias. The loader resolves the actual directory.
+      assert.equal(skill.baseDir, realpathSync.native(skillDir));
       assert.match(formatSkillsForPrompt(loader.getSkills().skills), /Use the read tool/);
       const handler = probe.gate(loader, enabled);
       assert.equal(await handler({ toolName: 'read', input: { path: skill.filePath } }), undefined,

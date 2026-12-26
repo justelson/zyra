@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { SessionManager as PiSessionManager } from "../src/runtime/engine/src/index.js";
@@ -72,7 +72,8 @@ try {
   selectedSource.appendMessage(userMessage("selected path"));
   const selected = ZyraSessionManager.open(selectedSource.getSessionFile(), sessions);
   assert.equal(selected.getSessionDir(), sessions);
-  assert.equal(selected.getSessionFileDirectory(), selectedDirectory);
+  // The stored file directory resolves TEMP aliases (including Windows 8.3 names).
+  assert.equal(selected.getSessionFileDirectory(), realpathSync.native(selectedDirectory));
   selected.appendMessage(userMessage("continued selected path"));
   assert.equal(selected.getEntries().length, 2);
 

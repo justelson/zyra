@@ -237,7 +237,8 @@ function backfill(path, dirtyBucketLimit = 64) {
 
     // bucket_id is UNINDEXED. Seek the two scope rowids assigned by insertBucket.
     const deleteBucket = db.prepare('DELETE FROM assistant_search_bucket_search WHERE rowid IN (?, ?) AND bucket_id = ?');
-    const deleteMessages = db.prepare('DELETE FROM assistant_message_search WHERE rowid BETWEEN ? AND ?');
+    // FTS5 can scan the whole table for a rowid range alone. Seek the bucket token first.
+    const deleteMessages = db.prepare('DELETE FROM assistant_message_search WHERE bucket_key MATCH ? AND rowid BETWEEN ? AND ?');
     const insertBucket = db.prepare(`
       INSERT OR REPLACE INTO assistant_search_bucket_search(rowid, text, archive_scope, bucket_id)
       SELECT
@@ -298,7 +299,7 @@ function backfill(path, dirtyBucketLimit = 64) {
       const upperRowId = (bucketId + 1) * SEARCH_BUCKET_MESSAGE_SPAN;
       const firstScopeRowId = bucketId * 2 + 1;
       deleteBucket.run(firstScopeRowId, firstScopeRowId + 1, bucketId);
-      deleteMessages.run(lowerRowId, upperRowId);
+      deleteMessages.run(`b${bucketId}`, lowerRowId, upperRowId);
       insertBucket.run(bucketId, bucketId, lowerRowId, upperRowId, MAX_INDEXED_MESSAGE_CHARACTERS);
       insertMessages.run(bucketId, lowerRowId, upperRowId, MAX_INDEXED_MESSAGE_CHARACTERS);
       clearDirtyBucket.run(bucketId);

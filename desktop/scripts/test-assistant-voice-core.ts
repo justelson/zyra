@@ -743,6 +743,12 @@ const controllerPath = join(controllerDirectory, 'controller.sqlite')
 const durableStore = await ForegroundControllerPersistence.open(controllerPath)
 const durableRoutes = new ForegroundRouteController(durableStore, identities, clock)
 durableRoutes.initializeChat({ conversationId: 'chat_durable', contextVersion: 2 })
+const controllerDb = (durableStore as any).db as InstanceType<typeof SQL.Database>
+assert.throws(() => controllerDb.run(`
+    INSERT INTO controller_realtime_scope_bindings (
+        foreground_route_id, conversation_id, provider_thread_id, realtime_session_id, session_generation
+    ) VALUES ('missing-route', 'chat_durable', 'missing-provider', 'invalid-scope', 1)
+`), /FOREIGN KEY constraint failed/i, 'saving a route preserves scope binding constraints')
 durableStore.close()
 const reopenedDurableStore = await ForegroundControllerPersistence.open(controllerPath)
 assert.equal(reopenedDurableStore.activeRoute('chat_durable')?.context_version, 2)

@@ -3,13 +3,14 @@ import { execFileSync } from 'node:child_process';
 import { WorktreeManager } from '../src/agents/runtime/worktree-manager.mjs';
 import { WorkspaceGuard } from '../src/agents/runtime/workspace-guard.mjs';
 import { ChildSessionHost } from '../src/agents/runtime/child-session-host.mjs';
-import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
+import { mkdtemp, realpath, rm, writeFile, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { AgentFleetController } from '../src/agents/runtime/fleet-controller.mjs';
 import { createFleetTools } from '../src/agents/tools.mjs';
 
-const project = await mkdtemp(path.join(os.tmpdir(), 'zyra-delegation-'));
+// Windows runners may expose TEMP as an 8.3 alias. Worktree ownership requires the real path.
+const project = await mkdtemp(path.join(await realpath(os.tmpdir()), 'zyra-delegation-'));
 const model = { provider:'fixture', id:'inherited', reasoning:true };
 const settings = { project, rootSession: { model, thinkingLevel:'high' }, rootSessionId:'root', fleetId:'test',
   modelCatalog: [{ model, ...model, key:'fixture/inherited', eligible:true, authenticated:true, availability:'available',
@@ -146,6 +147,9 @@ try {
   const manager = new WorktreeManager({project});
   const clean = await manager.create('clean');
   assert.equal((await manager.inspect('clean')).dirty,false);
+  const unverified = new WorktreeManager({project});
+  unverified.restore([{ ...clean, ownership:'wrong-owner' }]);
+  assert.equal((await unverified.finish('clean')).status,'retained','A clean worktree still requires verified ownership');
   assert.equal((await manager.finish('clean')).status,'removed');
   await assert.rejects(readFile(path.join(clean.directory,'.gitignore')), {code:'ENOENT'});
   await manager.create('clean');

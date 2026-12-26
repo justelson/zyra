@@ -15,6 +15,17 @@ export class VisualizationCapacityError extends Error {
 const extension = { html: 'html', mermaid: 'mmd', scene3d: 'json' };
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 function missing(error) { return error?.code === 'ENOENT'; }
+// Windows can report EPERM while the previous writer's lock or owner file
+// is pending deletion. Retry only acquisition/inspection, never the write.
+async function retryLockAccess(operation) {
+  for (let attempt = 0; ; attempt++) {
+    try { return await operation(); }
+    catch (error) {
+      if (error.code !== 'EPERM' || attempt >= 5) throw error;
+      await sleep(10 * (attempt + 1));
+    }
+  }
+}
 async function safeEntry(file, type, optional = false) {
   let stat;
   try { stat = await lstat(file); } catch (error) { if (optional && missing(error)) return false; throw error; }
@@ -128,8 +139,12 @@ export function createVisualizationStore({ cwd, threadId } = {}) {
   async function readLockOwner(lock) {
     const ownerFile = path.join(lock, 'owner.json');
     try {
-      if (!await safeEntry(lock, 'directory', true) || !await safeEntry(ownerFile, 'file', true)) return null;
-      const handle = await open(ownerFile, constants.O_NOFOLLOW ? constants.O_RDONLY | constants.O_NOFOLLOW : 'r');
+      // Recheck both paths on every attempt: another writer may now own them.
+      const handle = await retryLockAccess(async () => {
+        if (!await safeEntry(lock, 'directory', true) || !await safeEntry(ownerFile, 'file', true)) return null;
+        return open(ownerFile, constants.O_NOFOLLOW ? constants.O_RDONLY | constants.O_NOFOLLOW : 'r');
+      });
+      if (!handle) return null;
       let text;
       try { text = await readBounded(handle, 4096); } finally { await handle.close(); }
       let owner;
@@ -181,12 +196,17 @@ export function createVisualizationStore({ cwd, threadId } = {}) {
     const deadline = Date.now() + 10000;
     const owner = { pid: process.pid, token: randomUUID(), createdAt: new Date().toISOString() };
     while (true) {
-      await ensureRoot();
-      try { await mkdir(lock, { mode: 0o700 }); break; }
+      try {
+        await retryLockAccess(async () => {
+          await ensureRoot();
+          await mkdir(lock, { mode: 0o700 });
+        });
+        break;
+      }
       catch (error) {
         if (error.code !== 'EEXIST') throw error;
         // The holder may release between EEXIST and lstat; retry that normal race.
-        if (!await safeEntry(lock, 'directory', true)) continue;
+        if (!await retryLockAccess(() => safeEntry(lock, 'directory', true))) continue;
         if (await reapDeadLock(lock)) continue;
         if (Date.now() >= deadline) throw new Error('Visualization store is busy (or has a stale .write-lock from an interrupted process).');
         await sleep(20);

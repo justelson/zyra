@@ -46,8 +46,13 @@ export function startLiveDictation(chunks: Int16Array[], preview: (words: string
         try {
             const message = JSON.parse(event.data)
             switch (message.type) {
+                case 'session.created':
                 case 'session.updated':
-                    if (message.session?.type !== 'transcription' || message.session.audio?.input?.transcription?.model !== 'gpt-live-transcribe') return fail()
+                    if (message.session?.type !== 'transcription' || message.session.audio?.input?.transcription?.model !== 'gpt-live-transcribe') {
+                        // Signaling can apply the requested configuration after the initial event.
+                        if (message.type === 'session.created' && !ready) break
+                        return fail()
+                    }
                     ready = true
                     clearTimeout(timeout)
                     pump()

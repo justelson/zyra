@@ -2,6 +2,7 @@ package dev.zyra.mobile.data
 
 import android.content.ContentValues
 import android.content.Context
+import android.database.DatabaseUtils
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import org.json.JSONObject
@@ -23,12 +24,18 @@ class LocalCache(context: Context) : SQLiteOpenHelper(context, "mobile-cache.db"
         db.beginTransaction()
         try {
             db.insertWithOnConflict("cache", null, ContentValues().apply { put("key", key); put("body", body); put("touched", System.currentTimeMillis()) }, SQLiteDatabase.CONFLICT_REPLACE)
-            db.execSQL("DELETE FROM cache WHERE key IN (SELECT key FROM cache WHERE key NOT LIKE 'draft:%' ORDER BY touched DESC LIMIT -1 OFFSET 60)")
-            fun bytes(): Long = db.rawQuery("SELECT COALESCE(SUM(LENGTH(CAST(body AS BLOB))),0) FROM cache", null).use { it.moveToFirst(); it.getLong(0) }
-            while (bytes() > 24 * 1024 * 1024) {
-                val removed = db.delete("cache", "key = (SELECT key FROM cache WHERE key NOT LIKE 'draft:%' ORDER BY touched LIMIT 1)", null)
-                check(removed > 0) { "Draft storage is full. Send or clear older drafts before saving more." }
+            // The key index can answer this without reading or sorting the session bodies.
+            fun scalar(sql: String) = DatabaseUtils.longForQuery(db, sql, null)
+            if (scalar("SELECT EXISTS(SELECT 1 FROM cache WHERE key NOT LIKE 'draft:%' LIMIT 1 OFFSET $NON_DRAFT_LIMIT)") != 0L) {
+                db.execSQL("DELETE FROM cache WHERE key IN (SELECT key FROM cache WHERE key NOT LIKE 'draft:%' ORDER BY touched DESC LIMIT -1 OFFSET $NON_DRAFT_LIMIT)")
             }
+            enforceCacheBytes(
+                pageSize = db.pageSize,
+                pageCount = scalar("PRAGMA page_count"),
+                freePages = { scalar("PRAGMA freelist_count") },
+                bytes = { scalar("SELECT COALESCE(SUM(LENGTH(CAST(body AS BLOB))),0) FROM cache") },
+                evictOldest = { db.delete("cache", "key = (SELECT key FROM cache WHERE key NOT LIKE 'draft:%' ORDER BY touched LIMIT 1)", null) }
+            )
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
     }

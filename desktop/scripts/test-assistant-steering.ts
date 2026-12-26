@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { QueuedPromptDeliveryOwner } from '../src/main/assistant/queued-prompt-delivery'
-import { mock } from 'bun:test'
+import { mock, setSystemTime } from 'bun:test'
 const noop = () => undefined
 mock.module('electron-log', () => ({ default: { info: noop, warn: noop, error: noop, debug: noop } }))
 mock.module('../src/main/agent-control', () => ({ getAgentControlBroker: () => ({ revokePrincipal: noop, authorizeUserWindowsTurn: noop, materializeUserAuthorizedBrowserGrant: noop }) }))
@@ -41,11 +41,23 @@ const thread = { id: 'local', providerThreadId: 'zyra_remote', model: 'original'
 const session = { id: 'session', activeThreadId: 'local', threads: [thread] }
 const projected: any[] = []
 let reject = false
+const steerStarted = new Date('2026-08-19T19:00:00Z')
 const deps = { ensureReady: async () => undefined, getSnapshot: () => ({ selectedSessionId: 'session', sessions: [session] }),
-    runtime: { steerPrompt: async (_id: string, _prompt: string, options: any) => { assert.equal(options.targetTurnId, 'turn-1'); if (reject) throw Error('Unsupported steer'); return { turnId: 'turn-1' } },
+    runtime: { steerPrompt: async (_id: string, _prompt: string, options: any) => {
+        assert.equal(options.targetTurnId, 'turn-1')
+        if (reject) throw Error('Unsupported steer')
+        setSystemTime(new Date(steerStarted.getTime() + 500))
+        return { turnId: 'turn-1' }
+    },
         ensurePromptAvailable: async () => { throw Error('Steer must not run the new-turn busy rejection') } },
     appendEvent: (...args: any[]) => projected.push(args) }
-await sendAssistantPromptAction(deps as never, 'Keep the existing interface', { dispatchMode: 'steer', model: 'must-not-switch', effort: 'low', userMessageId: 'assistant-message-client-steer' }, [])
+setSystemTime(steerStarted)
+try {
+    await sendAssistantPromptAction(deps as never, 'Keep the existing interface', { dispatchMode: 'steer', model: 'must-not-switch', effort: 'low', userMessageId: 'assistant-message-client-steer' }, [])
+} finally {
+    setSystemTime()
+}
+assert.equal(projected[0][2].message.createdAt, steerStarted.toISOString(), 'the send boundary precedes the transport acknowledgement')
 assert.equal(projected.length, 1)
 assert.equal(projected[0][0], 'thread.message.user')
 assert.equal(projected[0][2].message.turnId, 'turn-1')

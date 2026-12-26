@@ -10,7 +10,10 @@ await mkdir(cache, { recursive: true })
 const directory = await mkdtemp(join(cache, 'zyra-request-persistence-'))
 try {
     const file = join(directory, 'test.mjs')
-    await build({ entryPoints: [join(desktop, 'scripts/test-assistant-request-persistence.ts')], outfile: file,
+    // The pinned Bun version does not provide node:sqlite. Exercise both
+    // database backends under the same Node version as the native adapter.
+    const entry = process.argv[2] === '--titles' ? 'test-assistant-title-prompts.ts' : 'test-assistant-request-persistence.ts'
+    await build({ entryPoints: [join(desktop, 'scripts', entry)], outfile: file,
         bundle: true, packages: 'external', platform: 'node', format: 'esm', logLevel: 'silent' })
     process.exitCode = await new Promise((resolveExit, reject) => {
         const child = spawn(process.execPath, [file], { cwd: desktop, windowsHide: true, shell: false, stdio: 'inherit' })

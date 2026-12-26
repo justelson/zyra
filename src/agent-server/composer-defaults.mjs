@@ -17,13 +17,20 @@ const fields = {
   assistantDefaultFastMode: value => typeof value === 'boolean' || value === 'ultrafast',
 };
 const directory = root => join(root, 'composer-defaults-v1');
+// Read the current atomic slot directly on hot paths such as terminal Send.
+export function readComposerDefault(root, key) {
+  if (typeof key !== 'string' || !Object.hasOwn(fields, key)) return undefined;
+  try {
+    const value = JSON.parse(readFileSync(join(directory(root), key), 'utf8'));
+    if (fields[key](value)) return value;
+  } catch { /* Absent or damaged preferences do not invalidate other fields. */ }
+  return undefined;
+}
 export function readComposerDefaults(root) {
   const result = {};
-  for (const [key, valid] of Object.entries(fields)) {
-    try {
-      const value = JSON.parse(readFileSync(join(directory(root), key), 'utf8'));
-      if (valid(value)) result[key] = value;
-    } catch { /* Absent or damaged preferences do not invalidate other fields. */ }
+  for (const key of Object.keys(fields)) {
+    const value = readComposerDefault(root, key);
+    if (value !== undefined) result[key] = value;
   }
   return result;
 }

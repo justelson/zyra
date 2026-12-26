@@ -124,8 +124,14 @@ export function serializeAssistantActivityPayload(payload: AssistantActivity['pa
     })
 }
 
+export function assistantActivityPayloadFits(columnName = 'payload_json'): string {
+    // SQLite can read the byte count from the column metadata. More bytes
+    // may still fit, so only the character count can rule a payload out.
+    return `OCTET_LENGTH(${columnName}) <= ${ASSISTANT_ACTIVITY_PAYLOAD_MAX_CHARACTERS} OR LENGTH(COALESCE(${columnName}, '')) <= ${ASSISTANT_ACTIVITY_PAYLOAD_MAX_CHARACTERS}`
+}
+
 export function assistantActivityPayloadColumns(columnName = 'payload_json'): string {
-    return `CASE WHEN LENGTH(COALESCE(${columnName}, '')) <= ${ASSISTANT_ACTIVITY_PAYLOAD_MAX_CHARACTERS} THEN ${columnName} ELSE NULL END, LENGTH(COALESCE(${columnName}, ''))`
+    return `CASE WHEN ${assistantActivityPayloadFits(columnName)} THEN ${columnName} ELSE NULL END, LENGTH(COALESCE(${columnName}, ''))`
 }
 
 export function parseAssistantActivityPayload(

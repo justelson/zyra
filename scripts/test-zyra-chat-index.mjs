@@ -117,6 +117,7 @@ try {
   utimesSync(rewriteSessionPath, rewriteTime, rewriteTime);
   rewritten = await index.listProjects([rewriteProject]);
   assert.equal(rewritten[0].title, 'BBBB', 'a same-size transcript rewrite forces a complete rescan');
+  await checkSessionReplacement();
 
   const catalog = new CanonicalChatCatalog({ stateDirectory });
   catalog.registerProject(project);
@@ -240,4 +241,57 @@ try {
   process.stdout.write("zyra incremental chat index tests passed\n");
 } finally {
   rmSync(root, { recursive: true, force: true });
+}
+
+async function checkSessionReplacement() {
+  const project = path.join(root, 'replacement-project');
+  const directory = getProjectSessionsDir(project);
+  const file = path.join(directory, 'same-name.jsonl');
+  mkdirSync(directory, { recursive: true });
+  const transcript = (id, text) => [
+    { type: 'session', id, cwd: project },
+    { type: 'message', id: 'tool', message: { role: 'toolResult', toolCallId: 'call', toolName: 'read', content: 'same tool output' } },
+    { type: 'message', id: 'reply', message: { role: 'assistant', content: text } }
+  ].map(JSON.stringify).join('\r\n') + '\r\n';
+  const fixedTime = new Date('2025-01-01T00:00:00.000Z');
+  for (const method of ['history', 'list', 'search', 'body', 'shorter', 'equal', 'same-time', 'missing-header', 'same-id']) {
+    const options = { stateDirectory: path.join(root, 'replacement-' + method) };
+    writeFileSync(file, transcript('old', 'before'));
+    utimesSync(file, fixedTime, fixedTime);
+    const saved = new CanonicalChatIndex(options);
+    await saved.listProjects([project]);
+    const ref = saved.history('old', { toolResultBodies: 'lazy-desktop-v2' }).entries[0].historyBodyRef;
+    await saved.closeModelBackfill();
+    const index = new CanonicalChatIndex(options);
+    // Simulate an existing checkpoint rather than racing the clock's precision
+    // on runners where two writes can share the same filesystem timestamp.
+    if (method === 'same-time') index.record.chats.old.indexedAt = fixedTime.toISOString();
+    const text = ['equal', 'same-time'].includes(method) ? 'after!' : method === 'shorter' ? 'new' : 'a much longer replacement';
+    const id = method === 'same-id' ? 'old' : 'new';
+    writeFileSync(file, method === 'missing-header' ? 'unreadable'.repeat(80) : transcript(id, text));
+    const changedAt = method === 'same-time' ? fixedTime : new Date(Date.now() + 5000);
+    utimesSync(file, changedAt, changedAt);
+    if (method === 'search') assert.equal(await index.searchToolResults('old', 'same tool'), null);
+    else if (method === 'body') assert.equal(index.entryBody('old', ref), null);
+    else if (method === 'list' || method === 'missing-header') await index.listProjects([project]);
+    else if (method !== 'same-id') assert.equal(index.history('old'), null, 'a reused path cannot expose the new transcript under its previous ID');
+    if (method !== 'same-id') assert.equal(index.get('old'), null, method);
+    if (method !== 'missing-header') {
+      const page = index.history(id);
+      assert.equal(page.entries.length, 2, method);
+      assert.equal(page.entries[1].message.content, text, method);
+    }
+    await index.closeModelBackfill();
+  }
+  const other = path.join(directory, 'another-name.jsonl');
+  const swapped = new CanonicalChatIndex({ stateDirectory: path.join(root, 'swapped') });
+  writeFileSync(file, transcript('old', 'initial'));
+  writeFileSync(other, transcript('new', 'initial'));
+  await swapped.listProjects([project]);
+  writeFileSync(file, transcript('new', 'new location'));
+  writeFileSync(other, transcript('old', 'new location'));
+  await swapped.listProjects([project]);
+  assert.equal(swapped.get('new')?.sessionPath, file);
+  assert.equal(swapped.get('old')?.sessionPath, other);
+  await swapped.closeModelBackfill();
 }

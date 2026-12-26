@@ -751,6 +751,77 @@ try {
         assert.deepEqual(walkLegacy(3), Array.from({ length: 199 }, (_, i) => 'legacy-' + (i + 1)).concat(canonicalId).sort())
     }
 
+    // The sentinel is a stored row. It cannot promise another visible
+    // page when all remaining records are aliases of a retained answer.
+    const seedSeparatedAnswer = (between: number, draftFirst: boolean) => {
+        keepPrompts(0)
+        seedLegacyActivities(between, 1)
+        forwardDb.run(`INSERT INTO assistant_messages (id, thread_id, role, text, streaming, timeline_sequence, created_at, updated_at)
+            VALUES ('assistant-message-zyra-message:assistant:17', ?, 'assistant', 'Final', 0, ?, ?, ?),
+                   ('assistant-message-pi-message:assistant:17', ?, 'assistant', 'Draft', 0, ?, ?, ?)`,
+            [thread.id, draftFirst ? between + 1 : 0, at(1), at(1), thread.id, draftFirst ? 0 : between + 1, at(1), at(1)])
+    }
+    const openLegacy = () => readAssistantHistoryPage(forwardDb, { threadId: thread.id, turnLimit: 50 })
+    seedSeparatedAnswer(119, true)
+    const reverseEdge = openLegacy()
+    assert.equal(ids(reverseEdge).length, 120)
+    assert.equal(reverseEdge.pageInfo.hasOlder, false, 'one hidden draft cannot advertise a blank older page')
+    seedSeparatedAnswer(159, false)
+    const firstEdge = previousPage(openLegacy().pageInfo.oldestCursor)
+    let oldest = firstEdge
+    while (oldest.pageInfo.hasOlder) oldest = previousPage(oldest.pageInfo.oldestCursor)
+    const forwardEdge = readAssistantHistoryPage(forwardDb, { threadId: thread.id, after: oldest.pageInfo.oldestCursor })
+    assert.equal(ids(forwardEdge).length, 160)
+    assert.equal(forwardEdge.pageInfo.newestCursor, null)
+    assert.equal(forwardEdge.pageInfo.hasNewer, false, 'hidden drafts cannot advertise a blank newer page')
+
+    seedSeparatedAnswer(199, false)
+    forwardDb.run("UPDATE assistant_messages SET text = ? WHERE timeline_sequence = 0", ['x'.repeat(1_000_001)])
+    const read = forwardDb.exec.bind(forwardDb)
+    let largest = 0
+    forwardDb.exec = (...args: Parameters<typeof read>) => {
+        const result = read(...args)
+        for (const value of result[0]?.values.flat() ?? []) {
+            if (typeof value === 'string' || value instanceof Uint8Array) largest = Math.max(largest, value.length)
+        }
+        return result
+    }
+    try {
+        assert.deepEqual(openLegacy().messages, [])
+        assert.ok(largest < 8192, 'alias checks must not transfer the unseen answer')
+    } finally { forwardDb.exec = read }
+    for (const bad of ["CAST(x'ff' AS TEXT)", "x'7172'", "char(65279) || 'Final'", "'Final' || char(0) || 'incomplete'"]) {
+        forwardDb.run(`UPDATE assistant_messages SET text = ${bad} WHERE timeline_sequence = 0`)
+        assert.deepEqual(openLegacy().messages.map(row => row.text), ['Draft'], 'unreadable or ambiguous aliases stay visible')
+    }
+
+    // An initial window can itself contain only hidden aliases. Follow
+    // them in either direction without manufacturing a blank first page.
+    seedSeparatedAnswer(0, false)
+    forwardDb.run('DELETE FROM assistant_activities')
+    forwardDb.run("UPDATE assistant_messages SET text = ? WHERE timeline_sequence = 0", ['x'.repeat(1_000_001)])
+    const onlyAnswer = openLegacy()
+    assert.equal(onlyAnswer.messages[0]?.text.length, 1_000_001)
+    assert.equal(onlyAnswer.pageInfo.hasOlder, false)
+    forwardDb.run('DELETE FROM assistant_messages WHERE timeline_sequence = 0')
+    const remapCursor = openLegacy().pageInfo.oldestCursor
+    forwardDb.run(`INSERT INTO assistant_messages (id, thread_id, role, text, streaming, timeline_sequence, created_at, updated_at)
+        VALUES ('assistant-message-zyra-message:assistant:17', ?, 'assistant', ?, 0, 2, ?, ?)`,
+        [thread.id, 'x'.repeat(1_000_001), at(1), at(1)])
+    const nextAnswer = readAssistantHistoryPage(forwardDb, { threadId: thread.id, after: remapCursor })
+    assert.equal(nextAnswer.messages[0]?.text.length, 1_000_001)
+    assert.equal(nextAnswer.pageInfo.hasOlder, false)
+
+    // A legacy draft can sit before the first user prompt while the
+    // canonical reply sorts after it. Opening the prompt reaches the start.
+    forwardDb.run('UPDATE assistant_messages SET text = ? WHERE timeline_sequence = 2', ['Complete'])
+    forwardDb.run(`INSERT INTO assistant_messages (id, thread_id, role, text, streaming, timeline_sequence, created_at, updated_at)
+        VALUES ('first-prompt', ?, 'user', 'Prompt', 0, 1.5, ?, ?)`, [thread.id, at(1), at(1)])
+    for (const page of [openLegacy(), readAssistantHistoryPage(forwardDb, { threadId: thread.id, after: remapCursor })]) {
+        assert.deepEqual(page.messages.map(row => row.text), ['Prompt', 'Complete'])
+        assert.equal(page.pageInfo.hasOlder, false, 'a superseded prelude cannot be the only older page')
+    }
+
     // A receipt can end its page at an activity or plan, even when SQL orders
     // a damaged sequence after every numeric key at the same timestamp.
     for (const [table, id] of [['assistant_activities', 'activity-1'], ['assistant_proposed_plans', 'plan-3']] as const) {

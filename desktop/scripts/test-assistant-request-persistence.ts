@@ -419,6 +419,38 @@ function checkDenseReplay(db: Database, backend: string) {
         assert.equal(count(), 510)
         assert.ok(!exec('SELECT 1 FROM assistant_messages WHERE id = ?', [legacy[0]!.id]).length)
         assert.ok(exec('SELECT 1 FROM assistant_messages WHERE id = ?', [reply.id]).length)
+
+        // A fresh prompt and streamed reply can join three locally cached
+        // rows before any of them has been projected.
+        const five = [...burst, { ...prompt, text: 'new prompt' },
+            { ...local, id: 'assistant-message-stream', text: 'partial' }]
+        thread.messages = [...canonical, ...five]
+        replaceAssistantSnapshot(db, snapshot)
+        bodiesRead = 0
+        save(thread.messages.slice(-50))
+        assert.equal(count(), 515)
+        assert.ok(bodiesRead <= 5, backend + ': five cached IDs do not force a dense transcript read')
+
+        // Neither side fits the small probe. Only messages near the change
+        // from old entry IDs to projected IDs can possibly form a replay.
+        const mixed = canonical.map((row, i) => ({
+            ...(i < 255 ? legacy[i]! : row), createdAt: new Date(Date.parse(at) + i * 60_000).toISOString()
+        }))
+        thread.messages = mixed
+        replaceAssistantSnapshot(db, snapshot)
+        bodiesRead = 0
+        save(mixed.slice(-50))
+        assert.equal(count(), 510)
+        assert.ok(bodiesRead <= 40, backend + ': mixed IDs read only overlapping replay windows')
+        const echo = { ...mixed[255]!, text: mixed[254]!.text }
+        db.run("UPDATE assistant_messages SET phase = 'damaged' WHERE id = ?", [mixed[0]!.id])
+        save([echo])
+        assert.equal(count(), 510, backend + ': damaged metadata outside the overlapping windows prevents removal')
+        db.run('UPDATE assistant_messages SET phase = NULL WHERE id = ?', [mixed[0]!.id])
+        save([echo])
+        assert.equal(count(), 509, backend + ': a confirmed replay at the transition still merges')
+        assert.ok(!exec('SELECT 1 FROM assistant_messages WHERE id = ?', [mixed[254]!.id]).length)
+        assert.ok(exec('SELECT 1 FROM assistant_messages WHERE id = ?', [echo.id]).length)
     } finally { db.exec = exec }
 }
 

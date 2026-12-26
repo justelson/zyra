@@ -1,4 +1,5 @@
 import { encodeApprovalScope } from './approval-persistence'
+import { decodeMessageBytes, messageBytesSql } from './persistence-message-fields'
 import { readChatWorkContext } from '../../shared/assistant/work-context'
 import { reconcileAssistantPersistedRequestIdentity } from './persistence-request-identity'
 import { readFleetSnapshot, writeFleetSnapshot } from './fleet-persistence'
@@ -139,7 +140,16 @@ export function persistAssistantEvent(db: SqlDatabase, event: AssistantDomainEve
                     const removedProposedPlanIds = readRemovedIds('removedProposedPlanIds')
                     const removedPendingApprovalIds = readRemovedIds('removedPendingApprovalIds')
                     const removedPendingUserInputIds = readRemovedIds('removedPendingUserInputIds')
-                    if (Object.prototype.hasOwnProperty.call(patch, 'messages')) upsertAssistantMessages(db, thread.thread)
+                    if (Array.isArray(patch.messages) && patch.messages.length) {
+                        // Patches are partial. Write only the touched IDs, with their
+                        // normalized phases from the projector. An unrelated hydrated
+                        // row may be stale or may have a damaged storage key.
+                        const changed = new Set((patch.messages as AssistantMessage[]).map(message => message.id))
+                        upsertAssistantMessages(db, {
+                            id: thread.thread.id,
+                            messages: thread.thread.messages.filter(message => changed.has(message.id))
+                        })
+                    }
                     if (Object.prototype.hasOwnProperty.call(patch, 'messages') || removedMessageIds.length > 0) {
                         deleteAssistantThreadRowsById(db, 'assistant_messages', thread.thread.id, [
                             ...removedMessageIds,
@@ -253,6 +263,18 @@ export function persistAssistantEvent(db: SqlDatabase, event: AssistantDomainEve
 
 export function replaceAssistantSnapshot(db: SqlDatabase, snapshot: AssistantSnapshot): void {
     runSqlTransaction(db, () => {
+        // These primary keys are global. Ambiguous snapshots cannot safely
+        // replace history, even when the two IDs came from different threads.
+        const seenMessageIds = new Set<string>()
+        for (const session of snapshot.sessions) {
+            if (!shouldPersistAssistantSession(session)) continue
+            for (const thread of session.threads) {
+                for (const message of thread.messages) {
+                    if (!message.id || seenMessageIds.has(message.id)) throw new Error('Invalid or duplicate message ID in assistant snapshot.')
+                    seenMessageIds.add(message.id)
+                }
+            }
+        }
         db.run('DELETE FROM assistant_turns')
         db.run('DELETE FROM assistant_pending_user_inputs')
         db.run('DELETE FROM assistant_pending_approvals')
@@ -543,10 +565,11 @@ function readAssistantMessageReplayDuplicateIds(db: SqlDatabase, thread: Pick<As
     const candidates = readReplayCandidates(db, thread.id, thread.messages)
     if (candidates?.rowIds.length === 0) return []
     const read = (rowIds: number[] | null) => db.exec(`
-        SELECT id, role, text, created_at, turn_id, streaming, phase
+        SELECT ${rowIds ? 'id' : messageBytesSql('id')}, role, ${rowIds ? 'text' : messageBytesSql('text')},
+               created_at, turn_id, streaming, phase
         FROM assistant_messages ${rowIds ? 'NOT INDEXED' : ''}
         WHERE thread_id = ? ${rowIds ? `AND rowid IN (${rowIds.map(() => '?').join(', ')})` : ''}
-        ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC
+        ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, assistant_messages.id ASC
     `, [thread.id, ...(rowIds || [])])[0]?.values || []
     const match = (rows: SqlValue[][]) => findAssistantMessageReplayDuplicateIds(rows.map(row => ({
         id: String(row[0] || ''),
@@ -566,6 +589,17 @@ function readAssistantMessageReplayDuplicateIds(db: SqlDatabase, thread: Pick<As
             !match(subset).length) return []
     }
     const rows = read(null)
+    // The speculative read may miss a match. Only byte-exact values may
+    // authorize deletion. A damaged record must not block unrelated saves.
+    for (const row of rows) {
+        if (!Array.isArray(row) || row.length !== 7) return []
+        try {
+            row[0] = decodeMessageBytes(row[0])
+            row[2] = decodeMessageBytes(row[2])
+        } catch {
+            return []
+        }
+    }
     const ids = match(rows)
     if (!ids.length) return []
     // A decoder can truncate at NUL, strip a BOM or replace invalid UTF-8.

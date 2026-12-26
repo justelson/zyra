@@ -24,6 +24,8 @@ import {
     normalizeFileChangePayload
 } from '../../shared/assistant/contracts/file-change'
 import { reconcileAssistantMessageReplays } from '../../shared/assistant/message-reconciliation'
+import { reconcileAssistantReviewResponses, reconcileAssistantReviewUsers } from './persistence-review-users'
+import { decodeMessageBytes, messageBytesSql } from './persistence-message-fields'
 import {
     findAssistantPersistedTurnAt,
     reconcileAssistantUserTurnIds,
@@ -747,6 +749,25 @@ function readReviewFileChanges(activity: AssistantActivity, turnId: string): Ass
     })
 }
 
+// Review reads sparse turn summaries and direct lookups independently from
+// the paged transcript. Keep every key and body exact on both SQLite drivers.
+const reviewMessageColumns = [
+    messageBytesSql('id'), 'role', messageBytesSql('text'), messageBytesSql('turn_id'), 'streaming',
+    'timeline_sequence', 'created_at', 'updated_at', 'provider_item_id', 'modality', 'phase'
+].join(', ')
+
+function decodeReviewReference(value: SqlValue): string | null {
+    return value === null ? null : decodeMessageBytes(value)
+}
+
+function mapReviewMessage(row: SqlValue[]): AssistantMessage {
+    const values = row.slice()
+    values[0] = decodeMessageBytes(row[0])
+    values[2] = decodeMessageBytes(row[2])
+    values[3] = decodeReviewReference(row[3])
+    return mapMessage(values)
+}
+
 export function readAssistantReviewIndex(db: SqlDatabase, threadId: string): AssistantReviewIndex {
     const normalizedThreadId = String(threadId || '').trim()
     if (!normalizedThreadId) throw new Error('Assistant thread id is required.')
@@ -757,21 +778,21 @@ export function readAssistantReviewIndex(db: SqlDatabase, threadId: string): Ass
         || (String(threadRow[0] || 'root') === 'subagent' ? 'Subagent' : 'Agent')
 
     const persistedTurnRows = db.exec(`
-        SELECT id, state, requested_at, updated_at, completed_at, assistant_message_id
+        SELECT ${messageBytesSql('id')}, state, requested_at, updated_at, completed_at, ${messageBytesSql('assistant_message_id')}
         FROM assistant_turns
         WHERE thread_id = ?
         ORDER BY requested_at ASC, id ASC
     `, [normalizedThreadId])[0]?.values || []
     const turnsById = new Map<string, MutableReviewIndexTurn>()
     const persistedTurns = persistedTurnRows.map((row) => {
-        const id = String(row[0] || '')
+        const id = decodeReviewReference(row[0]) || ''
         const requestedAt = String(row[2] || new Date(0).toISOString())
         const turn: MutableReviewIndexTurn = {
             id,
             state: String(row[1] || 'completed') as MutableReviewIndexTurn['state'],
             requestedAt,
             updatedAt: String(row[3] || requestedAt),
-            assistantMessageId: toNullableString(row[5]),
+            assistantMessageId: decodeReviewReference(row[5]),
             prompt: null,
             response: null,
             changes: []
@@ -801,12 +822,13 @@ export function readAssistantReviewIndex(db: SqlDatabase, threadId: string): Ass
         return turn
     }
 
-    const users = reconcileAssistantMessageReplays((db.exec(`
-        SELECT id, role, text, turn_id, streaming, timeline_sequence, created_at, updated_at, provider_item_id, modality, phase
+    const userRows = db.exec(`
+        SELECT ${reviewMessageColumns}
         FROM assistant_messages
         WHERE thread_id = ? AND role = 'user'
         ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC
-    `, [normalizedThreadId])[0]?.values || []).map(mapMessage))
+    `, [normalizedThreadId])[0]?.values || []
+    const users = reconcileAssistantReviewUsers(db, normalizedThreadId, userRows.map(mapReviewMessage))
     const { resolvedTurnIdByMessageId, turnIdAliases } = reconcileAssistantUserTurnIds(users, persistedTurns)
 
     for (const user of users) {
@@ -826,16 +848,16 @@ export function readAssistantReviewIndex(db: SqlDatabase, threadId: string): Ass
             FROM assistant_messages
             WHERE thread_id = ? AND role = 'assistant' AND turn_id IS NOT NULL
         )
-        SELECT id, role, text, turn_id, streaming, timeline_sequence, created_at, updated_at, provider_item_id, modality, phase
+        SELECT ${reviewMessageColumns}
         FROM ranked_responses
         WHERE response_rank = 1
     `, [normalizedThreadId])[0]?.values || []
     const nullTurnResponses = (db.exec(`
-        SELECT id, role, text, turn_id, streaming, timeline_sequence, created_at, updated_at, provider_item_id, modality
+        SELECT ${reviewMessageColumns}
         FROM assistant_messages
         WHERE thread_id = ? AND role = 'assistant' AND turn_id IS NULL
         ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC
-    `, [normalizedThreadId])[0]?.values || []).map(mapMessage)
+    `, [normalizedThreadId])[0]?.values || []).map(mapReviewMessage)
     const resolveTimelineTurnId = (createdAt: string): string | null => {
         for (let index = users.length - 1; index >= 0; index -= 1) {
             const user = users[index]
@@ -844,7 +866,7 @@ export function readAssistantReviewIndex(db: SqlDatabase, threadId: string): Ass
         return null
     }
 
-    for (const response of reconcileAssistantMessageReplays([...responseRows.map(mapMessage), ...nullTurnResponses])) {
+    for (const response of reconcileAssistantReviewResponses(users, [...responseRows.map(mapReviewMessage), ...nullTurnResponses])) {
         const sourceTurnId = resolveAssistantTurnIdAlias(response.turnId, turnIdAliases)
         const sourceTurnAlreadyKnown = Boolean(sourceTurnId && turnsById.has(sourceTurnId))
         const persistedTurn = sourceTurnAlreadyKnown
@@ -979,28 +1001,28 @@ export function mergeAssistantSearchTurnIds(
 
 export function readAssistantTurnDetail(db: SqlDatabase, threadId: string, turnId: string): AssistantTurnDetail {
     const turnRow = db.exec('SELECT requested_at FROM assistant_turns WHERE id = ? AND thread_id = ? LIMIT 1', [turnId, threadId])[0]?.values?.[0]
-    const directMessageRows = db.exec(`SELECT id, role, text, turn_id, streaming, timeline_sequence, created_at, updated_at, provider_item_id, modality, phase FROM assistant_messages WHERE thread_id = ? AND turn_id = ? ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC`, [threadId, turnId])[0]?.values || []
+    const directMessageRows = db.exec(`SELECT ${reviewMessageColumns} FROM assistant_messages WHERE thread_id = ? AND turn_id = ? ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC`, [threadId, turnId])[0]?.values || []
     const directActivityRows = db.exec(`SELECT id, kind, tone, summary, detail, turn_id, ${assistantActivityTerminalOutcomeColumn()}, timeline_sequence, created_at, ${assistantActivityPayloadColumns()} FROM assistant_activities WHERE thread_id = ? AND turn_id = ? ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC`, [threadId, turnId])[0]?.values || []
     const directPlanRows = db.exec(`SELECT id, turn_id, plan_markdown, timeline_sequence, created_at, updated_at FROM assistant_proposed_plans WHERE thread_id = ? AND turn_id = ? ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC`, [threadId, turnId])[0]?.values || []
 
     if (turnRow || directMessageRows.length > 0 || directActivityRows.length > 0 || directPlanRows.length > 0) {
         const requestedAt = String(turnRow?.[0] || directMessageRows[0]?.[6] || directActivityRows[0]?.[8] || directPlanRows[0]?.[4] || '')
-        const messages = directMessageRows.map(mapMessage)
+        const messages = directMessageRows.map(mapReviewMessage)
         if (!messages.some((message) => message.role === 'user')) {
             const userRows = db.exec(`
-                SELECT id, role, text, turn_id, streaming, timeline_sequence, created_at, updated_at, provider_item_id, modality
+                SELECT ${reviewMessageColumns}
                 FROM assistant_messages
                 WHERE thread_id = ? AND role = 'user'
                 ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC
             `, [threadId])[0]?.values || []
-            const users = reconcileAssistantMessageReplays(userRows.map(mapMessage))
+            const users = reconcileAssistantReviewUsers(db, threadId, userRows.map(mapReviewMessage))
             const persistedTurnRows = db.exec(`
-                SELECT id, requested_at
+                SELECT ${messageBytesSql('id')}, requested_at
                 FROM assistant_turns
                 WHERE thread_id = ?
                 ORDER BY requested_at ASC, id ASC
             `, [threadId])[0]?.values || []
-            const persistedTurns = persistedTurnRows.map((row) => ({ id: String(row[0] || ''), requestedAt: String(row[1] || '') }))
+            const persistedTurns = persistedTurnRows.map((row) => ({ id: decodeReviewReference(row[0]) || '', requestedAt: String(row[1] || '') }))
             const reconciliation = reconcileAssistantUserTurnIds(users, persistedTurns)
             const promptIndex = users.findIndex((user) => reconciliation.resolvedTurnIdByMessageId.get(user.id) === turnId)
             if (promptIndex >= 0) {
@@ -1016,8 +1038,8 @@ export function readAssistantTurnDetail(db: SqlDatabase, threadId: string, turnI
                     proposedPlans: readPlans(db, threadId, lower, upper)
                 }
             }
-            const promptRow = db.exec(`SELECT id, role, text, turn_id, streaming, timeline_sequence, created_at, updated_at, provider_item_id, modality FROM assistant_messages WHERE thread_id = ? AND role = 'user' AND created_at <= ? ORDER BY created_at DESC, COALESCE(timeline_sequence, -1) DESC, id DESC LIMIT 1`, [threadId, requestedAt])[0]?.values?.[0]
-            if (promptRow) messages.unshift(mapMessage(promptRow))
+            const promptRow = db.exec(`SELECT ${reviewMessageColumns} FROM assistant_messages WHERE thread_id = ? AND role = 'user' AND created_at <= ? ORDER BY created_at DESC, COALESCE(timeline_sequence, -1) DESC, id DESC LIMIT 1`, [threadId, requestedAt])[0]?.values?.[0]
+            if (promptRow) messages.unshift(mapReviewMessage(promptRow))
         }
         return {
             threadId,
@@ -1030,20 +1052,20 @@ export function readAssistantTurnDetail(db: SqlDatabase, threadId: string, turnI
 
     const syntheticMessageId = turnId.startsWith('message:') ? turnId.slice('message:'.length) : ''
     const promptRow = syntheticMessageId
-        ? db.exec(`SELECT id, role, text, turn_id, streaming, timeline_sequence, created_at, updated_at, provider_item_id, modality FROM assistant_messages WHERE thread_id = ? AND id = ? AND role = 'user' LIMIT 1`, [threadId, syntheticMessageId])[0]?.values?.[0]
+        ? db.exec(`SELECT ${reviewMessageColumns} FROM assistant_messages WHERE thread_id = ? AND id = ? AND role = 'user' LIMIT 1`, [threadId, syntheticMessageId])[0]?.values?.[0]
         : null
     if (!promptRow) throw new Error('Assistant turn not found.')
-    const prompt = mapMessage(promptRow)
+    const prompt = mapReviewMessage(promptRow)
     const lower = getAssistantTimelineOrderKey('message', prompt)
     const nextPromptRow = db.exec(`
-        SELECT id, role, text, turn_id, streaming, timeline_sequence, created_at, updated_at, provider_item_id, modality
+        SELECT ${reviewMessageColumns}
         FROM assistant_messages
         WHERE thread_id = ? AND role = 'user'
           AND (created_at, COALESCE(timeline_sequence, -1), id) > (?, ?, ?)
         ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC
         LIMIT 1
     `, [threadId, prompt.createdAt, normalizeAssistantTimelineSequence(prompt.timelineSequence), prompt.id])[0]?.values?.[0]
-    const upper = nextPromptRow ? getAssistantTimelineOrderKey('message', mapMessage(nextPromptRow)) : null
+    const upper = nextPromptRow ? getAssistantTimelineOrderKey('message', mapReviewMessage(nextPromptRow)) : null
     return {
         threadId,
         turnId,

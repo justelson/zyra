@@ -7,6 +7,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isolateBridgeEnvironment } from './fixtures/agent-server-bridge-env.mjs';
 import { openSyntheticChats } from './fixtures/synthetic-chats.mjs';
+import { prepareWindowsShellSupervisor } from '../src/windows-shell-supervisor.mjs';
 
 const command = 'echo ZYRA_LOCAL_SHELL_OK';
 const prompt = 'local-fixture-check-approved Repeat these exact words';
@@ -103,7 +104,12 @@ function assertReplay(turn, frames, scenario, submitted, expectedCommand) {
     assert.equal(output.denied, denied, 'outbound status for ' + result.toolName);
     if (!denied) assert.equal(output.echo, result.toolName === 'bash');
     if (denied) assert.match(JSON.stringify(result.content), /declined|denied/i);
-    else if (result.toolName === 'bash') assert.match(JSON.stringify(result.content), /ZYRA_LOCAL_SHELL_OK/);
+    else if (result.toolName === 'bash') {
+      // Running messages quote the original command even when no shell exists.
+      assert.equal(result.details?.status, 'completed');
+      assert.equal(result.details.exitCode, 0);
+      assert.deepEqual(result.content.map(part => part.text.trimEnd().split(/\r?\n/).at(-1)), ['ZYRA_LOCAL_SHELL_OK']);
+    }
   }
   assert.deepEqual(frames.filter(row => row.kind === 'inputs').map(row => row.repeats), [1, 0],
     'one prompt followed by one tool continuation, including intentional repeats');
@@ -111,6 +117,9 @@ function assertReplay(turn, frames, scenario, submitted, expectedCommand) {
     Array(2).fill(['fixture-sol', 'high', 'ultrafast']));
 }
 
+// Compile the standard launcher before stripping Windows' process environment.
+// The isolated worker still has to start the real child after the approval.
+if (process.platform === 'win32') await prepareWindowsShellSupervisor();
 const directory = mkdtempSync(join(tmpdir(), 'zyra-permission-replay-'));
 const exits = [];
 const scores = [];

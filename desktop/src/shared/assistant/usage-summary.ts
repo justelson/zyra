@@ -84,7 +84,8 @@ export function buildUsageSummary(turns: readonly UsageEntry[], input: UsageSumm
             // Only consult current rates when the recorded amount is inconclusive.
             // A zero returned by the estimator still counts as a priced turn.
             const cost = usage.costSource !== 'unpriced' && finite(usage.costUsd)
-                && (usage.costSource === 'reported' || freeRoute || usage.costUsd > 0 || values.tokens === 0)
+                && (usage.costSource === 'reported' || usage.costSource === 'api-equivalent'
+                    || freeRoute || usage.costUsd > 0 || values.tokens === 0)
                 ? usage.costUsd
                 : estimateAssistantTurnCostUsd(rateId, { ...usage, inputIncludesCachedTokens: includesCache }, turn.serviceTier)
             if (finite(cost)) { values.costUsd = cost; values.pricedTurns = 1 }

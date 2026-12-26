@@ -52,6 +52,18 @@ const response = parseHarnessRecord('pi', {
 assert.equal(response.usage?.costSource, 'api-equivalent')
 assert.equal(response.usage?.costUsd, .01)
 assert.equal(rateReads, 1, 'parsing needs a single estimate for both total and source')
+const historicalZero = parseHarnessRecord('pi', {
+    timestamp: now.toISOString(),
+    message: {
+        role: 'assistant', provider: 'openai', model: 'gpt-usage-fixture',
+        usage: { input: 5000, cost: { source: 'api-equivalent', pricingFetchedAt: '2026-01-10T12:00:00Z', total: 0 } },
+    },
+}, initialParserState('historical-zero'))!
+assert.equal(historicalZero.usage?.costSource, 'api-equivalent')
+assert.equal(historicalZero.usage?.costUsd, 0)
+const atOriginalRate = buildUsageSummary([historicalZero], {}, now)
+assert.equal(atOriginalRate.totals.costUsd, 0, 'a recorded zero at an earlier rate stays zero after a catalog update')
+assert.equal(atOriginalRate.totals.pricedTurns, 1)
 const recorded = buildUsageSummary([
     response,
     turn({ id: 'reported', model, usage: { inputTokens: 5000, costUsd: 0, costSource: 'reported' } }),

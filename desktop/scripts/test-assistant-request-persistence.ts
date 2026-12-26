@@ -5,8 +5,8 @@ import type { AssistantDomainEvent, AssistantPendingApproval, AssistantPendingUs
 import { createDefaultAssistantSnapshot, applyAssistantDomainEvent } from '../src/shared/assistant/projector'
 import { createAssistantThread } from '../src/main/assistant/service-state'
 import { createAssistantSessionRecord } from '../src/main/assistant/service-records'
-import { initializeAssistantPersistenceSchema } from '../src/main/assistant/persistence-utils'
-import { persistAssistantEvent, replaceAssistantSnapshot } from '../src/main/assistant/persistence-write'
+import { initializeAssistantPersistenceSchema, readAssistantMetaValue } from '../src/main/assistant/persistence-utils'
+import { persistAssistantEvent, persistAssistantSnapshotMeta, replaceAssistantSnapshot } from '../src/main/assistant/persistence-write'
 import { readAssistantPendingUserInput, readAssistantTimelineProjectionRows } from '../src/main/assistant/persistence-read'
 import { openNativeAssistantDatabase } from '../src/main/assistant/native-sqlite-adapter'
 
@@ -22,8 +22,49 @@ const approval: AssistantPendingApproval = {
     title: 'Allow command', status: 'resolved', decision: 'acceptOnce', turnId: 'turn', createdAt: at, resolvedAt: at
 }
 
+function checkMetadataWrites(db: Database, backend: string) {
+    const snapshot = createDefaultAssistantSnapshot()
+    const thread = createAssistantThread(at)
+    const session = createAssistantSessionRecord({ sessionId: 'meta-session', title: 'Initial', projectPath: null, createdAt: at, thread })
+    session.titleManuallySet = true
+    session.settled = false
+    snapshot.sessions = [session]
+    snapshot.selectedSessionId = session.id
+    snapshot.knownModels = [{ id: 'model', label: 'Before' }]
+    replaceAssistantSnapshot(db, snapshot)
+    const changes = () => Number(db.exec('SELECT total_changes()')[0]!.values[0]![0])
+    const initial = changes()
+    persistAssistantSnapshotMeta(db, snapshot)
+    assert.equal(changes(), initial, `${backend}: replaying identical metadata writes no rows`)
+
+    session.title = 'Changed'
+    thread.state = 'ready'
+    snapshot.snapshotSequence = 3
+    snapshot.updatedAt = at
+    const event: AssistantDomainEvent = {
+        eventId: 'update', type: 'thread.updated', sequence: 3, occurredAt: at,
+        sessionId: session.id, threadId: thread.id, payload: { patch: { state: thread.state } }
+    }
+    persistAssistantEvent(db, event, snapshot)
+    assert.equal(changes() - initial, 4, `${backend}: one write each for sequence, timestamp, session and thread`)
+    assert.equal(readAssistantMetaValue(db, 'snapshotSequence'), '3')
+    assert.equal(readAssistantMetaValue(db, 'updatedAt'), at)
+
+    session.title = 'Session without a matching thread'
+    session.settled = true
+    snapshot.knownModels[0]!.label = 'After'
+    snapshot.selectedSessionId = null
+    persistAssistantEvent(db, { ...event, threadId: 'missing' }, snapshot)
+    assert.equal(db.exec('SELECT title FROM assistant_sessions WHERE id = ?', [session.id])[0]!.values[0]![0], session.title)
+    assert.equal(readAssistantMetaValue(db, `canonicalSettlement:${session.id}`), JSON.stringify({ settled: true, settlementManual: false }))
+    assert.equal(readAssistantMetaValue(db, 'knownModels'), JSON.stringify(snapshot.knownModels))
+    assert.equal(readAssistantMetaValue(db, 'selectedSessionId'), null)
+    console.log(`${backend}: metadata replay, changed values and single session writes: ok`)
+}
+
 function checkPersistence(db: Database, backend: string) {
     initializeAssistantPersistenceSchema(db)
+    checkMetadataWrites(db, backend)
     const thread = createAssistantThread(at)
     thread.id = 'request-thread'
     thread.state = 'ready'
@@ -48,7 +89,7 @@ function checkPersistence(db: Database, backend: string) {
     const recovered = { ...question, requestId: 'canonical-request' }
     const event = write('thread.user-input.updated', recovered)
     persistAssistantEvent(db, event, snapshot)
-    assert.deepEqual(readAssistantTimelineProjectionRows(db, thread.id).pendingUserInputs, [recovered], `${backend}: stable row ID accepts recovered request identity and repeated event`)
+    assert.deepEqual(readAssistantTimelineProjectionRows(db, thread.id).pendingUserInputs, [{ ...recovered, mode: 'blocking' }], `${backend}: legacy input defaults to blocking after recovery and replay`)
     write('thread.user-input.updated', { ...recovered, id: 'new-projection-id' })
     assert.equal(readAssistantTimelineProjectionRows(db, thread.id).pendingUserInputs.length, 1, `${backend}: request identity still reconciles changed projection IDs`)
     write('thread.approval.updated', { ...approval, requestId: 'canonical-approval-request' })
@@ -56,7 +97,7 @@ function checkPersistence(db: Database, backend: string) {
     assert.equal(readAssistantPendingUserInput(db, recovered.requestId), null, `${backend}: resolved records never restore a pending form`)
     const pending = { ...question, id: 'cold-pending', requestId: 'cold-request', status: 'pending' as const, answers: null, resolvedAt: null, responseMessageId: null }
     write('thread.user-input.updated', pending)
-    assert.deepEqual(readAssistantPendingUserInput(db, pending.requestId), { threadId: thread.id, userInput: pending }, `${backend}: exact indexed lookup restores saved request ownership and schema`)
+    assert.deepEqual(readAssistantPendingUserInput(db, pending.requestId), { threadId: thread.id, userInput: { ...pending, mode: 'blocking' } }, `${backend}: exact indexed lookup restores saved request ownership and schema`)
     assert.equal(readAssistantPendingUserInput(db, 'missing-request'), null)
     assert.equal(readAssistantPendingUserInput(db, "' OR 1=1 --"), null, `${backend}: request identity is bound, not interpreted as SQL`)
     console.log(`${backend}: stable IDs, request IDs, replay, and approval writes: ok`)
@@ -93,7 +134,11 @@ function checkPersistence(db: Database, backend: string) {
         const foreign = { ...merged, requestId: `${table}-foreign-request` }
         if (type === 'thread.user-input.updated') foreignThread.pendingUserInputs = [foreign as AssistantPendingUserInput]
         else foreignThread.pendingApprovals = [foreign as AssistantPendingApproval]
-        assert.throws(() => persistAssistantEvent(db, { ...replay, threadId: foreignThread.id, payload: { [type === 'thread.user-input.updated' ? 'userInput' : 'approval']: foreign } }, snapshot), /collision across threads/, 'Cross-thread collision rolls back instead of overwriting a different question')
+        const failedSnapshot = { ...snapshot, snapshotSequence: 99, updatedAt: at, selectedSessionId: 'failed' }
+        assert.throws(() => persistAssistantEvent(db, { ...replay, threadId: foreignThread.id, payload: { [type === 'thread.user-input.updated' ? 'userInput' : 'approval']: foreign } }, failedSnapshot), /collision across threads/, 'Cross-thread collision rolls back instead of overwriting a different question')
+        assert.equal(readAssistantMetaValue(db, 'snapshotSequence'), String(snapshot.snapshotSequence))
+        assert.equal(readAssistantMetaValue(db, 'updatedAt'), snapshot.updatedAt)
+        assert.equal(readAssistantMetaValue(db, 'selectedSessionId'), snapshot.selectedSessionId)
         assert.deepEqual(db.exec(`SELECT thread_id, request_id FROM ${table} WHERE id = ?`, [merged.id])[0]!.values, [[thread.id, merged.requestId]])
     }
     console.log(`${backend}: existing aliases, replay retries, projection deduplication, unrelated requests, and cross-thread rollback: ok`)

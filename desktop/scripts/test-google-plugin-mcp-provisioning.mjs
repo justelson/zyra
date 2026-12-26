@@ -26,9 +26,15 @@ async function run(profile, mode) {
         child.stderr.on('data', chunk => { diagnosticOutput = (diagnosticOutput + chunk).slice(-4_000) })
         let timedOut = false
         let processError = false
+        let shutdownDeadline
         const timer = setTimeout(() => {
             timedOut = true
-            child.kill()
+            clearInterval(watch)
+            shutdownDeadline = setTimeout(() => {
+                child.unref()
+                reject(new Error(`Credential profile fixture ${profile}/${mode} did not terminate after timeout.`))
+            }, 2_000)
+            child.kill('SIGKILL')
             child.stdout.destroy()
             child.stderr.destroy()
         }, 20_000)
@@ -37,6 +43,7 @@ async function run(profile, mode) {
         // or letting the finally block remove the temporary test directory.
         child.once('close', (code, signal) => {
             clearTimeout(timer)
+            clearTimeout(shutdownDeadline)
             clearInterval(watch)
             const value = output.trim()
             const valid = ['ENCRYPTED', 'READABLE', 'UNREADABLE'].includes(value)

@@ -12,7 +12,8 @@ try {
     const file = join(directory, 'test.mjs')
     // The pinned Bun version does not provide node:sqlite. Exercise both
     // database backends under the same Node version as the native adapter.
-    const entry = process.argv[2] === '--titles' ? 'test-assistant-title-prompts.ts' : 'test-assistant-request-persistence.ts'
+    const entry = process.argv[2] ?? 'test-assistant-request-persistence.ts'
+    if (!/^test-assistant-[a-z0-9-]+\.ts$/.test(entry)) throw new Error('Expected a local assistant test filename')
     await build({ entryPoints: [join(desktop, 'scripts', entry)], outfile: file,
         bundle: true, packages: 'external', platform: 'node', format: 'esm', logLevel: 'silent' })
     process.exitCode = await new Promise((resolveExit, reject) => {

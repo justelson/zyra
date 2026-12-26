@@ -71,6 +71,8 @@ export class ProductAnalyticsClient {
     this.queue = [];
     this.initializationPromise = null;
     this.operationQueue = Promise.resolve();
+    this.optOutCleanup = null;
+    this.preferenceRevision = null;
     this.flushTimer = null;
     this.closed = false;
     this.acceptingCaptures = true;
@@ -114,46 +116,53 @@ export class ProductAnalyticsClient {
   updateEnabled(enabled) {
     if (typeof enabled !== "boolean") return Promise.reject(new Error("Analytics enabled value must be boolean."));
     if (!enabled && (this.requireExplicitPreference || parseEnabled(this.env.ZYRA_ANALYTICS_ENABLED) === undefined)) return this.disablePersistedAnalytics();
+    if (parseEnabled(this.configurationEnvironment().ZYRA_ANALYTICS_ENABLED) !== undefined) return this.refreshStatus();
+
+    // Snapshot before initialization or queued work can wait on a busy queue.
+    const revision = fileRevision(this.preferencePath).catch(() => undefined);
     return this.runExclusive(async () => {
+      const expected = await revision;
       await this.initialize();
-      if (this.config.enabledSource === "environment") return this.status();
-      const persisted = await this.readPersistedConfigForUpdate();
-      const next = { ...(isRecord(persisted) ? persisted : {}), schemaVersion: CONFIG_SCHEMA_VERSION, enabled: true };
-      const proposed = resolveAnalyticsConfig({ env: this.configurationEnvironment(), persisted: next });
-      await writeJsonAtomically(this.configPath, next);
-      await this.writeSharedPreference(true);
-      this.config = proposed;
-      if (!proposed.active) {
-        await this.clearInactiveQueue();
-        return this.status();
-      }
-      if (!this.installationId) {
-        this.installationId = await this.readOrCreateInstallationId();
-        this.queue = await this.readQueue();
-      }
+      await this.withQueueLock(() => this.withPreferenceLock(async () => {
+        const current = await this.readResolvedPersistedConfiguration();
+        if (expected !== await fileRevision(this.preferencePath)) return;
+        if (!current.invalid && current.value?.enabled === true) return;
+
+        // No client may publish consent before its old queue is gone.
+        const persisted = await this.readPersistedConfigForUpdate();
+        await rm(this.queuePath, { force: true });
+        const next = { ...(isRecord(persisted) ? persisted : {}), schemaVersion: CONFIG_SCHEMA_VERSION, enabled: true };
+        await writeJsonAtomically(this.configPath, next);
+        await this.writeSharedPreference(true);
+      }));
+      await this.refreshPersistedConfiguration({ force: true });
       this.scheduleFlush();
       return this.status();
     });
   }
 
   async disablePersistedAnalytics() {
-    await this.initialize();
-    const repairMalformedConfig = this.config.reason === "config_invalid";
-    await this.writeSharedPreference(false);
     this.cancellationGeneration += 1;
     this.activeFlushController?.abort();
     this.clearScheduledFlush();
-    this.config = disabledConfig("disabled", "persisted", false, true);
+    const source = parseEnabled(this.env.ZYRA_ANALYTICS_ENABLED) === false ? "environment" : "persisted";
+    this.config = disabledConfig("disabled", source, false, true);
     this.queue = [];
-    try {
-      const persisted = await this.readPersistedConfigForUpdate(repairMalformedConfig);
-      const next = { ...(isRecord(persisted) ? persisted : {}), schemaVersion: CONFIG_SCHEMA_VERSION, enabled: false };
-      await writeJsonAtomically(this.configPath, next);
-    } catch (error) {
-      if (this.preferencePath === this.configPath) throw error;
-      // The shared preference is authoritative. A later startup repairs local state.
-    }
-    const queueCleanup = this.clearInactiveQueue({ forceLock: true }).catch(() => undefined);
+    await this.withPreferenceLock(async () => {
+      await this.writeSharedPreference(false);
+      try {
+        const persisted = await this.readPersistedConfigForUpdate(true);
+        const next = { ...(isRecord(persisted) ? persisted : {}), schemaVersion: CONFIG_SCHEMA_VERSION, enabled: false };
+        await writeJsonAtomically(this.configPath, next);
+      } catch (error) {
+        if (this.preferencePath === this.configPath) throw error;
+        // The shared preference is authoritative. A later startup repairs local state.
+      }
+    });
+    const queueCleanup = Promise.resolve(this.optOutCleanup)
+      .then(() => this.clearInactiveQueue({ forceLock: true }))
+      .catch(() => undefined);
+    this.optOutCleanup = queueCleanup;
     let cleanupTimer = null;
     await Promise.race([
       queueCleanup,
@@ -224,13 +233,14 @@ export class ProductAnalyticsClient {
         properties: sanitized.properties,
         timestamp: this.now().toISOString(),
       };
+      const captureGeneration = this.cancellationGeneration;
       const persisted = await this.withQueueLock(async () => {
         await this.refreshPersistedConfiguration({ queueLockHeld: true });
-        if (!this.config.active) return { accepted: false, queue: [] };
+        if (!this.config.active || captureGeneration !== this.cancellationGeneration) return { accepted: false, queue: [] };
         const queue = await this.readQueueUnlocked();
         queue.push(entry);
         if (queue.length > this.maxQueueSize) queue.splice(0, queue.length - this.maxQueueSize);
-        await this.persistQueueUnlocked(queue);
+        if (!(await this.persistQueueUnlocked(queue))) return { accepted: false, queue: [] };
         return { accepted: true, queue };
       });
       this.queue = persisted.queue;
@@ -293,10 +303,18 @@ export class ProductAnalyticsClient {
     this.lastConfigurationRefreshAtMs = nowMs;
     const refreshGeneration = this.cancellationGeneration;
     const persistedConfig = await this.readResolvedPersistedConfiguration();
+    const revision = await fileRevision(this.preferencePath);
     if (refreshGeneration !== this.cancellationGeneration) return;
     const next = persistedConfig.invalid
       ? disabledConfig("config_invalid", "persisted")
       : resolveAnalyticsConfig({ env: this.configurationEnvironment(), persisted: persistedConfig.value });
+    const changed = !this.config.active || this.preferenceRevision !== revision;
+    if (next.active && changed && !queueLockHeld) {
+      if (!this.installationId) this.installationId = await this.readOrCreateInstallationId();
+      // Re-read after acquiring the lock. Consent may have changed again.
+      return this.withQueueLock(() => this.refreshPersistedConfiguration({ queueLockHeld: true, force: true }));
+    }
+    this.preferenceRevision = revision;
     this.config = next;
     if (!next.active) {
       this.cancellationGeneration += 1;
@@ -305,9 +323,9 @@ export class ProductAnalyticsClient {
       await this.clearInactiveQueue({ queueLockHeld, forceLock: !queueLockHeld });
       return;
     }
-    if (!this.installationId) {
-      this.installationId = await this.readOrCreateInstallationId();
-      this.queue = await this.readQueue();
+    if (changed) {
+      this.cancellationGeneration += 1;
+      this.queue = await this.readQueueUnlocked();
     }
   }
 
@@ -325,11 +343,21 @@ export class ProductAnalyticsClient {
         throw error;
       }
     }
-    await this.withQueueLock(() => rm(this.queuePath, { force: true }));
+    await this.withQueueLock(async () => {
+      // A sibling may already have purged the queue and accepted new events.
+      const current = await this.readResolvedPersistedConfiguration();
+      const forcedOff = parseEnabled(this.configurationEnvironment().ZYRA_ANALYTICS_ENABLED) === false;
+      if (forcedOff || current.value?.enabled !== true) await rm(this.queuePath, { force: true });
+    });
   }
 
   async initializeInternal() {
+    const generation = this.cancellationGeneration;
+    if (parseEnabled(this.configurationEnvironment().ZYRA_ANALYTICS_ENABLED) === undefined) {
+      this.preferenceRevision = await fileRevision(this.preferencePath);
+    }
     const persistedConfig = await this.readResolvedPersistedConfiguration();
+    if (generation !== this.cancellationGeneration) return;
     this.lastConfigurationRefreshAtMs = this.now().getTime();
     if (persistedConfig.invalid && parseEnabled(this.configurationEnvironment().ZYRA_ANALYTICS_ENABLED) === undefined) {
       this.config = disabledConfig("config_invalid", "persisted");
@@ -343,7 +371,9 @@ export class ProductAnalyticsClient {
     }
     await mkdir(this.storageDirectory, { recursive: true });
     this.installationId = await this.readOrCreateInstallationId();
-    this.queue = await this.readQueue();
+    const queue = await this.readQueue();
+    if (generation !== this.cancellationGeneration) return;
+    this.queue = queue;
     this.scheduleFlush();
   }
 
@@ -390,12 +420,21 @@ export class ProductAnalyticsClient {
   async readQueue() {
     return this.withQueueLock(async () => {
       const queue = await this.readQueueUnlocked();
-      await this.persistQueueUnlocked(queue);
-      return queue;
+      return await this.persistQueueUnlocked(queue) ? queue : [];
     });
   }
 
   async readQueueUnlocked() {
+    // Desktop and CLI can share consent without sharing a queue. A dormant
+    // queue predating the current opt-in must never be hydrated or re-claimed.
+    if (this.preferencePath !== this.configPath && this.config.enabledSource !== "environment") {
+      const preference = await fileStats(this.preferencePath);
+      const queue = await fileStats(this.queuePath);
+      if (preference && queue && queue.mtimeNs <= preference.mtimeNs) {
+        await rm(this.queuePath, { force: true });
+        return [];
+      }
+    }
     const stored = await readJsonFile(this.queuePath, MAX_QUEUE_FILE_BYTES);
     if (!isRecord(stored) || stored.schemaVersion !== QUEUE_SCHEMA_VERSION || !Array.isArray(stored.events)) return [];
     const nowMs = this.now().getTime();
@@ -425,6 +464,7 @@ export class ProductAnalyticsClient {
     if (!this.config.active || !this.installationId) return true;
     this.clearScheduledFlush();
     const maxAttempts = boundInteger(options.maxAttempts, 1, this.retryDelaysMs.length + 1, this.retryDelaysMs.length + 1);
+    const flushGeneration = this.cancellationGeneration;
     const batch = await this.withQueueLock(async () => {
       const queue = await this.readQueueUnlocked();
       const selected = queue.filter((entry) => !entry.claimedBy).slice(0, this.batchSize);
@@ -435,7 +475,7 @@ export class ProductAnalyticsClient {
         entry.claimedBy = this.clientId;
         entry.claimExpiresAt = claimExpiresAt;
       }
-      await this.persistQueueUnlocked(queue);
+      if (!(await this.persistQueueUnlocked(queue))) return [];
       this.queue = queue;
       return selected;
     });
@@ -459,7 +499,6 @@ export class ProductAnalyticsClient {
       })),
     };
 
-    const flushGeneration = this.cancellationGeneration;
     const flushController = new AbortController();
     this.activeFlushController = flushController;
     try {
@@ -510,8 +549,7 @@ export class ProductAnalyticsClient {
         : queue.map((entry) => batchIds.has(entry.id) && entry.claimedBy === this.clientId
           ? withoutQueueClaim(entry)
           : entry);
-      await this.persistQueueUnlocked(next);
-      return next;
+      return await this.persistQueueUnlocked(next) ? next : [];
     });
     if (this.queue.length > 0) this.scheduleFlush();
   }
@@ -523,27 +561,47 @@ export class ProductAnalyticsClient {
       queue.shift();
       snapshot = { schemaVersion: QUEUE_SCHEMA_VERSION, events: queue };
     }
-    await writeJsonAtomically(this.queuePath, snapshot);
+    const publish = async () => {
+      await writeJsonAtomically(this.queuePath, snapshot);
+      return true;
+    };
+    if (this.config.enabledSource === "environment") return publish();
+    // A different queue can opt out and back in while we read ours. Never
+    // give an old snapshot a new modification time across that boundary.
+    return this.withPreferenceLock(async () => {
+      if (!this.config.active || this.preferenceRevision !== await fileRevision(this.preferencePath)) return false;
+      return publish();
+    });
   }
 
-  async withQueueLock(work) {
-    await mkdir(this.storageDirectory, { recursive: true });
+  // Always acquire the queue first. Opt-out takes only the preference lock
+  // and releases it before starting best-effort queue cleanup.
+  withQueueLock(work) {
+    return this.withFileLock(this.queueLockPath, work);
+  }
+
+  withPreferenceLock(work) {
+    return this.withFileLock(`${this.preferencePath}.lock`, work);
+  }
+
+  async withFileLock(lockPath, work) {
+    await mkdir(path.dirname(lockPath), { recursive: true });
     const startedAt = Date.now();
     let lockHandle = null;
     while (!lockHandle && Date.now() - startedAt <= QUEUE_LOCK_TIMEOUT_MS) {
       try {
-        lockHandle = await open(this.queueLockPath, "wx", 0o600);
+        lockHandle = await open(lockPath, "wx", 0o600);
         await lockHandle.writeFile(`${process.pid}:${Date.now()}\n`, { encoding: "utf8" });
         await lockHandle.sync();
       } catch (error) {
         const ownedLockFile = Boolean(lockHandle);
         if (lockHandle) await lockHandle.close().catch(() => undefined);
         lockHandle = null;
-        if (ownedLockFile) await rm(this.queueLockPath, { force: true }).catch(() => undefined);
+        if (ownedLockFile) await rm(lockPath, { force: true }).catch(() => undefined);
         if (!isRetryableExclusiveOpenError(error)) throw error;
-        const lockStats = await stat(this.queueLockPath).catch(() => null);
+        const lockStats = await stat(lockPath).catch(() => null);
         if (lockStats && Date.now() - lockStats.mtimeMs > QUEUE_LOCK_STALE_MS) {
-          await rm(this.queueLockPath, { force: true }).catch(() => undefined);
+          await rm(lockPath, { force: true }).catch(() => undefined);
           continue;
         }
         await this.sleep(20);
@@ -554,7 +612,7 @@ export class ProductAnalyticsClient {
       return await work();
     } finally {
       await lockHandle.close().catch(() => undefined);
-      await rm(this.queueLockPath, { force: true }).catch(() => undefined);
+      await rm(lockPath, { force: true }).catch(() => undefined);
     }
   }
 
@@ -738,6 +796,20 @@ function boundInteger(value, min, max, fallback) {
 
 function isRecord(value) {
   return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+async function fileStats(filePath) {
+  try {
+    return await stat(filePath, { bigint: true });
+  } catch (error) {
+    if (error?.code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+async function fileRevision(filePath) {
+  const info = await fileStats(filePath);
+  return info ? `${info.ino}:${info.ctimeNs}:${info.mtimeNs}` : null;
 }
 
 async function readConfigFile(filePath) {

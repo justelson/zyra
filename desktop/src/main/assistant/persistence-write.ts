@@ -42,8 +42,9 @@ export function upsertAssistantCanonicalTimelineProjection(db: SqlDatabase, inpu
     removedActivityIds?: string[]
 }): void {
     runSqlTransaction(db, () => {
-        for (const message of input.messages) upsertAssistantMessage(db, input.threadId, message)
-        for (const activity of input.activities) upsertAssistantActivity(db, input.threadId, activity)
+        const thread = { id: input.threadId, messages: input.messages, activities: input.activities }
+        upsertAssistantMessages(db, thread)
+        upsertAssistantActivities(db, thread)
         deleteAssistantThreadRowsById(db, 'assistant_messages', input.threadId, [
             ...(input.removedMessageIds || []),
             ...readAssistantMessageReplayDuplicateIds(db, input.threadId)
@@ -125,8 +126,8 @@ export function persistAssistantEvent(db: SqlDatabase, event: AssistantDomainEve
                 }
                 break
             case 'thread.updated': {
+                if (session && !syncAssistantSessionPersistence(db, session)) break
                 if (thread) {
-                    if (session && !syncAssistantSessionPersistence(db, session)) break
                     upsertAssistantThreadSummary(db, thread.sessionId, thread.thread)
                     const patch = (event.payload['patch'] as Record<string, unknown> | undefined) || {}
                     const readRemovedIds = (key: string) => Array.isArray(event.payload[key])
@@ -167,7 +168,6 @@ export function persistAssistantEvent(db: SqlDatabase, event: AssistantDomainEve
                         upsertAssistantTurn(db, thread.thread.id, thread.thread.model, thread.thread.latestTurn)
                     }
                 }
-                if (session) syncAssistantSessionPersistence(db, session)
                 break
             }
             case 'thread.message.user':
@@ -285,16 +285,29 @@ export function replaceAssistantSnapshot(db: SqlDatabase, snapshot: AssistantSna
     })
 }
 
+const UPDATE_CHANGED_META = `
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value
+    WHERE assistant_meta.value IS NOT excluded.value
+`
+
 export function persistAssistantSnapshotMeta(db: SqlDatabase, snapshot: AssistantSnapshot): void {
-    upsertAssistantMeta(db, 'persistenceVersion', String(PERSISTENCE_VERSION))
-    upsertAssistantMeta(db, 'snapshotSequence', String(snapshot.snapshotSequence))
-    upsertAssistantMeta(db, 'updatedAt', snapshot.updatedAt)
-    upsertAssistantMeta(db, 'selectedSessionId', snapshot.selectedSessionId || '')
-    upsertAssistantMeta(db, 'knownModels', jsonStringify(snapshot.knownModels))
+    // Keep the checkpoint atomic even when metadata is saved outside an event transaction.
+    db.run(`
+        INSERT INTO assistant_meta (key, value) VALUES
+            ('persistenceVersion', ?), ('snapshotSequence', ?), ('updatedAt', ?),
+            ('selectedSessionId', ?), ('knownModels', ?)
+        ${UPDATE_CHANGED_META}
+    `, [
+        String(PERSISTENCE_VERSION),
+        String(snapshot.snapshotSequence),
+        snapshot.updatedAt,
+        snapshot.selectedSessionId || '',
+        jsonStringify(snapshot.knownModels)
+    ])
 }
 
 export function upsertAssistantMeta(db: SqlDatabase, key: string, value: string): void {
-    db.run('INSERT OR REPLACE INTO assistant_meta (key, value) VALUES (?, ?)', [key, value])
+    db.run(`INSERT INTO assistant_meta (key, value) VALUES (?, ?) ${UPDATE_CHANGED_META}`, [key, value])
 }
 
 function syncAssistantSessionPersistence(db: SqlDatabase, session: AssistantSession): boolean {
@@ -462,33 +475,41 @@ function deleteAssistantThreadRowsById(db: SqlDatabase, tableName: string, threa
 
 function readAssistantMessageReplayDuplicateIds(db: SqlDatabase, threadId: string): string[] {
     const rows = db.exec(`
-        SELECT id, role, text, turn_id, streaming, timeline_sequence, created_at, updated_at, provider_item_id, modality, phase
+        SELECT id, role, text, created_at
         FROM assistant_messages
         WHERE thread_id = ?
         ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC
     `, [threadId])[0]?.values || []
-    const messages: AssistantMessage[] = rows.map((row) => ({
+    const messages = rows.map((row) => ({
         id: String(row[0] || ''),
         role: String(row[1] || 'assistant') as AssistantMessage['role'],
         text: String(row[2] || ''),
-        turnId: row[3] == null ? null : String(row[3]),
-        streaming: Number(row[4]) === 1,
-        timelineSequence: typeof row[5] === 'number' ? row[5] : undefined,
-        createdAt: String(row[6] || ''),
-        updatedAt: String(row[7] || ''),
-        providerItemId: row[8] == null ? undefined : String(row[8]),
-        modality: (row[9] == null ? undefined : String(row[9])) as AssistantMessage['modality'],
-        phase: row[10] === 'final_answer' || row[10] === 'commentary' ? row[10] : undefined
+        createdAt: String(row[3] || '')
     }))
     return findAssistantMessageReplayDuplicateIds(messages)
 }
 
-function upsertAssistantMessages(db: SqlDatabase, thread: AssistantThread): void {
-    for (const message of thread.messages) upsertAssistantMessage(db, thread.id, message)
+function upsertTimelineRows<T>(
+    db: SqlDatabase, threadId: string, rows: readonly T[], sql: string, values: (threadId: string, row: T) => SqlValue[]
+): void {
+    if (rows.length <= 1) {
+        for (const row of rows) db.run(sql, values(threadId, row))
+        return
+    }
+    const statement = db.prepare(sql)
+    try {
+        for (const row of rows) statement.run(values(threadId, row))
+    } finally {
+        statement.free()
+    }
 }
 
-function upsertAssistantActivities(db: SqlDatabase, thread: AssistantThread): void {
-    for (const activity of thread.activities) upsertAssistantActivity(db, thread.id, activity)
+function upsertAssistantMessages(db: SqlDatabase, thread: Pick<AssistantThread, 'id' | 'messages'>): void {
+    upsertTimelineRows(db, thread.id, thread.messages, UPSERT_MESSAGE, assistantMessageValues)
+}
+
+function upsertAssistantActivities(db: SqlDatabase, thread: Pick<AssistantThread, 'id' | 'activities'>): void {
+    upsertTimelineRows(db, thread.id, thread.activities, UPSERT_ACTIVITY, assistantActivityValues)
 }
 
 function upsertAssistantProposedPlans(db: SqlDatabase, thread: AssistantThread): void {
@@ -584,8 +605,7 @@ function deleteAssistantTurns(db: SqlDatabase, turnIds: string[]): void {
     db.run(`DELETE FROM assistant_turns WHERE id IN (${placeholders})`, turnIds)
 }
 
-function upsertAssistantMessage(db: SqlDatabase, threadId: string, message: AssistantMessage): void {
-    db.run(`
+const UPSERT_MESSAGE = `
         INSERT INTO assistant_messages (id, thread_id, role, text, turn_id, streaming, timeline_sequence, provider_item_id, modality, phase, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
@@ -600,7 +620,10 @@ function upsertAssistantMessage(db: SqlDatabase, threadId: string, message: Assi
             phase = COALESCE(excluded.phase, assistant_messages.phase),
             created_at = excluded.created_at,
             updated_at = excluded.updated_at
-    `, [
+    `
+
+function assistantMessageValues(threadId: string, message: AssistantMessage): SqlValue[] {
+    return [
         message.id,
         threadId,
         message.role,
@@ -613,7 +636,11 @@ function upsertAssistantMessage(db: SqlDatabase, threadId: string, message: Assi
         message.phase === 'final_answer' || message.phase === 'commentary' ? message.phase : null,
         message.createdAt,
         message.updatedAt
-    ])
+    ]
+}
+
+function upsertAssistantMessage(db: SqlDatabase, threadId: string, message: AssistantMessage): void {
+    db.run(UPSERT_MESSAGE, assistantMessageValues(threadId, message))
 }
 
 function updateAssistantThreadMessageCount(db: SqlDatabase, threadId: string): void {
@@ -628,8 +655,7 @@ function updateAssistantThreadMessageCount(db: SqlDatabase, threadId: string): v
     `, [threadId, threadId])
 }
 
-function upsertAssistantActivity(db: SqlDatabase, threadId: string, activity: AssistantActivity): void {
-    db.run(`
+const UPSERT_ACTIVITY = `
         INSERT INTO assistant_activities (id, thread_id, kind, tone, summary, detail, turn_id, turn_terminal_outcome, timeline_sequence, created_at, payload_json)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
@@ -643,7 +669,26 @@ function upsertAssistantActivity(db: SqlDatabase, threadId: string, activity: As
             timeline_sequence = excluded.timeline_sequence,
             created_at = excluded.created_at,
             payload_json = excluded.payload_json
-    `, [activity.id, threadId, activity.kind, activity.tone, activity.summary, activity.detail || null, activity.turnId, serializeAssistantActivityTerminalOutcome(activity.turnTerminalOutcome), activity.timelineSequence ?? null, activity.createdAt, serializeAssistantActivityPayload(activity.payload)])
+    `
+
+function assistantActivityValues(threadId: string, activity: AssistantActivity): SqlValue[] {
+    return [
+        activity.id,
+        threadId,
+        activity.kind,
+        activity.tone,
+        activity.summary,
+        activity.detail || null,
+        activity.turnId,
+        serializeAssistantActivityTerminalOutcome(activity.turnTerminalOutcome),
+        activity.timelineSequence ?? null,
+        activity.createdAt,
+        serializeAssistantActivityPayload(activity.payload)
+    ]
+}
+
+function upsertAssistantActivity(db: SqlDatabase, threadId: string, activity: AssistantActivity): void {
+    db.run(UPSERT_ACTIVITY, assistantActivityValues(threadId, activity))
 }
 
 function upsertAssistantProposedPlan(db: SqlDatabase, threadId: string, plan: AssistantProposedPlan): void {

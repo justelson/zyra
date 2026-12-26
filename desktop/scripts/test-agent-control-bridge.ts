@@ -40,7 +40,7 @@ const driver = new FakeControlDriver()
 const windowsDriver = new FakeControlDriver('windows-window')
 const broker = new AgentControlBroker({ drivers: [driver, windowsDriver] })
 const targetId = broker.targets.createTargetId('zyra-browser')
-broker.registerTarget({ target: { kind: 'zyra-browser', targetId, tabId: 'browser:test', ownerThreadId: 'thread:test', guestIdentity: 'guest:test', origin: 'http://127.0.0.1' }, driver, trustedIdentity: {} })
+broker.registerTarget({ target: { kind: 'zyra-browser', targetId, tabId: 'browser:test', sessionMode: 'normal', ownerThreadId: 'thread:test', guestIdentity: 'guest:test', origin: 'http://127.0.0.1' }, driver, trustedIdentity: {} })
 const principal = { type: 'root' as const, threadId: 'thread:test', turnId: 'turn:test' }
 const listed = await broker.handleToolOperation(principal, { operation: 'list_targets', targetKind: 'zyra-browser' })
 assert.equal((listed.targets as unknown[]).length, 1)
@@ -197,9 +197,61 @@ await new Promise((resolve) => setTimeout(resolve, 1_700))
 assert.equal(expiringAccess.grant.state, 'expired', 'the broker expires idle grants without waiting for another read or action')
 assert.equal(windowsDriver.retainedTargetCount(), 0, 'expiry releases the retained Windows helper target')
 assert(broker.audit.list().some((event) => event.eventType === 'grant.expired' && event.grantId === expiringAccess.grant.grantId))
-const expiringRequestPromise = broker.handleToolOperation(principal, {
+const expiringRequest = {
     operation: 'request_grant', targetId: selectedWindow.targetId, capabilities: ['observe.structure'], durationMs: 1_000, maxActions: 2
-})
+}
+
+// Fire the pending request's timer early, without advancing the broker's periodic sweep.
+const originalNow = Date.now
+const originalTimers = { setTimeout, clearTimeout }
+let now = Date.now()
+type TestTimer = { callback: () => void; delay: number }
+const timers = new Set<TestTimer>()
+function fireExpiryTimer(expectedDelay: number) {
+    assert.equal(timers.size, 1, 'a pending approval must keep exactly one expiry timer after an early wake-up')
+    const [timer] = timers
+    assert.equal(timer.delay, expectedDelay, 'a retry waits only for the remainder of the original deadline')
+    timers.delete(timer)
+    timer.callback()
+}
+try {
+    Date.now = () => now
+    Object.assign(globalThis, {
+        setTimeout(callback: () => void, delay: number) {
+            const timer = { callback, delay, unref: () => assert.fail('pending approval must keep the event loop alive') }
+            timers.add(timer)
+            return timer
+        },
+        clearTimeout(timer: TestTimer) { timers.delete(timer) }
+    })
+    const request = broker.handleToolOperation(principal, expiringRequest)
+    now += 998
+    fireExpiryTimer(1_000)
+    now += 1
+    fireExpiryTimer(2)
+    assert.equal(broker.grants.listPending().length, 1, 'early callbacks cannot expire a valid approval request')
+    assert.equal(windowsDriver.retainedTargetCount(), 1)
+    now += 1
+    fireExpiryTimer(1)
+    assert.equal(broker.grants.listPending().length, 0)
+    assert.equal(windowsDriver.retainedTargetCount(), 0)
+    assert.equal(timers.size, 0)
+    await assert.rejects(request, { code: 'CONTROL_GRANT_EXPIRED' })
+
+    const declined = broker.handleToolOperation(principal, expiringRequest)
+    now += 999
+    fireExpiryTimer(1_000)
+    assert.equal(timers.size, 1)
+    broker.rejectPendingGrant(broker.grants.listPending()[0].requestId)
+    assert.equal(timers.size, 0, 'declining an approval clears the replacement timer')
+    assert.equal(windowsDriver.retainedTargetCount(), 0)
+    await assert.rejects(declined, { code: 'CONTROL_CANCELLED' })
+} finally {
+    Date.now = originalNow
+    Object.assign(globalThis, originalTimers)
+}
+
+const expiringRequestPromise = broker.handleToolOperation(principal, expiringRequest)
 await assert.rejects(expiringRequestPromise, /expired before approval/, 'pending grants expire and settle without relying on user input')
 assert.equal(broker.grants.listPending().length, 0)
 assert.equal(windowsDriver.retainedTargetCount(), 0, 'pending-grant expiry releases the Windows helper target')

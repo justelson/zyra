@@ -32,7 +32,7 @@ on:
 
 permissions:
   contents: read
-  actions: read # Verify the sibling job on this exact run attempt before upload.
+  actions: read # Verify all sibling jobs on this exact run attempt before upload.
 
 # Supersede only this PR/target. Direct requests use their exact SHA as scope.
 # An unrelated contributor's request must not cancel an in-flight installer.
@@ -42,13 +42,12 @@ concurrency:
 
 jobs:
   preview:
-    # Two hosted machines: Electron/latency checks never share a profile, CPU,
-    # native modules or generated inputs with packaging. Queue checks first.
+    # Each shard and packaging get an independent hosted Windows machine.
     name: Windows preview (${{ matrix.lane }})
     strategy:
       fail-fast: true
       matrix:
-        lane: [checks, package]
+        lane: [checks-1, checks-2, checks-3, checks-4, package]
     runs-on: windows-2025
     timeout-minutes: 75
     env:
@@ -94,6 +93,19 @@ jobs:
           path: source
           persist-credentials: false
 
+      # Earlier commits run their full behavior suite once on checks-1.
+      # Inspect committed bytes before installing anything from the source.
+      - name: Detect hosted behavior shards
+        id: behavior
+        if: matrix.lane != 'package'
+        shell: pwsh
+        run: |
+          git grep --quiet --fixed-strings 'process.env.ZYRA_PREVIEW_BEHAVIOR_SHARD' $env:ZYRA_BUILD_SOURCE_SHA -- desktop/scripts/run-dev-preview-behavior.mjs
+          if ($LASTEXITCODE -eq 0) { 'sharded=true' >> $env:GITHUB_OUTPUT }
+          elseif ($LASTEXITCODE -eq 1) { 'sharded=false' >> $env:GITHUB_OUTPUT }
+          else { throw 'Unable to identify the requested behavior runner.' }
+          exit 0
+
       - name: Set up Node 22
         uses: actions/setup-node@v4
         with:
@@ -138,7 +150,9 @@ jobs:
         run: npm --prefix desktop run test:preview-infra
 
       - name: Verify requested Dev channel behavior
-        if: matrix.lane == 'checks'
+        if: matrix.lane != 'package' && (steps.behavior.outputs.sharded == 'true' || matrix.lane == 'checks-1')
+        env:
+          ZYRA_PREVIEW_BEHAVIOR_SHARD: ${{ steps.behavior.outputs.sharded == 'true' && matrix.lane || '' }}
         run: npm --prefix desktop run test:dev-preview-behavior
 
       - name: Typecheck packaged Desktop contracts
@@ -157,7 +171,7 @@ jobs:
         run: node ../control/desktop/scripts/release/build-preview.mjs validate .
 
       - name: Save npm downloads once on a cold run
-        if: matrix.lane == 'checks' && steps.npm-cache.outputs.cache-primary-key && steps.npm-cache.outputs.cache-hit != 'true'
+        if: matrix.lane == 'checks-1' && steps.npm-cache.outputs.cache-primary-key && steps.npm-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/preview-npm/_cacache
@@ -172,8 +186,8 @@ jobs:
         run: node ../control/desktop/scripts/release/build-preview.mjs build .
 
       # A downstream `needs` job would require transferring the unapproved
-      # installer. Keep it on this VM until the checks job (including cleanup)
-      # has succeeded. Partial reruns cannot borrow a previous attempt's result.
+      # installer. Keep it on this VM until all checks (including cleanup)
+      # have succeeded. Partial reruns cannot borrow a previous attempt's result.
       - name: Require successful checks for this attempt
         id: join
         if: matrix.lane == 'package' || github.run_attempt != '1'
@@ -185,23 +199,28 @@ jobs:
           retries: 2
           script: |
             const attempt = Number(process.env.GITHUB_RUN_ATTEMPT)
-            const peer = process.env.PREVIEW_LANE === 'checks' ? 'package' : 'checks'
+            const lane = process.env.PREVIEW_LANE
+            const lanes = ['checks-1', 'checks-2', 'checks-3', 'checks-4', 'package']
+            if (!lanes.includes(lane)) throw new Error('Preview checks: invalid lane')
             for (;;) {
               const { data } = await github.request('GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}/jobs', {
                 ...context.repo, run_id: context.runId, attempt_number: attempt
               })
-              const matches = data.jobs.filter(job => job.name === `Windows preview (${peer})`)
-              const [job] = matches
-              if (matches.length !== 1 || job.run_id !== context.runId || job.head_sha !== context.sha ||
-                  (job.run_attempt != null && job.run_attempt !== attempt)) {
-                throw new Error('Preview checks not uniquely identified for this attempt. Re-run all jobs together.')
-              }
-              // A checks-only rerun must not turn green without an installer job.
-              if (peer === 'package') return
-              if (job.status === 'completed') {
-                if (job.conclusion !== 'success') throw new Error(`Preview checks: ${job.conclusion}`)
-                break
-              }
+              const peers = lanes.filter(peer => peer !== lane).map(peer => {
+                const matches = data.jobs.filter(job => job.name === `Windows preview (${peer})`)
+                const [job] = matches
+                if (matches.length !== 1 || job.run_id !== context.runId || job.head_sha !== context.sha ||
+                    (job.run_attempt != null && job.run_attempt !== attempt)) {
+                  throw new Error(`Preview checks: missing or ambiguous ${peer} for this attempt. Re-run all jobs together.`)
+                }
+                if (job.status === 'completed' && job.conclusion !== 'success') {
+                  throw new Error(`Preview checks: ${peer} concluded ${job.conclusion}`)
+                }
+                return job
+              })
+              // On retries, shards must find the full matrix but never wait on
+              // the package job that is itself waiting for them to finish.
+              if (lane !== 'package' || peers.every(job => job.status === 'completed')) return
               await new Promise(resolve => setTimeout(resolve, 15000))
             }
 

@@ -17,14 +17,31 @@ class DraftHydrationTest {
         read.complete("yesterday's draft")
         assertEquals("", restore.await())
     }
-    @Test fun assigningCanonicalIdentityKeepsNewChatTyping() {
+    @Test fun newAndCanonicalChatsSkipTheAttachmentRead() = runTest {
         val ticket = DraftHydration(0)
-        assertEquals("new idea", ticket.attached(null, "canonical", 1, "new idea", ""))
+        val reads = mutableListOf<String>()
+        for (requested in listOf(null, "canonical")) {
+            val saved = ticket.readAttachedDraft(requested, "canonical", 0) { reads += it; "stale" }
+            assertEquals("new idea", ticket.restore(0, "new idea", saved))
+            assertEquals("edited", ticket.restore(1, "edited", saved))
+        }
+        assertTrue(reads.isEmpty())
         assertEquals("restored", ticket.restore(0, "", "restored"))
     }
-    @Test fun aliasRestorationUsesCanonicalDraftOnlyUntilUserEdits() {
+    @Test fun aliasRestorationReadsOnlyTheCanonicalDraftAndSkipsEditedText() = runTest {
         val ticket = DraftHydration(2)
-        assertEquals("canonical draft", ticket.attached("alias", "canonical", 2, "", "canonical draft"))
-        assertEquals("edited", ticket.attached("alias", "canonical", 3, "edited", "canonical draft"))
+        val reads = mutableListOf<String>()
+        val saved = ticket.readAttachedDraft("alias", "canonical", 2) { reads += it; "canonical draft" }
+        assertEquals("canonical draft", ticket.restore(2, "alias text", saved))
+        assertEquals("edited", ticket.restore(3, "edited", saved))
+        assertEquals("", ticket.restore(3, "", saved))
+        assertNull(ticket.readAttachedDraft("alias", "canonical", 3) { reads += it; "stale" })
+        assertEquals(listOf("canonical"), reads)
+    }
+    @Test fun missingCanonicalDraftClearsOnlyUneditedAliasText() = runTest {
+        val ticket = DraftHydration(7)
+        val saved = ticket.readAttachedDraft("alias", "canonical", 7) { null }
+        assertEquals("", ticket.restore(7, "alias text", saved))
+        assertEquals("typing", ticket.restore(8, "typing", saved))
     }
 }

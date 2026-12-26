@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { mock } from 'bun:test'
@@ -15,6 +15,7 @@ import {
     dismissAssistantProjectCandidate,
     ensureLegacyAssistantProjectForFolder,
     filterAssistantAutomaticProjectImports,
+    findAssistantProjectByFolderPath,
     initializeAssistantProjectSchema,
     isAssistantPathInsideRoot,
     migrateLegacyAssistantProjects,
@@ -65,6 +66,21 @@ function readCreationState(db: SqlDatabase, homesRoot: string) {
     }
 }
 
+function measureProjectReads<T>(db: SqlDatabase, query: () => T) {
+    const reads: number[] = []
+    const exec = db.exec
+    db.exec = (sql, params) => {
+        const rows = exec.call(db, sql, params)
+        reads.push(rows[0]?.values.length ?? 0)
+        return rows
+    }
+    try {
+        return { result: query(), reads }
+    } finally {
+        db.exec = exec
+    }
+}
+
 function testInitialProjectFolders(): void {
     const db = createLegacyDatabase([])
     const roots = join(fixtureRoot, 'initial-folders')
@@ -108,9 +124,20 @@ function testInitialProjectFolders(): void {
         assert.equal(multiProject.folders.find((folder) => folder.path === sourceRoot)?.folderId, legacyProject.folders[0]?.folderId)
         assert.deepEqual(readAssistantProjectCatalog(db).projects.find((project) => project.id === archivedProject.id), archivedProject)
         assert.ok(existsSync(multiProject.homePath))
-        const scope = createAssistantChatScopeForProject(db, multiProject.id)
+        const catalogProject = readAssistantProjectCatalog(db).projects.find(project => project.id === multiProject.id)!
+        assert.deepEqual(multiProject, catalogProject)
+        assert.deepEqual(findAssistantProjectByFolderPath(db, join(sourceRoot, '.')), catalogProject)
+        const { result: scope, reads } = measureProjectReads(db, () => createAssistantChatScopeForProject(db, multiProject.id))
+        assert.deepEqual(reads.sort(), [1, 2], 'one selected Project and its two associations, without the unrelated catalog')
         assert.equal(scope.roots.length, 3)
+        assert.deepEqual(scope.roots.slice(1), catalogProject.folders.map(folder => ({
+            id: folder.associationId, kind: 'associated-folder', path: folder.path, label: folder.label, access: folder.access
+        })), 'equal-time associations retain catalog order and per-Project access')
         assert.equal(scope.workingRoot, sourceRoot)
+        assert.equal(createAssistantChatScopeForProject(db, multiProject.id, referenceRoot).workingRoot, referenceRoot)
+        for (const missing of ['', 'missing', "project's missing id", undefined, null, 1]) {
+            assert.throws(() => createAssistantChatScopeForProject(db, missing as string), /Project not found or archived/)
+        }
         assert.throws(() => createAssistantChatScopeForProject(db, archivedProject.id), /archived/i)
         assert.throws(() => associateAssistantProjectFolder(db, {
             projectId: archivedProject.id, path: referenceRoot, access: 'read-write'
@@ -130,6 +157,11 @@ function testInitialProjectFolders(): void {
         assert.equal(deduplicated.folders.length, 1, 'case, slash, trailing separator and dot variants share folder identity')
         assert.equal(deduplicated.folders[0]?.access, 'read-only', 'the first reviewed selection wins for duplicate identities')
         assert.deepEqual(db.exec('SELECT * FROM assistant_folders ORDER BY id'), folderRowsBeforeDuplicates)
+        const linkedRoot = join(fixtureRoot, 'linked-source')
+        symlinkSync(sourceRoot, linkedRoot, 'junction')
+        const linked = createAssistantProject(db, { folderPath: linkedRoot }, options)
+        assert.deepEqual(findAssistantProjectByFolderPath(db, linkedRoot), linked)
+        assert.equal(createAssistantChatScopeForProject(db, linked.id).workingRoot, linkedRoot)
 
         for (const input of [{}, { name: 'Folderless', folders: [] }, { folderPath: sourceRoot, folders: [] }]) {
             const project = createAssistantProject(db, input, options)
@@ -197,7 +229,12 @@ function testInitialProjectFolders(): void {
         const autofillRoot = join(roots, 'autofill')
         const dismissedRoot = join(roots, 'dismissed')
         for (const path of [autofillRoot, dismissedRoot]) mkdirSync(path)
-        const pending = detectAssistantProjectCandidates(db, [roots])
+        const { result: pending, reads: discoveryReads } = measureProjectReads(db, () => detectAssistantProjectCandidates(db, [roots]))
+        assert.equal(discoveryReads.length, 2, 'discovery reads existing folder keys and candidates without rebuilding the Project catalog')
+        for (const known of [sourceRoot, referenceRoot, candidateRoot, transactionFailureRoot]) {
+            assert.ok(!pending.some(row => row.path === known), 'already linked folders must not reappear as new candidates')
+        }
+        assert.deepEqual(pending, readAssistantProjectCatalog(db).candidates.filter(candidate => candidate.status === 'pending'))
         const autofillCandidate = pending.find((entry) => entry.path === autofillRoot)
         const dismissedCandidate = pending.find((entry) => entry.path === dismissedRoot)
         assert.ok(autofillCandidate)
@@ -454,6 +491,9 @@ try {
     const locate = { projectId: importedProject.id, replaceUnavailableFolderId: originalId, path: moved, access: 'read-only' as const }
     assert.throws(() => associateAssistantProjectFolder(devDb, locate), /no longer missing/)
     rmSync(associatedReadOnlyRoot, { recursive: true })
+    const unavailable = findAssistantProjectByFolderPath(devDb, associatedReadOnlyRoot)
+    assert.equal(unavailable?.folders.find(folder => folder.folderId === originalId)?.available, false)
+    assert.notEqual(createAssistantChatScopeForProject(devDb, importedProject.id, associatedReadOnlyRoot).workingRoot, associatedReadOnlyRoot)
     assert.throws(() => associateAssistantProjectFolder(devDb, { ...locate, path: detectedRoot }), /already attached/)
     assert.throws(() => associateAssistantProjectFolder(devDb, { ...locate, access: 'read-write' }), /access has changed/)
     const located = associateAssistantProjectFolder(devDb, locate)

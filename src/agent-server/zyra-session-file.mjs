@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, fsyncSync, openSync, readFileSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -132,6 +133,18 @@ export class ZyraSessionFileManager {
 
   rewrite(header, entries) {
     const sessionFile = resolveSessionFileWithinDirectory(this.sessionFile, this.sessionDirectory);
+    const expectedRevision = this.revision;
+    const assertUnchanged = () => {
+      if (!expectedRevision || getFileRevision(sessionFile) !== expectedRevision) {
+        throw new Error("Zyra session file changed during upgrade. Reopen the chat and try again.");
+      }
+    };
+    // Reads may recover intact records across a damaged line. An upgrade must
+    // never replace the original with that incomplete view of its contents.
+    assertUnchanged();
+    const original = readFileSync(sessionFile);
+    if (!isUtf8(original)) throw new Error("Cannot upgrade a Zyra session with unreadable records.");
+    parseSessionFile(original.toString("utf8"), { requireComplete: true });
     const temporaryFile = `${sessionFile}.${randomUUID()}.tmp`;
     const descriptor = openSync(temporaryFile, "wx", 0o600);
     try {
@@ -144,6 +157,7 @@ export class ZyraSessionFileManager {
     }
     closeSync(descriptor);
     try {
+      assertUnchanged();
       renameSync(temporaryFile, sessionFile);
     } catch (error) {
       try { unlinkSync(temporaryFile); } catch {}
@@ -230,7 +244,7 @@ export function ensureSessionManagerDurable(sessionManager) {
   return true;
 }
 
-function parseSessionFile(content) {
+function parseSessionFile(content, { requireComplete = false } = {}) {
   const lines = String(content).split(/\r?\n/).filter((line) => line.length > 0);
   if (lines.length === 0) throw new Error("Zyra session file has no header.");
   lines[0] = lines[0].replace(/^\uFEFF/, "");
@@ -242,6 +256,9 @@ function parseSessionFile(content) {
       return [];
     }
   });
+  if (requireComplete && records.length !== lines.filter(line => line.trim()).length) {
+    throw new Error("Cannot upgrade a Zyra session with unreadable records.");
+  }
   const [header, ...entries] = records;
   if (header?.type !== "session" || typeof header.id !== "string" || !header.id) {
     throw new Error("Zyra session file header is invalid.");

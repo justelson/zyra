@@ -9,8 +9,8 @@ const renderToStaticMarkup = (children: ReactNode) => renderStatic(<SettingsProv
 import type { AgentRunState, AgentTranscriptPage, FleetSnapshot } from '../src/shared/assistant/contracts'
 import { ASSISTANT_IPC, assertAssistantIpcContract } from '../src/shared/assistant/contracts'
 import { applyAssistantDomainEvent, createDefaultAssistantSnapshot } from '../src/shared/assistant/projector'
-import { initializeAssistantPersistenceSchema } from '../src/main/assistant/persistence-utils'
-import { projectFleetSnapshot, readFleetSnapshot } from '../src/main/assistant/fleet-persistence'
+import { initializeAssistantPersistenceSchema, runSqlTransaction } from '../src/main/assistant/persistence-utils'
+import { projectFleetSnapshot, readFleetSnapshot, writeFleetSnapshot } from '../src/main/assistant/fleet-persistence'
 import { FleetProjection } from '../src/main/assistant/fleet-projection'
 import { AssistantAgentDetailPage } from '../src/renderer/src/pages/assistant/AssistantAgentDetailPage'
 import { AssistantModelProviderIcon } from '../src/renderer/src/pages/assistant/AssistantModelProviderIcon'
@@ -112,13 +112,27 @@ const SQL = await initSqlJs()
 const db = new SQL.Database()
 initializeAssistantPersistenceSchema(db)
 db.run("INSERT INTO assistant_sessions (id, title, mode, archived, created_at, updated_at) VALUES ('session-existing', 'Existing', 'work', 0, ?, ?)", [now, now])
-projectFleetSnapshot(db, 'thread-1', fleet)
+assert.equal(projectFleetSnapshot(db, 'thread-1', fleet), true)
 assert.equal(readFleetSnapshot(db, 'thread-1')?.agents['agent-1']?.status, 'running')
-projectFleetSnapshot(db, 'thread-1', staleEmptyFleet)
+const totalChanges = () => db.exec('SELECT total_changes()')[0]!.values[0]![0]
+const initialChanges = totalChanges()
+assert.equal(projectFleetSnapshot(db, 'thread-1', structuredClone(fleet)), false)
+assert.equal(projectFleetSnapshot(db, 'thread-1', staleEmptyFleet), false)
 assert.equal(readFleetSnapshot(db, 'thread-1')?.lastAppliedSequence, 9, 'SQLite rejects a regressive empty fleet snapshot')
-projectFleetSnapshot(db, 'thread-1', equalSequenceEmptyFleet)
+assert.equal(projectFleetSnapshot(db, 'thread-1', equalSequenceEmptyFleet), false)
 assert.equal(Object.keys(readFleetSnapshot(db, 'thread-1')?.agents || {}).length, 1, 'SQLite rejects an equal-sequence empty fleet snapshot')
-assert.equal(db.exec("SELECT COUNT(*) FROM assistant_agent_runs WHERE root_thread_id = 'thread-1'")[0]?.values[0]?.[0], 1)
+assert.equal(totalChanges(), initialChanges, 'repeated and rejected snapshots leave every table untouched')
+const revisedFleet = structuredClone(fleet)
+revisedFleet.agents['agent-1']!.goal = 'Check the revised implementation'
+assert.equal(projectFleetSnapshot(db, 'thread-1', revisedFleet), true, 'agent details can change without a sequence or record count change')
+assert.deepEqual(readFleetSnapshot(db, 'thread-1'), revisedFleet)
+assert.equal(db.exec("SELECT payload_json FROM assistant_agent_runs WHERE root_thread_id = 'thread-1'")[0]?.values[0]?.[0], JSON.stringify(revisedFleet.agents['agent-1']))
+db.run("UPDATE assistant_fleet_snapshots SET payload_json = 'bad json' WHERE root_thread_id = 'thread-1'")
+assert.equal(readFleetSnapshot(db, 'thread-1'), null)
+assert.equal(projectFleetSnapshot(db, 'thread-1', fleet), true, 'a valid snapshot can repair an unreadable payload')
+db.run("DELETE FROM assistant_agent_runs WHERE root_thread_id = 'thread-1'")
+runSqlTransaction(db, () => writeFleetSnapshot(db, 'thread-1', fleet))
+assert.deepEqual(readFleetSnapshot(db, 'thread-1'), fleet, 'explicit recovery rewrites even an identical snapshot')
 assert.equal(db.exec("SELECT COUNT(*) FROM assistant_sessions WHERE id = 'session-existing'")[0]?.values[0]?.[0], 1)
 assert.equal(db.exec("SELECT COUNT(*) FROM assistant_agent_runs WHERE root_thread_id = 'thread-1'")[0]?.values[0]?.[0], 1)
 assert.equal(db.exec("SELECT COUNT(*) FROM assistant_workflow_calls WHERE root_thread_id = 'thread-1'")[0]?.values[0]?.[0], 1)

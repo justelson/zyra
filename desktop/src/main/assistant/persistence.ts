@@ -532,8 +532,7 @@ export class AssistantPersistence {
 
     projectFleet(threadId: string, snapshot: FleetSnapshot): void {
         void this.enqueue(() => {
-            projectFleetSnapshot(this.requireDb(), threadId, snapshot)
-            this.scheduleFlush()
+            if (projectFleetSnapshot(this.requireDb(), threadId, snapshot)) this.scheduleFlush()
         }).catch((error) => {
             log.error('[AssistantPersistence] Failed to project fleet snapshot.', error)
         })

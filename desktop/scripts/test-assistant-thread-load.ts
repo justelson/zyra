@@ -197,6 +197,65 @@ assert.deepEqual(connections.map(item => item.voicePreparation ? item.voicePrepa
     ['canonical', 'default', 'fast', 'ultrafast'], 'only identical settings may share in-flight voice preparation')
 hold.resolve({ success: false, error: 'end of isolated preparation' })
 
+// A pending detail read can use the same paint opportunity as its confirmed
+// composer. Losing the visit or falling back offline still needs the old wait.
+{
+    const previous = { window, document: globalThis.document }
+    const tick = () => new Promise<void>(resolve => setImmediate(resolve))
+    try {
+        for (const order of ['history-last', 'history-first', 'offline', 'revisit', 'retry', 'hidden'] as const) {
+            const selection = new AssistantStore()
+            const impl = selection as any
+            const frames: FrameRequestCallback[] = []
+            const detail = Promise.withResolvers<void>()
+            const history = { threadId, snapshotSequence: 52, messages: [
+                { id: 'saved', text: 'Saved', role: 'user', createdAt: target.updatedAt }
+            ], activities: [], proposedPlans: [], pageInfo: { hasOlder: false, hasNewer: false, turnCount: 1 } }
+            Object.assign(globalThis, { document: { hidden: order === 'hidden' }, window: {
+                requestAnimationFrame: (fn: FrameRequestCallback) => frames.push(fn),
+                setTimeout: () => 1, clearTimeout: () => {}, scheduler: { postTask: async (fn: () => void) => fn() },
+                devscope: { assistant: { getThreadDetailBootstrap: async () => {
+                    await detail.promise
+                    return { success: true, detail: { threadId, activePlan: null, pendingApprovals: [], pendingUserInputs: [], history } }
+                } } }
+            } })
+            impl.state = { ...selection.getState(), snapshot: state.snapshot, selectionRequestId: 1,
+                selectionRequestSessionId: target.id, selectionShellRequestId: 1 }
+            const read = impl.requestSessionHydration(target.id, threadId, order === 'retry' ? 1 : 0, true, true)
+            const confirmation = { sessionId: target.id, threadId, requestId: 1, sequence: 52 }
+            if (order !== 'offline') impl.setState({ selectionConfiguration: confirmation })
+            assert.equal(frames.length, 0, 'the host acknowledgement alone cannot start a composer frame')
+            if (order !== 'history-first') impl.setState({ snapshot: applyAssistantDomainEvent(state.snapshot, patch) })
+            const overlap = order === 'history-last' || order === 'revisit'
+            assert.equal(frames.length, overlap ? 1 : 0, order + ': only the confirmed visit can overlap its paint')
+            if (overlap) {
+                frames.shift()!(1)
+                await tick()
+                assert.equal(selection.getState().historyByThreadId[threadId], undefined)
+            }
+            if (order === 'revisit') impl.setState({ selectionRequestId: 2, selectionShellRequestId: 2,
+                selectionConfiguration: { ...confirmation, requestId: 2 } })
+            detail.resolve()
+            await tick()
+            const fallback = order === 'offline' || order === 'revisit' || order === 'history-first'
+            assert.equal(frames.length, fallback ? 1 : 0, order + ': do not wait twice or reuse a stale frame')
+            if (fallback) {
+                assert.equal(selection.getState().historyByThreadId[threadId], undefined)
+                if (order === 'history-first') {
+                    impl.setState({ snapshot: applyAssistantDomainEvent(state.snapshot, patch) })
+                    assert.equal(frames.length, 1, 'late confirmation cannot queue another frame during the fallback')
+                }
+                frames.shift()!(2)
+            }
+            await read
+            assert.equal(selection.getState().historyByThreadId[threadId]?.messages[0]?.id, 'saved', order)
+            assert.equal(impl.listeners.size, 0)
+        }
+    } finally {
+        Object.assign(globalThis, previous)
+    }
+}
+
 // Cold restores used to wait for the conversation component to mount, even
 // though bootstrap had already identified the active chat.
 for (const hash of ['#/assistant', '#/plugins', '#/settings']) {

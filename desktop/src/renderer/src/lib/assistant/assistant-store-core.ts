@@ -1608,17 +1608,32 @@ export class AssistantStore {
         request = (async () => {
             let revisionChanged = false
             this.setState({ selectionHydrationKey: hydrationKey })
+            const needsComposerFrame = () => !validatedPreview && retryAttempt === 0
+                && this.state.selectionRequestSessionId === sessionId
+                && this.state.snapshot.selectedSessionId === sessionId
+                && this.state.selectionHydrationKey === hydrationKey
+                && typeof document !== 'undefined' && !document.hidden
+                && typeof window.requestAnimationFrame === 'function'
+            // Let the confirmed composer paint while history is in flight. If
+            // history wins, or we change visits, keep the usual bounded yield.
+            const visit = this.state.selectionRequestId
+            let receipt: AssistantStoreState['selectionConfiguration']
+            let painting: Promise<void> | undefined
+            const onConfirmation = () => {
+                const { selectionConfiguration: confirmed, selectionShellRequestId, snapshot } = this.state
+                if (!confirmed || painting || confirmed.requestId !== visit || selectionShellRequestId !== visit
+                    || confirmed.sessionId !== sessionId || confirmed.threadId !== threadId
+                    || snapshot.snapshotSequence < confirmed.sequence || !needsComposerFrame()) return
+                receipt = confirmed
+                painting = yieldForSelectedComposer(window)
+            }
+            const unsubscribe = needsComposerFrame() ? this.subscribe(onConfirmation) : undefined
             try {
+                if (unsubscribe) onConfirmation()
                 const result = await window.devscope.assistant.getThreadDetailBootstrap(threadId)
-                if (
-                    result.success && !validatedPreview && retryAttempt === 0
-                    && this.state.selectionRequestSessionId === sessionId
-                    && this.state.snapshot.selectedSessionId === sessionId
-                    && this.state.selectionHydrationKey === hydrationKey
-                    && typeof document !== 'undefined' && !document.hidden
-                    && typeof window.requestAnimationFrame === 'function'
-                ) {
-                    await yieldForSelectedComposer(window)
+                if (result.success && needsComposerFrame()) {
+                    if (!painting || receipt !== this.state.selectionConfiguration) painting = yieldForSelectedComposer(window)
+                    await painting
                 }
                 if ((this.historyNavigationRevisions.get(threadId) || 0) !== requestedNavigation) return
                 if (!result.success) {
@@ -1694,6 +1709,7 @@ export class AssistantStore {
                     }
                 }
             } finally {
+                unsubscribe?.()
                 this.historyReads.finish(historyRead)
                 if (this.pendingSelectionHydrations.get(hydrationKey) === request) {
                     this.pendingSelectionHydrations.delete(hydrationKey)

@@ -188,6 +188,7 @@ const syntaxTargets = [
   "scripts/test-zyra-auth.mjs",
   "scripts/test-zyra-cli-permissions.mjs",
   "scripts/test-zyra-permission-gate.mjs",
+  "scripts/test-agent-permission-replay.mjs",
   "scripts/test-zyra-permission-reviewer.mjs",
   "scripts/test-zyra-memory.mjs",
   "scripts/test-prompt-memory.mjs",
@@ -325,6 +326,7 @@ const coreTests = [
   "scripts/test-zyra-auth.mjs",
   "scripts/test-zyra-cli-permissions.mjs",
   "scripts/test-zyra-permission-gate.mjs",
+  "scripts/test-agent-permission-replay.mjs",
   "scripts/test-zyra-permission-reviewer.mjs",
   "scripts/test-zyra-memory.mjs",
   "scripts/test-idle-memory-scheduler.mjs",
@@ -418,6 +420,7 @@ const quickCoreTests = [
 ];
 
 const serialCoreTests = new Set([
+  "scripts/test-agent-permission-replay.mjs",
   "scripts/test-agent-first-text.mjs",
   "scripts/test-side-chats.mjs",
   "scripts/test-agent-conversation-owner.mjs",

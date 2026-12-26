@@ -22,7 +22,7 @@ async function replay(fixture, sessionKey, scenario, index) {
   const session = server.requireSession(sessionKey);
   const request = (type, payload) => desktop.request('session.request', {
     sessionKey, type, payload, ...(type === 'prompt' ? { requestContext: { turnId: 'turn:replay-' + index } } : {}),
-  });
+  }, type === 'user_input.respond' ? { timeoutMs: Math.min(15_000, Math.max(100, deadline - Date.now())) } : {});
   const file = join(project, 'fixture-approved.txt');
   writeFileSync(file, 'before');
   const messages = () => readFileSync(session.connectedResult.sessionFile, 'utf8')
@@ -32,9 +32,9 @@ async function replay(fixture, sessionKey, scenario, index) {
   const handled = new Set();
   const asked = [];
   let done = false;
+  let deadline = Date.now() + 45_000;
   const pending = request('prompt', { prompt, memoryEnabled: false });
   pending.then(() => { done = true; }, () => { done = true; });
-  let deadline = Date.now() + 45_000;
   while (!done) {
     if (Date.now() >= deadline) {
       throw Error('No progress in ' + scenario.name + ' ' + JSON.stringify({

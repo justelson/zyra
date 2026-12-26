@@ -6,7 +6,7 @@ import { createDefaultAssistantSnapshot, applyAssistantDomainEvent } from '../sr
 import { createAssistantThread } from '../src/main/assistant/service-state'
 import { createAssistantSessionRecord } from '../src/main/assistant/service-records'
 import { initializeAssistantPersistenceSchema, readAssistantMetaValue } from '../src/main/assistant/persistence-utils'
-import { persistAssistantEvent, persistAssistantSnapshotMeta, replaceAssistantSnapshot } from '../src/main/assistant/persistence-write'
+import { persistAssistantEvent, persistAssistantSnapshotMeta, replaceAssistantSnapshot, upsertAssistantCanonicalTimelineProjection } from '../src/main/assistant/persistence-write'
 import { readAssistantPendingUserInput, readAssistantTimelineProjectionRows } from '../src/main/assistant/persistence-read'
 import { openNativeAssistantDatabase } from '../src/main/assistant/native-sqlite-adapter'
 
@@ -97,8 +97,62 @@ function checkStreamingReplay(db: Database, backend: string) {
     assert.deepEqual(replayReads, [['id', 'role', 'text', 'created_at']], backend + ': read only replay identity fields on a delta')
 }
 
+function checkTimelineBatches(db: Database, backend: string) {
+    const thread = createAssistantThread(at)
+    const snapshot = createDefaultAssistantSnapshot()
+    snapshot.sessions = [createAssistantSessionRecord({ sessionId: 'batch', title: 'Batch', projectPath: null, createdAt: at, thread })]
+    replaceAssistantSnapshot(db, snapshot)
+    const threadId = thread.id
+    const message = { id: 'm1', role: 'assistant' as const, text: 'first', turnId: null, streaming: false, createdAt: at, updatedAt: at }
+    const activity = { id: 'a1', kind: 'tool', tone: 'tool' as const, summary: 'first', turnId: null, createdAt: at }
+    const payload = { toolCallId: 'tool-1', result: [1, false, null, { nested: 'value' }] }
+    const prepare = db.prepare.bind(db)
+    const prepared: string[] = []
+    const freed: string[] = []
+    db.prepare = (sql, values) => {
+        const statement = prepare(sql, values)
+        // SQL.js also prepares internally for db.run(sql, values).
+        const table = !values && /INSERT INTO assistant_(messages|activities)\b/.exec(sql)?.[1]
+        if (table) {
+            prepared.push(table)
+            const free = statement.free.bind(statement)
+            statement.free = () => { free(); freed.push(table) }
+        }
+        return statement
+    }
+    try {
+        upsertAssistantCanonicalTimelineProjection(db, { threadId, messages: [], activities: [] })
+        upsertAssistantCanonicalTimelineProjection(db, {
+            threadId, messages: [{ ...message, providerItemId: 'provider', modality: 'voice', phase: 'final_answer' }], activities: [activity]
+        })
+        assert.deepEqual(prepared, [], backend + ': empty and singleton writes use the direct path')
+        assert.deepEqual(db.exec('SELECT id, summary, payload_json FROM assistant_activities')[0]?.values,
+            [['a1', 'first', 'null']], backend + ': direct activity writes persist before any batch')
+        upsertAssistantCanonicalTimelineProjection(db, {
+            threadId, messages: [{ ...message, text: 'updated' }, { ...message, id: 'm2' }],
+            activities: [{ ...activity, payload, turnTerminalOutcome: 'failed' }, { ...activity, id: 'a2' }]
+        })
+        assert.deepEqual(prepared, ['messages', 'activities'], backend + ': prepare once per collection')
+        assert.deepEqual(freed, prepared)
+        assert.deepEqual(db.exec('SELECT id, text, provider_item_id, modality, phase FROM assistant_messages ORDER BY id')[0]!.values,
+            [['m1', 'updated', 'provider', 'voice', 'final_answer'], ['m2', 'first', null, null, null]])
+        assert.deepEqual(db.exec('SELECT id, payload_json, turn_terminal_outcome FROM assistant_activities ORDER BY id')[0]!.values,
+            [['a1', JSON.stringify(payload), 'failed'], ['a2', 'null', 'nonterminal']])
+        const circular: Record<string, unknown> = {}
+        circular.self = circular
+        assert.throws(() => upsertAssistantCanonicalTimelineProjection(db, {
+            threadId, messages: [message, { ...message, id: 'm3' }],
+            activities: [{ ...activity, id: 'a3' }, { ...activity, payload: circular }]
+        }), /circular/i)
+        assert.deepEqual(freed, ['messages', 'activities', 'messages', 'activities'], backend + ': free on rollback')
+        assert.deepEqual(db.exec('SELECT id, text FROM assistant_messages ORDER BY id')[0]!.values, [['m1', 'updated'], ['m2', 'first']])
+        assert.deepEqual(db.exec('SELECT id FROM assistant_activities ORDER BY id')[0]!.values, [['a1'], ['a2']])
+    } finally { db.prepare = prepare }
+}
+
 function checkPersistence(db: Database, backend: string) {
     initializeAssistantPersistenceSchema(db)
+    checkTimelineBatches(db, backend)
     checkStreamingReplay(db, backend)
     checkMetadataWrites(db, backend)
     const thread = createAssistantThread(at)

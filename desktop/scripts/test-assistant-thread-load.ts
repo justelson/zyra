@@ -272,4 +272,87 @@ const complete = await readCanonicalImportWindow({ read: anchored, pageSize: 160
 assert.equal(requests, 2, 'one more read reaches a known prompt within the import budget')
 assert.equal(complete?.entries.length, 1201)
 assert.equal(complete?.hasOlder, false)
-console.log('PASS selection events, deferred settings, race protection, page bounds, cursor continuity and one-pass lookup')
+
+// Search jumps have their own visit, even when the selected chat and its
+// confirmed settings never change. Exercise the actual detail and page merge.
+{
+    const jumps = new AssistantStore()
+    const confirmation = { requestId: 3, sessionId: target.id, threadId, sequence: 51 }
+    Object.assign(jumps, { state: { ...jumps.getState(), snapshot: state.snapshot,
+        selectionRequestId: 3, selectionShellRequestId: 3, selectionConfiguration: confirmation } })
+    const page = (id: string) => ({
+        threadId, snapshotSequence: 51, messages: [{ id, text: id, role: 'user', createdAt: target.updatedAt }],
+        activities: [], proposedPlans: [],
+        pageInfo: { oldestCursor: id + '-old', newestCursor: id + '-new', hasOlder: true, hasNewer: id !== 'tail', turnCount: 1 }
+    })
+    const tail = { ...page('tail'), initialLoading: false, loadingOlder: false, loadingNewer: false,
+        loadOlderError: null, loadNewerError: null, fullyLoaded: false }
+    type Result = { success: true; page: ReturnType<typeof page> } | { success: false; error: string }
+    const anchors: Array<{ id: string; reply: (result: Result) => void }> = []
+    const ranges: Array<{ before: string; reply: (result: Result) => void }> = []
+    let settingsReads = 0
+    Object.assign(window, { setTimeout, devscope: { assistant: {
+        selectedConfigurationSequence: async () => { settingsReads++; return 51 },
+        getThreadDetailBootstrap: async () => ({ success: true, detail: {
+            threadId, activePlan: null, pendingApprovals: [], pendingUserInputs: [], history: tail
+        } }),
+        getHistoryAroundMessage: ({ messageId }: { messageId: string }) =>
+            new Promise<Result>(reply => anchors.push({ id: messageId, reply })),
+        getHistoryPage: ({ before }: { before: string }) =>
+            new Promise<Result>(reply => ranges.push({ before, reply }))
+    } } })
+    const tick = () => new Promise<void>(resolve => setImmediate(resolve))
+    const history = () => jumps.getState().historyByThreadId[threadId]!
+    const visible = () => jumps.getState().snapshot.sessions.find(s => s.id === target.id)!.threads.find(t => t.id === threadId)!.messages.map(m => m.id)
+    const first = jumps.loadHistoryAroundMessage(threadId, 'A')
+    const duplicate = jumps.loadHistoryAroundMessage(threadId, 'A')
+    await tick()
+    const middle = jumps.loadHistoryAroundMessage(threadId, 'B')
+    await tick()
+    const last = jumps.loadHistoryAroundMessage(threadId, 'A')
+    await tick()
+    assert.deepEqual(anchors.map(read => read.id), ['A', 'B', 'A'], 'same-visit reads coalesce, returning to A needs a fresh query')
+    anchors[1]!.reply({ success: true, page: page('B') })
+    anchors[0]!.reply({ success: false, error: 'stale A failure' })
+    assert.deepEqual(await Promise.all([first, duplicate, middle]), [false, false, false])
+    assert.deepEqual(visible(), ['tail'])
+    assert.equal(history().loadOlderError, null, 'a superseded error cannot mark the new visit unavailable')
+    const lastDuplicate = jumps.loadHistoryAroundMessage(threadId, 'A')
+    await tick()
+    assert.equal(anchors.length, 3, 'old completion cannot clear the current request')
+    anchors[2]!.reply({ success: true, page: page('A') })
+    assert.deepEqual(await Promise.all([last, lastDuplicate]), [true, true])
+    assert.deepEqual(visible(), ['A'])
+    assert.equal(history().pageInfo.oldestCursor, 'A-old')
+
+    const oldRange = jumps.loadOlderHistory(threadId)
+    await tick()
+    const jumpB = jumps.loadHistoryAroundMessage(threadId, 'B')
+    await tick()
+    anchors[3]!.reply({ success: true, page: page('B') })
+    assert.equal(await jumpB, true)
+    const newRange = jumps.loadOlderHistory(threadId)
+    await tick()
+    assert.deepEqual(ranges.map(read => read.before), ['A-old', 'B-old'], 'pagination cannot reuse the previous search window')
+    ranges[0]!.reply({ success: false, error: 'old range' })
+    ranges[1]!.reply({ success: true, page: page('prior') })
+    assert.deepEqual(await Promise.all([oldRange, newRange]), [false, true])
+    assert.equal(history().pageInfo.oldestCursor, 'prior-old')
+
+    const visit = new AbortController()
+    const departed = jumps.loadHistoryAroundMessage(threadId, 'C', visit.signal)
+    await tick()
+    visit.abort()
+    const returned = jumps.loadHistoryAroundMessage(threadId, 'C', new AbortController().signal)
+    await tick()
+    assert.deepEqual(anchors.slice(4).map(read => read.id), ['C', 'C'])
+    anchors[5]!.reply({ success: false, error: 'current result missing' })
+    assert.equal(await returned, false)
+    anchors[4]!.reply({ success: true, page: page('C') })
+    assert.equal(await departed, false)
+    assert.equal(history().loadOlderError, 'current result missing', 'stale success cannot clear a real error')
+    assert.equal(visible().includes('C'), false)
+    assert.equal(settingsReads, 0)
+    assert.equal(jumps.getState().selectionConfiguration, confirmation)
+}
+console.log('PASS selection events, deferred settings, search visits, race protection, page bounds, cursor continuity and one-pass lookup')

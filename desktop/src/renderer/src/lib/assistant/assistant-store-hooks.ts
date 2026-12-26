@@ -98,7 +98,7 @@ const assistantStoreActions = {
     loadOlderHistory: (threadId?: string, turnLimit?: number, readViewport?: ReadAssistantHistoryViewport) => assistantStore.loadOlderHistory(threadId, turnLimit, readViewport),
     loadNewerHistory: (threadId?: string, turnLimit?: number, readViewport?: ReadAssistantHistoryViewport) => assistantStore.loadNewerHistory(threadId, turnLimit, readViewport),
     loadLatestHistory: (threadId: string) => assistantStore.loadLatestHistory(threadId),
-    loadHistoryAroundMessage: (threadId: string, messageId: string) => assistantStore.loadHistoryAroundMessage(threadId, messageId),
+    loadHistoryAroundMessage: (threadId: string, messageId: string, signal?: AbortSignal) => assistantStore.loadHistoryAroundMessage(threadId, messageId, signal),
     clearLogs: (sessionId?: string) => assistantStore.clearLogs(sessionId ? { sessionId } : undefined).then(() => undefined),
     clearLogsResult: (sessionId?: string) => assistantStore.clearLogs(sessionId ? { sessionId } : undefined),
     clearCommandError: () => assistantStore.clearError(),

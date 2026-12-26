@@ -128,7 +128,9 @@ export class AssistantStore {
     private readonly pendingSelectionHydrations = new Map<string, Promise<void>>()
     private readonly pendingCanonicalHistoryRehydrations = new Map<string, Promise<void>>()
     private readonly pendingHistoryLoads = new Map<string, Promise<boolean>>()
-    private readonly pendingHistoryAnchors = new Map<string, Promise<boolean>>()
+    private readonly pendingHistoryAnchors = new Map<string, {
+        messageId: string; navigation: number; signal?: AbortSignal; promise: Promise<boolean>
+    }>()
     private readonly historyReads = new AssistantHistoryReadJournal()
     private readonly pendingLatestHistoryLoads = new Map<string, Promise<boolean>>()
     private readonly historyNavigationRevisions = new Map<string, number>()
@@ -646,16 +648,20 @@ export class AssistantStore {
         return promise
     }
 
-    async loadHistoryAroundMessage(threadId: string, messageId: string): Promise<boolean> {
+    async loadHistoryAroundMessage(threadId: string, messageId: string, signal?: AbortSignal): Promise<boolean> {
         const normalizedThreadId = String(threadId || '').trim()
         const normalizedMessageId = String(messageId || '').trim()
-        if (!normalizedThreadId || !normalizedMessageId) return false
-        const requestKey = `${normalizedThreadId}:${normalizedMessageId}`
-        const existing = this.pendingHistoryAnchors.get(requestKey)
-        if (existing) return existing
-        const navigation = (this.historyNavigationRevisions.get(normalizedThreadId) || 0) + 1
+        if (!normalizedThreadId || !normalizedMessageId || signal?.aborted) return false
+        // Only the current visit can share an anchor. In A → B → A, the first
+        // A may still be reading, but its result already lost ownership to B.
+        const previous = this.historyNavigationRevisions.get(normalizedThreadId) || 0
+        const existing = this.pendingHistoryAnchors.get(normalizedThreadId)
+        if (existing?.messageId === normalizedMessageId && existing.navigation === previous && existing.signal === signal) return existing.promise
+        const navigation = previous + 1
+        const isCurrent = () => !signal?.aborted && this.historyNavigationRevisions.get(normalizedThreadId) === navigation
         this.historyNavigationRevisions.set(normalizedThreadId, navigation)
         this.pendingLatestHistoryLoads.delete(normalizedThreadId)
+        this.pendingHistoryLoads.delete(normalizedThreadId)
         const promise = (async () => {
             const targetSessionId = this.state.snapshot.sessions
                 .find((session) => session.threads.some((thread) => thread.id === normalizedThreadId))?.id || null
@@ -665,6 +671,7 @@ export class AssistantStore {
                     // Route selection may still have a cached or in-flight detail hydration. Force
                     // that authoritative bootstrap to settle before applying the centered page.
                     await this.requestSessionHydration(targetSessionId, normalizedThreadId, 0, true)
+                    if (!isCurrent()) return false
                     const currentHistory = this.state.historyByThreadId[normalizedThreadId]
                     if (!currentHistory) return false
                     const result = await window.devscope.assistant.getHistoryAroundMessage({
@@ -673,7 +680,7 @@ export class AssistantStore {
                         turnLimit: 4
                     })
                     if (!result.success) throw new Error(result.error)
-                    if (this.historyNavigationRevisions.get(normalizedThreadId) !== navigation) return false
+                    if (!isCurrent()) return false
                     let applied = false
                     this.setState((current) => {
                         const latest = current.historyByThreadId[normalizedThreadId]
@@ -695,13 +702,13 @@ export class AssistantStore {
                 // A route-triggered connection can begin one final detail hydration immediately
                 // after selection. Verify that it did not replace the anchor, and repair once if it did.
                 await new Promise((resolve) => window.setTimeout(resolve, 180))
-                if (this.historyNavigationRevisions.get(normalizedThreadId) !== navigation) return false
+                if (!isCurrent()) return false
                 const anchoredHistory = this.state.historyByThreadId[normalizedThreadId]
                 const stillAnchored = Boolean(anchoredHistory?.messages.some((message) => message.id === normalizedMessageId)
                     || anchoredHistory?.activities.some((activity) => activity.kind === 'thread-message' && activity.id === normalizedMessageId))
                 return stillAnchored || await applyAnchor()
             } catch (error) {
-                if (this.historyNavigationRevisions.get(normalizedThreadId) !== navigation) return false
+                if (!isCurrent()) return false
                 const message = formatAssistantHistoryLoadError(error)
                 this.setState((current) => {
                     const latest = current.historyByThreadId[normalizedThreadId]
@@ -720,9 +727,9 @@ export class AssistantStore {
                 return false
             }
         })().finally(() => {
-            if (this.pendingHistoryAnchors.get(requestKey) === promise) this.pendingHistoryAnchors.delete(requestKey)
+            if (this.pendingHistoryAnchors.get(normalizedThreadId)?.promise === promise) this.pendingHistoryAnchors.delete(normalizedThreadId)
         })
-        this.pendingHistoryAnchors.set(requestKey, promise)
+        this.pendingHistoryAnchors.set(normalizedThreadId, { messageId: normalizedMessageId, navigation, signal, promise })
         return promise
     }
 

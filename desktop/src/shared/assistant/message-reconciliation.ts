@@ -267,6 +267,9 @@ export function findAssistantMessageReplayDuplicateIds(messages: readonly Replay
     }
     boundaries.sort(timeOrder)
     pending.sort(timeOrder)
+    // One projected reply cannot account for multiple distinct local replies.
+    // Resolve competing claims together so a second pass cannot consume more.
+    const owners = new Map<string, string | null>()
     for (const { message, at } of responses) {
         if (isCanonicalProjectedMessage(message) || !Number.isFinite(at)) continue
         const matches = index.get(replayKey(message, textIdentityById.get(message.id)))
@@ -277,14 +280,24 @@ export function findAssistantMessageReplayDuplicateIds(messages: readonly Replay
         for (const match of [matches[cursor], matches[cursor - 1]]) {
             if (!match || Math.abs(match.at - at) > ASSISTANT_REPLAY_WINDOW_MS) continue
             if (!areReplayTurnsCompatible(message, match.message)) continue
-            if (!!message.streaming !== !!match.message.streaming ||
-                (message.phase === 'commentary') !== (match.message.phase === 'commentary')) continue
+            if ((message.phase === 'commentary') !== (match.message.phase === 'commentary')) continue
             const first = Math.min(at, match.at)
             const last = Math.max(at, match.at)
             const pos = lowerBound(boundaries, first)
             const boundary = boundaries[pos]
             const before = pending[lowerBound(pending, first - USER_REPLAY_WINDOW_MS)]
             const unresolved = before && before.at <= last
+            if (!!message.streaming !== !!match.message.streaming) {
+                // On reconnect an inactive cache can hold the completed prefix of
+                // a stream with the exact same creation time. Coalesce that prefix
+                // before the next delta, without erasing a pending send's boundary.
+                if (!match.message.streaming || at !== match.at || unresolved) continue
+            }
+            // The cursor sits at the first or the last matching row for the
+            // timestamp. Both ends of a tie must refer to the same identity.
+            const firstTied = matches[lowerBound(matches, match.at)]
+            const lastTied = matches[lowerBound(matches, match.at + 1) - 1]
+            if (firstTied?.message.id !== lastTied?.message.id) continue
             // A remapped response can be the only evidence separating two
             // unresolved same-text prompts, even at an identical timestamp.
             if (unresolved && message.turnId !== match.message.turnId) continue
@@ -295,10 +308,12 @@ export function findAssistantMessageReplayDuplicateIds(messages: readonly Replay
                 if (!sameTurn || (boundaries[pos + 1]?.at ?? Infinity) <= last) continue
                 if (boundary.at !== first && boundary.at !== last && sentAt !== first && sentAt !== last) continue
             }
-            duplicateIds.push(message.id)
+            const key = match.message.id
+            owners.set(key, owners.has(key) ? null : message.id)
             break
         }
     }
+    for (const id of owners.values()) if (id) duplicateIds.push(id)
     return duplicateIds
 }
 

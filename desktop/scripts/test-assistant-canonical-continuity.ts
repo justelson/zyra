@@ -172,6 +172,17 @@ assertUserReplays(twoAnswers, twoAnswers, 'a same-turn response cannot hide an i
 // consume a separate user send on the next hydration.
 const localReply = { ...answer, id: 'assistant-message-reply', turnId: 'turn:b' }
 const storedReply = { ...sameTurnAnswer, turnId: localReply.turnId }
+const resumed = { ...storedReply, streaming: true, createdAt: localReply.createdAt }
+assertUserReplays([localReply, resumed], [resumed], 'a live stream replaces the exact inactive prefix on reconnect')
+for (const rows of [
+    [localReply, { ...resumed, createdAt: storedReply.createdAt }],
+    [localReply, { ...resumed, turnId: 'turn:c' }],
+    [localReply, { ...resumed, phase: 'commentary' as const }],
+    [localReply, { ...resumed, text: 'a different answer' }],
+    [{ ...localReply, streaming: true }, { ...resumed, streaming: false }],
+    [localA, localReply, resumed],
+    [localA, localReply, resumed, firstAck]
+]) assertUserReplays(rows, rows, 'an ambiguous stream cannot replace a completed answer')
 for (const [live, stored] of [
     [{ ...localReply, createdAt: firstAck.createdAt }, { ...storedReply, createdAt: secondAck.createdAt }],
     [localReply, { ...storedReply, createdAt: localA.createdAt }],
@@ -182,6 +193,20 @@ for (const [live, stored] of [
 ] as const) {
     const rows = [localA, live, stored, firstAck]
     assertUserReplays(rows, rows, 'a response replay cannot erase an intervening answer')
+}
+const otherReply = { ...localReply, id: 'assistant-message-different', turnId: 'turn:c' }
+for (const streaming of [false, true]) {
+    for (const turnId of [null, 'shared-turn:chat:source']) {
+        const contenders = [otherReply, localReply, { ...resumed, streaming, turnId }]
+        assertUserReplays(contenders, contenders, 'one canonical row cannot own two local responses')
+    }
+}
+for (const streaming of [false, true]) {
+    for (const ms of [199, 200, 201]) {
+        const firstStream = { ...resumed, streaming, createdAt: sent('stream', ms).createdAt }
+        const competing = [localReply, firstStream, { ...firstStream, id: 'another-stream' }]
+        assertUserReplays(competing, competing, 'a shared prefix cannot identify a stream or response')
+    }
 }
 const tiedReplies = [localA, localReply, { ...storedReply, id: 'another-final', turnId: 'turn:c' }, storedReply, firstAck]
 assertUserReplays(tiedReplies, tiedReplies, 'equal-time canonical replies are independent of page order')

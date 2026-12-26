@@ -73,7 +73,7 @@ try {
   const selected = ZyraSessionManager.open(selectedSource.getSessionFile(), sessions);
   assert.equal(selected.getSessionDir(), sessions);
   // The stored file directory resolves TEMP aliases (including Windows 8.3 names).
-  assert.equal(selected.getSessionFileDirectory(), realpathSync(selectedDirectory));
+  assert.equal(selected.getSessionFileDirectory(), realpathSync.native(selectedDirectory));
   selected.appendMessage(userMessage("continued selected path"));
   assert.equal(selected.getEntries().length, 2);
 

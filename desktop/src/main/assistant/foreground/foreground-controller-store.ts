@@ -81,6 +81,33 @@ export class SqlForegroundControllerStore implements ForegroundControllerStore {
         return parseRoute(json)
     }
 
+    // Only a validated active chat without pending work can skip recovery.
+    // Missing routes, voice sessions and pending operations take the usual path.
+    restoredChatIds(conversationIds: readonly string[]): Set<string> {
+        const ids = [...new Set(conversationIds)]
+        const restored = new Set<string>()
+        const batchSize = 128
+        for (let i = 0; i < ids.length; i += batchSize) {
+            const batch = ids.slice(i, i + batchSize)
+            const rows = this.db.exec(`
+                SELECT c.conversation_id, c.active_route_id, h.payload_json
+                FROM controller_foreground_conversations c
+                JOIN controller_foreground_route_heads h ON h.foreground_route_id = c.active_route_id
+                WHERE c.conversation_id IN (${batch.map(() => '?').join(', ')})
+                    AND NOT EXISTS (
+                        SELECT 1 FROM controller_canonical_message_operation_heads o
+                        WHERE o.foreground_route_id = c.active_route_id AND o.status IN ('intended', 'dispatched')
+                    )
+            `, batch)[0]
+            for (const [id, routeId, payload] of rows?.values || []) {
+                const route = parseRoute(payload)
+                if (route && route.conversation_id === id && route.foreground_route_id === routeId
+                    && route.status === 'active' && route.surface_mode === 'chat') restored.add(id)
+            }
+        }
+        return restored
+    }
+
     routeHistory(conversationId: string): ForegroundRoute[] {
         const result = this.db.exec(`
             SELECT payload_json

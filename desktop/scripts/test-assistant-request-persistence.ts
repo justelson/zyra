@@ -62,8 +62,44 @@ function checkMetadataWrites(db: Database, backend: string) {
     console.log(`${backend}: metadata replay, changed values and single session writes: ok`)
 }
 
+function checkStreamingReplay(db: Database, backend: string) {
+    const thread = createAssistantThread(at)
+    const snapshot = createDefaultAssistantSnapshot()
+    const session = createAssistantSessionRecord({ sessionId: 'replay-session', title: 'Replay', projectPath: null, createdAt: at, thread })
+    snapshot.sessions = [session]
+    const incoming = { id: 'assistant-message-zyra-message:assistant:123', role: 'assistant' as const,
+        text: 'same', turnId: 'turn', streaming: true, createdAt: at, updatedAt: at }
+    thread.messages = [
+        { ...incoming, id: 'assistant-message-pi-message:assistant:123', text: 'old alias' },
+        { ...incoming, id: 'assistant-message-local' },
+        { ...incoming, id: 'assistant-message-earlier', createdAt: '2026-10-01T18:00:00.000Z' },
+        { ...incoming, id: 'assistant-message-other', text: 'different' },
+        { ...incoming, id: 'assistant-message-user', role: 'user' }
+    ]
+    replaceAssistantSnapshot(db, snapshot)
+    thread.messages.push(incoming)
+    const exec = db.exec.bind(db)
+    const replayReads: string[][] = []
+    db.exec = (...args: Parameters<typeof exec>) => {
+        const result = exec(...args)
+        if (/FROM assistant_messages\b/i.test(args[0])) replayReads.push(result[0]?.columns ?? [])
+        return result
+    }
+    try {
+        persistAssistantEvent(db, {
+            eventId: 'delta', type: 'thread.message.assistant.delta', sequence: 1, occurredAt: at,
+            sessionId: session.id, threadId: thread.id, payload: { messageId: incoming.id }
+        }, snapshot)
+    } finally { db.exec = exec }
+    assert.deepEqual(exec('SELECT id FROM assistant_messages ORDER BY id')[0]!.values, [
+        ['assistant-message-earlier'], ['assistant-message-other'], ['assistant-message-user'], [incoming.id]
+    ], backend + ': only the historic alias and matching local replay are removed')
+    assert.deepEqual(replayReads, [['id', 'role', 'text', 'created_at']], backend + ': read only replay identity fields on a delta')
+}
+
 function checkPersistence(db: Database, backend: string) {
     initializeAssistantPersistenceSchema(db)
+    checkStreamingReplay(db, backend)
     checkMetadataWrites(db, backend)
     const thread = createAssistantThread(at)
     thread.id = 'request-thread'

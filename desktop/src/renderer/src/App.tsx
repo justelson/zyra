@@ -14,6 +14,7 @@ import { isQuickPreviewRoute } from '@shared/file-preview-route'
 import QuickOpenWindow from './pages/QuickOpenWindow'
 import TitleBar from './components/layout/TitleBar'
 import { isChatLaunch } from './components/ui/chat-launch'
+import { createPreloadedModule } from './lib/preloaded-module'
 import { AppRouteSkeleton } from './components/ui/AppRouteSkeleton'
 import { AppBootSplash, BootContentReady, DesktopBoot } from './components/ui/DesktopBoot'
 import { getUiScreen } from '@shared/ui-screens'
@@ -63,8 +64,7 @@ import {
 import { SettingsCategoryRedirect, SettingsRedirect } from './pages/settings/SettingsRedirect'
 import { usePluginOptIn } from './pages/plugins/usePluginsEnabled'
 
-const loadAssistantRoute = () => import('./pages/Assistant')
-const Assistant = lazy(loadAssistantRoute)
+const { preload: loadAssistantRoute, useModule: useAssistantRoute } = createPreloadedModule(() => import('./pages/Assistant'))
 const InstructorVoiceLab = lazy(() => import('./pages/assistant/InstructorVoiceLab'))
 const AssistantVoiceWidget = lazy(() => import('./pages/assistant/AssistantVoiceWidget').then(module => ({ default: module.AssistantVoiceWidget })))
 const PluginWorkspace = lazy(() => import('./pages/plugins/PluginWorkspace'))
@@ -133,14 +133,15 @@ function PluginsRoute({ children }: { children: ReactNode }) {
 
 function AssistantRoute() {
     const { settings } = useSettings()
+    const Assistant = useAssistantRoute()?.default
+    const shell = <AssistantRouteShell
+        sidebarCollapsed
+        sidebarWidth={0}
+        agentInboxEnabled={settings.assistantAgentInboxSidebarEnabled}
+    />
+    if (!Assistant) return shell
     return (
-        <Suspense fallback={(
-            <AssistantRouteShell
-                sidebarCollapsed
-                sidebarWidth={0}
-                agentInboxEnabled={settings.assistantAgentInboxSidebarEnabled}
-            />
-        )}>
+        <Suspense fallback={shell}>
             <Assistant />
             <BootContentReady />
         </Suspense>

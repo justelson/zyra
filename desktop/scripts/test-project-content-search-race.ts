@@ -8,7 +8,8 @@ import { mock } from 'bun:test'
 const real = { ...fs }
 const root = await real.mkdtemp(join(tmpdir(), 'zyra-content-swap-'))
 const outside = await real.mkdtemp(join(tmpdir(), 'zyra-outside-swap-'))
-const target = join(root, 'src', 'candidate.txt')
+// Search canonicalizes the root before open. Windows TEMP can use an 8.3 alias.
+const target = join(await real.realpath(root), 'src', 'candidate.txt')
 let swapped = false
 let reads = 0
 mock.module('node:fs/promises', () => ({ ...real, open: async (filename: any, ...args: any[]) => {

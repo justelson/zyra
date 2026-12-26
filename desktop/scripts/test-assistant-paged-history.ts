@@ -793,6 +793,12 @@ try {
         } finally { forwardDb.exec = read }
     }
     checkOffPage(128)
+    for (const invalid of ["phase = 'bad'", "phase = 'final_answer' || char(0)", 'streaming = 2', 'streaming = 9223372036854775807']) {
+        forwardDb.run(`UPDATE assistant_messages SET ${invalid} WHERE timeline_sequence = 0`)
+        assert.deepEqual(openLegacy().messages.map(row => row.text), ['Draft'], 'an unreadable older answer cannot hide a valid draft')
+        forwardDb.run('UPDATE assistant_messages SET phase = NULL, streaming = 0 WHERE timeline_sequence = 0')
+    }
+    checkOffPage(128)
     for (const bad of ["CAST(x'ff' AS TEXT)", "x'7172'", "char(65279) || 'Final'", "'Final' || char(0) || 'incomplete'"]) {
         forwardDb.run(`UPDATE assistant_messages SET text = ${bad} WHERE timeline_sequence = 0`)
         assert.deepEqual(openLegacy().messages.map(row => row.text), ['Draft'], 'unreadable or ambiguous aliases stay visible')

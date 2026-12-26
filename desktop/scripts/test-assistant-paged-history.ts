@@ -778,21 +778,75 @@ try {
     seedSeparatedAnswer(199, false)
     forwardDb.run("UPDATE assistant_messages SET text = ? WHERE timeline_sequence = 0", ['x'.repeat(1_000_001)])
     const read = forwardDb.exec.bind(forwardDb)
-    let largest = 0
-    forwardDb.exec = (...args: Parameters<typeof read>) => {
-        const result = read(...args)
-        for (const value of result[0]?.values.flat() ?? []) {
-            if (typeof value === 'string' || value instanceof Uint8Array) largest = Math.max(largest, value.length)
+    const checkOffPage = (maxBytes: number) => {
+        let largest = 0
+        forwardDb.exec = (...args: Parameters<typeof read>) => {
+            const result = read(...args)
+            for (const value of result[0]?.values.flat() ?? []) {
+                if (typeof value === 'string' || value instanceof Uint8Array) largest = Math.max(largest, value.length)
+            }
+            return result
         }
-        return result
+        try {
+            assert.deepEqual(openLegacy().messages, [], 'the answer still supersedes its draft')
+            assert.ok(largest <= maxBytes, 'alias checks must bound each transfer of the unseen answer')
+        } finally { forwardDb.exec = read }
     }
-    try {
-        assert.deepEqual(openLegacy().messages, [])
-        assert.ok(largest < 8192, 'alias checks must not transfer the unseen answer')
-    } finally { forwardDb.exec = read }
+    checkOffPage(128)
     for (const bad of ["CAST(x'ff' AS TEXT)", "x'7172'", "char(65279) || 'Final'", "'Final' || char(0) || 'incomplete'"]) {
         forwardDb.run(`UPDATE assistant_messages SET text = ${bad} WHERE timeline_sequence = 0`)
         assert.deepEqual(openLegacy().messages.map(row => row.text), ['Draft'], 'unreadable or ambiguous aliases stay visible')
+    }
+
+    // Verify at and just above the ordinary inline check, including UTF-8
+    // split across chunk and batch boundaries. Only the actual answer shows.
+    for (const text of ['é'.repeat(2048), 'é'.repeat(2048) + 'a', 'x'.repeat(65535) + '📌']) {
+        forwardDb.run('UPDATE assistant_messages SET text = ? WHERE timeline_sequence = 0', [text])
+        checkOffPage(4096)
+        assert.equal(walkLegacy(50).length, 200)
+    }
+    for (const tail of ["x'ff'", "x'f090'", "char(65279)", "char(0) || 'tail'"]) {
+        forwardDb.run('UPDATE assistant_messages SET text = CAST(? || ' + tail + ' AS TEXT) WHERE timeline_sequence = 0',
+            ['x'.repeat(4095) + 'é'])
+        assert.deepEqual(openLegacy().messages.map(row => row.text), ['Draft'], 'damaged or opaque long answers keep the draft')
+    }
+
+    // The first hidden draft is a valid continuation even when what follows
+    // cannot be encoded. Only the subsequent read should see the bad key.
+    for (const [invalid, answerLast] of [["CAST(x'ff' AS TEXT)", false], ["'cut' || char(0) || 'id'", true]] as const) {
+        seedSeparatedAnswer(159, false)
+        let after = forwardEdge.pageInfo.oldestCursor
+        if (answerLast) {
+            forwardDb.run('UPDATE assistant_messages SET timeline_sequence = 162 WHERE timeline_sequence = 0')
+            forwardDb.run(`INSERT INTO assistant_activities (id, thread_id, kind, tone, summary, timeline_sequence, created_at)
+                VALUES ('earliest', ?, 'command', 'info', 'start', 0, ?)`, [thread.id, at(1)])
+            after = readAssistantHistoryPage(forwardDb, { threadId: thread.id, before: openLegacy().pageInfo.oldestCursor, turnLimit: 50 }).pageInfo.oldestCursor
+        }
+        forwardDb.run(`INSERT INTO assistant_activities (id, thread_id, kind, tone, summary, timeline_sequence, created_at)
+            VALUES (${invalid}, ?, 'command', 'info', 'broken', 161, ?)`, [thread.id, at(1)])
+        const head = readAssistantHistoryPage(forwardDb, { threadId: thread.id, after })
+        assert.equal(ids(head).length, 160)
+        assert.ok(head.pageInfo.hasNewer && head.pageInfo.newestCursor)
+        assert.throws(() => readAssistantHistoryPage(forwardDb, { threadId: thread.id, after: head.pageInfo.newestCursor }),
+            /malformed or stale/)
+    }
+
+    // A long run needs bounded batches of primary-key probes, in both
+    // directions. Each true answer must remain available exactly once.
+    keepPrompts(0)
+    forwardDb.run(`WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i < 330)
+        INSERT INTO assistant_messages (id, thread_id, role, text, streaming, timeline_sequence, created_at, updated_at)
+        SELECT 'assistant-message-zyra-message:assistant:' || i, ?, 'assistant', 'Final', 0, i, ?, ? FROM n
+        UNION ALL SELECT 'assistant-message-pi-message:assistant:' || i, ?, 'assistant', 'Draft', 0, i+331, ?, ? FROM n`,
+        [thread.id, at(1), at(1), thread.id, at(1), at(1)])
+    for (const draftsFirst of [false, true]) {
+        if (draftsFirst) forwardDb.run('UPDATE assistant_messages SET timeline_sequence = 661 - timeline_sequence')
+        let queries = 0
+        forwardDb.exec = (...args: Parameters<typeof read>) => { queries++; return read(...args) }
+        try {
+            assert.deepEqual(walkLegacy(50), Array.from({ length: 331 }, (_, i) => 'assistant-message-zyra-message:assistant:' + i).sort())
+            assert.ok(queries < 200, 'hidden aliases should not need one query per row')
+        } finally { forwardDb.exec = read }
     }
 
     // An initial window can itself contain only hidden aliases. Follow

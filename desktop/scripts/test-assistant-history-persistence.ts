@@ -303,11 +303,15 @@ initializeAssistantPersistenceSchema(catalog)
 replaceAssistantSnapshot(catalog, snapshot)
 const exec = catalog.exec.bind(catalog)
 let metaReads = 0
-const titleReads: number[] = []
+const titleReads: { binds: number; rows: number }[] = []
 catalog.exec = (...args: Parameters<typeof exec>) => {
     const result = exec(...args)
     if (/\bFROM assistant_meta\b/i.test(args[0])) metaReads++
-    if (/assistant_messages\.text/i.test(args[0])) titleReads.push(result[0]?.values.length ?? 0)
+    if (/assistant_messages\.text/i.test(args[0])) {
+        const rows = result[0]?.values ?? []
+        assert.ok(rows.every(row => row[0] !== session.id), 'skip prompts from the named session')
+        titleReads.push({ binds: Array.isArray(args[1]) ? args[1].length : 0, rows: rows.length })
+    }
     return result
 }
 const named = readAssistantPersistenceRecord(catalog).snapshot
@@ -345,10 +349,20 @@ assert.deepEqual(recovered.forkOrigin, origin)
 assert.deepEqual(recovered.workContext, work)
 assert.equal(mixed.playground.rootPath, 'saved-root')
 assert.equal(mixed.sessions.find(row => row.id === session.id)?.workContext, undefined)
-assert.deepEqual(titleReads, [4], 'only the default-titled session loads its prompts')
+assert.deepEqual(titleReads, [{ binds: 1, rows: 4 }], 'only the default-titled session loads its prompts')
 
 // Legacy databases can contain more default titles than a portable bind list.
-for (let i = 2; i <= 501; i++) {
+// The drafts share a timestamp, so draft-1 sorts last by descending ID.
+const tailThread = {
+    ...thread, id: 'tail-thread', providerThreadId: null, activities: [],
+    messageCount: 1, messages: [{ ...oldMessage, id: 'tail-message' }]
+}
+const tail = {
+    ...session, id: 'draft-1', title: 'New Chat', updatedAt: createdAt,
+    activeThreadId: tailThread.id, threads: [tailThread], threadIds: [tailThread.id]
+}
+replaceAssistantSnapshot(catalog, { ...snapshot, sessions: [session, legacy, tail] })
+for (let i = 3; i <= 501; i++) {
     catalog.run('INSERT INTO assistant_sessions (id,title,project_path,archived,created_at,updated_at) VALUES (?,?,?,0,?,?)',
         ['draft-' + i, i % 2 ? 'New Chat' : 'New Session', session.projectPath!, createdAt, createdAt])
     if (i === 500 || i === 501) {
@@ -357,7 +371,11 @@ for (let i = 2; i <= 501; i++) {
         assert.equal(large.sessions.length, i + 1)
         assert.equal(large.sessions.find(row => row.id === legacyId)?.title, 'First valid prompt')
         assert.equal(large.sessions.find(row => row.id === session.id)?.title, session.title)
-        assert.deepEqual(titleReads, [i === 500 ? 4 : 5], 'a single fallback read replaces an oversized bind list')
+        assert.equal(large.sessions.at(-1)?.id, tail.id)
+        assert.equal(large.sessions.at(-1)?.title, oldMessage.text)
+        assert.deepEqual(titleReads, i === 500
+            ? [{ binds: 500, rows: 5 }]
+            : [{ binds: 500, rows: 4 }, { binds: 1, rows: 1 }], 'bind at most 500 default session IDs per query')
     }
 }
 catalog.close()

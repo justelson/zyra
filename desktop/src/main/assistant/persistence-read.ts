@@ -348,24 +348,26 @@ function readAssistantMeta(db: SqlDatabase): SnapshotMeta {
 function readTitlePrompts(db: SqlDatabase, sessions: AssistantSession[]): Map<string, string> {
     const titles = new Map<string, string>()
     const ids = sessions.filter(session => isDefaultSessionTitle(session.title)).map(session => session.id)
-    if (!ids.length) return titles
-    // Keep one query for large legacy catalogs without exceeding SQLite's bind limit.
-    const filter = ids.length <= 500 ? ids : []
-    const firstUserMessageRows = db.exec(`
-        SELECT assistant_threads.session_id, assistant_messages.text
-        FROM assistant_messages
-        INNER JOIN assistant_threads ON assistant_threads.id = assistant_messages.thread_id
-        WHERE assistant_messages.role = 'user'
-        ${filter.length ? `AND assistant_threads.session_id IN (${filter.map(() => '?').join(',')})` : ''}
-        ORDER BY assistant_threads.session_id ASC, assistant_messages.created_at ASC, assistant_messages.id ASC
-    `, filter)[0]?.values || []
+    // Stay below SQLite's bind limit without loading prompts for named sessions.
+    const batchSize = 500
+    for (let start = 0; start < ids.length; start += batchSize) {
+        const batch = ids.slice(start, start + batchSize)
+        const rows = db.exec(`
+            SELECT assistant_threads.session_id, assistant_messages.text
+            FROM assistant_messages
+            INNER JOIN assistant_threads ON assistant_threads.id = assistant_messages.thread_id
+            WHERE assistant_messages.role = 'user'
+              AND assistant_threads.session_id IN (${batch.map(() => '?').join(',')})
+            ORDER BY assistant_threads.session_id ASC, assistant_messages.created_at ASC, assistant_messages.id ASC
+        `, batch)[0]?.values || []
 
-    for (const row of firstUserMessageRows) {
-        const sessionId = String(row[0] || '')
-        if (!sessionId || titles.has(sessionId)) continue
-        const messageText = String(row[1] || '').trim()
-        if (!messageText) continue
-        titles.set(sessionId, messageText)
+        for (const row of rows) {
+            const sessionId = String(row[0] || '')
+            if (!sessionId || titles.has(sessionId)) continue
+            const messageText = String(row[1] || '').trim()
+            if (!messageText) continue
+            titles.set(sessionId, messageText)
+        }
     }
     return titles
 }

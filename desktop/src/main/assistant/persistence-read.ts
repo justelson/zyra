@@ -618,6 +618,9 @@ function pruneOrphanedAssistantThreadRows(db: SqlDatabase): void {
             db.run(`DELETE FROM ${table} WHERE thread_id NOT IN (SELECT id FROM assistant_threads)`)
         }
         db.run('DELETE FROM assistant_threads WHERE session_id NOT IN (SELECT id FROM assistant_sessions)')
+        // Only removed threads can have newly orphaned children on legacy stores
+        // without cascading foreign keys. Read the connection-local count immediately.
+        if (db.exec('SELECT changes()')[0]?.values?.[0]?.[0] === 0) return
         for (const table of childTables) {
             db.run(`DELETE FROM ${table} WHERE thread_id NOT IN (SELECT id FROM assistant_threads)`)
         }

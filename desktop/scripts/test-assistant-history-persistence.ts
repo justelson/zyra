@@ -297,6 +297,37 @@ assert.equal(readAssistantPersistenceRecord(db).snapshot.sessions[0].threads[0].
 
 db.close()
 
+// A healthy catalog scans each child table once. Preserve the second pass for
+// legacy stores where removing an orphan thread does not cascade to its children.
+for (const foreignKeys of ['OFF', 'ON']) {
+    const legacyDb = new SQL.Database()
+    initializeAssistantPersistenceSchema(legacyDb)
+    replaceAssistantSnapshot(legacyDb, snapshot)
+    const run = legacyDb.run.bind(legacyDb)
+    const scans: string[] = []
+    legacyDb.run = (...args: Parameters<typeof run>) => {
+        const child = /DELETE FROM (assistant_\w+) WHERE thread_id NOT IN/i.exec(args[0])?.[1]
+        if (child) scans.push(child)
+        return run(...args)
+    }
+    readAssistantPersistenceRecord(legacyDb)
+    assert.equal(scans.length, 6, 'skip duplicate child sweeps when no thread was pruned')
+    assert.equal(new Set(scans).size, 6)
+    legacyDb.run('PRAGMA foreign_keys = OFF')
+    legacyDb.run(`
+        INSERT INTO assistant_threads (id, session_id, model, message_count, runtime_mode, interaction_mode, state, created_at, updated_at)
+        SELECT 'dangling', 'missing-session', model, 1, runtime_mode, interaction_mode, state, created_at, updated_at FROM assistant_threads LIMIT 1;
+        INSERT INTO assistant_messages (id, thread_id, role, text, streaming, created_at, updated_at) VALUES
+            ('orphan-child', 'dangling', 'user', 'text', 0, 'a', 'a'),
+            ('direct-orphan', 'missing-thread', 'user', 'text', 0, 'b', 'b');
+    `)
+    legacyDb.run('PRAGMA foreign_keys = ' + foreignKeys)
+    readAssistantPersistenceRecord(legacyDb)
+    assert.deepEqual(legacyDb.exec('SELECT id FROM assistant_threads')[0]?.values, [[thread.id]])
+    assert.deepEqual(legacyDb.exec('SELECT id FROM assistant_messages ORDER BY created_at')[0]?.values, [[oldMessage.id], [currentMessage.id]])
+    legacyDb.close()
+}
+
 // Snapshot recovery should not pull every prompt into JS just to keep a saved title.
 const catalog = new SQL.Database()
 initializeAssistantPersistenceSchema(catalog)

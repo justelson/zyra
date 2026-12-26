@@ -474,23 +474,16 @@ function deleteAssistantThreadRowsById(db: SqlDatabase, tableName: string, threa
 
 function readAssistantMessageReplayDuplicateIds(db: SqlDatabase, threadId: string): string[] {
     const rows = db.exec(`
-        SELECT id, role, text, turn_id, streaming, timeline_sequence, created_at, updated_at, provider_item_id, modality, phase
+        SELECT id, role, text, created_at
         FROM assistant_messages
         WHERE thread_id = ?
         ORDER BY created_at ASC, COALESCE(timeline_sequence, -1) ASC, id ASC
     `, [threadId])[0]?.values || []
-    const messages: AssistantMessage[] = rows.map((row) => ({
+    const messages = rows.map((row) => ({
         id: String(row[0] || ''),
         role: String(row[1] || 'assistant') as AssistantMessage['role'],
         text: String(row[2] || ''),
-        turnId: row[3] == null ? null : String(row[3]),
-        streaming: Number(row[4]) === 1,
-        timelineSequence: typeof row[5] === 'number' ? row[5] : undefined,
-        createdAt: String(row[6] || ''),
-        updatedAt: String(row[7] || ''),
-        providerItemId: row[8] == null ? undefined : String(row[8]),
-        modality: (row[9] == null ? undefined : String(row[9])) as AssistantMessage['modality'],
-        phase: row[10] === 'final_answer' || row[10] === 'commentary' ? row[10] : undefined
+        createdAt: String(row[3] || '')
     }))
     return findAssistantMessageReplayDuplicateIds(messages)
 }

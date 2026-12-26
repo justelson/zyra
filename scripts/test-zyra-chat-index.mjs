@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { CanonicalChatCatalog } from "../src/agent-server/catalog.mjs";
 import { CanonicalChatIndex } from "../src/agent-server/chat-index.mjs";
+import { readSavedComposerConfiguration } from "../src/agent-server/composer-configuration.mjs";
 import { MAX_EAGER_HISTORY_TOOL_RESULT_BYTES, historyQuestionCallIds, projectLoadedHistoryEntries } from "../src/agent-server/history-bodies.mjs";
 import { getProjectSessionsDir } from "../src/project-paths.mjs";
 
@@ -120,6 +121,7 @@ try {
   await checkSessionReplacement();
   await checkCheckpointIsolation();
   await checkAppendBoundaries();
+  await checkSettingsRewrite();
 
   const catalog = new CanonicalChatCatalog({ stateDirectory });
   catalog.registerProject(project);
@@ -391,4 +393,51 @@ async function checkAppendBoundaries() {
     await fresh.closeModelBackfill();
   }
   await index.closeModelBackfill();
+}
+
+async function checkSettingsRewrite() {
+  const project = path.join(root, 'settings-project');
+  const directory = getProjectSessionsDir(project);
+  const file = path.join(directory, 'settings.jsonl');
+  const options = { stateDirectory: path.join(root, 'settings-state') };
+  const saved = { model: 'openai-codex/fixture', thinking: 'high', runtimeMode: 'full-access', codexServiceTier: 'priority' };
+  const changed = { ...saved, runtimeMode: 'approval-required' };
+  const setting = data => JSON.stringify({ type: 'custom', customType: 'zyra.chat-config.v1', data });
+  const message = text => JSON.stringify({ type: 'message', id: 'other', message: { role: 'assistant', content: text } });
+  const header = JSON.stringify({ type: 'session', id: 'settings', cwd: project });
+  const padded = message('x'.repeat(setting(changed).length - message('').length));
+  mkdirSync(directory, { recursive: true });
+  for (const mode of ['small', 'middle', 'cold-restore']) {
+    const gap = mode === 'middle' ? [message('x'.repeat(48 * 1024))] : [];
+    const transcript = row => [header, ...gap, setting(saved), row, ...gap].join('\n') + '\n';
+    const tool = JSON.stringify({ type: 'message', id: 'tool', message: {
+      role: 'toolResult', toolName: 'read', toolCallId: 'call', content: 'x'.repeat(48 * 1024)
+    } });
+    const before = transcript(mode === 'cold-restore' ? tool : padded);
+    const fill = 'y'.repeat(tool.length - setting(changed).length - message('').length - 1);
+    // A stale range would hide the new setting inside what used to be a tool output.
+    const after = transcript(mode === 'cold-restore' ? message(fill) + '\n' + setting(changed) : setting(changed));
+    assert.equal(before.length, after.length);
+    writeFileSync(file, before);
+    const stamp = new Date('2025-01-01T00:00:00Z');
+    utimesSync(file, stamp, stamp);
+    let index = new CanonicalChatIndex(options);
+    await index.listProjects([project]);
+    const read = () => readSavedComposerConfiguration(file, index.record.chats.settings);
+    assert.deepEqual(await read(), saved);
+    if (mode === 'cold-restore') {
+      assert.ok(index.record.chats.settings.deferredToolResults[0].bodyBytes > 16 * 1024);
+      await index.closeModelBackfill();
+      writeFileSync(file + '.new', after);
+      utimesSync(file + '.new', stamp, stamp);
+      renameSync(file + '.new', file);
+      index = new CanonicalChatIndex(options);
+      index.record.chats.settings.indexedAt = new Date(statSync(file).ctimeMs + 100).toISOString();
+    } else {
+      writeFileSync(file, after + message('new reply') + '\n');
+      index.history('settings', { limit: 1 });
+    }
+    assert.deepEqual(await read(), changed, mode + ' rewrite must invalidate a retained hint');
+    await index.closeModelBackfill();
+  }
 }

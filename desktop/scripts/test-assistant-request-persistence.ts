@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { checkNativeForkSearch } from './test-assistant-native-fork-search'
 import initSqlJs from 'sql.js/dist/sql-asm.js'
 import type { Database } from 'sql.js/dist/sql-asm.js'
 import type { AssistantDomainEvent, AssistantPendingApproval, AssistantPendingUserInput } from '../src/shared/assistant/contracts'
@@ -397,3 +398,4 @@ const SQL = await initSqlJs()
 for (const [backend, db] of [['sql.js', new SQL.Database()], ['native SQLite', await openNativeAssistantDatabase(':memory:')]] as const) {
     try { checkPersistence(db, backend) } finally { db.close() }
 }
+await checkNativeForkSearch()

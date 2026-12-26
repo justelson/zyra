@@ -11,7 +11,7 @@ import { persistAssistantEvent, replaceAssistantSnapshot, upsertAssistantCanonic
 import { readAssistantActivity, readAssistantHistoryAroundMessage, readAssistantHistoryPage, readAssistantReviewIndex, readAssistantTurnDetail } from '../src/main/assistant/persistence-history'
 import { readAssistantSnapshot, readAssistantTimelineProjectionRows } from '../src/main/assistant/persistence-read'
 import { searchAssistantChatsFallback } from '../src/main/assistant/assistant-search-index'
-import { openNativeAssistantDatabase } from '../src/main/assistant/native-sqlite-adapter'
+// Native SQLite and the FTS worker are covered by test-assistant-native-fork-search.
 
 const noop = () => undefined
 mock.module('electron-log', () => ({ default: { info: noop, warn: noop, error: noop, debug: noop } }))
@@ -176,7 +176,15 @@ function checkRepair(db: Database, otherFirst: boolean) {
         ? snapshot(other.session, existing, imported.session)
         : snapshot(imported.session, existing, other.session)
     replaceAssistantSnapshot(db, before)
-    const after = patch(db, before, target, {
+    // A stale or mismatched merge cannot move or discard an unrelated fork.
+    const rejected = patch(db, before, other, {
+        duplicateSessionId: imported.session.id, duplicateThreadId: imported.thread.id
+    }, 'session.merged')
+    assert.equal(rejected.sessions.length, 3)
+    assert.equal(readAssistantSnapshot(db).sessions.length, 3)
+    checkChat(db, imported)
+    checkChat(db, other)
+    const after = patch(db, rejected, target, {
         duplicateSessionId: imported.session.id, duplicateThreadId: imported.thread.id
     }, 'session.merged')
     assert.equal(after.sessions.length, 2)
@@ -186,16 +194,14 @@ function checkRepair(db: Database, otherFirst: boolean) {
 }
 
 const SQL = await initSqlJs()
-for (const open of [() => new SQL.Database(), () => openNativeAssistantDatabase(':memory:')]) {
-    const db = await open()
-    try {
-        initializeAssistantPersistenceSchema(db)
-        await exercise(db, chat('source'), chat('fork'))
-        await exercise(db, chat('fork'), chat('source'))
-        checkRepair(db, true)
-        checkRepair(db, false)
-    } finally {
-        db.close()
-    }
+const db = new SQL.Database()
+try {
+    initializeAssistantPersistenceSchema(db)
+    await exercise(db, chat('source'), chat('fork'))
+    await exercise(db, chat('fork'), chat('source'))
+    checkRepair(db, true)
+    checkRepair(db, false)
+} finally {
+    db.close()
 }
 console.log('Forked chat IDs, search, history, deferred tools, snapshots and isolated updates: ok')

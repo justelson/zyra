@@ -90,6 +90,17 @@ export function persistAssistantEvent(db: SqlDatabase, event: AssistantDomainEve
                 const duplicateSessionId = String(event.payload['duplicateSessionId'] || '')
                 const duplicateThreadId = String(event.payload['duplicateThreadId'] || '')
                 if (duplicateSessionId === session.id || duplicateThreadId === thread.thread.id) break
+                // The projector leaves a rejected duplicate in the snapshot.
+                // Also verify the stored owner before moving rows or deleting
+                // a session, including when this event is replayed out of date.
+                if (!thread.thread.providerThreadId || thread.sessionId !== session.id
+                    || event.payload['sessionId'] !== session.id || event.payload['threadId'] !== thread.thread.id
+                    || snapshot.sessions.some(row => row.id === duplicateSessionId)) break
+                const confirmed = db.exec(`SELECT 1 FROM assistant_threads
+                    WHERE id = ? AND session_id = ? AND provider_thread_id = ?
+                      AND NOT EXISTS (SELECT 1 FROM assistant_threads WHERE session_id = ? AND id <> ?)`,
+                [duplicateThreadId, duplicateSessionId, thread.thread.providerThreadId, duplicateSessionId, duplicateThreadId])
+                if (!confirmed.length) break
                 let fleet: FleetSnapshot | null = null
                 for (const candidate of [readFleetSnapshot(db, thread.thread.id), snapshot.fleetByThreadId[thread.thread.id], readFleetSnapshot(db, duplicateThreadId)]) {
                     if (!candidate) continue

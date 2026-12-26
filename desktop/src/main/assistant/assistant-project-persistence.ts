@@ -2,7 +2,7 @@ import { canonicalFolderKey as canonicalAssistantFolderKey } from '../canonical-
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, statSync } from 'node:fs'
 import { basename, join, normalize, resolve, sep } from 'node:path'
-import type { Database as SqlDatabase, SqlValue } from 'sql.js/dist/sql-asm.js'
+import type { Database as SqlDatabase, SqlValue, Statement as SqlStatement } from 'sql.js/dist/sql-asm.js'
 import type {
     AssistantChatScope,
     AssistantAssociateProjectFolderInput,
@@ -175,6 +175,29 @@ export function initializeAssistantProjectSchema(db: SqlDatabase): void {
     `)
 }
 
+type MigrationInsert = (sql: string, values: string[]) => void
+
+function runProjectMigrationTransaction(db: SqlDatabase, work: (insert: MigrationInsert) => void): void {
+    runTransaction(db, () => {
+        // Reuse the four statements, never their results. Even a duplicate path
+        // can fire an insert trigger or require a different per-session scope.
+        const statements = new Map<string, SqlStatement>()
+        const insert: MigrationInsert = (sql, values) => {
+            let statement = statements.get(sql)
+            if (!statement) {
+                statement = db.prepare(sql)
+                statements.set(sql, statement)
+            }
+            statement.run(values)
+        }
+        try {
+            work(insert)
+        } finally {
+            for (const statement of statements.values()) statement.free()
+        }
+    })
+}
+
 export function migrateLegacyAssistantProjects(
     db: SqlDatabase,
     options: {
@@ -203,7 +226,7 @@ export function migrateLegacyAssistantProjects(
     let clearedInternalSessionCount = 0
     const projectHomePaths = new Set<string>()
 
-    runTransaction(db, () => {
+    runProjectMigrationTransaction(db, (insert) => {
         for (const row of sessionRows) {
             const sessionId = sqlString(row[0])
             const displayPath = normalize(resolve(sqlString(row[1])))
@@ -233,17 +256,17 @@ export function migrateLegacyAssistantProjects(
             const label = projectName(displayPath)
             projectHomePaths.add(homePath)
 
-            db.run(`
+            insert(`
                 INSERT OR IGNORE INTO assistant_projects (
                     id, name, home_path, archived, revision, created_at, updated_at
                 ) VALUES (?, ?, ?, 0, 1, ?, ?)
             `, [projectId, label, homePath, occurredAt, occurredAt])
-            db.run(`
+            insert(`
                 INSERT OR IGNORE INTO assistant_folders (
                     id, canonical_path, display_path, created_at, updated_at
                 ) VALUES (?, ?, ?, ?, ?)
             `, [folderId, canonicalPath, displayPath, occurredAt, occurredAt])
-            db.run(`
+            insert(`
                 INSERT OR IGNORE INTO assistant_project_folders (
                     association_id, project_id, folder_id, label, access, created_at, updated_at
                 ) VALUES (?, ?, ?, ?, 'read-write', ?, ?)
@@ -266,7 +289,7 @@ export function migrateLegacyAssistantProjects(
                 }
             ]
             const before = db.exec('SELECT session_id FROM assistant_chat_scopes WHERE session_id = ?', [sessionId])[0]?.values?.[0]
-            db.run(`
+            insert(`
                 INSERT OR IGNORE INTO assistant_chat_scopes (
                     session_id, project_id, revision, working_root_path, roots_json, created_at, updated_at
                 ) VALUES (?, ?, 1, ?, ?, ?, ?)
@@ -332,7 +355,7 @@ export function ensureLegacyAssistantProjectForFolder(
         `, [projectId, occurredAt, canonicalPath])
     })
     mkdirSync(homePath, { recursive: true })
-    const project = readAssistantProjectCatalog(db).projects.find((entry) => entry.id === projectId)
+    const project = readProject(db, projectId)
     if (!project) throw new Error('Migrated Project could not be read back.')
     return project
 }
@@ -399,7 +422,7 @@ export function upsertAssistantChatScope(db: SqlDatabase, sessionId: string, sco
     ])
 }
 
-function readProjectFolders(db: SqlDatabase): Map<string, AssistantProjectFolder[]> {
+function readProjectFolders(db: SqlDatabase, onlyProjectId?: string): Map<string, AssistantProjectFolder[]> {
     const byProject = new Map<string, AssistantProjectFolder[]>()
     const rows = db.exec(`
         SELECT
@@ -413,8 +436,9 @@ function readProjectFolders(db: SqlDatabase): Map<string, AssistantProjectFolder
             project_folders.updated_at
         FROM assistant_project_folders AS project_folders
         INNER JOIN assistant_folders AS folders ON folders.id = project_folders.folder_id
+        ${onlyProjectId === undefined ? '' : 'WHERE project_folders.project_id = ?'}
         ORDER BY project_folders.created_at ASC, project_folders.association_id ASC
-    `)[0]?.values || []
+    `, onlyProjectId === undefined ? [] : [onlyProjectId])[0]?.values || []
     for (const row of rows) {
         const projectId = sqlString(row[2])
         const path = sqlString(row[3])
@@ -436,15 +460,16 @@ function readProjectFolders(db: SqlDatabase): Map<string, AssistantProjectFolder
     return byProject
 }
 
-export function readAssistantProjectCatalog(db: SqlDatabase): AssistantProjectCatalog {
+function readProjects(db: SqlDatabase, onlyProjectId?: string): AssistantProject[] {
     initializeAssistantProjectSchema(db)
-    const foldersByProject = readProjectFolders(db)
+    const foldersByProject = readProjectFolders(db, onlyProjectId)
     const projectRows = db.exec(`
         SELECT id, name, home_path, archived, revision, created_at, updated_at
         FROM assistant_projects
+        ${onlyProjectId === undefined ? '' : 'WHERE id = ?'}
         ORDER BY archived ASC, updated_at DESC, id DESC
-    `)[0]?.values || []
-    const projects: AssistantProject[] = projectRows.map((row) => ({
+    `, onlyProjectId === undefined ? [] : [onlyProjectId])[0]?.values || []
+    return projectRows.map((row) => ({
         id: sqlString(row[0]),
         name: sqlString(row[1]) || 'Project',
         homePath: sqlString(row[2]),
@@ -454,12 +479,20 @@ export function readAssistantProjectCatalog(db: SqlDatabase): AssistantProjectCa
         createdAt: sqlString(row[5]),
         updatedAt: sqlString(row[6])
     }))
+}
+
+function readProject(db: SqlDatabase, projectId: string): AssistantProject | undefined {
+    if (typeof projectId !== 'string') return undefined
+    return readProjects(db, projectId).find(project => project.id === projectId)
+}
+
+function readProjectCandidates(db: SqlDatabase): AssistantProjectMigrationCandidate[] {
     const candidateRows = db.exec(`
         SELECT id, display_path, suggested_name, status, project_id, detected_at, updated_at
         FROM assistant_project_candidates
         ORDER BY status ASC, updated_at DESC, id DESC
     `)[0]?.values || []
-    const candidates: AssistantProjectMigrationCandidate[] = candidateRows.map((row) => ({
+    return candidateRows.map((row) => ({
         id: sqlString(row[0]),
         path: sqlString(row[1]),
         suggestedName: sqlString(row[2]) || projectName(sqlString(row[1])),
@@ -468,6 +501,11 @@ export function readAssistantProjectCatalog(db: SqlDatabase): AssistantProjectCa
         detectedAt: sqlString(row[5]),
         updatedAt: sqlString(row[6])
     }))
+}
+
+export function readAssistantProjectCatalog(db: SqlDatabase): AssistantProjectCatalog {
+    const projects = readProjects(db)
+    const candidates = readProjectCandidates(db)
     const migrationVersionValue = db.exec("SELECT value FROM assistant_meta WHERE key = 'projectMigrationVersion'")[0]?.values?.[0]?.[0]
     return {
         supportsFolderReplacement: true,
@@ -527,7 +565,7 @@ export function detectAssistantProjectCandidates(
             `, [candidate.id, canonicalPath, candidate.path, candidate.suggestedName, occurredAt, occurredAt])
         }
     })
-    return readAssistantProjectCatalog(db).candidates.filter((candidate) => candidate.status === 'pending')
+    return readProjectCandidates(db).filter((candidate) => candidate.status === 'pending')
 }
 
 export function findAssistantProjectByFolderPath(db: SqlDatabase, folderPath: string): AssistantProject | null {
@@ -543,7 +581,7 @@ export function findAssistantProjectByFolderPath(db: SqlDatabase, folderPath: st
     `, [canonicalPath])[0]?.values?.[0]
     const projectId = sqlString(row?.[0])
     return projectId
-        ? readAssistantProjectCatalog(db).projects.find((project) => project.id === projectId) || null
+        ? readProject(db, projectId) || null
         : null
 }
 
@@ -649,7 +687,7 @@ export function createAssistantProject(
         }
     })
     mkdirSync(homePath, { recursive: true })
-    const project = readAssistantProjectCatalog(db).projects.find((entry) => entry.id === projectId)
+    const project = readProject(db, projectId)
     if (!project) throw new Error('Created Project could not be read back.')
     return project
 }
@@ -660,8 +698,8 @@ export function associateAssistantProjectFolder(
     now?: () => Date
 ): AssistantProject {
     initializeAssistantProjectSchema(db)
-    const project = readAssistantProjectCatalog(db).projects.find((entry) => entry.id === input.projectId && !entry.archived)
-    if (!project) throw new Error('Project not found or archived.')
+    const project = readProject(db, input.projectId)
+    if (!project || project.archived) throw new Error('Project not found or archived.')
     const requestedPath = String(input.path || '').trim()
     if (!requestedPath) throw new Error('Folder path is required.')
     const displayPath = normalize(resolve(requestedPath))
@@ -707,7 +745,7 @@ export function associateAssistantProjectFolder(
             WHERE canonical_path = ? AND status = 'pending'
         `, [project.id, occurredAt, canonicalPath])
     })
-    return readAssistantProjectCatalog(db).projects.find((entry) => entry.id === project.id) || project
+    return readProject(db, project.id) || project
 }
 
 export function removeAssistantProjectFolder(
@@ -716,7 +754,7 @@ export function removeAssistantProjectFolder(
     now?: () => Date
 ): AssistantProject {
     initializeAssistantProjectSchema(db)
-    const project = readAssistantProjectCatalog(db).projects.find((entry) => entry.id === input.projectId)
+    const project = readProject(db, input.projectId)
     if (!project) throw new Error('Project not found.')
     const existing = project.folders.find((folder) => folder.folderId === input.folderId)
     if (!existing) return project
@@ -725,7 +763,7 @@ export function removeAssistantProjectFolder(
         db.run('DELETE FROM assistant_project_folders WHERE project_id = ? AND folder_id = ?', [project.id, input.folderId])
         db.run('UPDATE assistant_projects SET revision = revision + 1, updated_at = ? WHERE id = ?', [occurredAt, project.id])
     })
-    return readAssistantProjectCatalog(db).projects.find((entry) => entry.id === project.id) || project
+    return readProject(db, project.id) || project
 }
 
 export function dismissAssistantProjectCandidate(
@@ -748,7 +786,7 @@ export function updateAssistantProject(
     now?: () => Date
 ): AssistantProject {
     initializeAssistantProjectSchema(db)
-    const project = readAssistantProjectCatalog(db).projects.find((entry) => entry.id === input.projectId)
+    const project = readProject(db, input.projectId)
     if (!project) throw new Error('Project not found.')
     const name = input.name === undefined
         ? project.name
@@ -761,7 +799,7 @@ export function updateAssistantProject(
         SET name = ?, archived = ?, updated_at = ?
         WHERE id = ?
     `, [name, archived ? 1 : 0, occurredAt, project.id])
-    return readAssistantProjectCatalog(db).projects.find((entry) => entry.id === project.id) || project
+    return readProject(db, project.id) || project
 }
 
 export function createAssistantChatScopeForProject(
@@ -770,8 +808,8 @@ export function createAssistantChatScopeForProject(
     requestedWorkingRoot?: string | null,
     now?: () => Date
 ): AssistantChatScope {
-    const project = readAssistantProjectCatalog(db).projects.find((entry) => entry.id === projectId && !entry.archived)
-    if (!project) throw new Error('Project not found or archived.')
+    const project = readProject(db, projectId)
+    if (!project || project.archived) throw new Error('Project not found or archived.')
     const roots: AssistantChatScopeRoot[] = [
         {
             id: `home:${project.id}`,

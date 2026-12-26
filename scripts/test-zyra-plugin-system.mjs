@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { chmod, mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -19,7 +19,7 @@ import {
   normalizeZyraPluginState,
 } from '../src/plugins/plugin-state.mjs'
 
-const fixture = await mkdtemp(path.join(os.tmpdir(), 'zyra-plugin-system-'))
+const fixture = await mkdtemp(path.join(realpathSync.native(os.tmpdir()), 'zyra-plugin-system-'))
 const marketplaceRoot = path.join(fixture, 'marketplace')
 const pluginRoot = path.join(marketplaceRoot, 'plugins', 'release-helper')
 const devRoot = path.join(fixture, 'Zyra-dev', 'assistant', 'plugins')

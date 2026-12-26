@@ -1,5 +1,6 @@
 // Loaded only by the isolated bridge fixture, after its network guard.
 import assert from 'node:assert/strict';
+import { channel } from 'node:diagnostics_channel';
 import { appendFileSync } from 'node:fs';
 
 const log = process.env.ZYRA_TEST_FIRST_TEXT_LOG;
@@ -8,6 +9,22 @@ const record = data => appendFileSync(log, JSON.stringify({ at: performance.time
 const blocked = globalThis.fetch;
 globalThis.fetch = async (url, options) => /\/wham\/(usage|rate-limit-reset-credits)(\?|$)/.test(String(url?.url ?? url))
   ? Response.json({}) : blocked(url, options);
+
+const replay = process.env.ZYRA_TEST_PERMISSION_REPLAY === '1';
+const originalPrompt = 'local-fixture-check-approved Repeat these exact words';
+const changedPrompt = originalPrompt + ' using the other echo';
+if (replay) {
+  // Observe the child independently of the decision and tool result. Windows
+  // hands commands to its supervisor via stdin, so the echo is absent from argv.
+  channel('child_process').subscribe(({ process: child }) => {
+    child.once('spawn', () => {
+      if (/supervisor-[a-f0-9]+\.exe$/i.test(child.spawnfile)
+        || child.spawnargs.some(arg => arg.startsWith('echo ZYRA_LOCAL_SHELL_OK'))) {
+        record({ kind: 'shell-start' });
+      }
+    });
+  });
+}
 
 let sequence = 0;
 globalThis.WebSocket = class FixtureSocket extends EventTarget {
@@ -39,6 +56,26 @@ globalThis.WebSocket = class FixtureSocket extends EventTarget {
       && JSON.stringify(tail.filter(row => row.role === 'user')).match(/local-fixture-check-(manual|side|limited|approved)/);
     if (process.env.ZYRA_TEST_SIDE_CHAT) record({ kind: 'inputs', id,
       repeats: tail.filter(row => row.role === 'user' && JSON.stringify(row.content).includes('Repeat these exact words')).length });
+    // Record only fixed fixture labels and IDs. The transport can include
+    // synthetic context after a prompt and after the continuation's outputs.
+    let changed = false;
+    if (replay) {
+      const intent = row => {
+        if (row.role !== 'user' || row.content?.length !== 1 || row.content[0].type !== 'input_text') return;
+        const text = row.content[0].text;
+        if (text === originalPrompt) return 'original';
+        if (text === changedPrompt) return 'changed';
+      };
+      const prompts = tail.map(intent).filter(Boolean);
+      changed = prompts.includes('changed');
+      const latest = input.slice(input.findLastIndex(intent) + 1);
+      const outputs = latest.filter(row => row.type === 'function_call_output').map(row => ({
+        id: /^call_\d+_\d+$/.test(row.call_id) ? row.call_id : null,
+        denied: /declined|denied/i.test(row.output),
+        echo: /ZYRA_LOCAL_SHELL_OK/.test(row.output),
+      }));
+      record({ kind: 'permission-wire', id, prompts, outputs });
+    }
     const item = { type: 'message', role: 'assistant', id: 'msg_' + id, status: 'completed',
       content: [{ type: 'output_text', text: 'Hello', annotations: [] }] };
     const response = { id: 'resp_' + id, status: 'completed', output: [item],
@@ -49,7 +86,7 @@ globalThis.WebSocket = class FixtureSocket extends EventTarget {
       if (check) {
         const output = [
           ['edit', { path: 'fixture-' + check[1] + '.txt', edits: [{ oldText: 'before', newText: 'after' }] }],
-          ['bash', { command: 'echo ZYRA_LOCAL_SHELL_OK' }],
+          ['bash', { command: changed ? 'echo ZYRA_LOCAL_SHELL_OK second' : 'echo ZYRA_LOCAL_SHELL_OK' }],
         ].map(([name, args], index) => ({ type: 'function_call', id: 'fc_' + id + '_' + index,
           call_id: 'call_' + id + '_' + index, name, arguments: JSON.stringify(args), status: 'completed' }));
         for (const [output_index, call] of output.entries()) {

@@ -296,4 +296,128 @@ assert.equal(readAssistantTimelineProjectionRows(db, thread.id).pendingUserInput
 assert.equal(readAssistantPersistenceRecord(db).snapshot.sessions[0].threads[0].hasPendingUserInputs, false, 'Cold shell does not mistake async questions for blockers')
 
 db.close()
+
+// A healthy catalog scans each child table once. Preserve the second pass for
+// legacy stores where removing an orphan thread does not cascade to its children.
+for (const foreignKeys of ['OFF', 'ON']) {
+    const legacyDb = new SQL.Database()
+    initializeAssistantPersistenceSchema(legacyDb)
+    replaceAssistantSnapshot(legacyDb, snapshot)
+    const run = legacyDb.run.bind(legacyDb)
+    const scans: string[] = []
+    legacyDb.run = (...args: Parameters<typeof run>) => {
+        const child = /DELETE FROM (assistant_\w+) WHERE thread_id NOT IN/i.exec(args[0])?.[1]
+        if (child) scans.push(child)
+        return run(...args)
+    }
+    readAssistantPersistenceRecord(legacyDb)
+    assert.equal(scans.length, 6, 'skip duplicate child sweeps when no thread was pruned')
+    assert.equal(new Set(scans).size, 6)
+    legacyDb.run('PRAGMA foreign_keys = OFF')
+    legacyDb.run(`
+        INSERT INTO assistant_threads (id, session_id, model, message_count, runtime_mode, interaction_mode, state, created_at, updated_at)
+        SELECT 'dangling', 'missing-session', model, 1, runtime_mode, interaction_mode, state, created_at, updated_at FROM assistant_threads LIMIT 1;
+        INSERT INTO assistant_messages (id, thread_id, role, text, streaming, created_at, updated_at) VALUES
+            ('orphan-child', 'dangling', 'user', 'text', 0, 'a', 'a'),
+            ('direct-orphan', 'missing-thread', 'user', 'text', 0, 'b', 'b');
+    `)
+    legacyDb.run('PRAGMA foreign_keys = ' + foreignKeys)
+    readAssistantPersistenceRecord(legacyDb)
+    assert.deepEqual(legacyDb.exec('SELECT id FROM assistant_threads')[0]?.values, [[thread.id]])
+    assert.deepEqual(legacyDb.exec('SELECT id FROM assistant_messages ORDER BY created_at')[0]?.values, [[oldMessage.id], [currentMessage.id]])
+    legacyDb.close()
+}
+
+// Snapshot recovery should not pull every prompt into JS just to keep a saved title.
+const catalog = new SQL.Database()
+initializeAssistantPersistenceSchema(catalog)
+replaceAssistantSnapshot(catalog, snapshot)
+const exec = catalog.exec.bind(catalog)
+let metaReads = 0
+const titleReads: { binds: number; rows: number }[] = []
+catalog.exec = (...args: Parameters<typeof exec>) => {
+    const result = exec(...args)
+    if (/\bFROM assistant_meta\b/i.test(args[0])) metaReads++
+    if (/assistant_messages\.text/i.test(args[0])) {
+        const rows = result[0]?.values ?? []
+        assert.ok(rows.every(row => row[0] !== session.id), 'skip prompts from the named session')
+        titleReads.push({ binds: Array.isArray(args[1]) ? args[1].length : 0, rows: rows.length })
+    }
+    return result
+}
+const named = readAssistantPersistenceRecord(catalog).snapshot
+assert.equal(named.sessions[0]?.title, session.title)
+assert.deepEqual(titleReads, [], 'all sessions already have titles')
+assert.equal(metaReads, 1, 'load all global and per-session metadata in one read')
+
+const legacyId = "Chat:One's:History"
+const legacyThreads = ['later-thread', 'earlier-thread'].map((id, i) => ({
+    ...thread, id, providerThreadId: id, activities: [],
+    messages: [
+        { ...oldMessage, id: 'blank-' + id, text: '\t\u00a0' },
+        { ...oldMessage, id: i ? 'choice-a' : 'choice-b', text: i ? '  First valid prompt  ' : 'Second prompt' }
+    ],
+}))
+const legacy = {
+    ...session, id: legacyId, title: ' NeW pLaYgRoUnD cHaT ', titleManuallySet: true,
+    activeThreadId: legacyThreads[0]!.id, threads: legacyThreads, threadIds: legacyThreads.map(entry => entry.id)
+}
+replaceAssistantSnapshot(catalog, { ...snapshot, sessions: [session, legacy] })
+catalog.run('UPDATE assistant_meta SET key = ? WHERE key = ?', ['MANUALtitle:' + legacyId, 'manualTitle:' + legacyId])
+const origin = { canonicalChatId: 'parent', entryId: 'entry', createdAt }
+const work = { folderPath: null, kind: 'research', updatedAt: createdAt }
+for (const [key, value] of [
+    ['forkOrigin:' + legacyId, JSON.stringify(origin)], ['WORKcontext:' + legacyId, JSON.stringify(work)],
+    ['playgroundRootPath', 'saved-root'], ['PlaygroundRootPath', 'wrong-case'], ['workContext:' + session.id, '{broken']
+]) catalog.run('INSERT OR REPLACE INTO assistant_meta (key, value) VALUES (?, ?)', [key!, value!])
+titleReads.length = 0
+const mixed = readAssistantPersistenceRecord(catalog).snapshot
+const recovered = mixed.sessions.find(row => row.id === legacyId)!
+assert.equal(recovered.title, 'First valid prompt', 'skip blank rows, then break creation-time ties by ID across threads')
+assert.equal(recovered.titleManuallySet, true)
+assert.equal(recovered.settlementManual, true)
+assert.deepEqual(recovered.forkOrigin, origin)
+assert.deepEqual(recovered.workContext, work)
+assert.equal(mixed.playground.rootPath, 'saved-root')
+assert.equal(mixed.sessions.find(row => row.id === session.id)?.workContext, undefined)
+assert.deepEqual(titleReads, [{ binds: 1, rows: 4 }], 'only the default-titled session loads its prompts')
+
+// Legacy databases can contain more default titles than a portable bind list.
+// The drafts share a timestamp, so draft-1 sorts last by descending ID.
+const tailThread = {
+    ...thread, id: 'tail-thread', providerThreadId: null, activities: [],
+    messageCount: 3, messages: [
+        { ...oldMessage, id: 'tail-blank', text: '\t\u00a0\ufeff' },
+        { ...oldMessage, id: 'tail-first', text: '\u200b' },
+        { ...oldMessage, id: 'tail-a', createdAt: currentMessage.createdAt, updatedAt: currentMessage.updatedAt }
+    ]
+}
+const tail = {
+    ...session, id: 'draft-1', title: '\ufeffNew Chat\t\u00a0', updatedAt: createdAt,
+    archived: true, titleManuallySet: false,
+    activeThreadId: tailThread.id, threads: [tailThread], threadIds: [tailThread.id]
+}
+replaceAssistantSnapshot(catalog, { ...snapshot, sessions: [session, legacy, tail] })
+for (let i = 3; i <= 501; i++) {
+    catalog.run('INSERT INTO assistant_sessions (id,title,project_path,archived,created_at,updated_at) VALUES (?,?,?,0,?,?)',
+        ['draft-' + i, i % 2 ? 'New Chat' : 'New Session', session.projectPath!, createdAt, createdAt])
+    if (i === 500 || i === 501) {
+        titleReads.length = 0
+        metaReads = 0
+        const large = readAssistantPersistenceRecord(catalog).snapshot
+        assert.equal(large.sessions.length, i + 1)
+        assert.equal(large.sessions.find(row => row.id === legacyId)?.title, 'First valid prompt')
+        assert.equal(large.sessions.find(row => row.id === session.id)?.title, session.title)
+        const last = large.sessions.at(-1)
+        assert.equal(last?.id, tail.id)
+        assert.equal(last?.archived, true)
+        assert.equal(last?.title, '\u200b', 'trim skips BOM but keeps a zero-width space before a later prompt')
+        assert.equal(last?.titleManuallySet, false)
+        assert.equal(metaReads, 1, 'title batches share one metadata read')
+        assert.deepEqual(titleReads, i === 500
+            ? [{ binds: 500, rows: 7 }]
+            : [{ binds: 500, rows: 4 }, { binds: 1, rows: 3 }], 'bind at most 500 default session IDs per query')
+    }
+}
+catalog.close()
 console.log('Assistant history persistence contract: ok')

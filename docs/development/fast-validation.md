@@ -292,7 +292,7 @@ Use the full graph after changing shared contracts because a scoped check cannot
 - `desktop`: heavyweight desktop suites
 - `full`: core, desktop, and doctor; this is the default behind `npm run check`
 
-Syntax and independent core tests use bounded concurrency. Desktop suites stay serial because they can share Electron, browser, process, port, and profile resources.
+Syntax targets share one parser process. Native Node checks handle unsupported formats, parse errors and unavailable VM modules. Independent core tests use bounded concurrency. Desktop suites stay serial because they can share Electron, browser, process, port, and profile resources.
 
 For order-sensitive debugging, force serial core execution:
 

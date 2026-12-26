@@ -231,6 +231,9 @@ function testInitialProjectFolders(): void {
         for (const path of [autofillRoot, dismissedRoot]) mkdirSync(path)
         const { result: pending, reads: discoveryReads } = measureProjectReads(db, () => detectAssistantProjectCandidates(db, [roots]))
         assert.equal(discoveryReads.length, 2, 'discovery reads existing folder keys and candidates without rebuilding the Project catalog')
+        for (const known of [sourceRoot, referenceRoot, candidateRoot, transactionFailureRoot]) {
+            assert.ok(!pending.some(row => row.path === known), 'already linked folders must not reappear as new candidates')
+        }
         assert.deepEqual(pending, readAssistantProjectCatalog(db).candidates.filter(candidate => candidate.status === 'pending'))
         const autofillCandidate = pending.find((entry) => entry.path === autofillRoot)
         const dismissedCandidate = pending.find((entry) => entry.path === dismissedRoot)

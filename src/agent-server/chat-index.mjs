@@ -1,5 +1,4 @@
 import { stripSidebarBrowserContext } from "../browser-context.mjs";
-import { mobileHistoryStart } from './mobile-history-window.mjs';
 import { EventEmitter } from 'node:events';
 import { noteComposerEntry, inheritComposerEntry } from './composer-configuration.mjs';
 import { beginTurnIndex, noteTurnAnchor, precedingTurn } from './history-turn-anchor.mjs';
@@ -15,6 +14,7 @@ import {
   findRecordByEntryIndex,
   HISTORY_TOOL_RESULT_BODY_POLICY,
   HISTORY_ON_DEMAND_BODY_POLICY,
+  indexedMobileHistoryStart,
   inspectToolResultEntry,
   isDeferrableHistoryRecord,
   projectIndexedHistoryEntries,
@@ -183,11 +183,8 @@ export class CanonicalChatIndex extends EventEmitter {
     if ([HISTORY_TOOL_RESULT_BODY_POLICY, HISTORY_ON_DEMAND_BODY_POLICY].includes(options.toolResultBodies)) {
       while (start > 0 && includesSortedNumber(chat.toolResultEntryIndexes || [], start)) start -= 1;
     }
-    if (options.toolResultBodies === "lazy-mobile-v1" && (options.before == null || options.before === "")) {
-      start = mobileHistoryStart({ start, end: requestedEnd,
-        bytesAt: index => Number(offsets[index]?.[1]),
-        isDeferredTool: index => Boolean(findRecordByEntryIndex(chat.deferredToolResults || [], index)),
-        readEntry: index => readIndexedHistoryRecord(chat.sessionPath, offsets[index])?.entry });
+    if (start > 0 && options.toolResultBodies === "lazy-mobile-v1" && (options.before == null || options.before === "")) {
+      start = indexedMobileHistoryStart(chat, start, requestedEnd);
     }
     const selected = offsets.slice(start, requestedEnd).map((offset, localIndex) => ({
       entryIndex: start + localIndex,

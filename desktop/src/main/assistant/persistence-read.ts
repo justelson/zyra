@@ -1,4 +1,4 @@
-import { decodeMessageBytes, messageBytesSql } from './persistence-message-fields'
+import { decodeMessageBytes, decodeMessageMetadata, messageBytesSql, messageStreamingSql } from './persistence-message-fields'
 import { logicalTimelineId } from './persistence-timeline-identity'
 import { decodeApprovalScope } from './approval-persistence'
 import { readChatWorkContext } from '../../shared/assistant/work-context'
@@ -35,8 +35,7 @@ import {
     runSqlTransaction,
     shouldDeleteInvalidSession,
     toNullableString,
-    toNumber,
-    toAssistantMessagePhase
+    toNumber
 } from './persistence-utils'
 import { assistantActivityPayloadColumns, assistantActivityTerminalOutcomeColumn, parseAssistantActivityPayload, parseAssistantActivityTerminalOutcome } from './persistence-activity-payload'
 import { persistAssistantSnapshotMeta } from './persistence-write'
@@ -147,20 +146,18 @@ export function readAssistantTimelineProjectionRows(
 
 function readAssistantMessages(db: SqlDatabase, threadId: string): AssistantMessage[] {
     return reconcileAssistantMessageReplays(readThreadRows<AssistantMessage>(db, 'assistant_messages', threadId, [
-        messageBytesSql('id'), 'role', messageBytesSql('text'), messageBytesSql('turn_id'), 'streaming', 'timeline_sequence',
+        messageBytesSql('id'), 'role', messageBytesSql('text'), messageBytesSql('turn_id'), messageStreamingSql, 'timeline_sequence',
         'created_at', 'updated_at', 'provider_item_id', 'modality', 'phase'
     ], (row) => ({
         id: logicalTimelineId(threadId, decodeMessageBytes(row[0])),
-        role: String(row[1] || 'assistant') as AssistantMessage['role'],
+        ...decodeMessageMetadata(row[1], row[4], row[10]),
         text: decodeMessageBytes(row[2]),
         turnId: row[3] === null ? null : decodeMessageBytes(row[3]),
-        streaming: toNumber(row[4]) === 1,
         timelineSequence: typeof row[5] === 'number' ? row[5] : undefined,
         createdAt: String(row[6] || new Date(0).toISOString()),
         updatedAt: String(row[7] || new Date(0).toISOString()),
         providerItemId: toNullableString(row[8]) || undefined,
-        modality: (toNullableString(row[9]) || undefined) as AssistantMessage['modality'],
-        phase: toAssistantMessagePhase(row[10])
+        modality: (toNullableString(row[9]) || undefined) as AssistantMessage['modality']
     })))
 }
 

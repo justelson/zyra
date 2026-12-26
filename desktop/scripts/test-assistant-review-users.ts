@@ -65,7 +65,17 @@ for (const open of [() => new SQL.Database(), () => openNativeAssistantDatabase(
         assert.equal(readAssistantTurnDetail(db, 't', nextTurn).messages[0]?.text, 'again\0suffix')
 
         db.run("UPDATE assistant_messages SET text = 'again' WHERE id = ?", [remote])
+        db.run("UPDATE assistant_messages SET id = 'healthy' WHERE role = 'assistant'")
+        assert.deepEqual(prompts(), [remote], 'the later answer alone leaves just the acknowledgement')
         add('damaged', 'assistant', 'earlier', nextTurn, 50)
+        // A subsequent healthy answer for this turn keeps the damaged row
+        // out of the summaries. It may still separate the two prompts.
+        for (const raw of ["role = char(65279) || 'assistant'", "role = CAST(x'FF' AS TEXT)",
+            "role = 'unknown'", 'streaming = 9223372036854775807', "phase = CAST('commentary' AS BLOB)"]) {
+            db.run("UPDATE assistant_messages SET " + raw + " WHERE id = 'damaged'")
+            assert.deepEqual(prompts(), [local, remote], 'uncertain metadata cannot hide a Review prompt: ' + raw)
+            db.run("UPDATE assistant_messages SET role = 'assistant', streaming = 0, phase = NULL WHERE id = 'damaged'")
+        }
         db.run("UPDATE assistant_messages SET id = CAST(x'FF' AS TEXT) WHERE id = 'damaged'")
         assert.deepEqual(prompts(), [local, remote], 'a damaged hidden answer cannot break Review or suppress a prompt')
     } finally {

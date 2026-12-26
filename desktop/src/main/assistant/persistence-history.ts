@@ -25,7 +25,7 @@ import {
 } from '../../shared/assistant/contracts/file-change'
 import { reconcileAssistantMessageReplays } from '../../shared/assistant/message-reconciliation'
 import { reconcileAssistantReviewResponses, reconcileAssistantReviewUsers } from './persistence-review-users'
-import { decodeMessageBytes, messageBytesSql } from './persistence-message-fields'
+import { decodeMessageBytes, decodeMessageMetadata, messageBytesSql, messageStreamingSql } from './persistence-message-fields'
 import { logicalTimelineId, storedTimelineId, timelineKeys } from './persistence-timeline-identity'
 import {
     findAssistantPersistedTurnAt,
@@ -51,7 +51,7 @@ import {
     parseAssistantActivityPayload,
     parseAssistantActivityTerminalOutcome
 } from './persistence-activity-payload'
-import { parseJson, readAssistantMetaValue, toAssistantMessagePhase, toNullableString, toNumber } from './persistence-utils'
+import { parseJson, readAssistantMetaValue, toNullableString, toNumber } from './persistence-utils'
 
 export const INITIAL_ASSISTANT_HISTORY_TURN_LIMIT = 3
 export const OLDER_ASSISTANT_HISTORY_TURN_LIMIT = 1
@@ -87,7 +87,7 @@ const HISTORY_SEQUENCE = "CASE WHEN typeof(timeline_sequence) = 'integer' THEN C
 const historyKeyDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 const HISTORY_TURN_ID = "CASE WHEN turn_id IS NULL THEN NULL WHEN typeof(turn_id) = 'text' THEN CAST(turn_id AS BLOB) ELSE 0 END"
 const HISTORY_MESSAGE_COLUMNS = `CASE WHEN typeof(id) = 'text' THEN CAST(id AS BLOB) END, role,
-    CASE WHEN typeof(text) = 'text' THEN CAST(text AS BLOB) END, ${HISTORY_TURN_ID}, streaming,
+    CASE WHEN typeof(text) = 'text' THEN CAST(text AS BLOB) END, ${HISTORY_TURN_ID}, ${messageStreamingSql},
     ${HISTORY_SEQUENCE}, created_at, updated_at, provider_item_id, modality, phase`
 // SQLite LENGTH(TEXT) stops at NUL too. Use a conservative byte bound
 // only for those records; normal Unicode text keeps its character budget.
@@ -153,16 +153,14 @@ function keyRangeSql(threadId: string, kind: AssistantTimelineRecordKind, lower:
 function mapMessage(row: SqlValue[], threadId: string): AssistantMessage {
     return {
         id: logicalTimelineId(threadId, historyText(row[0])),
-        role: String(row[1] || 'assistant') as AssistantMessage['role'],
+        ...decodeMessageMetadata(row[1], row[4], row[10]),
         text: historyText(row[2]),
         turnId: historyTurnId(row[3]),
-        streaming: toNumber(row[4]) === 1,
         timelineSequence: typeof row[5] === 'number' ? row[5] : undefined,
         createdAt: String(row[6] || new Date(0).toISOString()),
         updatedAt: String(row[7] || new Date(0).toISOString()),
         providerItemId: toNullableString(row[8]) || undefined,
-        modality: (toNullableString(row[9]) || undefined) as AssistantMessage['modality'],
-        phase: toAssistantMessagePhase(row[10])
+        modality: (toNullableString(row[9]) || undefined) as AssistantMessage['modality']
     }
 }
 
@@ -1003,7 +1001,7 @@ function readReviewFileChanges(activity: AssistantActivity, turnId: string): Ass
 // Review reads sparse turn summaries and direct lookups independently from
 // the paged transcript. Keep every key and body exact on both SQLite drivers.
 const reviewMessageColumns = [
-    messageBytesSql('id'), 'role', messageBytesSql('text'), messageBytesSql('turn_id'), 'streaming',
+    messageBytesSql('id'), 'role', messageBytesSql('text'), messageBytesSql('turn_id'), messageStreamingSql,
     'timeline_sequence', 'created_at', 'updated_at', 'provider_item_id', 'modality', 'phase'
 ].join(', ')
 

@@ -1,3 +1,4 @@
+import { logicalTimelineId } from './persistence-timeline-identity'
 type CandidateDatabase = {
     exec(sql: string, params: Array<string | number>): Array<{ values: unknown[][] }>
 }
@@ -21,7 +22,7 @@ export function readVisualizationCandidatesFromDb(
         )[0]?.values || []
     return rows.map((row) => ({
         cursor: Number(row[0]),
-        id: String(row[1]),
+        id: logicalTimelineId(threadId, String(row[1])),
         text: String(row[2]),
         createdAt: String(row[3]),
         turnId: row[4] ? String(row[4]) : null,

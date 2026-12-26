@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { AssistantSearchChatsInput, AssistantSearchChatsResult } from '../../shared/assistant/contracts'
 import { resolveZyraRoot } from '../zyra/zyra-root'
+import { logicalTimelineId } from './persistence-timeline-identity'
 
 const SEARCH_TIMEOUT_MS = 5_000
 
@@ -39,6 +40,9 @@ export class AssistantSearchWorkerClient {
     search(databasePath: string, input: AssistantSearchChatsInput): Promise<AssistantSearchChatsResult> {
         return this.request({ operation: 'search', databasePath, input }).then((result) => {
             if (!result || !('matches' in result)) throw new Error('Assistant search worker returned no search result.')
+            // Keep storage keys inside the worker for indexing and deduplication.
+            // Navigation expects the same thread-local IDs as history and Review.
+            for (const match of result.matches) match.messageId = logicalTimelineId(match.threadId, match.messageId)
             return result
         })
     }

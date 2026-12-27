@@ -1,0 +1,53 @@
+name: Sync master after release
+run-name: ${{ github.event_name == 'release' && 'Sync master to published release' || 'Check release sync (read only)' }}
+
+# A maintainer publishing on GitHub triggers this after publication. The existing
+# signed tag workflow verifies master separately before publishing via GITHUB_TOKEN.
+# A manual run only checks the latest stable release. It can never update master.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.repository == 'justelson/zyra' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - run: node --test .github/scripts/release-master.test.mjs
+      - name: Compare the latest public release with master without writing
+        run: node .github/scripts/release-master.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  sync:
+    if: >-
+      github.repository == 'justelson/zyra' &&
+      github.event_name == 'release' && github.event.action == 'published' &&
+      !github.event.release.draft && !github.event.release.prerelease
+    permissions:
+      contents: write
+    concurrency:
+      group: zyra-sync-stable-master
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      # Only run the policy already on master. Never run scripts from the release tag.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/master
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Verify the published tag and fast-forward master if needed
+        run: node .github/scripts/release-master.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}

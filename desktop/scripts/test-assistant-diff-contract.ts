@@ -1155,7 +1155,7 @@ const sidebarCollapseTransitionSource = chatRailSource.slice(
     Math.max(0, sidebarCollapseTransitionStart - 40),
     chatRailSource.indexOf('const expandCollapsedSidebar')
 )
-assert.equal(sidebarCollapseTransitionSource.includes('useEffect(() =>'), true, 'collapse keeps the original rendered morph timing')
+assert.equal(sidebarCollapseTransitionSource.includes('useLayoutEffect(() =>'), true, 'expose the floating surface before paint, without replaying its entrance')
 assert.equal(sidebarCollapseTransitionSource.includes('setPreviewOpen(true)'), true, 'collapse first exposes the floating bubble')
 assert.equal(sidebarCollapseTransitionSource.includes('schedulePreviewClose(ASSISTANT_SIDEBAR_COLLAPSE_MORPH_MS)'), true, 'the floating bubble waits for the shared morph delay before sliding away')
 assert.equal(chatRailSource.includes('pointer-events-auto fixed bottom-0 left-0 top-[34px] z-[59] w-4'), true, 'the left-edge hover target remains reachable above chat content without widening the trigger')

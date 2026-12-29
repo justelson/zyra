@@ -2,6 +2,7 @@ import { memo, startTransition, useContext, useEffect, useId, useLayoutEffect, u
 import { VisualizationThreadContext } from '@/components/ui/visualization/visualization-thread-context'
 import { ChevronRight, LoaderCircle } from 'lucide-react'
 import { AnimatedHeight } from '@/components/ui/AnimatedHeight'
+import { timelineWorkVerb } from './assistant-work-status'
 import { useSettings, type AssistantChatDisplayMode } from '@/lib/settings'
 import { cn } from '@/lib/utils'
 import { formatWorkingTimer, type TimelineTurnWorkSummaryRow, type TimelineWorkInterruption } from './assistant-timeline-helpers'
@@ -56,7 +57,8 @@ function formatWorkSummaryStatus(
     running: boolean,
     actionCount: number,
     interruptionLabel?: string | null,
-    events?: readonly TimelineWorkInterruption[]
+    events?: readonly TimelineWorkInterruption[],
+    workingLabel?: string
 ): string {
     const count = events?.length || 0
     if (!running && interruptionLabel && count > 1) return count === 2 ? 'Interrupted twice' : `Interrupted ${count} times`
@@ -69,7 +71,7 @@ function formatWorkSummaryStatus(
         running ? new Date().toISOString() : completedAt || new Date().toISOString()
     )
     const terminalInterruption = !running ? interruptionLabel : null
-    const verb = terminalInterruption || (running ? 'Working' : 'Worked')
+    const verb = terminalInterruption || (running ? timelineWorkVerb(workingLabel) : 'Worked')
     const duration = elapsed ? `${verb} ${terminalInterruption ? 'after' : 'for'} ${elapsed}` : verb
     if (count && !terminalInterruption) return `${duration} · ${count} ${count === 1 ? 'interruption' : 'interruptions'}`
     if (actionCount < 1) return duration
@@ -102,6 +104,7 @@ export const TimelineTurnWorkSummary = memo(function TimelineTurnWorkSummary({
     revealContent = false,
     activityRevealRequest = null,
     statusLabel = null,
+    workingLabel,
     interruptionLabel = 'Interrupted',
     renderChildren
 }: {
@@ -116,6 +119,7 @@ export const TimelineTurnWorkSummary = memo(function TimelineTurnWorkSummary({
     revealContent?: boolean
     activityRevealRequest?: AssistantActivityRevealRequest | null
     statusLabel?: string | null
+    workingLabel?: string
     interruptionLabel?: TimelineTurnWorkSummaryRow['interruptionLabel']
     renderChildren: () => ReactNode
 }) {
@@ -160,12 +164,12 @@ export const TimelineTurnWorkSummary = memo(function TimelineTurnWorkSummary({
         setContentVisible(restored)
         setContentMounted(restored)
     }, [threadId, startedAt, hasWork, Boolean(events?.length)])
-    const statusText = statusLabel || formatWorkSummaryStatus(startedAt, completedAt, running, visibleActionCount, outcome === 'interrupted' ? label : null, events)
+    const statusText = statusLabel || formatWorkSummaryStatus(startedAt, completedAt, running, visibleActionCount, outcome === 'interrupted' ? label : null, events, workingLabel)
     useEffect(() => {
         const updateStatusText = () => {
             if (statusTextRef.current) {
                 if (running && !statusLabel) {
-                    statusTextRef.current.textContent = formatWorkSummaryStatus(startedAt, completedAt, true, visibleActionCount, null, events)
+                    statusTextRef.current.textContent = formatWorkSummaryStatus(startedAt, completedAt, true, visibleActionCount, null, events, workingLabel)
                 } else {
                     statusTextRef.current.textContent = statusText
                 }
@@ -175,7 +179,7 @@ export const TimelineTurnWorkSummary = memo(function TimelineTurnWorkSummary({
         if (!running || statusLabel) return
         const intervalId = window.setInterval(updateStatusText, 1000)
         return () => window.clearInterval(intervalId)
-    }, [visibleActionCount, completedAt, running, startedAt, statusLabel, statusText, events])
+    }, [visibleActionCount, completedAt, running, startedAt, statusLabel, statusText, events, workingLabel])
     const outcomeLabel = outcome === 'failed'
         ? 'Failed'
         : outcome === 'no-response'

@@ -42,6 +42,11 @@ const state = () => handlers.get(IPC.getState)!(observer)
 const publish = async (status: 'active' | 'idle', callId = state().callId) => handlers.get(IPC.publish)!(owner, callId, { ...idleVoiceWidgetState(), status })
 const launch = (id: string): VoiceWidgetLaunch => ({ sessionId: `session-${id}`, conversationId: `thread-${id}`, title: id, options: { instructions: 'Synthetic only.', voice: 'cove', outputModality: 'audio' } })
 try {
+    const rejected = await handlers.get(IPC.open)!(observer, launch('A'))
+    assert.equal(rejected.success, false, 'default-off Voice cannot create a widget or request a microphone')
+    assert.equal(state().callId, null)
+    const { chatGptVoiceAccess } = await import('../src/main/assistant/voice/chatgpt-voice-access')
+    chatGptVoiceAccess.setEnabled(true)
     const first = await handlers.get(IPC.open)!(observer, launch('A'))
     assert.equal(first.disposition, 'started')
     const callA = state().callId

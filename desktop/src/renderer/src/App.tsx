@@ -18,7 +18,7 @@ import { createPreloadedModule } from './lib/preloaded-module'
 import { AppRouteSkeleton } from './components/ui/AppRouteSkeleton'
 import { AppBootSplash, BootContentReady, DesktopBoot } from './components/ui/DesktopBoot'
 import { getUiScreen } from '@shared/ui-screens'
-import { UiPartsInspector } from './components/ui-parts/UiPartsInspector'
+import { UiPartsRuntime } from './components/ui-parts/UiPartsRuntime'
 import { SettingsProvider, useSettings } from './lib/settings'
 import { ZYRA_THEME_CHANGED_EVENT } from './lib/theme-events'
 import { CommandPaletteProvider } from './lib/commandPalette'
@@ -196,6 +196,8 @@ function MainContent() {
                         <Route path="app/appearance" element={<AppearanceSettings />} />
                         <Route path="app/appearance/typography" element={<AppearanceSettings view="typography" />} />
                         <Route path="app/appearance/layout" element={<AppearanceSettings view="layout" />} />
+                        <Route path="app/appearance/layout/interface" element={<AppearanceSettings view="interface" />} />
+                        <Route path="app/appearance/layout/wallpaper" element={<AppearanceSettings view="wallpaper" />} />
                         <Route path="app/appearance/colors" element={<AppearanceSettings view="colors" />} />
                         <Route path="providers" element={<ProvidersSettings />} />
                         <Route path="providers/models" element={<ProvidersSettings view="models" />} />
@@ -366,8 +368,9 @@ function NormalDesktopApp() {
                             <AppMenuCommandHost />
                             <ShortcutHints />
                             <AgentAppOperations />
-                            <DesktopBoot><AppContent /></DesktopBoot>
-                            <UiPartsInspector />
+                            <UiPartsRuntime>
+                                <DesktopBoot><AppContent /></DesktopBoot>
+                            </UiPartsRuntime>
                             <CommandPalette />
                             <QuickOpenDialog />
                             <UpdatePromptCenter />

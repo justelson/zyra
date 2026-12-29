@@ -1,7 +1,7 @@
 import { RailButton } from './AssistantRailButton'
 import { addOverlayEventListener } from '@/components/ui/native-overlay-portal'
 import { isNativeOverlayActive, subscribeNativeOverlayActivity } from '@/components/ui/native-overlay-host'
-import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { createOverlayPortal as createPortal } from '@/components/ui/native-overlay-portal'
 import { ChevronDown, Copy, Folder, MoreHorizontal, PanelLeftOpen, Pin, Plug, Plus, Search, SquarePen, Trash2, X } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
@@ -324,7 +324,7 @@ export const AssistantChatSessionsRail = memo(function AssistantChatSessionsRail
             width: `${renderedWidth}px`,
             opacity: 0,
             pointerEvents: 'none',
-            transform: 'translate3d(-18px, 0, 0)',
+            transform: 'translate3d(calc(-100% - 24px), 0, 0)',
             transformOrigin: 'left center',
             willChange: 'opacity, transform'
         } as const
@@ -333,7 +333,7 @@ export const AssistantChatSessionsRail = memo(function AssistantChatSessionsRail
             width: `${ASSISTANT_BUBBLE_SIDEBAR_WIDTH}px`,
             opacity: previewOpen ? 1 : 0,
             pointerEvents: previewOpen ? 'auto' : 'none',
-            transform: previewOpen ? 'translate3d(0, 0, 0)' : 'translate3d(-18px, 0, 0)',
+            transform: previewOpen ? 'translate3d(0, 0, 0)' : 'translate3d(calc(-100% - 24px), 0, 0)',
             transformOrigin: 'left center',
             willChange: 'opacity, transform'
         } as const
@@ -649,7 +649,7 @@ export const AssistantChatSessionsRail = memo(function AssistantChatSessionsRail
         setPreviewOpen(false)
     }, [hoverPreviewEnabled, previewPinned])
 
-    useEffect(() => {
+    useLayoutEffect(() => {
         const wasCollapsed = wasCollapsedRef.current
         wasCollapsedRef.current = collapsed
 
@@ -742,8 +742,8 @@ export const AssistantChatSessionsRail = memo(function AssistantChatSessionsRail
         })
     }, [activeSessionId, projectGroups])
 
-    const collapsedPreviewControls = collapsed ? (
-        <div className="flex shrink-0 items-center gap-0.5">
+    const collapsedPreviewControls = (
+        <div className="zyra-sidebar-actions flex shrink-0 items-center gap-0.5" inert={!collapsed} aria-hidden={!collapsed}>
             <button
                 type="button"
                 onClick={togglePreviewPinned}
@@ -767,7 +767,7 @@ export const AssistantChatSessionsRail = memo(function AssistantChatSessionsRail
                 <PanelLeftOpen size={14} strokeWidth={1.8} />
             </button>
         </div>
-    ) : null
+    )
 
     const baseSidebarActions = (
         <div className={cn('shrink-0 space-y-0.5 px-0.5', !agentInboxEnabled && 'pb-3')}>
@@ -818,10 +818,11 @@ export const AssistantChatSessionsRail = memo(function AssistantChatSessionsRail
             <div
                 ref={layoutShellRef}
                 className={cn(
-                    'relative h-full shrink-0 overflow-visible transition-[width] duration-[520ms] ease-[cubic-bezier(0.22,1,0.36,1)]',
+                    'zyra-sidebar-track relative h-full shrink-0 overflow-visible',
                     !collapsed && !loadingScreenActive && '[contain:layout]',
                     (isResizing || loadingScreenActive) && 'transition-none'
                 )}
+                data-instant={isResizing || loadingScreenActive || undefined}
                 style={layoutShellStyle}
                 aria-hidden={loadingScreenActive || (collapsed && !previewOpen)}
             >
@@ -834,10 +835,11 @@ export const AssistantChatSessionsRail = memo(function AssistantChatSessionsRail
                     onMouseLeave={handlePreviewMouseLeave}
                     className={cn(
                         collapsed
-                            ? 'zyra-sidebar-floating-surface absolute bottom-3 left-2 top-2 z-[60] h-auto overflow-hidden rounded-[22px] transition-[opacity,transform,border-radius,box-shadow,top,bottom,left] duration-[520ms] ease-[cubic-bezier(0.22,1,0.36,1)]'
-                            : 'zyra-sidebar-surface absolute bottom-0 left-0 top-0 h-full overflow-hidden rounded-none shadow-none [contain:layout_paint] transition-[opacity,transform,border-radius,box-shadow,top,bottom,left] duration-[520ms] ease-[cubic-bezier(0.22,1,0.36,1)]',
+                            ? 'zyra-sidebar-floating-surface absolute bottom-3 left-2 top-2 z-[60] zyra-sidebar-motion overflow-hidden rounded-[22px]'
+                            : 'zyra-sidebar-surface absolute bottom-0 left-0 top-0 zyra-sidebar-motion overflow-hidden rounded-none shadow-none [contain:layout_paint]',
                         (isResizing || loadingScreenActive) && 'transition-none'
                     )}
+                    inert={loadingScreenActive || (collapsed && !previewOpen)}
                     style={sidebarStyle}
                     aria-hidden={loadingScreenActive || (collapsed && !previewOpen)}
                 >

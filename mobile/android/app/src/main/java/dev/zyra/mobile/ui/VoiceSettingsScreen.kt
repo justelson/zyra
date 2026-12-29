@@ -73,7 +73,7 @@ import org.json.JSONObject
             }
         }) }
         preview.error?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) } }
-        item { Text("Saved for your next call on this phone. Samples play locally and work offline.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
+        item { Text("Samples play offline. For calls and dictation, enable ChatGPT voice in Desktop Settings → Voice. Audio goes to ChatGPT.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
         if (transcript.isNotBlank()) item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

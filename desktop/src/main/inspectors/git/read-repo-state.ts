@@ -1,6 +1,5 @@
 import log from 'electron-log'
 import {
-    countTrackedChanges,
     createGit,
     getRepoContext,
     normalizeGitPath,
@@ -17,6 +16,8 @@ import type {
     GitSyncStatus,
     ProjectGitOverview
 } from './types'
+
+import { parseGitOverview } from './parse-overview'
 
 const PROJECT_GIT_OVERVIEW_CACHE_TTL_MS = 2_000
 const PROJECT_GIT_OVERVIEW_CACHE_LIMIT = 128
@@ -380,20 +381,22 @@ async function readProjectGitOverview(projectPath: string): Promise<ProjectGitOv
             }
         }
 
-        const [statusMap, remoteOverview] = await Promise.all([
-            getGitStatus(projectPath),
-            git.getRemotes(true).catch(() => []).then(async remotes => {
-                const hasRemote = hasOriginRemote(remotes)
-                return { hasRemote, unpushedCount: await countUnpushedForOverview(git, hasRemote) }
-            })
+        // One machine-readable status covers branch, upstream divergence, and files.
+        // The pathspec scopes nested projects and optional locks keep passive reads quiet.
+        const [status, remotes] = await Promise.all([
+            git.raw(['--no-optional-locks', 'status', '--porcelain=v2', '-z', '--branch', '--ahead-behind', '--untracked-files=normal', '--', '.']),
+            git.getRemotes(true).catch(() => [])
         ])
+        const { branch, upstream, ahead, changedCount } = parseGitOverview(status)
+        const hasRemote = hasOriginRemote(remotes)
+        let unpushedCount = ahead ?? 0
+        if (!upstream && hasRemote && branch && branch !== '(detached)') {
+            const count = await git.raw(['rev-list', '--count', `refs/remotes/origin/${branch}..HEAD`, '--']).catch(() => '')
+            unpushedCount = Number.parseInt(count, 10) || 0
+        }
 
         return {
-            path: projectPath,
-            isGitRepo: true,
-            changedCount: countTrackedChanges(statusMap),
-            unpushedCount: remoteOverview.unpushedCount,
-            hasRemote: remoteOverview.hasRemote
+            path: projectPath, isGitRepo: true, branch, changedCount, unpushedCount, hasRemote
         }
     } catch (err) {
         return {
@@ -405,21 +408,6 @@ async function readProjectGitOverview(projectPath: string): Promise<ProjectGitOv
             error: toErrorMessage(err, 'Failed to inspect repository')
         }
     }
-}
-
-async function countUnpushedForOverview(git: ReturnType<typeof createGit>, hasOrigin: boolean): Promise<number> {
-    const upstream = (await git.raw([
-        'rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'
-    ]).catch(() => '')).trim()
-    let base = upstream
-    if (!base && hasOrigin) {
-        const branch = (await git.raw(['rev-parse', '--abbrev-ref', 'HEAD']).catch(() => '')).trim()
-        if (branch && branch !== 'HEAD') base = `origin/${branch}`
-    }
-    if (!base) return 0
-    const rawCount = await git.raw(['rev-list', '--count', `${base}..HEAD`]).catch(() => '')
-    const count = Number.parseInt(rawCount.trim(), 10)
-    return Number.isFinite(count) && count > 0 ? count : 0
 }
 
 export async function getProjectGitOverview(projectPath: string): Promise<ProjectGitOverview> {

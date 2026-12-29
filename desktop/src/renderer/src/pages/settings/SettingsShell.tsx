@@ -270,7 +270,7 @@ export default function SettingsShell() {
         setPreviewOpen(false)
     }, [previewPinned, settings.sidebarHoverPreviewEnabled])
 
-    useEffect(() => {
+    useLayoutEffect(() => {
         const wasCollapsed = wasCollapsedRef.current
         wasCollapsedRef.current = settings.sidebarCollapsed
 
@@ -350,7 +350,7 @@ export default function SettingsShell() {
             width: `${ASSISTANT_BUBBLE_SIDEBAR_WIDTH}px`,
             opacity: previewOpen ? 1 : 0,
             pointerEvents: previewOpen ? 'auto' : 'none',
-            transform: previewOpen ? 'translate3d(0, 0, 0)' : 'translate3d(-18px, 0, 0)',
+            transform: previewOpen ? 'translate3d(0, 0, 0)' : 'translate3d(calc(-100% - 24px), 0, 0)',
             transformOrigin: 'left center'
         } as const
         : {
@@ -381,10 +381,11 @@ export default function SettingsShell() {
             ) : null}
             <div
                 className={cn(
-                    'relative h-full shrink-0 overflow-visible transition-[width] duration-[520ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none',
+                    'zyra-sidebar-track relative h-full shrink-0 overflow-visible',
                     !settings.sidebarCollapsed && '[contain:layout]',
                     resizingSidebar && 'transition-none'
                 )}
+                data-instant={resizingSidebar || undefined}
                 style={sidebarLayoutStyle}
                 aria-hidden={settings.sidebarCollapsed && !previewOpen}
             >
@@ -398,10 +399,11 @@ export default function SettingsShell() {
                     aria-hidden={settings.sidebarCollapsed && !previewOpen}
                     className={cn(
                         settings.sidebarCollapsed
-                            ? 'zyra-sidebar-floating-surface absolute bottom-3 left-2 top-2 z-[60] flex h-auto flex-col overflow-hidden rounded-[22px] transition-[opacity,transform,border-radius,box-shadow,top,bottom,left] duration-[520ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none'
-                            : 'zyra-sidebar-surface absolute bottom-0 left-0 top-0 flex h-full flex-col overflow-hidden rounded-none shadow-none [contain:layout_paint] transition-[opacity,transform,border-radius,box-shadow,top,bottom,left] duration-[520ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none',
+                            ? 'zyra-sidebar-floating-surface absolute bottom-3 left-2 top-2 z-[60] zyra-sidebar-motion overflow-hidden rounded-[22px] flex flex-col'
+                            : 'zyra-sidebar-surface absolute bottom-0 left-0 top-0 zyra-sidebar-motion overflow-hidden rounded-none shadow-none [contain:layout_paint] flex flex-col',
                         resizingSidebar && 'transition-none'
                     )}
+                    inert={settings.sidebarCollapsed && !previewOpen}
                     style={sidebarSurfaceStyle}
                     data-settings-sidebar-bubble={settings.sidebarCollapsed ? 'true' : 'false'}
                 >
@@ -430,8 +432,7 @@ export default function SettingsShell() {
                             </button>
                         ) : null}
                     </label>
-                    {settings.sidebarCollapsed ? (
-                        <div className="flex shrink-0 items-center gap-0.5">
+                        <div className="zyra-sidebar-actions flex shrink-0 items-center gap-0.5" inert={!settings.sidebarCollapsed} aria-hidden={!settings.sidebarCollapsed}>
                             <button
                                 type="button"
                                 onClick={togglePreviewPinned}
@@ -455,7 +456,6 @@ export default function SettingsShell() {
                                 <PanelLeftOpen size={14} strokeWidth={1.8} />
                             </button>
                         </div>
-                    ) : null}
                     </div>
                 </div>
 

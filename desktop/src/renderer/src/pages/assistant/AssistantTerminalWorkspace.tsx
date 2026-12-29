@@ -1,6 +1,6 @@
 import { useShortcutLabel } from '@/lib/keybindings'
 import type { CommandId } from '@shared/keybindings'
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
     Eraser,
     RotateCcw,
@@ -38,6 +38,25 @@ type TerminalSessionItem = DevScopePreviewTerminalSessionSummary & {
 }
 
 const MAX_TERMINAL_BUFFER_CHARS = 60_000
+
+// A raw PTY log cannot reconstruct an edited line after the window has changed
+// size. Mount groups on first visit and retain the actual xterm buffers until close.
+function TerminalGroup({ selected, vertical, count, children }: {
+    selected: boolean
+    vertical: boolean
+    count: number
+    children: ReactNode
+}) {
+    const [visited, setVisited] = useState(selected)
+    useEffect(() => { if (selected) setVisited(true) }, [selected])
+    if (!selected && !visited) return null
+    const tracks = 'repeat(' + count + ', minmax(0, 1fr))'
+    return <div
+        aria-hidden={!selected}
+        className={cn('h-full min-h-0 w-full overflow-hidden', selected ? 'grid' : 'hidden')}
+        style={vertical ? { gridTemplateRows: tracks } : { gridTemplateColumns: tracks }}
+    >{children}</div>
+}
 
 function shellPreferenceFromSession(session: DevScopePreviewTerminalSessionSummary | null, fallback: Shell): Shell {
     if (/cmd(?:\.exe)?$/i.test(String(session?.shell || ''))) return 'cmd'
@@ -422,10 +441,13 @@ export const AssistantTerminalWorkspace = memo(function AssistantTerminalWorkspa
         || uiState.groups.find((group) => group.terminalIds.includes(activeSession?.sessionId || ''))
         || uiState.groups[0]
         || null
-    const visibleSessions = (activeGroup?.terminalIds || [])
-        .map((sessionId) => sessions.find((session) => session.sessionId === sessionId) || null)
-        .filter(Boolean) as TerminalSessionItem[]
-    const splitLimitReached = visibleSessions.length >= ASSISTANT_TERMINALS_PER_GROUP_LIMIT
+    const groups = uiState.groups.map((group) => ({
+        ...group,
+        groupSessions: group.terminalIds.map((id) => sessions.find((session) => session.sessionId === id))
+            .filter((session): session is TerminalSessionItem => Boolean(session))
+    })).filter((group) => group.groupSessions.length > 0)
+    const visibleCount = groups.find((group) => group.id === activeGroup?.id)?.groupSessions.length || 0
+    const splitLimitReached = visibleCount >= ASSISTANT_TERMINALS_PER_GROUP_LIMIT
     const resizeSidebar = (clientX: number) => {
         const start = resizeRef.current
         if (!start) return
@@ -445,10 +467,8 @@ export const AssistantTerminalWorkspace = memo(function AssistantTerminalWorkspa
                         <TerminalNewSessionMenu defaultShell={settings.defaultShell} defaultDirectory={normalizedProjectPath} creating={creating} onCreate={(shell, directory) => void createTerminal('new', 'horizontal', shell, directory)} shortcutTitle={shortcutTitle('New session', 'terminal.new')} />
                 </div>
                 <div className="custom-scrollbar min-h-0 flex-1 overflow-y-auto py-1" aria-label="Terminal sessions">
-                    {uiState.groups.map((group) => {
-                        const groupSessions = group.terminalIds.map((id) => sessions.find((session) => session.sessionId === id)).filter((session): session is TerminalSessionItem => Boolean(session))
-                        if (groupSessions.length === 0) return null
-                        return <div key={group.id} className="relative">
+                    {groups.map(({ id, groupSessions }) => {
+                        return <div key={id} className="relative">
                             {groupSessions.map((session, index) => {
                                 const selected = session.sessionId === activeSession?.sessionId
                                 return <div key={session.sessionId} className={cn('group/session relative flex h-11 items-start gap-1 border-l-2 px-2 py-1.5', selected ? 'border-[var(--accent-primary)] bg-[color-mix(in_srgb,var(--accent-primary)_9%,transparent)]' : 'border-transparent hover:bg-white/[0.04]')}>
@@ -473,11 +493,43 @@ export const AssistantTerminalWorkspace = memo(function AssistantTerminalWorkspa
             </aside>
             <div className="flex min-h-0 min-w-0 flex-1 flex-col">
                 <div className="min-h-0 min-w-0 flex-1">
-                    {visibleSessions.length > 0 ? <div className="grid h-full min-h-0 w-full overflow-hidden" style={activeGroup?.splitDirection === 'vertical' ? { gridTemplateRows: 'repeat(' + visibleSessions.length + ', minmax(0, 1fr))' } : { gridTemplateColumns: 'repeat(' + visibleSessions.length + ', minmax(0, 1fr))' }}>
-                        {visibleSessions.map((session, index) => <div key={session.sessionId} className={cn('relative min-h-0 min-w-0 px-2', index > 0 && (activeGroup?.splitDirection === 'vertical' ? 'border-t border-white/[0.08]' : 'border-l border-white/[0.08]'), session.sessionId === activeSession?.sessionId && visibleSessions.length > 1 && 'shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--accent-primary)_35%,transparent)]')}>
-                            <AssistantTerminalViewport session={session} workspaceCapability={workspaceCapability || undefined} initialOutput={outputBuffersRef.current.get(session.sessionId) || String(session.recentOutput || '')} theme={terminalTheme} fontFamily={getAppearanceCodeFontStack(settings.appearanceCodeFont)} fontSize={settings.terminalFontSize} cursorBlink={settings.terminalCursorBlink} scrollback={settings.terminalScrollback} active={session.sessionId === activeSession?.sessionId} visible={active} focusRequestId={focusRequestId} onActivate={() => activateTerminal(session.sessionId)} onNewTerminal={() => void createTerminal('new')} onSplitHorizontal={() => void createTerminal('split', 'horizontal')} onSplitVertical={() => void createTerminal('split', 'vertical')} onCloseTerminal={() => void closeTerminal(session.sessionId)} onClearTerminal={() => void clearTerminal(session.sessionId)} onRestartTerminal={() => void restartTerminal(session)} onError={setError} />
-                        </div>)}
-                    </div> : <div className="flex h-full items-center justify-center text-[11px] text-sparkle-text-muted">{loading || creating ? 'Starting terminal…' : 'No terminal sessions'}</div>}
+                    {groups.map(({ id, splitDirection, groupSessions }) => {
+                        const selected = id === activeGroup?.id
+                        const vertical = splitDirection === 'vertical'
+                        return <TerminalGroup key={id} selected={selected} vertical={vertical} count={groupSessions.length}>
+                            {groupSessions.map((session, index) => {
+                                const current = selected && session.sessionId === activeSession?.sessionId
+                                return <div key={session.sessionId} className={cn(
+                                    'relative min-h-0 min-w-0 px-2',
+                                    index > 0 && (vertical ? 'border-t border-white/[0.08]' : 'border-l border-white/[0.08]'),
+                                    current && groupSessions.length > 1 && 'shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--accent-primary)_35%,transparent)]'
+                                )}>
+                                    <AssistantTerminalViewport
+                                        session={session}
+                                        workspaceCapability={workspaceCapability || undefined}
+                                        initialOutput={outputBuffersRef.current.get(session.sessionId) ?? session.recentOutput ?? ''}
+                                        theme={terminalTheme}
+                                        fontFamily={getAppearanceCodeFontStack(settings.appearanceCodeFont)}
+                                        fontSize={settings.terminalFontSize}
+                                        cursorBlink={settings.terminalCursorBlink}
+                                        scrollback={settings.terminalScrollback}
+                                        active={current}
+                                        visible={active && selected}
+                                        focusRequestId={focusRequestId}
+                                        onActivate={() => activateTerminal(session.sessionId)}
+                                        onNewTerminal={() => void createTerminal('new')}
+                                        onSplitHorizontal={() => void createTerminal('split', 'horizontal')}
+                                        onSplitVertical={() => void createTerminal('split', 'vertical')}
+                                        onCloseTerminal={() => void closeTerminal(session.sessionId)}
+                                        onClearTerminal={() => void clearTerminal(session.sessionId)}
+                                        onRestartTerminal={() => void restartTerminal(session)}
+                                        onError={setError}
+                                    />
+                                </div>
+                            })}
+                        </TerminalGroup>
+                    })}
+                    {!visibleCount && <div className="flex h-full items-center justify-center text-[11px] text-sparkle-text-muted">{loading || creating ? 'Starting terminal…' : 'No terminal sessions'}</div>}
                 </div>
                 {error ? <div role="alert" className="shrink-0 border-t border-red-500/15 bg-red-500/[0.06] px-3 py-2 text-[11px] text-red-300">{error}</div> : null}
             </div>

@@ -112,6 +112,8 @@ const actionDeps = {
 } as never
 const firstSend = sendAssistantPromptAction(actionDeps, 'Fix the blank first-send transition.', { sessionId: session.id })
 await connecting
+assert.equal(snapshot.sessions[0]?.threads[0]?.state, 'starting', 'the real cold attachment exposes the environment startup phase')
+assert.equal(snapshot.sessions[0]?.threads[0]?.latestTurn?.state, 'running', 'the submitted turn is already visible during startup')
 await renameAssistantSessionAction(actionDeps, session.id, 'Named while attaching')
 assert.deepEqual(generatedModels, [], 'first-send titles are owned by the conversation model, not a concurrent utility')
 assert.deepEqual(sentModels, [], 'the connection gate still holds conversation dispatch')

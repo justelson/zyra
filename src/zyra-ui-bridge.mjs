@@ -3,6 +3,7 @@ import { createPermissionQuestion, readPermissionDecision } from './permission-q
 import { normalizeCodexServiceTierPreference } from './codex-service-tier-preference.mjs';
 import { normalizePromptImages } from './prompt-images.mjs';
 import { normalizeReasoningChoice } from './reasoning-choices.mjs';
+import { resolveSessionThinkingModel } from './thinking-levels.mjs';
 import { pingActiveModel } from './model-ping.mjs';
 import { abortManagedBashForegroundJobs, assertManagedBashCleanup, listManagedBashJobs, stopManagedBashJobs } from './managed-bash-tool.mjs';
 import { assistantMessageCost } from './model-pricing/message-cost.mjs';
@@ -197,6 +198,9 @@ function stopTemporaryBrowserRelay() {
 }
 
 function modelToInfo(model, sdk) {
+  // Restored session copies can predate discovery. Use the account's current
+  // capabilities for the selected model just as we do when applying reasoning.
+  if (model === runtime?.session?.model) model = resolveSessionThinkingModel(runtime.session, model);
   if (model.zyraModelInfo) return { ...model.zyraModelInfo, id: `${model.provider}/${model.id}` };
   const isHarness = model.provider === "opencode-harness";
   return {

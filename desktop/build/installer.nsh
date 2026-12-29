@@ -1,5 +1,6 @@
 !include "WinMessages.nsh"
 !include "${PROJECT_DIR}\build\terminal-command.nsh"
+!include "${PROJECT_DIR}\build\accessory-shortcuts.nsh"
 !include "${PROJECT_DIR}\build\agent-update-handoff.nsh"
 !macro customInit
   !insertmacro ZyraPrepareAgentUpdate
@@ -18,6 +19,7 @@
 !macroend
 
 !macro customInstall
+  !insertmacro ZyraInstallAccessoryLinks ""
   !insertmacro ZyraInstallFileIcons
   !insertmacro ZyraLegacyFileIcon "Zyra Code and Text Preview" "document"
   !insertmacro ZyraLegacyFileIcon "Zyra Document Preview" "file"
@@ -45,6 +47,7 @@
 
 !macro customUnInstall
   ${ifNot} ${isUpdated}
+    !insertmacro ZyraRemoveAccessoryLinks ""
     !insertmacro ZyraUninstallFileIcons
     DeleteRegKey SHELL_CONTEXT "Software\Classes\*\shell\Zyra"
     DeleteRegKey SHELL_CONTEXT "Software\Classes\Directory\shell\Zyra"

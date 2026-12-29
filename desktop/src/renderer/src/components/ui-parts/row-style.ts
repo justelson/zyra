@@ -19,7 +19,7 @@ export function rowStyle(input: unknown, reduceMotion: boolean): string {
     if (row.motion !== undefined && !reduceMotion) rules.push(`@media (prefers-reduced-motion:no-preference) { ${sel} { transition:background-color ${row.motion}ms, border-radius ${row.motion}ms } }`)
     if (row.density) {
         const compact = row.density === 'compact'
-        rules.push(`${sel}[data-row-layout="card"] > div:first-child { height:${compact ? 4.25 : 5.5}rem; padding-block:${compact ? .2 : .75}rem }`, `${sel}:not([data-row-layout="card"]) { height:${compact ? 1.65 : 2.65}rem }`)
+        rules.push(`${sel}[data-row-layout="card"] > div:first-child { min-height:${compact ? 4.25 : 5.5}rem; padding-block:${compact ? .2 : .75}rem }`, `${sel}[data-row-layout="card"] > [data-custom-row]:first-child { min-height:auto; gap:${compact ? .1 : .4}rem }`, `${sel}:not([data-row-layout="card"]) { height:${compact ? 1.65 : 2.65}rem }`)
     }
     return rules.join('\n')
 }

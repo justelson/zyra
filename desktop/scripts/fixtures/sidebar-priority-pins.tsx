@@ -1,14 +1,25 @@
 import { createRoot } from 'react-dom/client'
 import { flushSync } from 'react-dom'
 import { MemoryRouter } from 'react-router-dom'
+import { UiPartsRuntime } from '../../src/renderer/src/components/ui-parts/UiPartsRuntime'
+import { interfacePatch } from '../../src/main/assistant/agent-interface'
 import { SettingsProvider } from '../../src/renderer/src/lib/settings'
 import { notifyPluginsEnabled } from '../../src/renderer/src/pages/plugins/usePluginsEnabled'
 import { AssistantChatSessionsRail } from '../../src/renderer/src/pages/assistant/AssistantChatSessionsRail'
 import { setAssistantSettlementOverrides } from '../../src/renderer/src/pages/assistant/assistant-settlement-store'
 import type { AssistantSession, AssistantThread } from '../../src/shared/assistant/contracts'
 
+let revision = 0
+let current: Record<string, unknown> = {}
+let changed = () => {}
+const appearance = async (patch: object) => {
+    current = { ...current, ...interfacePatch(current, patch) }
+    revision++
+    changed()
+    await sleep(130)
+}
 Object.assign(window, { devscope: {
-    preferences: { get: async () => ({ success: true, snapshot: { revision: 0, desktopLegacyMigrationComplete: true, settings: {} } }), onChanged: () => () => {} },
+    preferences: { get: async () => ({ success: true, snapshot: { revision, desktopLegacyMigrationComplete: true, settings: current } }), onChanged: (notify: () => void) => { changed = notify; return () => { changed = () => {} } } },
     secrets: { migrateLegacyHostedAiKeys: async () => ({ success: false }) },
     assistant: { getPluginCatalog: async () => ({ success: true, catalog: { pluginsEnabled: false } }) }
 } })
@@ -43,14 +54,14 @@ let selected = 'idle'
 let collapsed = false
 let mount = 0
 function render() {
-    flushSync(() => root.render(<SettingsProvider><MemoryRouter><div className="flex h-full pt-[34px]">
+    flushSync(() => root.render(<SettingsProvider><MemoryRouter><UiPartsRuntime><div className="flex h-full pt-[34px]">
         <AssistantChatSessionsRail key={mount} collapsed={collapsed} width={322} previewPinned={collapsed} agentInboxEnabled
             projectIconOverrides={{}} projects={[]} sessions={sessions} activeSessionId={selected} activeThreadId={`${selected}-thread`}
             commandPending={false} pendingControlThreadIds={new Set()} onCreateChat={() => {}} onCreateProjectChat={() => {}}
             onSelectSession={id => { selected = id; render() }} onSelectThread={() => {}} onRenameSession={() => {}}
             onArchiveSession={() => {}} onDeleteSession={async () => ({ success: true })} onPreviewPinnedChange={() => {}} onShowToast={() => {}} />
         <main className="h-full flex-1" data-chat-area />
-    </div></MemoryRouter></SettingsProvider>))
+    </div></UiPartsRuntime></MemoryRouter></SettingsProvider>))
 }
 function row(id: string) { return document.querySelector<HTMLElement>(`[data-agent-inbox-layout-id="${id}"]`)! }
 function section(id: string) {
@@ -163,6 +174,44 @@ async function run() {
     card('idle', 'Chats')
     await action('idle', 'Pin chat'); card('idle'); await action('idle', 'Unpin chat'); card('idle', 'Chats')
     check(!JSON.parse(localStorage.getItem(pinKey)!).includes('idle'), 'Unpin removes the persisted ID')
-    return ['real chat menu -> saved pin -> Pinned large cards; ready, read, completed, stopped, old and manually settled chats; immediate pin/unpin under hover hold; persisted rail remount and floating preview; unpinned grouping preserved']
+    collapsed = false
+    sessions[0].threads[0].canonicalPresence = { state: 'running', clients: [
+        { clientId: 'tui:1', surface: 'tui' }, { clientId: 'mobile:1', surface: 'mobile', displayName: 'Fixture phone' }
+    ] } as any
+    sessions[0].title = 'Review the last round of changes to the account settings with the design team'
+    sessions = structuredClone(sessions)
+    render()
+    await appearance({
+        themeId: 'lagoon', theme: { name: 'Lagoon', appearance: 'dark', canvas: '#102332', accent: '#83d8dc',
+            variants: { light: { bg: '#f5fffe', primary: '#004460' } },
+            css: '[data-zyra-part="sidebar.chatRow.title"] { font-weight: 600 }' },
+        sidebarRowLayout: 'Title first', edits: [{ part: 'sidebar.chatRow', property: 'radius', value: 12 }]
+    })
+    const color = (token: string) => getComputedStyle(document.documentElement).getPropertyValue(token).trim().toLowerCase()
+    const title = row('idle').querySelector<HTMLElement>('[data-row-line="top"] [data-zyra-part="sidebar.chatRow.title"]')
+    check(title && title.getBoundingClientRect().height > 25, 'The active row title wraps and moves to the first line')
+    check(title && getComputedStyle(title).fontWeight === '600', 'The saved interface style reaches real rows')
+    check(getComputedStyle(row('idle').querySelector('[data-row-layout="card"]')!).borderRadius === '12px', 'Row overrides coexist with saved theme CSS')
+    check(color('--color-bg') === '#102332' && color('--accent-primary') === '#83d8dc', 'Agent appearance applied to the running window')
+    check(!!row('idle').querySelector('[data-row-item="time"]') && !!row('idle').querySelector('[aria-haspopup="menu"]'), 'Live status and menu remain available')
+    const checkPresence = () => {
+        for (const slot of ['terminals', 'phone']) {
+            const mark = row('idle').querySelector<HTMLElement>('[data-row-item="' + slot + '"] svg')
+            check(mark && mark.getBoundingClientRect().width >= 10, 'Visible ' + slot + ' presence in the customized Inbox card')
+        }
+    }
+    checkPresence()
+    await action('idle', 'Pin chat')
+    check(!!row('idle').querySelector('[data-row-item="pin"]'), 'Pin action reaches custom row')
+    await appearance({ appearance: 'light', sidebarRowLayout: 'Focus' })
+    check(color('--color-bg') === '#f5fffe' && color('--accent-primary') === '#004460', 'Switch to the saved light variant')
+    check(!!row('idle').querySelector('[data-row-item="model"][data-row-form="compact"]'), 'Compact model still has a provider mark')
+    checkPresence()
+    await appearance({ themeId: 'vercel', sidebarRowLayout: {} })
+    check(!row('idle').querySelector('[data-custom-row]') && color('--color-bg') !== '#102332', 'Restore the stock row and palette independently')
+    await appearance({ themeId: 'lagoon', sidebarRowLayout: 'Title first' })
+    check(color('--color-bg') === '#102332', 'Reselect saved theme by id')
+    return ['Agent theme and card layout, wrap, telemetry, pin action, light variant, stock reset and reselect',
+        'real chat menu -> saved pin -> Pinned large cards; ready, read, completed, stopped, old and manually settled chats; immediate pin/unpin under hover hold; persisted rail remount and floating preview; unpinned grouping preserved']
 }
 ;(window as any).sidebarEdgeCheck = run()

@@ -54,6 +54,9 @@ const ACCESSORIES={
 };
 const BROWSER={ensure:'devscope:browserView:ensure',close:'devscope:browserView:close',report:'devscope:browserView:reportSlot'};
 contextBridge.exposeInMainWorld('accessoryNative',{
+ open:input=>ipcRenderer.invoke('devscope:accessories:open',input),
+ listProfiles:()=>ipcRenderer.invoke('devscope:accessories:listProfiles'),
+ saveProfile:input=>ipcRenderer.invoke('devscope:accessories:saveProfile',input),
  getState:()=>ipcRenderer.invoke(ACCESSORIES.getState),
  acknowledge:id=>ipcRenderer.invoke(ACCESSORIES.acknowledge,id),
  syncBrowserTabs:input=>ipcRenderer.invoke(ACCESSORIES.syncBrowserTabs,input),

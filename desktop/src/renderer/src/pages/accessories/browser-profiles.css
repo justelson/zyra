@@ -1,0 +1,65 @@
+.browser-profiles {
+    display: flex;
+    height: 100%;
+    width: 100%;
+    padding: clamp(18px, 5vh, 40px) clamp(18px, 6vw, 48px);
+    overflow: auto;
+    background: var(--surface-page, transparent);
+}
+
+.browser-profiles-inner {
+    margin: auto;
+    display: flex;
+    flex-direction: column;
+    width: min(100%, 406px);
+    max-height: 100%;
+    min-height: 222px;
+    font-size: 13px;
+}
+
+.browser-profiles h1 { font-size: 21px; font-weight: 600; letter-spacing: -.025em; }
+.browser-profiles p { color: var(--color-text-secondary, currentColor); font-size: 12px; margin-top: 5px; }
+.browser-profiles-list { overflow: auto; margin: 18px 0 10px; min-height: 56px; }
+.browser-profiles footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-top: 1px solid var(--surface-divider);
+    padding-top: 12px;
+}
+.browser-profiles button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    height: 34px;
+    padding: 0 10px;
+    border-radius: 8px;
+    font-weight: 500;
+    cursor: pointer;
+}
+.browser-profiles :is(button:focus-visible, input:focus) { outline: 2px solid var(--accent-primary); outline-offset: -2px; }
+.browser-profiles button:disabled { opacity: .5; cursor: default; }
+.browser-profiles button:hover:enabled { background: var(--surface-hover); }
+.browser-profile-row { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.browser-profile-row > button:first-child { flex: 1 1 auto; height: 52px; min-width: 0; gap: 12px; }
+.browser-profile-row > button:not(:first-child) { opacity: .6; }
+.browser-profile-row > button:not(:first-child):hover { opacity: 1; }
+.browser-profile-row + .browser-profile-row { margin-top: 2px; }
+.browser-profile-row .browser-profile-avatar {
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    width: 32px;
+    height: 32px;
+    background: color-mix(in srgb, var(--accent-primary) 14%, transparent);
+    color: var(--accent-primary);
+    border-radius: 50%;
+    font-size: 15px;
+    font-weight: 600;
+}
+.browser-profiles form { display: grid; gap: 6px; margin-top: 20px; }
+.browser-profiles form label { font-size: 12px; font-weight: 500; }
+.browser-profiles form input { width: 100%; padding: 9px 10px; background: var(--surface-hover); border-radius: 8px; }
+.browser-profiles form button[type=submit] { background: var(--accent-primary); color: var(--accent-on-primary, white); }
+.browser-profiles form button[type=submit]:hover { filter: brightness(1.08); }

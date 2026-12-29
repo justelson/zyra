@@ -14,6 +14,8 @@ export function createAccessoriesAdapter(): { accessories: AccessoriesApi } {
     return {
         accessories: {
             open: (input: AccessoryOpenInput) => ipcRenderer.invoke(ACCESSORIES_IPC.open, input),
+            listProfiles: () => ipcRenderer.invoke(ACCESSORIES_IPC.listProfiles),
+            saveProfile: input => ipcRenderer.invoke(ACCESSORIES_IPC.saveProfile, input),
             getState: () => ipcRenderer.invoke(ACCESSORIES_IPC.getState),
             acknowledge: (requestId: string) => ipcRenderer.invoke(ACCESSORIES_IPC.acknowledge, requestId),
             syncBrowserTabs: (input: AccessoryBrowserTabsInput) => ipcRenderer.invoke(ACCESSORIES_IPC.syncBrowserTabs, input),

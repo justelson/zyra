@@ -56,7 +56,7 @@ export function createProjectsAdapter() {
         selectProjectIconFile: () => ipcRenderer.invoke('devscope:selectProjectIconFile'),
         getUserHomePath: () => ipcRenderer.invoke('devscope:getUserHomePath'),
         listInstalledPackageRuntimes: () => ipcRenderer.invoke('devscope:listInstalledPackageRuntimes'),
-        scanProjects: (folderPath: string, options?: { forceRefresh?: boolean }) =>
+        scanProjects: (folderPath: string, options?: import('../../shared/contracts/devscope-project-contracts').DevScopeScanOptions) =>
             ipcRenderer.invoke('devscope:scanProjects', folderPath, options),
         discoverLocalGitHubProjects: (paths: string[]) => ipcRenderer.invoke('devscope:discoverLocalGitHubProjects', paths),
         openInExplorer: (path: string) => ipcRenderer.invoke('devscope:openInExplorer', path),
@@ -244,7 +244,7 @@ export function createProjectsAdapter() {
             rows?: number
             title?: string
         }) => ipcRenderer.invoke('devscope:previewTerminal:create', input),
-        listPreviewTerminalSessions: (input?: DevScopePreviewTerminalAccess & { targetPath?: string }) =>
+        listPreviewTerminalSessions: (input?: DevScopePreviewTerminalAccess & { targetPath?: string; restoreSessionId?: string }) =>
             ipcRenderer.invoke('devscope:previewTerminal:list', input),
         writePreviewTerminal: (input: DevScopePreviewTerminalAccess & { sessionId: string; data: string }) =>
             ipcRenderer.invoke('devscope:previewTerminal:write', input),

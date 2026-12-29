@@ -29,6 +29,13 @@ export function AppearanceThemePage({ controller }: { controller: AppearanceSett
                 searchTargetId={createSettingsRowTargetId('Theme', 'Appearance mode')}
             />
 
+            {settings.appearanceThemeLibrary && Object.keys(settings.appearanceThemeLibrary.themes).length > 0 &&
+                <SettingsRow title="Saved themes" description="Switch between custom themes and your usual presets."
+                    control={<select className="h-8 max-w-52 rounded-md border border-[var(--settings-border)] bg-[var(--settings-control)] px-2 text-xs" aria-label="Saved themes"
+                        value={settings.appearanceThemeLibrary.selected ?? ''} onChange={event => void controller.selectSavedTheme(event.target.value)}>
+                        <option value="">Use presets</option>
+                        {Object.entries(settings.appearanceThemeLibrary.themes).map(([id, entry]) => <option key={id} value={id}>{entry.name}</option>)}
+                    </select>} />}
             <SettingsRow
                 title="Light and dark themes"
                 description="Choose the preset Zyra keeps for each appearance."

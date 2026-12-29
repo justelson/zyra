@@ -2,6 +2,8 @@ import type { BrowserSessionMode } from './browser-view'
 
 export const ACCESSORIES_IPC = {
     open: 'devscope:accessories:open',
+    listProfiles: 'devscope:accessories:listProfiles',
+    saveProfile: 'devscope:accessories:saveProfile',
     getState: 'devscope:accessories:getState',
     acknowledge: 'devscope:accessories:acknowledge',
     syncBrowserTabs: 'devscope:accessories:syncBrowserTabs',
@@ -13,10 +15,12 @@ export const ACCESSORIES_IPC = {
 } as const
 
 export type AccessoryKind = 'browser' | 'terminal' | 'files' | 'devscope'
+export type BrowserProfile = { id: string; name: string }
 
 export type AccessoryOpenInput = {
     kind: AccessoryKind
     sessionMode?: BrowserSessionMode
+    profileId?: string
     url?: string
 }
 
@@ -63,6 +67,8 @@ export type AccessoryWindowState = {
     id: string
     kind: AccessoryKind
     sessionMode: BrowserSessionMode
+    profile?: BrowserProfile
+    chooseProfile?: boolean
     rootPath: string
     requests: AccessoryNavigationRequest[]
     browserTabs: AccessoryBrowserTab[]
@@ -76,6 +82,8 @@ export type AccessoryResult<T extends object = Record<string, never>> =
 
 export type AccessoriesApi = {
     open(input: AccessoryOpenInput): Promise<AccessoryResult<{ state: AccessoryWindowState }>>
+    listProfiles(): Promise<AccessoryResult<{ profiles: BrowserProfile[] }>>
+    saveProfile(input: { id?: string; name: string }): Promise<AccessoryResult<{ profile: BrowserProfile }>>
     getState(): Promise<AccessoryResult<{ state: AccessoryWindowState }>>
     acknowledge(requestId: string): Promise<AccessoryResult<{ state: AccessoryWindowState }>>
     syncBrowserTabs(input: AccessoryBrowserTabsInput): Promise<AccessoryResult<{ state: AccessoryWindowState }>>

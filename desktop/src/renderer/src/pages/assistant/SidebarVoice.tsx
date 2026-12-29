@@ -35,7 +35,10 @@ export function inboxModel(thread: Pick<AssistantThread, 'model' | 'codexService
     return { model, speed, modelName: resolveAssistantInboxModelPresentation(model).modelName, active: call?.active }
 }
 
-export function InboxModelLabel({ info }: { info: ReturnType<typeof inboxModel> }) {
+export function InboxModelLabel({ info, compact = false }: { info: ReturnType<typeof inboxModel>; compact?: boolean }) {
+    if (compact && info.model) return <span className="inline-flex shrink-0 items-center gap-1" title={info.modelName || info.model} aria-label={info.modelName || info.model}>
+        <RouteMark id={info.model} speed={info.speed} />{info.active && <span data-voice-presence>In voice</span>}
+    </span>
     return <>
         {info.model ? <RouteMark id={info.model} speed={info.speed} /> : null}
         <span className="inline-flex min-w-0 flex-1 items-center gap-1.5">

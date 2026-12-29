@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { VoiceTranscriptionJobs } from '../src/main/assistant/voice-transcription-jobs'
+import { ChatGptVoiceAccess } from '../src/main/assistant/voice/chatgpt-voice-access'
 import type { AssistantTranscribeVoiceInput } from '../src/shared/assistant/contracts'
 import type { SaveVoiceHistoryInput } from '../src/main/assistant/voice-history'
 const source = readFileSync(new URL('../src/main/assistant/voice-history.ts', import.meta.url), 'utf8')
@@ -10,10 +11,23 @@ const body = source.slice(start).replace(/^export /, '')
 const code = new Bun.Transpiler({ loader: 'ts' }).transformSync(body)
 const recording: AssistantTranscribeVoiceInput = { requestId: '11111111-1111-4111-8111-111111111111', audioBase64: 'synthetic-audio', mimeType: 'audio/wav', sampleRateHz: 24000, durationMs: 1000 }
 const saved: SaveVoiceHistoryInput[] = []
-const transcribe = new Function('transcribeVoiceWithCodex', 'saveVoiceHistory', `${code}; return transcribeVoiceAndSave`)(
-    async (_input: AssistantTranscribeVoiceInput, signal?: AbortSignal) => { if (signal?.aborted) throw signal.reason; return 'Recovered transcript.' },
+const access = new ChatGptVoiceAccess()
+let calls = 0
+const transcribe = new Function('chatGptVoiceAccess','transcribeVoiceWithCodex', 'saveVoiceHistory', `${code}; return transcribeVoiceAndSave`)(
+    access,
+    async (_input: AssistantTranscribeVoiceInput, signal?: AbortSignal) => { calls++; if (signal?.aborted) throw signal.reason; return 'Recovered transcript.' },
     async (input: SaveVoiceHistoryInput) => { saved.push(input) }
 ) as (input: AssistantTranscribeVoiceInput, signal?: AbortSignal) => Promise<string>
+await assert.rejects(transcribe(recording), /Enable ChatGPT voice/)
+await assert.rejects(transcribe({...recording,previewOnly:true}), /Enable ChatGPT voice/)
+assert.equal(calls,0)
+assert.equal(saved.length,0)
+access.setEnabled(true)
+const inflight = transcribe(recording)
+access.setEnabled(false)
+access.setEnabled(true)
+await assert.rejects(inflight, /Enable ChatGPT voice/)
+assert.equal(saved.length,0,'turning voice off discards late results, even across immediate re-enable')
 assert.equal(await transcribe(recording), 'Recovered transcript.')
 assert.equal(saved[0].transcript, 'Recovered transcript.')
 const explicit = new AbortController()

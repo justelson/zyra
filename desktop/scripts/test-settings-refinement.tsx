@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router-dom'
 import { SettingsPageContainer } from '../src/renderer/src/pages/settings/settings-layout'
+import { getThemeDefinition } from '../src/shared/preferences/theme-catalog'
 import { AppearanceThemePage } from '../src/renderer/src/pages/settings/appearance/AppearanceThemePage'
 import { AppearanceTypographyPage } from '../src/renderer/src/pages/settings/appearance/AppearanceTypographyPage'
 import { SETTINGS_NAVIGATION_ITEMS, getSettingsCategoryDestinations } from '../src/renderer/src/pages/settings/settings-navigation'
@@ -11,7 +12,9 @@ import { getSettingsLocationTrail, readSettingsReturnLocation, settingsDetailNav
 import { resolveSettingsSearchLocation } from '../src/renderer/src/pages/settings/settings-search'
 const src = (path: string) => readFileSync(new URL(`../src/renderer/src/${path}`, import.meta.url), 'utf8')
 const appearanceController = {
+    selectedTheme: getThemeDefinition('vercel'),
     settings: {
+        appearanceThemeLibrary: { selected: null, themes: {} },
         appearanceUiFont: 'bricolage',
         appearanceCodeFont: 'jetbrains',
         appearanceInterfaceScale: 105,

@@ -64,6 +64,8 @@ type ManagedBrowserPopup = {
     shellWebContentsId: number
     pageView: WebContentsView
     pageContents: WebContents
+    windowBeforePlayer: 'windowed' | 'fullscreen' | null
+    fullscreen: boolean
     lastRecordedUrl: string
     activateOnReady: boolean
     disposed: boolean
@@ -104,6 +106,7 @@ function popupFallbackTitle(url: string): string {
 function hardenPopupWebPreferences(sourceContents: WebContents): Electron.WebPreferences {
     return {
         session: sourceContents.session,
+        disableHtmlFullscreenWindowResize: true,
         preload: undefined,
         sandbox: true,
         contextIsolation: true,
@@ -130,13 +133,13 @@ export class BrowserPopupManager {
     isIncognitoWebContents(webContentsId: number): boolean {
         return [...this.popupByShellContentsId.values()].some((popup) => (
             !popup.disposed
-            && popup.sourceContents.session !== getGlobalBrowserSession()
+            && !popup.sourceContents.session.isPersistent()
             && (popup.shellWebContentsId === webContentsId || popup.pageContents.id === webContentsId)
         ))
     }
 
     hasIncognitoContents(): boolean {
-        return [...this.popupByShellContentsId.values()].some((popup) => !popup.disposed && popup.sourceContents.session !== getGlobalBrowserSession())
+        return [...this.popupByShellContentsId.values()].some((popup) => !popup.disposed && !popup.sourceContents.session.isPersistent())
     }
 
     registerIpc(): void {
@@ -297,8 +300,9 @@ export class BrowserPopupManager {
             canGoBack: !page.isDestroyed() && page.navigationHistory.canGoBack(),
             canGoForward: !page.isDestroyed() && page.navigationHistory.canGoForward(),
             audible: !page.isDestroyed() && page.isCurrentlyAudible(),
-            fullscreen: !popup.shellWindow.isDestroyed() && popup.shellWindow.isFullScreen(),
-            profileShared: true
+            fullscreen: !popup.shellWindow.isDestroyed() && popup.fullscreen,
+            profileShared: true,
+            sessionMode: !page.isDestroyed() && !page.session.isPersistent() ? 'incognito' : 'normal'
         }
     }
 
@@ -470,6 +474,8 @@ export class BrowserPopupManager {
                 shellWebContentsId: shellWindow.webContents.id,
                 pageView,
                 pageContents,
+                windowBeforePlayer: null,
+                fullscreen: shellWindow.isFullScreen(),
                 lastRecordedUrl: '',
                 activateOnReady: details.disposition !== 'background-tab' && this.isForegroundSource(sourceContents, ownerWindow),
                 disposed: false
@@ -548,7 +554,7 @@ export class BrowserPopupManager {
                 url,
                 title: pageContents.getTitle(),
                 incrementVisit
-            }).catch((error) => log.debug('[BrowserPopup] Could not record local history', error))
+            }, pageContents.session).catch((error) => log.debug('[BrowserPopup] Could not record local history', error))
         }
         shellWindow.on('resize', () => this.layoutPopup(popup))
         shellWindow.on('maximize', () => this.layoutPopup(popup))
@@ -556,10 +562,13 @@ export class BrowserPopupManager {
         shellWindow.on('minimize', () => this.publishWindowList(popup.ownerWindow))
         shellWindow.on('restore', () => this.publishWindowList(popup.ownerWindow))
         shellWindow.on('enter-full-screen', () => {
+            popup.fullscreen = true
             this.layoutPopup(popup)
             publish()
         })
         shellWindow.on('leave-full-screen', () => {
+            popup.fullscreen = false
+            popup.windowBeforePlayer = null
             this.layoutPopup(popup)
             if (!pageContents.isDestroyed()) {
                 void pageContents.executeJavaScript('if (document.fullscreenElement) void document.exitFullscreen()').catch(() => undefined)
@@ -600,10 +609,18 @@ export class BrowserPopupManager {
         })
         pageContents.on('audio-state-changed', publish)
         pageContents.on('enter-html-full-screen', () => {
-            if (!shellWindow.isDestroyed()) shellWindow.setFullScreen(true)
+            if (!mayActivateBrowserShell(shellWindow, pageContents)) {
+                void pageContents.executeJavaScript('if (document.fullscreenElement) void document.exitFullscreen()').catch(() => undefined)
+                return
+            }
+            if (popup.windowBeforePlayer) return
+            popup.windowBeforePlayer = popup.fullscreen ? 'fullscreen' : 'windowed'
+            if (popup.windowBeforePlayer === 'windowed') shellWindow.setFullScreen(true)
         })
         pageContents.on('leave-html-full-screen', () => {
-            if (!shellWindow.isDestroyed() && shellWindow.isFullScreen()) shellWindow.setFullScreen(false)
+            const restore = popup.windowBeforePlayer
+            popup.windowBeforePlayer = null
+            if (restore === 'windowed' && !shellWindow.isDestroyed()) shellWindow.setFullScreen(false)
         })
         pageContents.on('will-navigate', (event, url) => {
             if (!isSafePopupUrl(url)) {
@@ -658,7 +675,7 @@ export class BrowserPopupManager {
     private layoutPopup(popup: ManagedBrowserPopup): void {
         if (popup.disposed || popup.shellWindow.isDestroyed()) return
         const bounds = popup.shellWindow.getContentBounds()
-        const chromeHeight = popup.shellWindow.isFullScreen() ? 0 : BROWSER_POPUP_CHROME_HEIGHT
+        const chromeHeight = popup.fullscreen ? 0 : BROWSER_POPUP_CHROME_HEIGHT
         popup.pageView.setBounds({
             x: 0,
             y: chromeHeight,
@@ -671,9 +688,9 @@ export class BrowserPopupManager {
         if (!mayActivateBrowserShell(popup.shellWindow, popup.pageContents)) return
         if (isRecordingShortcut(popup.ownerWindow.webContents)) return
         if (handleGuestAppShortcut(input, popup.ownerWindow.webContents)) { event.preventDefault(); return }
-        if (input.type === 'keyDown' && input.key === 'Escape' && popup.shellWindow.isFullScreen()) {
+        if (input.type === 'keyDown' && input.key === 'Escape' && !input.isComposing && popup.shellWindow.isFullScreen()) {
             event.preventDefault()
-            popup.shellWindow.setFullScreen(false)
+            if (!input.isAutoRepeat) this.runPopupShortcut(popup, { type: 'exit-fullscreen' })
             return
         }
         const action = resolveBrowserShortcut(input, popupPlatform())
@@ -711,6 +728,10 @@ export class BrowserPopupManager {
             if (popup.pageContents.navigationHistory.canGoBack()) popup.pageContents.navigationHistory.goBack()
         } else if (action.type === 'forward') {
             if (popup.pageContents.navigationHistory.canGoForward()) popup.pageContents.navigationHistory.goForward()
+        } else if (action.type === 'exit-fullscreen') {
+            if (popup.windowBeforePlayer) {
+                void popup.pageContents.executeJavaScript('if (document.fullscreenElement) void document.exitFullscreen()').catch(() => undefined)
+            } else if (popup.shellWindow.isFullScreen()) popup.shellWindow.setFullScreen(false)
         } else if (action.type === 'toggle-fullscreen') {
             popup.shellWindow.setFullScreen(!popup.shellWindow.isFullScreen())
         } else if (action.type === 'new-tab') {
@@ -731,7 +752,7 @@ export class BrowserPopupManager {
         const page = popup.pageContents
         const url = page.isDestroyed() ? '' : page.getURL()
         Menu.buildFromTemplate([
-            { label: 'Zyra Browser profile', enabled: false },
+            { label: !page.isDestroyed() && !page.session.isPersistent() ? 'Incognito' : 'Same profile as the opening tab', enabled: false },
             { type: 'separator' },
             { label: 'Copy address', enabled: isSafePopupUrl(url), click: () => isSafePopupUrl(url) && clipboard.writeText(url === 'about:blank' ? '' : url) },
             { label: 'Open in Browser tab', enabled: isSafePopupUrl(url), click: () => {

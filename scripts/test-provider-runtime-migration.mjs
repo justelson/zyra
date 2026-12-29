@@ -31,9 +31,11 @@ for (const path of sourceFiles(desktopSourceRoot)) {
   const source = readFileSync(path, "utf8");
   const label = relative(root, path);
   assert.doesNotMatch(source, /(?:codex\.cmd|codex\.exe|auth\.json|app-server)/iu, `${label} must not depend on a Codex executable, app-server, or auth file`);
-  const usageHistoryDiscovery = label.replaceAll('\\', '/') === 'desktop/src/main/assistant/usage/harness-index.ts';
-  if (usageHistoryDiscovery) {
+  const normalized = label.replaceAll('\\', '/');
+  if (normalized.startsWith('desktop/src/main/assistant/usage/')) {
     assert.doesNotMatch(source, /node:child_process|\b(?:spawn|spawnSync|execFile)\s*\(/u, 'usage history discovery must not launch a harness');
+  }
+  if (normalized === 'desktop/src/main/assistant/usage/harness-roots.ts') {
     assert.match(source, /paths: \[join\(codex,'sessions'\), join\(codex,'archived_sessions'\)\]/u, 'Codex usage discovery is limited to saved history, not account credentials');
   } else {
     assert.doesNotMatch(source, /(?:CODEX_HOME|[\\/]\.codex[\\/]|["']\.codex["'])/iu, `${label} must not use a Codex home outside local usage history discovery`);

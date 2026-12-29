@@ -23,7 +23,8 @@ import { ipcMain, registerTrustedIpcSender } from './ipc/trusted-ipc'
 import { configurePreviewTerminalWorkspaceAuthorizer, disposePreviewTerminalRuntime } from './ipc/handlers/preview-terminal-handlers'
 import { configureProjectOpenAnalytics } from './ipc/handlers/project-details-handlers'
 import { disposeDeveloperWorkflowTasks } from './ipc/handlers/developer-workflow-handlers'
-import { configureAssistantService, disposeAssistantService, getAssistantService } from './assistant'
+import { configureAssistantService, disposeAssistantService, getAssistantService, peekAssistantService } from './assistant'
+import { chatGptVoiceAccess } from './assistant/voice/chatgpt-voice-access'
 import { AgentAppService, type AgentAppDependencies } from './assistant/agent-app-service'
 import { createAgentAppActions } from './assistant/agent-app-actions'
 import { createAgentAppRendererOwner } from './assistant/agent-app-renderer-owner'
@@ -54,6 +55,8 @@ import {
 import { BrowserPopupManager } from './browser-popup-manager'
 import { BrowserViewManager } from './browser-view-manager'
 import { AccessoryWindowManager } from './accessory-window-manager'
+import { BrowserProfileStore } from './browser-profile-store'
+import { accessoryAppDetails, accessoryFromArgs, accessoryLabels, accessoryWindowTitle } from './accessory-launch'
 import { BrowserRecordingOverlayManager } from './browser-recording-overlay'
 import { NativeOverlayManager } from './native-overlay-manager'
 import { disposeBrowserThreatProtectionService, getBrowserThreatProtectionService } from './browser-threat-protection-service'
@@ -73,7 +76,7 @@ import { normalizeAnalyticsOnboardingStep } from '../shared/analytics/contracts'
 import { buildAssistantFilesShellLaunchRoute } from '../shared/assistant/files-shell-launch-route'
 import { buildQuickPreviewRoute } from '../shared/file-preview-route'
 import { BROWSER_LOCAL_FILE_SCHEME } from '../shared/browser-view'
-import type { AccessoryWindowState } from '../shared/accessories'
+import type { AccessoryKind, AccessoryWindowState } from '../shared/accessories'
 import { configureRuntimeInstallation } from './assistant/runtime-activation'
 import { configureDesktopTerminalEnvironment, desktopNamespaceId } from './assistant/agent-server-namespace'
 import { buildMetadata, isPreviewDistribution, resolveDistributionIdentity } from '../shared/distribution-identity'
@@ -193,7 +196,17 @@ const WINDOWS_OVERLAY_APPEARANCE_KEYS = new Set([
     'appearanceCustomTheme', 'appearanceCustomThemeActive', 'appearanceUiFont',
     'accessibilityReduceMotion', 'compactMode'
 ])
+function syncChatGptVoiceAccess() {
+    const enabled = setupServices.preferences.isChatGptVoiceEnabled()
+    if (enabled === chatGptVoiceAccess.enabled) return
+    chatGptVoiceAccess.setEnabled(enabled)
+    if (!enabled) {
+        voiceWidgetManager.revokeAccess()
+        void peekAssistantService()?.revokeChatGptVoice().catch(() => log.warn('[Voice] Could not finish voice shutdown.'))
+    }
+}
 setupServices.preferences.subscribe((event) => {
+    if (event.changedKeys.includes('assistantChatGptVoiceEnabled')) syncChatGptVoiceAccess()
     if (event.changedKeys.includes('assistantMemoryEnabled')) {
         void setupServices.preferences.getAssistantMemoryEnabled().then((enabled) => getAssistantService()?.setMemoryEnabled(enabled)).catch(() => undefined)
     }
@@ -242,6 +255,8 @@ let normalDesktopRuntimeStarted = false
 let quitCleanupStarted = false
 let quitCleanupComplete = false
 const pendingShellLaunchTargets: ShellLaunchTarget[] = []
+const pendingAccessoryLaunches = new Set<AccessoryKind>()
+const accessoryIcons = new WeakMap<BrowserWindow, string>()
 const FILE_PROTOCOL = 'zyra'
 
 type ShellLaunchTarget = {
@@ -300,7 +315,7 @@ function syncOpenWindowIcons(): void {
     const iconPath = getAppIconPath()
     if (!iconPath) return
     for (const window of BrowserWindow.getAllWindows()) {
-        if (!window.isDestroyed()) window.setIcon(iconPath)
+        if (!window.isDestroyed()) window.setIcon(accessoryIcons.get(window) ?? iconPath)
     }
 }
 
@@ -524,6 +539,8 @@ const browserPopupManager = new BrowserPopupManager({
 browserPopupManager.registerIpc()
 
 const accessoryWindowManager = new AccessoryWindowManager({
+    profiles: new BrowserProfileStore(app.getPath('userData')),
+    windowTitle: state => accessoryWindowTitle(state, isPreviewDistribution()),
     rootPath: app.getPath('home'),
     preferences: setupServices.preferences,
     openBrowserSettings: () => sendAppMenuCommand('browser-settings'),
@@ -563,7 +580,7 @@ const voiceWidgetManager = new VoiceWidgetManager({
             mainWindow.show()
         }
     },
-    onOwnerLost: senderId => getAssistantService().stopRealtimeVoice(senderId)
+    onOwnerLost: senderId => chatGptVoiceAccess.enabled ? getAssistantService().stopRealtimeVoice(senderId) : Promise.resolve()
 })
 voiceWidgetManager.registerIpc()
 isIncognitoBrowserWebContents = (webContentsId) => (
@@ -823,15 +840,15 @@ function createVoiceWidgetWindow(): BrowserWindow {
 }
 
 function createAccessoryShellWindow(state: AccessoryWindowState): BrowserWindow {
-    const iconPath = getAppIconPath()
-    const title = state.kind === 'browser'
-        ? state.sessionMode === 'incognito' ? 'Zyra Incognito Browser' : 'Zyra Browser'
-        : state.kind === 'terminal' ? 'Zyra Terminal' : state.kind === 'devscope' ? 'Zyra DevScope' : 'Zyra File Explorer'
+    const icon = join(app.isPackaged ? process.resourcesPath : join(app.getAppPath(), 'resources'),
+        'accessories', state.kind + (process.platform === 'win32' ? '.ico' : '.png'))
+    const iconPath = existsSync(icon) ? icon : getAppIconPath()
+    const title = accessoryWindowTitle(state, isPreviewDistribution())
     const window = new BrowserWindow({
-        width: state.kind === 'browser' || state.kind === 'devscope' ? 1200 : 1120,
-        height: 800,
-        minWidth: 720,
-        minHeight: 480,
+        width: state.chooseProfile ? 610 : state.kind === 'browser' || state.kind === 'devscope' ? 1200 : 1120,
+        height: state.chooseProfile ? 490 : 800,
+        minWidth: state.chooseProfile ? 370 : 720,
+        minHeight: state.chooseProfile ? 350 : 480,
         show: false,
         title,
         ...getWindowChromeOptions(),
@@ -847,6 +864,13 @@ function createAccessoryShellWindow(state: AccessoryWindowState): BrowserWindow 
             devTools: is.dev
         }
     })
+    if (iconPath) accessoryIcons.set(window, iconPath)
+    if (process.platform === 'win32' && iconPath) {
+        const details = accessoryAppDetails(state.kind, runtimeIdentity.appUserModelId, process.execPath, iconPath, isPreviewDistribution())
+        window.setAppDetails(app.isPackaged ? details : { appId: details.appId, appIconPath: iconPath })
+    }
+    // A renderer title such as "Zyra" must not replace this window's taskbar identity.
+    window.on('page-title-updated', event => event.preventDefault())
     configureTrustedRendererWindow(window)
     window.setMenu(null)
     window.setMenuBarVisibility(false)
@@ -1114,15 +1138,29 @@ function handleShellLaunchTarget(shellLaunchTarget: ShellLaunchTarget): void {
 
 function revealPendingShellLaunchTargets(): void {
     if (!setupServices.onboarding.isAccessAllowed()) return
+    for (const kind of pendingAccessoryLaunches) launchAccessory(kind)
+    pendingAccessoryLaunches.clear()
     const pending = pendingShellLaunchTargets.splice(0, pendingShellLaunchTargets.length)
     for (const target of pending) handleShellLaunchTarget(target)
+}
+
+function launchAccessory(kind: AccessoryKind) {
+    if (!normalDesktopRuntimeStarted || !setupServices.onboarding.isAccessAllowed()) {
+        pendingAccessoryLaunches.add(kind)
+        return
+    }
+    const result = accessoryWindowManager.open({ kind })
+    if (!result.success) {
+        log.warn('[Accessories] Launch failed', kind, result.error)
+        mainWindow?.show()
+    }
 }
 
 function startNormalDesktopRuntime(): void {
     if (normalDesktopRuntimeStarted || !setupServices.onboarding.isAccessAllowed()) return
     normalDesktopRuntimeStarted = true
     void initializeUpdater()
-    if (!launchAsBackgroundHost) void assistantUtilityWindowManager.restorePersistedWindows(true)
+    if (!launchAsBackgroundHost && !initialAccessory) void assistantUtilityWindowManager.restorePersistedWindows(true)
     revealPendingShellLaunchTargets()
 }
 
@@ -1162,8 +1200,10 @@ async function runPackagedLaunchSmoke(): Promise<void> {
 }
 
 const tuiDispatchRequested = isDesktopTuiDispatch()
-const initialShellLaunchTarget = tuiDispatchRequested ? null : extractShellLaunchTargetFromArgv(process.argv)
 const launchAsBackgroundHost = process.argv.includes('--zyra-background-host')
+const initialAccessory = tuiDispatchRequested || launchAsBackgroundHost ? null : accessoryFromArgs(process.argv)
+if (initialAccessory) pendingAccessoryLaunches.add(initialAccessory)
+const initialShellLaunchTarget = tuiDispatchRequested || initialAccessory ? null : extractShellLaunchTargetFromArgv(process.argv)
 const hasSingleInstanceLock = tuiDispatchRequested || app.requestSingleInstanceLock()
 
 if (!hasSingleInstanceLock) {
@@ -1183,6 +1223,11 @@ app.on('second-instance', (_event, argv) => {
         event: 'zyra_v1_app_lifecycle',
         properties: { action: 'launch_ready', outcome: 'ready', launch_bucket: 'warm' }
     })
+    const accessory = accessoryFromArgs(argv)
+    if (accessory) {
+        launchAccessory(accessory)
+        if (normalDesktopRuntimeStarted || !mainWindow) return
+    }
     const shellLaunchTarget = extractShellLaunchTargetFromArgv(argv)
     if (shellLaunchTarget) {
         handleShellLaunchTarget(shellLaunchTarget)
@@ -1227,6 +1272,16 @@ app.whenReady().then(async () => {
     }
     void initializeProtectedMedia()
     electronApp.setAppUserModelId(runtimeIdentity.appUserModelId)
+    if (process.platform === 'darwin') {
+        const kinds = Object.keys(accessoryLabels) as AccessoryKind[]
+        app.dock?.setMenu(Menu.buildFromTemplate(kinds.map(kind => ({
+            label: accessoryLabels[kind],
+            click: () => {
+                if (!setupServices.onboarding.isAccessAllowed()) mainWindow?.show()
+                launchAccessory(kind)
+            }
+        }))))
+    }
     const initialOnboardingSnapshot = await initializeDesktopStartup({
         refreshTheme: refreshStartupTheme,
         initializeAnalytics: () => setupServices.analytics.initialize(),
@@ -1245,6 +1300,9 @@ app.whenReady().then(async () => {
             }
         })
     }
+    // User preferences are already hydrated alongside the startup theme.
+    // Missing, invalid and pre-opt-in records all leave the gate closed.
+    syncChatGptVoiceAccess()
     configureAssistantService({
         playNotificationSound: () => {
             if (BrowserWindow.getFocusedWindow() || !mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return
@@ -1339,6 +1397,7 @@ app.whenReady().then(async () => {
     if (initialShellLaunchTarget && !setupComplete) pendingShellLaunchTargets.push(initialShellLaunchTarget)
     // Keep the full app alive in background for completed shell file-preview launches.
     const launchHidden = launchAsBackgroundHost || (setupComplete && initialShellLaunchTarget?.kind === 'file')
+        || (setupComplete && pendingAccessoryLaunches.size > 0)
     const initialRoute = setupComplete && initialShellLaunchTarget?.kind === 'directory'
         ? buildExternalExplorerRoute(initialShellLaunchTarget.path)
         : '/'

@@ -246,6 +246,54 @@ body.zyra-code-zoom .font-mono:not(pre *):not(kbd *):not(samp *) {
   border-right: 1px solid var(--surface-panel-divider);
 }
 
+/* The same element moves between the edge, the floating preview and the dock.
+   Keep both edges interpolable and let CSS reverse from the current frame. */
+.zyra-sidebar-zone,
+.zyra-sidebar-track,
+.zyra-sidebar-motion {
+  transition: width 520ms cubic-bezier(.22, 1, .36, 1);
+}
+
+.zyra-sidebar-motion {
+  max-width: calc(100vw - 16px);
+  transition-property: width, top, bottom, left, transform, opacity, border-radius, border-color, box-shadow, background-color;
+}
+
+.zyra-sidebar-motion[aria-hidden="true"] {
+  transition-duration: 320ms;
+}
+
+.zyra-sidebar-actions {
+  width: 66px;
+  overflow: hidden;
+  transition: width 420ms cubic-bezier(.22, 1, .36, 1), opacity 180ms ease;
+}
+
+.zyra-sidebar-actions > button { flex-shrink: 0; }
+.zyra-interface-columns { display: grid; gap: 1rem; align-items: start; }
+@container (min-width: 45rem) {
+  .zyra-interface-columns { grid-template-columns: minmax(0, .92fr) minmax(0, 1.08fr); }
+  .zyra-interface-columns > :first-child { position: sticky; top: 1rem; }
+}
+.zyra-sidebar-actions[aria-hidden="true"] { width: 0; opacity: 0; }
+[data-row-item="title"][data-row-form="wrap"] [data-zyra-part="sidebar.chatRow.title"],
+[data-row-item="title"][data-row-form="wrap"] [data-zyra-part="sidebar.chatRow.title"] > span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.zyra-sidebar-track[data-instant],
+.zyra-sidebar-track[data-instant] > .zyra-sidebar-motion { transition: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .zyra-sidebar-zone,
+  .zyra-sidebar-track,
+  .zyra-sidebar-motion,
+  .zyra-sidebar-actions { transition: none !important; }
+}
+
 .zyra-inspector-surface {
   background: var(--surface-inspector);
 }
@@ -487,6 +535,10 @@ body:not(.light) .framework-badge {
 @container (max-width: 620px) {
   .assistant-composer-footer-model-summary {
     gap: 0;
+  }
+
+  .assistant-composer-footer-model-summary > :has(> [data-model-speed]) {
+    margin-inline-end: 5px;
   }
 
   .assistant-composer-footer-model-label {

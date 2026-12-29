@@ -8,6 +8,7 @@ export const DEFAULT_DEVICE_SETTINGS = {
     settingsSchemaVersion: 5, keyboardShortcuts: {}, theme: 'vercel',
     appearanceThemeMode: 'system', appearanceLightTheme: 'paper-light', appearanceDarkTheme: 'vercel', appearanceResolvedMode: 'dark',
     appearanceUiParts: { version: 1, overrides: {} }, appearanceChatWallpaper: NO_CHAT_WALLPAPER,
+    appearanceThemeLibrary: { selected: null, themes: {} },
     appearanceCustomTheme: null, appearanceCustomThemeActive: false, appearanceUiFont: 'bricolage', appearanceCodeFont: 'jetbrains',
     appearanceInterfaceScale: 100, appearanceCodeScale: 100, appearanceContrastScale: 100, appearanceAnimationSpeed: 'normal', appearanceAnimationScale: 100,
     accentColor: ACCENT_COLORS.find(accent => accent.name === 'Sky') || ACCENT_COLORS[0], compactMode: false,
@@ -35,5 +36,5 @@ export const DEFAULT_DEVICE_SETTINGS = {
     assistantBackgroundCompactionEnabled: false,
     assistantDefaultWebSearch: true, assistantDefaultWebFetch: true, assistantBusyMessageMode: 'steer', assistantAutoReconnect: true, assistantHistoryPrefetch: false,
     assistantShowStatusDetails: true, assistantShowDiagnostics: false, accessibilityReduceMotion: false, projectIconOverrides: {},
-    assistantTranscriptionEnabled: false, assistantMemoryEnabled: false, assistantTranscriptionEngine: 'browser',
+    assistantChatGptVoiceEnabled: false, assistantTranscriptionEnabled: false, assistantMemoryEnabled: false, assistantTranscriptionEngine: 'browser',
 }

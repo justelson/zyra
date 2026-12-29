@@ -7,6 +7,8 @@ import type {
 } from '../../shared/assistant/contracts'
 import { getSharedProviderWorkerClient } from '../setup/provider-worker-client'
 
+import { CHATGPT_VOICE_DISABLED, chatGptVoiceAccess } from './voice/chatgpt-voice-access'
+
 export const CODEX_VOICE_TRANSCRIPTION_URL = 'https://chatgpt.com/backend-api/transcribe'
 export const CODEX_VOICE_SAMPLE_RATE_HZ = 24_000
 export const CODEX_VOICE_MAX_DURATION_MS = VOICE_RECORDING_MAX_DURATION_MS
@@ -85,6 +87,9 @@ async function refreshCodexVoiceCredentials(): Promise<CodexVoiceCredentials> {
 }
 
 export async function getCodexVoiceTranscriptionState(): Promise<AssistantVoiceTranscriptionState> {
+    if (!chatGptVoiceAccess.enabled) return {
+        provider: 'codex', status: 'unavailable', available: false, signedIn: false, message: CHATGPT_VOICE_DISABLED
+    }
     try {
         await readCodexVoiceCredentials()
         return {

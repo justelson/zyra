@@ -47,6 +47,34 @@ class MobileSession(private val app: ZyraApplication) : AutoCloseable {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val dictation = dev.zyra.mobile.dictation.DictationController(scope) { dev.zyra.mobile.dictation.AndroidDictationRecorder() }
     val voice = VoiceController(scope, prepare = { app.voiceService.awaitReady() }) { AndroidVoicePeer(app, it) }
+    suspend fun canRequestMicrophone(dictating: Boolean): Boolean {
+        val connection = host ?: return false
+        val current = mutable.value
+        val session = current.session.id
+        fun stillHere() = host === connection && foregroundVisible && mutable.value.let {
+            it.page == "chat" && !it.busy && it.connection == ConnectionState.Connected &&
+                it.session.id == session && it.machine?.id == current.machine?.id
+        }
+        if (!stillHere() || session.isBlank() || voice.state.value.inCall || dictation.state.value.active) return false
+        if (dictating && !preferences.dictation.value) return false
+        return try {
+            val feature = if (dictating) "dictation" else "voice"
+            check(feature in connection.capabilities) { "Update Zyra on this computer to use $feature." }
+            // No microphone capture or Android permission dialog until the
+            // attached computer has checked its current ChatGPT voice consent.
+            val result = resolved(connection, connection.request("$feature.status", JSONObject().put("session", session)))
+            if (dictating) check(result.optBoolean("signedIn")) { result.optString("message", "Connect ChatGPT on this computer to use dictation.") }
+            stillHere() && (!dictating || preferences.dictation.value) && !voice.state.value.inCall && !dictation.state.value.active
+        } catch (_: TimeoutCancellationException) {
+            if (stillHere()) error(IllegalStateException("Could not check voice access on this computer. Try again."))
+            false
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (stillHere()) error(e)
+            false
+        }
+    }
     fun startDictation() {
         val current = mutable.value
         val connection = host ?: return

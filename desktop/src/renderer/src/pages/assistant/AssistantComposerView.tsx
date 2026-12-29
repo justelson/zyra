@@ -12,6 +12,7 @@ import { AssistantCanonicalVoiceDock, VoiceDockContext } from './AssistantCanoni
 import { useContext, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useSettings } from '@/lib/settings'
+import { canDictate } from './assistant-voice-permissions'
 import { AssistantModelInactivityPanel, type AssistantModelInactivityPanelProps } from './AssistantModelInactivityPanel'
 import { readAssistantSkillSourceRevision } from '@/lib/assistant/assistant-skill-source-revision'
 import { cn } from '@/lib/utils'
@@ -233,7 +234,7 @@ function ComposerViewWithQueue({
     const navigate = useNavigate()
     const { settings, updateSettings } = useSettings()
     const commandMenuId = useId()
-    const transcriptionEnabled = settings.assistantTranscriptionEnabled
+    const transcriptionEnabled = canDictate(settings)
     const capabilities = controller.capabilities
     const canSend = capabilities.canSend
     const showBusySendActions = capabilities.showBusySendActions
@@ -273,7 +274,7 @@ function ComposerViewWithQueue({
         currentSubmitLabel,
         text: controller.text,
         contextFilesLength: controller.contextFiles.length,
-        realtimeVoiceAvailable: Boolean(onStartRealtimeVoice) && !realtimeVoiceDisabled,
+        realtimeVoiceAvailable: settings.assistantChatGptVoiceEnabled === true && Boolean(onStartRealtimeVoice) && !realtimeVoiceDisabled,
         composerAvailable: !capabilities.inputDisabled && !capabilities.controlsLocked,
         isConnected: controller.isConnected,
         canStop: capabilities.canStop,
@@ -880,7 +881,7 @@ function ComposerViewWithQueue({
                             </div>
                         </AnimatedHeight>
                         {showCodexRecorder && controller.voiceInput.liveUnavailable && controller.voiceInput.isRecording && (
-                            <div role="status" className="px-4 pt-2 text-xs text-sparkle-text-muted">Live text unavailable. ChatGPT will transcribe when you stop.</div>
+                            <div role="status" className="px-4 pt-2 text-xs text-sparkle-text-muted">Live transcription unavailable. Press Stop to save the audio locally.</div>
                         )}
                         <div ref={footerRef} onPaste={showCodexRecorder && controller.voiceInput.isRecording ? controller.handlePaste : undefined} className={cn(
                             'flex items-center justify-between [container-type:inline-size] transition-[padding] duration-200 motion-reduce:transition-none',

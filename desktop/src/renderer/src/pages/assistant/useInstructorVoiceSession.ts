@@ -151,7 +151,7 @@ function readDataChannelError(value: unknown): string | null {
     return null
 }
 
-export function useInstructorVoiceSession(binding?: CanonicalVoiceBinding) {
+export function useInstructorVoiceSession(binding: CanonicalVoiceBinding | undefined, enabled: boolean) {
     const peerRef = useRef<RTCPeerConnection | null>(null)
     const dataChannelRef = useRef<RTCDataChannel | null>(null)
     const mediaStreamRef = useRef<MediaStream | null>(null)
@@ -433,6 +433,12 @@ export function useInstructorVoiceSession(binding?: CanonicalVoiceBinding) {
     }, [releaseLocalMedia, sendLocalSessionClose, stopRemoteSilently])
 
     useEffect(() => {
+        if (!enabled) {
+            setStatus('idle')
+            setStartedAt(null)
+            setError(null)
+            return
+        }
         mountedRef.current = true
         const unsubscribe = window.devscope.assistant.onRealtimeVoiceEvent((event: AssistantRealtimeVoiceEvent) => {
             if (!mountedRef.current) return
@@ -518,10 +524,10 @@ export function useInstructorVoiceSession(binding?: CanonicalVoiceBinding) {
             releaseLocalMedia()
             if (ownsRemote) stopRemoteSilently()
         }
-    }, [endWithError, queueClientCommand, releaseLocalMedia, stopRemoteSilently])
+    }, [enabled, endWithError, queueClientCommand, releaseLocalMedia, stopRemoteSilently])
 
     const start = useCallback(async (options: InstructorVoiceStartOptions) => {
-        if (startPendingRef.current || peerRef.current) return
+        if (!enabled || !mountedRef.current || startPendingRef.current || peerRef.current) return
 
         startPendingRef.current = true
         terminalHandledRef.current = false
@@ -880,7 +886,7 @@ export function useInstructorVoiceSession(binding?: CanonicalVoiceBinding) {
         } finally {
             startPendingRef.current = false
         }
-    }, [attachOutputActivityMeter, beginActivityMeter, binding, endWithError, flushClientCommands, releaseLocalMedia, stopRemoteSilently])
+    }, [enabled, attachOutputActivityMeter, beginActivityMeter, binding, endWithError, flushClientCommands, releaseLocalMedia, stopRemoteSilently])
 
     const toggleMicrophone = useCallback(() => {
         const nextMuted = !microphoneMutedRef.current

@@ -478,12 +478,18 @@ export interface AssistantVoiceHistoryEntry {
     hasRecording: boolean
 }
 
-export interface AssistantSaveVoiceHistoryInput {
+// Compatible with the original bridge. A completed live turn needs no WAV.
+export type AssistantDictationFinal = { transcript: string } & (
+    | { durationMs: number }
+    | { recording: AssistantTranscribeVoiceInput }
+)
+
+export type AssistantSaveVoiceHistoryInput = {
     engine: 'browser'
     recording: AssistantTranscribeVoiceInput
     transcript?: string
     error?: string
-}
+} | { engine: 'codex'; failed: true; recording: AssistantTranscribeVoiceInput }
 
 export interface AssistantEventStreamPayload {
     event?: AssistantDomainEvent

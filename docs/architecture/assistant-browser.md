@@ -15,13 +15,13 @@ Consecutive browser/computer observations and input collapse into their recorded
 The browser keeps presentation and authority separate:
 
 - `desktop/src/main/ipc/handlers/browser-preview-handlers.ts`
-  - owns one exact opaque persistent Chromium partition for the local Zyra Browser profile;
+  - resolves the Local and named Chromium sessions from main-owned window bindings and creates temporary sessions for Incognito;
   - configures guest permissions, downloads, and user agent policy;
-  - clears that profile only through an explicit typed user action;
+  - clears only the selected saved profile through an explicit typed user action;
   - validates URLs opened in the operating system browser.
 - `desktop/src/main/browser-view-manager.ts`
   - owns one `WebContentsView` and one stable Chromium `webContents` identity per Browser tab from creation through closure;
-  - creates every page in the exact global Browser session with sandboxing, context isolation, Node isolation, web security, and no preload;
+  - creates each page in the Browser session bound to its owner with sandboxing, context isolation, Node isolation, web security, and no preload;
   - accepts only typed shell commands and bounded slot reports, attaches only into the authoritative owner window, and reparents the same view after the destination reports an active slot;
   - projects navigation, title, favicon, audible, fullscreen, focus, and failure state to the current shell while retaining Chromium DOM, form, scroll, media, and navigation history through transfers;
   - transfers trusted guest, Agent Control, permission/download, popup, threat-decision, and active developer-tool authority in the same main-process turn.
@@ -30,7 +30,7 @@ The browser keeps presentation and authority separate:
   - routes foreground/background link dispositions into Zyra tabs and delegates bounded opener-preserving windows to the popup manager.
 - `desktop/src/main/browser-popup-manager.ts`
   - adopts Chromium-created popup `WebContents` into isolated `WebContentsView` pages below trusted Zyra chrome without replacing `window.opener`;
-  - explicitly retains the global Browser session, blocker, permissions, presentation, history, and durable profile flushing;
+  - keeps the opening tab’s session, permissions, blocker and presentation. Only saved profiles record visits and flush to disk;
   - caps popup trees at four, keeps each shell independently selectable in the taskbar and Alt-Tab, and publishes a bounded owner-only recovery list.
 - `desktop/src/main/ipc/handlers/browser-preview-developer-handlers.ts`
   - resolves every guest-targeted developer operation through the trusted owner-window/tab registry;
@@ -61,7 +61,7 @@ The browser keeps presentation and authority separate:
 - `desktop/src/renderer/src/pages/assistant/AssistantBrowserWorkspace.tsx`
   - owns flat Browser chrome, main-frame history projection, omnibox suggestions, annotation-session lifecycle, developer actions, rendered states, and the recovery list for open popup windows; outer Inspector tabs own page selection and closure.
 - `desktop/src/renderer/src/pages/assistant/AssistantBrowserPopupWindow.tsx`
-  - renders the lightweight theme-matched title bar, navigation controls, address field, shared-profile status, and native menu for one isolated popup page.
+  - renders the lightweight theme-matched title bar, navigation controls, address field, the opening tab’s saved or Incognito status, and native menu for one isolated popup page.
 - `desktop/src/preload/browser-popup.ts`
   - exposes only popup/window commands and read-only appearance preferences to trusted popup chrome; filesystem, terminal, agent-control, update, and secret operations remain absent.
 - `desktop/src/renderer/src/pages/assistant/AssistantBrowserNewTab.tsx`
@@ -83,7 +83,7 @@ Browser is lazy-loaded after the user selects its Inspector tile. Once opened, t
 
 Each Browser page has one outer Inspector tab and one main-owned `WebContentsView`. Shell renderers retain inert slots while main keeps inactive page views attached but hidden, preserving Chromium history, form state, scroll position, and application state during ordinary outer-tab switches. There is no nested Browser tab strip or Browser-only split layout. Inspector tabs expand to a restrained browser-tab maximum, shrink to a readable floor, and track panel-resize frames directly instead of waiting for pointer release. Horizontal reordering uses transform-only sortable previews with one lifted, live-content overlay; sibling tabs react during the gesture while workspace state and persistence commit once on drop. Enter keeps its normal activation behavior, Space provides keyboard reordering, and reduced-motion mode removes drop, sortable, entrance, close, and width interpolation.
 
-Closing a Browser page destroys only that guest. Safe current URLs, reported favicons, viewport settings, and active selection remain in bounded per-chat local persistence. On Inspector remount or refresh, genuinely persisted Browser pages immediately repopulate their outer tabs; a fabricated blank fallback is never restored into an untouched chat. Chromium cookies, local storage, IndexedDB, cache storage, service workers, and HTTP authentication live in one Zyra-wide persistent partition, so ordinary site logins survive Browser, thread, chat-session, project, popup window, and app restarts. Cookie changes schedule a bounded durable flush and clean shutdown waits for cookies and storage to reach disk; Zyra does not capture or save site passwords.
+Closing a Browser page destroys only that guest. Safe current URLs, reported favicons, viewport settings, and active selection remain in bounded per-chat local persistence. On Inspector remount or refresh, genuinely persisted Browser pages immediately repopulate their outer tabs; a fabricated blank fallback is never restored into an untouched chat. Chromium cookies, local storage, IndexedDB, cache storage, service workers and HTTP authentication belong to the selected profile. Chats and projects continue to use Local by default. Each named profile has its own persistent session. Cookie changes schedule a bounded durable flush and clean shutdown waits for cookies and storage to reach disk; Zyra does not capture or save site passwords.
 
 Direct TUI commands can open Browser, Details, Files, Resources, Agents, Diff, and Terminal tabs in one reusable independent Zyra window. The window opens with `showInactive()` unless the user explicitly requests focus, groups contiguous tabs by labeled chat identity plus a deterministic theme-safe color, and persists bounded placement in a main-owned atomic file. Independent and docked tabs render the same Inspector tab component, sizing, lifted preview, close behavior, keyboard semantics, reduced-motion treatment, and shared favicon chain: bounded Chromium-reported icon first, then the current page origin’s `/favicon.ico`, then a bounded main-owned same-origin byte fallback for sites whose `Cross-Origin-Resource-Policy` blocks trusted chrome, and finally the generic Browser icon. The fallback derives `/favicon.ico` from the page origin, follows same-origin redirects only, caps response size and cache memory, and sends no Browser cookies or credentials. Empty title-strip space remains native window-drag space. Multi-chat labels collapse or expand their group with one activation; a single-chat window omits grouping chrome. The shared plus menu adds a real workspace tab for the active chat through sender-scoped IPC. Review, Files, and Resources adapt inside these Inspector-owned workspace frames: wide Files uses a File Explorer layout with a persistent resizable folder-only tree beside a virtualized icon/details surface; bounded main-process subfolder hints keep its disclosure controls accurate before expansion without recursively loading each branch, while shallow root refreshes reconcile around already-loaded children so unrelated open branches never collapse and rehydrate; expanded previews reuse the centered preview’s full files-and-folders navigator, search, and direct create/refresh/collapse/name-layout tools beneath one full-width preview header; Files opens the same centered, window-responsive preview modal used by the main window; Review keeps conversation and changed files stacked in its original rail beside the diff; wide Resources uses a virtualized library with type/source/turn filters and a selection-driven provenance inspector; and narrow tables collapse secondary metadata instead of forcing horizontal overflow.
 
@@ -128,15 +128,17 @@ The blank Browser view calls the main-owned `getRunningLocalServers(projectPath)
 
 New Tab separates **This project** from **Other local servers**. Server rows use the same page-identity icon as Browser tabs rather than a terminal/server glyph. Selecting a row opens it in the current blank page; the adjacent plus action creates and selects a distinct outer Browser tab. External process changes require **Refresh running servers**. Terminal output is not a second server-discovery source.
 
-## Local Profile And Data Control
+## Browser profiles and data controls
 
-The integrated Browser uses one global local profile. The partition identifier is derived in the main process from a fixed versioned profile key; renderer workspace, thread, session, and project identifiers cannot choose or widen the credential partition. Browser tab metadata remains per chat, while website authentication state is shared across Zyra.
+The Browser accessory opens a chooser for Local, named profiles and Incognito. Local retains the original partition and file locations. `browser-profile-store.ts` assigns stable IDs so that renaming a profile preserves its data. `browser-profile-scope.ts` binds the selected mode and profile to a window in main. Session, history, import and bookmark operations resolve this binding from the IPC sender. A renderer cannot select a partition by passing a path, thread or project identifier. Tabs can move only within the same profile and mode. Popups inherit the opener’s session.
 
-The profile is stored under Electron’s local `userData` directory and is not copied into chat history, Resources, prompts, or website-card metadata requests. Persisted tab metadata uses the same shared URL sanitizer as history, removing userinfo, authentication-shaped query parameters, fragments, and authentication-page titles during migration and every write. Authentication routes and query-only token/assertion flows drop their complete query and reduce titles to the site hostname. Zyra’s own visited-page index is stored separately at `browser-preview/history-v1.json`, capped at 1,000 URL identities, written atomically with owner-only file permissions, and never exposed to Browser clients or providers. The Browser relay hard-rejects history reads, writes, clears, local-server enumeration, and Electron guest controls even when a client crafts a raw bridge request. Page and favicon URLs lose credentials, sensitive authentication query keys, and fragments before persistence.
+Incognito uses a temporary Chromium partition and skips the saved visit index. Files downloaded to disk can outlive the session. Named profiles use separate history and bookmark stores under `browser-profiles/<id>/`. Changing a named profile does not alter Local or another profile.
 
-The Browser menu and Browser settings expose a history-only two-step clear that keeps cookies and sign-ins. The shared-profile **Clear all local browsing data** action suppresses history recording in main before profile work begins, clears history after Chromium has flushed, and marks each mounted tab’s profile-reset reload as non-historical until a later navigation starts. It therefore clears history, site storage, cookies, cache, and HTTP authentication without racing cleared visits back into the index.
+Each saved profile is stored under Electron’s local `userData` directory and is not copied into chat history, Resources, prompts, or website-card metadata requests. Persisted tab metadata uses the same shared URL sanitizer as history, removing userinfo, authentication-shaped query parameters, fragments, and authentication-page titles during migration and every write. Authentication routes and query-only token/assertion flows drop their complete query and reduce titles to the site hostname. Zyra’s own visited-page index is stored separately at `browser-preview/history-v1.json`, capped at 1,000 URL identities, written atomically with owner-only file permissions, and never exposed to Browser clients or providers. The Browser relay hard-rejects history reads, writes, clears, local-server enumeration, and Electron guest controls even when a client crafts a raw bridge request. Page and favicon URLs lose credentials, sensitive authentication query keys, and fragments before persistence.
 
-Legacy chat-scoped partitions are neither copied into the global profile nor deleted automatically. Users sign in once in the new profile; any cleanup of legacy partition directories must be a separate explicit destructive operation.
+The Browser menu clears history for the active saved profile. Browser settings manage Local. A history-only clear keeps cookies and sign-ins. Clearing all browsing data for one profile suppresses history recording in main before profile work begins, clears history after Chromium has flushed, and marks each mounted tab’s profile-reset reload as non-historical until a later navigation starts. It therefore clears history, site storage, cookies, cache, and HTTP authentication without racing cleared visits back into the index.
+
+Zyra leaves legacy chat-scoped partitions in place. Removing legacy partition directories requires a separate explicit action.
 
 External history import is a user-initiated four-step wizard: **Sources → Range → Review → Done**. Nothing is scanned until **Scan** is selected. Detected profile paths stay in main; the renderer receives only expiring source tokens, browser/profile labels, an optional account email hint, support status, and lock/permission state. The restrained wizard uses bundled browser logos, app-owned checkboxes, and an app-owned calendar modal that renders outside the scrolling wizard body. A second review action is required before read-only imports. Cookies, passwords, bookmarks, downloads, autofill, and sign-ins are never read. Reimports are idempotent at Zyra’s normalized URL identity.
 
@@ -165,7 +167,7 @@ Recording uses the owner-bound native capture broker and Chromium MediaRecorder;
 
 Browser guests use:
 
-- one exact `persist:zyra-browser-<opaque digest>` global local partition;
+- one main-owned `persist:zyra-browser-<opaque digest>` partition per saved profile, or a temporary partition for Incognito;
 - `sandbox: true`;
 - `contextIsolation: true`;
 - `nodeIntegration: false` in the page, subframes, and workers;

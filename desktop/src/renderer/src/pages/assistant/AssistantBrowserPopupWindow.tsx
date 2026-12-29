@@ -20,6 +20,7 @@ import { resolveBrowserShortcut, type BrowserShortcutPlatform } from '@shared/br
 import { cn } from '@/lib/utils'
 import { useWindowChrome } from '@/lib/useWindowChrome'
 import { normalizeAssistantBrowserNavigation } from './assistant-browser-workspace-state'
+import { IncognitoIcon } from '@/components/ui/IncognitoIcon'
 import { AssistantBrowserDownloadsButton } from './AssistantBrowserDownloadsButton'
 
 const EMPTY_POPUP_STATE: BrowserPopupState = {
@@ -94,9 +95,9 @@ export function AssistantBrowserPopupWindow() {
     useEffect(() => {
         const handleShortcut = (event: KeyboardEvent) => {
             if (event.defaultPrevented || isShortcutRecording() || isProtectedShortcutTarget(event)) return
-            if (event.key === 'Escape' && state.fullscreen) {
+            if (event.key === 'Escape' && state.fullscreen && !event.isComposing) {
                 event.preventDefault()
-                command({ type: 'toggle-fullscreen' })
+                if (!event.repeat) command({ type: 'shortcut', action: { type: 'exit-fullscreen' } })
                 return
             }
             const action = resolveBrowserShortcut(keyboardInput(event), popupShortcutPlatform())
@@ -190,7 +191,11 @@ export function AssistantBrowserPopupWindow() {
                         spellCheck={false}
                         title={addressError || state.url}
                     />
-                    {state.profileShared ? <CheckCircle2 size={11} className="shrink-0 text-emerald-300/75" aria-label="Uses the shared Zyra Browser profile" /> : null}
+                    {state.sessionMode === 'incognito' ? (
+                        <span title="Incognito" className="shrink-0"><IncognitoIcon size={14} aria-label="Incognito" /></span>
+                    ) : state.profileShared ? (
+                        <span title="Same profile as the opening tab" className="shrink-0"><CheckCircle2 size={11} className="text-emerald-300/75" aria-label="Same profile as the opening tab" /></span>
+                    ) : null}
                 </div>
 
                 <AssistantBrowserDownloadsButton api={browserDownloadsApi} />

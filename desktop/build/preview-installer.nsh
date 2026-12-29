@@ -5,6 +5,7 @@
 ; upgrade in place without moving their install directory or profile.
 !include "${PROJECT_DIR}\build\agent-update-handoff.nsh"
 !include "${PROJECT_DIR}\build\terminal-command.nsh"
+!include "${PROJECT_DIR}\build\accessory-shortcuts.nsh"
 !macro customHeader
   Caption "Zyra Preview - Dev channel ${VERSION}"
 !macroend
@@ -19,12 +20,14 @@
 !macroend
 
 !macro customInstall
+  !insertmacro ZyraInstallAccessoryLinks " (Preview)"
   !insertmacro ZyraInstallTerminal "preview"
   !insertmacro ZyraRecordAgentUpdateSuccess
 !macroend
 
 !macro customUnInstall
   ${ifNot} ${isUpdated}
+    !insertmacro ZyraRemoveAccessoryLinks " (Preview)"
     !insertmacro ZyraRemoveTerminal "preview"
   ${endIf}
 !macroend

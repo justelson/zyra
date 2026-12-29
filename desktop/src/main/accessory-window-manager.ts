@@ -13,6 +13,8 @@ import {
     type AccessoryResult,
     type AccessoryWindowState
 } from '../shared/accessories'
+import { localBrowserProfile, type BrowserProfileStore } from './browser-profile-store'
+import { registerBrowserScope } from './browser-profile-scope'
 import { isTrustedBrowserTabId } from './agent-control/trusted-guest-registry'
 import type { BrowserViewTransferHost } from './browser-view-manager'
 import type { BrowserSessionMode } from '../shared/browser-view'
@@ -42,6 +44,8 @@ type AccessoryBrowserTearOffSession = {
 
 type AccessoryWindowManagerOptions = {
     rootPath: string
+    profiles?: BrowserProfileStore
+    windowTitle?: (state: AccessoryWindowState) => string
     preferences: Pick<DevicePreferencesService, 'get' | 'updateSurfaceFromMain'>
     openBrowserSettings?: () => void
     createWindow: (state: AccessoryWindowState) => BrowserWindow
@@ -131,7 +135,25 @@ export class AccessoryWindowManager {
     registerIpc(): void {
         if (this.registered) return
         this.registered = true
-        ipcMain.handle(ACCESSORIES_IPC.open, (_event, input: AccessoryOpenInput) => this.open(input))
+        ipcMain.handle(ACCESSORIES_IPC.open, (event, input: AccessoryOpenInput) => {
+            if (input?.profileId != null && !this.recordsByWebContentsId.get(event.sender.id)?.state.chooseProfile) {
+                return { success: false, error: 'Choose a Browser profile in the profile window.' }
+            }
+            return this.open(input)
+        })
+        ipcMain.handle(ACCESSORIES_IPC.listProfiles, event => this.result(async () => ({
+            profiles: await this.chooserProfiles(event).list()
+        })))
+        ipcMain.handle(ACCESSORIES_IPC.saveProfile, (event, input: { id?: string; name: string }) => this.result(async () => {
+            const profile = await this.chooserProfiles(event).save(input)
+            for (const record of this.recordsById.values()) {
+                if (record.state.profile?.id !== profile.id || record.window.isDestroyed()) continue
+                record.state.profile = profile
+                if (this.options.windowTitle) record.window.setTitle(this.options.windowTitle(record.state))
+                this.publish(record)
+            }
+            return { profile }
+        }))
         ipcMain.handle(ACCESSORIES_IPC.getState, (event) => this.getState(event))
         ipcMain.handle(ACCESSORIES_IPC.acknowledge, (event, requestId: string) => this.acknowledge(event, requestId))
         ipcMain.handle(ACCESSORIES_IPC.syncBrowserTabs, (event, input: AccessoryBrowserTabsInput) => this.result(() => this.syncBrowserTabs(event, input)))
@@ -139,6 +161,13 @@ export class AccessoryWindowManager {
         ipcMain.handle(ACCESSORIES_IPC.beginBrowserTabTearOff, (event, input: AccessoryBrowserTearOffBeginInput) => this.result(() => this.serializeMove(() => this.beginBrowserTabTearOff(event, input))))
         ipcMain.handle(ACCESSORIES_IPC.finishBrowserTabTearOff, (event, input: AccessoryBrowserTearOffFinishInput) => this.result(() => this.serializeMove(() => this.finishBrowserTabTearOff(event, input))))
         ipcMain.handle(ACCESSORIES_IPC.cancelBrowserTabTearOff, (event, sessionId: string) => this.result(() => this.serializeMove(() => this.cancelBrowserTabTearOff(event, sessionId))))
+    }
+
+    private chooserProfiles(event: IpcMainInvokeEvent) {
+        if (!this.requireOwnedRecord(event).state.chooseProfile || !this.options.profiles || this.options.canOpen?.() === false) {
+            throw new Error('Open the Browser profile chooser first.')
+        }
+        return this.options.profiles
     }
 
     open(input: AccessoryOpenInput): AccessoryResult<{ state: AccessoryWindowState }> {
@@ -150,10 +179,16 @@ export class AccessoryWindowManager {
             if (rawUrl && kind !== 'browser') throw new Error('Only Browser accessories accept a URL.')
             const url = rawUrl ? desktopWebLink(rawUrl) : null
             if (rawUrl && !url) throw new Error('Only HTTP and HTTPS links without embedded credentials can be opened.')
-            const key = `${kind}:${sessionMode}`
+            if (input.profileId != null && (kind !== 'browser' || sessionMode !== 'normal')) throw new Error('This window cannot use a Browser profile.')
+            const chooseProfile = kind === 'browser' && !url && input.sessionMode == null && input.profileId == null
+            const profile = !chooseProfile && kind === 'browser' && sessionMode === 'normal'
+                ? input.profileId == null ? localBrowserProfile : this.options.profiles?.resolve(input.profileId)
+                : undefined
+            if (input.profileId != null && !profile) throw new Error('Browser profiles are unavailable.')
+            const key = chooseProfile ? 'browser:chooser' : `${kind}:${sessionMode}:${profile?.id ?? ''}`
             let record = this.primaryByKey.get(key)
             if (!record || record.window.isDestroyed()) {
-                record = this.createRecord(kind, sessionMode, { primary: true })
+                record = this.createRecord(kind, sessionMode, { primary: true, chooseProfile, profile })
             }
             if (url) {
                 if (record.state.requests.length >= 64) throw new Error('Too many links are waiting for this Browser window.')
@@ -185,16 +220,18 @@ export class AccessoryWindowManager {
     private createRecord(
         kind: AccessoryKind,
         sessionMode: BrowserSessionMode,
-        options: { primary?: boolean; provisional?: boolean; browserTab?: AccessoryBrowserTab } = {}
+        options: { primary?: boolean; provisional?: boolean; browserTab?: AccessoryBrowserTab; profile?: AccessoryWindowState['profile']; chooseProfile?: boolean } = {}
     ): AccessoryWindowRecord {
         const id = `${kind}-${sessionMode}-${randomUUID()}`
-        const browserTab = kind === 'browser'
+        const browserTab = kind === 'browser' && !options.chooseProfile
             ? options.browserTab || { id: `browser:accessory:${id}:0`, sessionMode, url: '', title: 'New tab', faviconUrl: null }
             : null
         const state: AccessoryWindowState = {
             id,
             kind,
             sessionMode,
+            ...(options.chooseProfile ? { chooseProfile: true } : {}),
+            ...(options.profile ? { profile: options.profile } : {}),
             rootPath: this.options.rootPath,
             requests: [],
             browserTabs: browserTab ? [{ ...browserTab }] : [],
@@ -205,11 +242,12 @@ export class AccessoryWindowManager {
         const record: AccessoryWindowRecord = {
             state,
             window,
-            key: `${kind}:${sessionMode}`,
+            key: options.chooseProfile ? 'browser:chooser' : `${kind}:${sessionMode}:${options.profile?.id ?? ''}`,
             departedBrowserTabIds: new Set(),
             arrivingBrowserTabIds: new Set(options.provisional && browserTab ? [browserTab.id] : [])
         }
-        if (kind === 'browser') {
+        if (kind === 'browser') window.once('closed', registerBrowserScope(window.webContents.id, state))
+        if (kind === 'browser' && !state.chooseProfile) {
             const setVertical = (vertical: boolean) => {
                 void this.options.preferences.updateSurfaceFromMain('desktop', { assistantBrowserVerticalTabs: vertical })
                     .catch(error => console.warn('Could not save the Browser tab layout.', error))
@@ -376,7 +414,7 @@ export class AccessoryWindowManager {
             if (existing.ownerWebContentsId === event.sender.id) await this.rollbackTearOff(existing)
         }
 
-        const target = this.createRecord('browser', source.state.sessionMode, { provisional: true, browserTab: tab })
+        const target = this.createRecord('browser', source.state.sessionMode, { provisional: true, browserTab: tab, profile: source.state.profile })
         const sourceBounds = source.window.getBounds()
         target.window.setBounds({ width: sourceBounds.width, height: sourceBounds.height })
         this.positionTearOffWindow(target.window, input.screenPoint, input.grabOffset)
@@ -476,6 +514,7 @@ export class AccessoryWindowManager {
         const provisional = this.recordsById.get(session.targetWorkspaceId)
         if (!source || source.window.isDestroyed() || !provisional || provisional.window.isDestroyed()) throw new Error('The Browser transfer owner closed during the drop.')
         if (destination.state.sessionMode !== session.tab.sessionMode) throw new Error('Normal and incognito Browser tabs cannot share a window.')
+        if (destination.key !== provisional.key) throw new Error('A tab cannot change Browser profiles.')
         if (destination.state.browserTabs.some((tab) => tab.id === session.tab.id)) throw new Error('That Browser window already contains this tab.')
         const index = this.browserDropIndex(destination.state.id, point)
         destination.state.browserTabs.splice(index, 0, { ...session.tab })
@@ -548,6 +587,7 @@ export class AccessoryWindowManager {
             if (workspaceId === session.targetWorkspaceId) continue
             const record = this.recordsById.get(workspaceId)
             if (!record || record.state.kind !== 'browser' || record.state.provisional || record.state.sessionMode !== session.tab.sessionMode) continue
+            if (record.key !== this.recordsById.get(session.targetWorkspaceId)?.key) continue
             if (record.window.isDestroyed() || !record.window.isVisible() || record.window.isMinimized()) continue
             const { rect } = zone
             if (point.x >= rect.x && point.x <= rect.x + rect.width && point.y >= rect.y && point.y <= rect.y + rect.height) return record
@@ -593,7 +633,7 @@ export class AccessoryWindowManager {
 
     private requireOwnedBrowserRecord(event: IpcMainInvokeEvent, workspaceId: unknown): AccessoryWindowRecord {
         const record = this.requireOwnedRecord(event)
-        if (record.state.kind !== 'browser' || record.state.id !== String(workspaceId || '')) {
+        if (record.state.kind !== 'browser' || record.state.chooseProfile || record.state.id !== String(workspaceId || '')) {
             throw new Error('Browser accessory ownership does not match this window.')
         }
         return record

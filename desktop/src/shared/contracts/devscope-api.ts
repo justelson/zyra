@@ -86,6 +86,7 @@ import type {
     AssistantTurnDetailResultPayload,
     AssistantTranscribeVoiceInput,
     AssistantSaveVoiceHistoryInput,
+    AssistantDictationFinal,
     AssistantVoiceHistoryEntry,
     AssistantUpdateProjectInput,
     AssistantVoiceTranscriptionState,
@@ -206,8 +207,8 @@ export type DevScopeProtectedMediaStatus = {
 export type DevScopeBrowserPreviewConfig = {
     partition: string
     webPreferences: string
-    profileScope: 'global'
-    persistent: true
+    profileScope: 'global' | 'profile' | 'incognito'
+    persistent: boolean
     protectedMedia: DevScopeProtectedMediaStatus
 }
 
@@ -420,7 +421,10 @@ export type DevScopePreviewTerminalAccess = {
 
 export type DevScopePreviewTerminalEvent = {
     sessionId: string
-    type: 'started' | 'output' | 'exit' | 'error' | 'title' | 'clear'
+    type: 'started' | 'output' | 'exit' | 'error' | 'title' | 'clear' | 'resize'
+    cols?: number
+    rows?: number
+    sequence?: number
     data?: string
     message?: string
     shell?: string
@@ -470,6 +474,8 @@ export type DevScopePreviewTerminalSessionSummary = {
     lastActivityAt: number
     exitCode?: number | null
     recentOutput?: string
+    hasViewport?: boolean
+    screen?: { cols: number; rows: number; sequence: number; data: string }
 }
 
 export type DevScopeReleaseChannel = 'alpha' | 'beta' | 'stable'
@@ -760,7 +766,7 @@ export interface DevScopeAssistantApi {
     onRealtimeVoiceEvent: (callback: (event: AssistantRealtimeVoiceEvent) => void) => () => void
     getVoiceTranscriptionState: () => Promise<DevScopeResult<{ state: AssistantVoiceTranscriptionState }>>
     openDictation?: (id: string, offer: string) => Promise<DevScopeResult<{ sdp: string }>>
-    finishDictation?: (id: string, final?: { recording: AssistantTranscribeVoiceInput; transcript: string }) => Promise<DevScopeResult<{}>>
+    finishDictation?: (id: string, final?: AssistantDictationFinal) => Promise<DevScopeResult<{}>>
     transcribeVoice: (input: AssistantTranscribeVoiceInput) => Promise<DevScopeResult<{ text: string }>>
     cancelVoiceTranscription?: (requestId: string) => Promise<DevScopeResult<{ cancelled: boolean }>>
     saveVoiceHistory: (input: AssistantSaveVoiceHistoryInput) => Promise<DevScopeResult>
@@ -802,7 +808,7 @@ export interface DevScopeApi {
     selectMarkdownFile: () => Promise<DevScopeResult<{ filePath?: string; cancelled?: boolean }>>
     selectProjectIconFile: () => Promise<DevScopeResult<{ filePath?: string; cancelled?: boolean }>>
     getUserHomePath: () => Promise<DevScopeResult<{ path: string }>>
-    scanProjects: (folderPath: string, options?: { forceRefresh?: boolean }) => Promise<DevScopeResult<{ projects: DevScopeProject[]; folders: DevScopeFolderItem[]; files: DevScopeFileItem[]; cached?: boolean; cachedAt?: number }>>
+    scanProjects: (folderPath: string, options?: import('./devscope-project-contracts').DevScopeScanOptions) => Promise<DevScopeResult<{ projects: DevScopeProject[]; folders: DevScopeFolderItem[]; files: DevScopeFileItem[]; cached?: boolean; cachedAt?: number; unavailable?: string[] }>>
     discoverLocalGitHubProjects: (paths: string[]) => Promise<DevScopeResult<{ matches: DevScopeGitHubLocalMatch[]; repositoryCount: number }>>
     openInExplorer: (path: string) => Promise<DevScopeResult>
     openInTerminal: (path: string, preferredShell?: 'powershell' | 'cmd', initialCommand?: string) => Promise<DevScopeResult>
@@ -988,7 +994,7 @@ export interface DevScopeApi {
         rows?: number
         title?: string
     }) => Promise<DevScopeResult<{ shell: string; cwd: string; groupKey: string; session: DevScopePreviewTerminalSessionSummary }>>
-    listPreviewTerminalSessions: (input?: DevScopePreviewTerminalAccess & { targetPath?: string }) =>
+    listPreviewTerminalSessions: (input?: DevScopePreviewTerminalAccess & { targetPath?: string; restoreSessionId?: string }) =>
         Promise<DevScopeResult<{ groupKey?: string; cwd?: string; sessions: DevScopePreviewTerminalSessionSummary[] }>>
     writePreviewTerminal: (input: DevScopePreviewTerminalAccess & { sessionId: string; data: string }) => Promise<DevScopeResult>
     setPreviewTerminalTitle: (input: DevScopePreviewTerminalAccess & { sessionId: string; title: string }) => Promise<DevScopeResult<{ title: string }>>

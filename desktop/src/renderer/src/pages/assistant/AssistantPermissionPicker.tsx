@@ -1,11 +1,16 @@
 import { memo, useCallback, useEffect, useId, useRef, useState, type CSSProperties } from 'react'
-import { Check, FilePenLine, LockOpen, MessageCircleQuestion, ShieldCheck } from 'lucide-react'
+import { Check, createLucideIcon, FilePenLine, LockOpen, ShieldCheck } from 'lucide-react'
 import type { AssistantRuntimeMode } from '@shared/assistant/contracts'
 import type { AssistantPermissionLimit } from '@shared/assistant/contracts/runtime'
 import { AnchoredNativeOverlay } from '@/components/ui/AnchoredNativeOverlay'
 import { addOverlayEventListener, isOverlayEventInside } from '@/components/ui/native-overlay-portal'
 import { cn } from '@/lib/utils'
 import { AllowedCommands, useAllowedCommands } from './AssistantAllowedCommands'
+
+const ShieldFlame = createLucideIcon('ShieldFlame', [
+    ['path', { d: 'M10.2 20.377c-2.359 -1.033 -4.341 -2.806 -5.627 -5.076c-1.602 -2.827 -1.989 -6.183 -1.073 -9.301c3.116 .143 6.164 -.933 8.5 -3c2.336 2.067 5.384 3.143 8.5 3c.377 1.284 .534 2.608 .475 3.92', key: 'shield' }],
+    ['path', { d: 'M15.5 16q 2.5 1.5 2.5 -1v-2c0 0 4 1.06 4 5c0 1.664 -.649 3.338 -2 4v-.25c0 -.957 -1.053 -1.75 -2 -1.75c-.947 0 -2 .793 -2 1.75v.25c-1.351 -.662 -2 -2 -2 -3.5c0 -1.5 1.5 -2.5 1.5 -2.5', key: 'flame' }]
+])
 
 const ASSISTANT_ACCESS_OPTIONS: Array<{
     mode: AssistantRuntimeMode
@@ -18,7 +23,7 @@ const ASSISTANT_ACCESS_OPTIONS: Array<{
     selectedMenuClass: string
     icon: typeof ShieldCheck
 }> = [
-    { mode: 'approval-required', label: 'Supervised', shortLabel: 'Supervised', pillWidth: '104px', description: 'Ask before edits or commands.', pillClass: 'border-emerald-400/35 bg-emerald-500/[0.13] text-emerald-100 hover:bg-emerald-500/[0.18]', accentClass: 'text-emerald-300', selectedMenuClass: 'bg-emerald-500/[0.09]', icon: MessageCircleQuestion },
+    { mode: 'approval-required', label: 'Supervised', shortLabel: 'Supervised', pillWidth: '104px', description: 'Ask before edits or commands.', pillClass: 'border-emerald-400/35 bg-emerald-500/[0.13] text-emerald-100 hover:bg-emerald-500/[0.18]', accentClass: 'text-emerald-300', selectedMenuClass: 'bg-emerald-500/[0.09]', icon: ShieldFlame },
     { mode: 'auto-review', label: 'Auto review', shortLabel: 'Auto', pillWidth: '68px', description: 'Review risk and ask if unsure.', pillClass: 'border-sky-400/35 bg-sky-500/[0.13] text-sky-100 hover:bg-sky-500/[0.18]', accentClass: 'text-sky-300', selectedMenuClass: 'bg-sky-500/[0.09]', icon: ShieldCheck },
     { mode: 'edits-only', label: 'Edits only', shortLabel: 'Edits', pillWidth: '72px', description: 'Edit files. Ask to run commands.', pillClass: 'border-amber-400/35 bg-amber-500/[0.13] text-amber-100 hover:bg-amber-500/[0.18]', accentClass: 'text-amber-300', selectedMenuClass: 'bg-amber-500/[0.09]', icon: FilePenLine },
     { mode: 'full-access', label: 'Full access', shortLabel: 'Full', pillWidth: '64px', description: 'Skip routine approval prompts.', pillClass: 'border-rose-400/35 bg-rose-500/[0.13] text-rose-100 hover:bg-rose-500/[0.18]', accentClass: 'text-rose-300', selectedMenuClass: 'bg-rose-500/[0.09]', icon: LockOpen }

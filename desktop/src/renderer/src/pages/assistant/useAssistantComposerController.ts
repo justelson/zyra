@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import type { AssistantInteractionMode, AssistantRuntimeMode, AssistantUpdateSessionConfigurationInput } from '@shared/assistant/contracts'
 import type { DevScopeGitBranchSummary } from '@shared/contracts/devscope-api'
 import { useSettings } from '@/lib/settings'
+import { canDictate } from './assistant-voice-permissions'
 import type { MentionCandidate } from './assistant-composer-mentions'
 import { createComposerPromptRecall } from './assistant-composer-prompt-recall'
 import { createAssistantComposerHandlers } from './assistant-composer-handlers'
@@ -31,7 +32,7 @@ import { useAssistantSpeechInput } from './useAssistantSpeechInput'
 import { createAssistantDictationJob, registerAssistantDictationOwner } from './assistant-dictation-jobs'
 import { reconcileInlineMentionTags, replaceInlineMentionTokensWithLabels } from './assistant-composer-inline-mentions'
 import { getContextFileMeta } from './assistant-composer-utils'
-import { composerServiceTier, resolveComposerSpeed } from './assistant-model-groups'
+import { composerServiceTier, resolveComposerSpeed, selectedComposerModel } from './assistant-model-groups'
 import { useAssistantComposerControllerEffects } from './useAssistantComposerControllerEffects'
 import type { AssistantComposerPreferenceEffort } from './assistant-composer-preferences'
 import { readRememberedChoices, rememberComposerChoices, readRememberedModelEffort, rememberModelEffort } from './assistant-remembered-choices'
@@ -547,7 +548,8 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
         projectPath, branchName, currentBranch, isSwitchingBranch, setIsSwitchingBranch, setBranchActionError,
         setBranches, setShowBranchDropdown, setBranchQuery, setActiveBranchIndex, setBranchRefreshToken
     })
-    const selectedModelMetadata = availableModelOptions.find(model => model.id === selectedModel) ?? null
+    const selectedModelMetadata = selectedComposerModel(availableModelOptions, selectedModel, activeModel,
+        useSettingsDefaults || configurationLoading ? undefined : activeFastModeEnabled)
     const effectiveSpeed = resolveComposerSpeed(selectedModelMetadata, fastModeEnabled)
     // Restored drafts, predictions and programmatic edits only warm the local
     // worker. Only a real typing event may ask it to make a provider connection.
@@ -661,6 +663,7 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
         disabled,
         isConnected,
         engine: settings.assistantTranscriptionEngine,
+        enabled: canDictate(settings),
         scopeKey: `${normalizedSessionId || 'new'}:${resetStateToken || ''}`,
         createDictationJob: () => {
             // Bind the chat and model now. Images can still change until the Send gesture.

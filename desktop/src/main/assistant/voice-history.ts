@@ -3,9 +3,11 @@ import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { Database, SqlValue } from 'sql.js/dist/sql-asm.js'
-import type { AssistantTranscribeVoiceInput, AssistantVoiceHistoryEntry } from '../../shared/assistant/contracts'
+import type { AssistantDictationFinal, AssistantTranscribeVoiceInput, AssistantVoiceHistoryEntry } from '../../shared/assistant/contracts'
+import { VOICE_RECORDING_MAX_DURATION_MS } from '../../shared/assistant/voice-recording-limits'
 import { openNativeSqliteDatabase } from './native-sqlite-adapter'
 import { decodeCodexVoiceInput, transcribeVoiceWithCodex } from './codex-voice-transcription'
+import { chatGptVoiceAccess } from './voice/chatgpt-voice-access'
 import { insertVoiceHistoryEntry, MAX_FAILED_VOICE_HISTORY_RECORDINGS } from './voice-history-storage'
 
 let databasePromise: Promise<Database> | null = null
@@ -39,19 +41,46 @@ export type SaveVoiceHistoryInput = {
     error?: string
 }
 
-export async function saveVoiceHistory(input: SaveVoiceHistoryInput): Promise<void> {
-    const audio = decodeCodexVoiceInput(input.recording)
-    const transcript = input.transcript?.trim() || null
+async function storeVoiceEntry(input: Pick<SaveVoiceHistoryInput, 'engine' | 'error'>, durationMs: number,
+    transcript: string | null, audio: Uint8Array | null, signal?: AbortSignal) {
     const db = await database()
-    insertVoiceHistoryEntry(db, {
+    signal?.throwIfAborted()
+    return insertVoiceHistoryEntry(db, {
         id: randomUUID(),
         createdAt: new Date().toISOString(),
         engine: input.engine,
-        durationMs: input.recording.durationMs,
+        durationMs,
         transcript,
         error: input.error || null,
-        audio: transcript ? null : audio
+        audio
     })
+}
+
+export async function saveVoiceHistory(input: SaveVoiceHistoryInput): Promise<void> {
+    const audio = decodeCodexVoiceInput(input.recording)
+    const transcript = input.transcript?.trim() || null
+    await storeVoiceEntry(input, input.recording.durationMs, transcript, transcript ? null : audio)
+}
+
+export async function saveCompletedDictation(final: AssistantDictationFinal) {
+    const signal = chatGptVoiceAccess.requireSignal()
+    const text = typeof final?.transcript === 'string' ? final.transcript.trim() : ''
+    if (!text || final.transcript.length > 100_000) throw new Error('Invalid dictation result.')
+    if ('recording' in final) decodeCodexVoiceInput(final.recording)
+    const duration = 'recording' in final ? final.recording.durationMs : final.durationMs
+    if (!Number.isSafeInteger(duration) || duration < 1 || duration > VOICE_RECORDING_MAX_DURATION_MS) {
+        throw new Error('Invalid dictation duration.')
+    }
+    await storeVoiceEntry({ engine: 'codex' }, duration, text, null, signal)
+    signal.throwIfAborted()
+}
+
+export async function saveFailedDictation(recording: AssistantTranscribeVoiceInput) {
+    const signal = chatGptVoiceAccess.requireSignal()
+    const audio = decodeCodexVoiceInput(recording)
+    const saved = await storeVoiceEntry({ engine: 'codex', error: 'Live transcription did not finish.' },
+        recording.durationMs, null, audio, signal)
+    if (!saved) throw new Error('Voice history is full. This recording could not be saved.')
 }
 
 export interface VoiceHistoryPage {
@@ -117,12 +146,16 @@ export async function deleteVoiceHistory(id: string): Promise<void> {
 }
 
 export async function transcribeVoiceAndSave(input: AssistantTranscribeVoiceInput, signal?: AbortSignal): Promise<string> {
-    if (input.previewOnly === true) return transcribeVoiceWithCodex(input, signal)
+    signal = chatGptVoiceAccess.requireSignal(signal)
     try {
+        signal.throwIfAborted()
         const text = await transcribeVoiceWithCodex(input, signal)
+        signal.throwIfAborted()
+        if (input.previewOnly === true) return text
         await saveVoiceHistory({ engine: 'codex', recording: input, transcript: text })
         return text
     } catch (error) {
+        if (input.previewOnly === true) throw error
         // An explicit discard stays a discard; losing a renderer/client must retain its audio.
         if (signal?.aborted && (signal.reason as { code?: string } | undefined)?.code !== 'VOICE_OWNER_CLOSED') throw error
         await saveVoiceHistory({ engine: 'codex', recording: input, error: error instanceof Error ? error.message : 'Voice transcription failed.' })

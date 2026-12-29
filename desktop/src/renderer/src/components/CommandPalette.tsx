@@ -179,7 +179,7 @@ export function CommandPalette() {
                 id: `theme-${theme.id}`,
                 title: theme.name,
                 subtitle: getThemeAppearance(theme.id) === 'dark' ? 'Dark theme' : 'Light theme',
-                badge: settings.theme === theme.id && !settings.appearanceCustomThemeActive ? 'Current' : 'Apply',
+                badge: settings.theme === theme.id && !settings.appearanceCustomThemeActive && !settings.appearanceThemeLibrary?.selected ? 'Current' : 'Apply',
                 icon: <span className="size-3.5 rounded-full border border-white/20" style={{ background: theme.tokens.accent }} />,
                 group: 'Themes',
                 action: () => { void updateSettings(createActiveThemePresetPatch(settings, getThemeAppearance(theme.id), theme.id, {

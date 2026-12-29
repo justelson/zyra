@@ -26,7 +26,7 @@ export function ChatGptDeviceCodeDialog({ open, deviceCode, onClose, onCancel }:
     return <SettingsDialog
         open={open && deviceCode !== null}
         title="Sign in with device code"
-        description="A browser page has opened. Sign in to ChatGPT, then enter this one-time code."
+        description="Sign in to ChatGPT in the browser that opened, then enter this one-time code."
         onClose={onClose}
         footer={<><SettingsButton variant="ghost" onClick={onClose}>Hide</SettingsButton><SettingsButton variant="ghost" onClick={onCancel}>Cancel sign-in</SettingsButton></>}
     >

@@ -21,6 +21,8 @@ try {
     assert.ok(catalog.settings.length > 100)
     assert.equal(catalog.settings.find(setting => setting.id === 'assistantPromptPredictionEnabled')?.writable, false)
     await assert.rejects(settings.preview({ patch: { assistantPromptPredictionEnabled: true } }), /not directly writable/)
+    assert.equal(catalog.settings.find(setting => setting.id === 'assistantChatGptVoiceEnabled')?.writable, false)
+    await assert.rejects(settings.preview({ patch: { assistantChatGptVoiceEnabled: true } }), /not directly writable/)
     const betaPath = join(directory, 'beta.json')
     const beta = new DevicePreferencesService(betaPath)
     assert.equal(await beta.getAssistantPromptPredictionEnabled(), false)

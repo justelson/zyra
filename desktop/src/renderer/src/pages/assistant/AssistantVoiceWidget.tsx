@@ -7,7 +7,8 @@ import './AssistantVoiceWidget.css'
 
 function VoiceWidgetCall({ launchState }: { launchState: VoiceWidgetState }) {
     const { callId, launch } = launchState
-    const voice = useInstructorVoiceSession(launch ? { conversationId: launch.conversationId, sessionId: launch.sessionId } : undefined)
+    // Only the main-process widget manager can issue a launch after opt-in.
+    const voice = useInstructorVoiceSession(launch ? { conversationId: launch.conversationId, sessionId: launch.sessionId } : undefined, Boolean(callId && launch))
     const current = useRef(voice)
     current.current = voice
     const began = useRef(false)

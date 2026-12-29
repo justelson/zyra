@@ -15,6 +15,18 @@ function fitTerminalSafely(fitAddon: XtermFitAddon): boolean {
     }
 }
 
+function disposeViewport(terminal: XtermTerminal) {
+    // xterm 5.3 can lose track of an animation frame when an immediate
+    // refresh runs before it. Both that frame and its startup timer dereference
+    // the renderer after dispose(). Only retire the closing viewport's callbacks.
+    type LegacyViewport = { _innerRefresh: () => void; syncScrollArea: () => void }
+    const viewport = (terminal as unknown as { _core?: { viewport?: LegacyViewport } })._core?.viewport
+    if (typeof viewport?._innerRefresh === 'function' && typeof viewport.syncScrollArea === 'function') {
+        viewport._innerRefresh = viewport.syncScrollArea = () => {}
+    }
+    terminal.dispose()
+}
+
 export const AssistantTerminalViewport = memo(function AssistantTerminalViewport({
     session,
     workspaceCapability,
@@ -58,7 +70,7 @@ export const AssistantTerminalViewport = memo(function AssistantTerminalViewport
 }) {
     const hostRef = useRef<HTMLDivElement | null>(null)
     const terminalRef = useRef<XtermTerminal | null>(null)
-    const fitAddonRef = useRef<XtermFitAddon | null>(null)
+    const syncSizeRef = useRef<(() => void) | null>(null)
     const initialOutputRef = useRef(initialOutput)
     const activeRef = useRef(active)
     const visibleRef = useRef(visible)
@@ -78,6 +90,8 @@ export const AssistantTerminalViewport = memo(function AssistantTerminalViewport
         let inputDisposable: { dispose: () => void } | null = null
         let titleDisposable: { dispose: () => void } | null = null
         let syncFrame = 0
+        let lastSize: { cols: number; rows: number } | undefined
+        let fitAddon: XtermFitAddon | null = null
         // Guard browser input at its source. onData also carries automatic terminal
         // protocol replies, which must reach their own PTY even without focus.
         const inputEvents = ['keydown', 'keypress', 'keyup', 'paste', 'beforeinput', 'input', 'compositionstart', 'compositionupdate', 'compositionend']
@@ -92,6 +106,11 @@ export const AssistantTerminalViewport = memo(function AssistantTerminalViewport
         let pendingChars = 0
         const applyEvent = (terminal: XtermTerminal, event: typeof pendingEvents[number]) => {
             if (event.type === 'output') terminal.write(String(event.data || ''))
+            else if (event.type === 'resize' && event.cols && event.rows) lastSize = { cols: event.cols, rows: event.rows }
+            else if (event.type === 'started') {
+                lastSize = undefined
+                syncSize()
+            }
             else if (event.type === 'clear') terminal.clear()
             else if (event.type === 'error') terminal.write(`\r\n[terminal] ${event.message || 'Terminal error'}\r\n`)
             else if (event.type === 'exit') terminal.write(`\r\n[terminal] Process exited${typeof event.exitCode === 'number' ? ` (${event.exitCode})` : ''}.\r\n`)
@@ -99,25 +118,37 @@ export const AssistantTerminalViewport = memo(function AssistantTerminalViewport
 
         const syncSize = () => {
             window.cancelAnimationFrame(syncFrame)
+            if (!visibleRef.current) return
             syncFrame = window.requestAnimationFrame(() => {
                 const terminal = terminalRef.current
-                const fitAddon = fitAddonRef.current
-                if (!terminal || !fitAddon || host.clientWidth <= 0 || host.clientHeight <= 0) return
+                if (!visibleRef.current || !terminal || !fitAddon || host.clientWidth <= 0 || host.clientHeight <= 0) return
                 const wasAtBottom = terminal.buffer.active.viewportY >= terminal.buffer.active.baseY
                 if (!fitTerminalSafely(fitAddon)) return
                 if (wasAtBottom) terminal.scrollToBottom()
-                void window.devscope.resizePreviewTerminal({
-                    sessionId: session.sessionId,
-                    cols: terminal.cols,
-                    rows: terminal.rows,
-                    workspaceCapability
-                }).catch(() => undefined)
+                const { cols, rows } = terminal
+                if (lastSize?.cols === cols && lastSize.rows === rows) return
+                const size = { cols, rows }
+                lastSize = size
+                void window.devscope.resizePreviewTerminal({ sessionId: session.sessionId, ...size, workspaceCapability })
+                    .then(result => { if (!result.success && lastSize === size) lastSize = undefined })
+                    .catch(() => { if (lastSize === size) lastSize = undefined })
             })
         }
+        syncSizeRef.current = syncSize
 
-        void loadPreviewTerminalRuntime().then((runtime) => {
+        const restore = session.hasViewport
+            ? window.devscope.listPreviewTerminalSessions({ workspaceCapability, restoreSessionId: session.sessionId })
+                .then(result => {
+                    if (!result.success) throw new Error(result.error || 'Could not restore the terminal screen.')
+                    return result.sessions.find(item => item.sessionId === session.sessionId && item.startedAt === session.startedAt)?.screen
+                })
+            : undefined
+        void Promise.all([loadPreviewTerminalRuntime(), restore]).then(async ([runtime, restored]) => {
             if (disposed || hostRef.current !== host) return
+            const restarted = pendingEvents.some(event => event.type === 'started')
+            const screen = restarted ? undefined : restored
             const terminal = new runtime.Terminal({
+                ...(screen && { cols: screen.cols, rows: screen.rows }),
                 cursorBlink,
                 convertEol: true,
                 fontFamily,
@@ -127,15 +158,26 @@ export const AssistantTerminalViewport = memo(function AssistantTerminalViewport
                 allowProposedApi: true,
                 theme: themeRef.current
             })
-            const fitAddon = new runtime.FitAddon()
+            fitAddon = new runtime.FitAddon()
             terminal.loadAddon(fitAddon)
             terminal.loadAddon(new runtime.WebLinksAddon())
             terminal.open(host)
             mountedTerminal = terminal
+            if (screen) {
+                // Restore at the original geometry before fitting to the new window.
+                // Subscribe to user input only after the historical screen is parsed.
+                lastSize = { cols: screen.cols, rows: screen.rows }
+                if (screen.data) await new Promise<void>(resolve => terminal.write(screen.data, resolve))
+                if (disposed || hostRef.current !== host) return
+            } else {
+                if (visibleRef.current && host.clientWidth > 0 && host.clientHeight > 0) fitTerminalSafely(fitAddon)
+                if (!restarted && initialOutputRef.current) terminal.write(initialOutputRef.current)
+            }
             terminalRef.current = terminal
-            fitAddonRef.current = fitAddon
-            if (initialOutputRef.current) terminal.write(initialOutputRef.current)
-            for (const event of pendingEvents.splice(0)) applyEvent(terminal, event)
+            for (const event of pendingEvents.splice(0)) {
+                if (screen && event.type === 'output' && event.sequence !== undefined && event.sequence <= screen.sequence) continue
+                applyEvent(terminal, event)
+            }
 
             terminal.attachCustomKeyEventHandler((event) => {
                 if (isShortcutRecording()) return false
@@ -207,26 +249,17 @@ export const AssistantTerminalViewport = memo(function AssistantTerminalViewport
             inputDisposable?.dispose()
             titleDisposable?.dispose()
             if (terminalRef.current === mountedTerminal) terminalRef.current = null
-            fitAddonRef.current = null
-            mountedTerminal?.dispose()
+            syncSizeRef.current = null
+            if (mountedTerminal) disposeViewport(mountedTerminal)
         }
     }, [onError, session.sessionId, workspaceCapability])
 
     useEffect(() => {
+        if (!visible) return
         const terminal = terminalRef.current
-        const fitAddon = fitAddonRef.current
-        if (!terminal || !fitAddon || !visible) return
-        const frame = window.requestAnimationFrame(() => {
-            fitTerminalSafely(fitAddon)
-            void window.devscope.resizePreviewTerminal({
-                sessionId: session.sessionId,
-                cols: terminal.cols,
-                rows: terminal.rows,
-                workspaceCapability
-            }).catch(() => undefined)
-        })
-        return () => window.cancelAnimationFrame(frame)
-    }, [session.sessionId, visible, workspaceCapability])
+        if (terminal) terminal.refresh(0, Math.max(0, terminal.rows - 1))
+        syncSizeRef.current?.()
+    }, [visible])
 
     useEffect(() => {
         if (!active || !visible) return
@@ -255,9 +288,8 @@ export const AssistantTerminalViewport = memo(function AssistantTerminalViewport
         terminal.options.fontFamily = fontFamily
         terminal.options.fontSize = fontSize
         terminal.options.scrollback = scrollback
-        const fitAddon = fitAddonRef.current
-        if (fitAddon && visible) fitTerminalSafely(fitAddon)
-    }, [cursorBlink, fontFamily, fontSize, scrollback, visible])
+        syncSizeRef.current?.()
+    }, [cursorBlink, fontFamily, fontSize, scrollback])
 
     return (
         <div

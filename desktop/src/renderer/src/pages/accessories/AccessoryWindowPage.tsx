@@ -6,6 +6,7 @@ import type { AccessoryWindowState } from '@shared/accessories'
 import { ConfirmModal } from '@/components/ui/ConfirmModal'
 import { AccessoryWindowHeader } from './AccessoryWindowHeader'
 import { AccessoryHeaderProvider } from './AccessoryHeaderContext'
+import { BrowserProfileChooser } from './BrowserProfileChooser'
 
 const AccessoryBrowser = lazy(() => import('./AccessoryBrowser').then(module => ({ default: module.AccessoryBrowser })))
 const AccessoryFiles = lazy(() => import('./AccessoryFiles').then(module => ({ default: module.AccessoryFiles })))
@@ -74,12 +75,12 @@ export default function AccessoryWindowPage() {
     }, [])
     const title = state?.kind === 'browser' ? state.sessionMode === 'incognito' ? 'Incognito Browser' : 'Browser' : state?.kind === 'terminal' ? 'Terminal' : state?.kind === 'files' ? 'File Explorer' : state?.kind === 'devscope' ? 'DevScope' : 'Accessories'
     return <AccessoryHeaderProvider value={headerSlot}><div className="flex h-screen min-h-0 flex-col overflow-hidden bg-sparkle-bg text-sparkle-text">
-        <AccessoryWindowHeader title={title} browser={state?.kind === 'browser'} vertical={state?.kind === 'browser' && settings.assistantBrowserVerticalTabs} onClose={close} onTitleClick={state?.kind === 'devscope' ? () => navigate('/accessories') : undefined} slotRef={setHeaderSlot} separated={state?.kind === 'terminal' || state?.kind === 'files' || state?.kind === 'devscope'} titleSectionWidth={state?.kind === 'terminal' ? terminalSidebarWidth : undefined} />
+        <AccessoryWindowHeader title={title} browser={state?.kind === 'browser' && !state.chooseProfile} vertical={state?.kind === 'browser' && !state.chooseProfile && settings.assistantBrowserVerticalTabs} onClose={close} onTitleClick={state?.kind === 'devscope' ? () => navigate('/accessories') : undefined} slotRef={setHeaderSlot} separated={state?.kind === 'terminal' || state?.kind === 'files' || state?.kind === 'devscope'} titleSectionWidth={state?.kind === 'terminal' ? terminalSidebarWidth : undefined} />
         <main className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden theme-adaptive">
             {error ? <div role="alert" className={`absolute bottom-3 right-3 z-[90] flex items-center gap-3 rounded-lg border border-[var(--surface-divider)] bg-[var(--surface-floating)] px-3 py-2 text-[12px] ${browserError ? 'max-w-[min(360px,90%)]' : 'left-3'}`}><span className="min-w-0 flex-1">{conversionFailure ? browserError ? 'Browser couldn’t complete that action. Try again.' : 'Could not open this window. Please try again.' : error}</span><button type="button" aria-label="Dismiss accessory error" onClick={() => setError('')}><X size={14} /></button></div> : null}
             <Suspense fallback={<AccessoryLoading />}>
-                {!state ? !error ? <AccessoryLoading /> : null : state.kind === 'browser'
-                    ? <AccessoryBrowser workspaceId={state.id} sessionMode={state.sessionMode} request={state.requests[0] || null} onRequestHandled={handled} onError={showError} onPreviewOpenChange={previewChanged} />
+                {!state ? !error ? <AccessoryLoading /> : null : state.chooseProfile ? <BrowserProfileChooser /> : state.kind === 'browser'
+                    ? <AccessoryBrowser profile={state.profile} workspaceId={state.id} sessionMode={state.sessionMode} request={state.requests[0] || null} onRequestHandled={handled} onError={showError} onPreviewOpenChange={previewChanged} />
                     : state.kind === 'terminal' ? <AccessoryTerminal workspaceId={state.id} rootPath={state.rootPath} onSidebarWidthChange={setTerminalSidebarWidth} />
                         : state.kind === 'devscope' ? <AccessoryDevScope />
                             : <AccessoryFiles workspaceId={state.id} rootPath={state.rootPath} onError={showError} onPreviewOpenChange={previewChanged} />}

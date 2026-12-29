@@ -1,5 +1,6 @@
 import { ASSISTANT_REMEMBERED_CHOICES_KEY, normalizeRememberedChoices, readRememberedChoices } from '../pages/assistant/assistant-remembered-choices'
 import { useNativeAppShortcuts } from './keybindings'
+import { readThemeLibrary, resolveInterfaceTheme, type ThemeLibrary } from '@shared/preferences/interface-themes'
 import { DEFAULT_DEVICE_SETTINGS } from '@shared/preferences/default-settings'
 import { configureShortcutOverrides, sanitizeShortcutOverrides, type ShortcutOverrides } from '@shared/keybindings'
 import { normalizeSpeakingStyle } from '@shared/assistant/speaking-style'
@@ -234,6 +235,7 @@ export interface Settings {
     appearanceResolvedMode: ThemeAppearance
     appearanceChatWallpaper: import('@shared/chat-wallpaper').ChatWallpaper
     appearanceUiParts: import('@shared/ui-parts').UiPartConfig
+    appearanceThemeLibrary: ThemeLibrary
     appearanceCustomTheme: AppearanceCustomTheme | null
     appearanceCustomThemeActive: boolean
     appearanceUiFont: AppearanceUiFont
@@ -333,6 +335,7 @@ export interface Settings {
     accessibilityReduceMotion: boolean
     projectIconOverrides: Record<string, string>
     assistantTranscriptionEnabled: boolean
+    assistantChatGptVoiceEnabled: boolean
     assistantMemoryEnabled: boolean
     assistantTranscriptionEngine: AssistantTranscriptionEngine
 }
@@ -589,6 +592,7 @@ export function loadSettings(source?: Record<string, unknown>): Settings {
                 appearanceResolvedMode,
                 appearanceChatWallpaper: isChatWallpaper(parsed.appearanceChatWallpaper) ? parsed.appearanceChatWallpaper : NO_CHAT_WALLPAPER,
                 appearanceUiParts: loadUiPartConfig(parsed.appearanceUiParts),
+                appearanceThemeLibrary: readThemeLibrary(parsed.appearanceThemeLibrary),
                 appearanceCustomTheme,
                 appearanceCustomThemeActive,
                 appearanceUiFont,
@@ -737,6 +741,7 @@ export function loadSettings(source?: Record<string, unknown>): Settings {
                 keyboardShortcuts: sanitizeShortcutOverrides(candidate.keyboardShortcuts),
                 projectIconOverrides: sanitizeStringRecord(candidate.projectIconOverrides),
                 assistantTranscriptionEnabled: candidate.assistantTranscriptionEnabled === true,
+                assistantChatGptVoiceEnabled: candidate.assistantChatGptVoiceEnabled === true,
                 assistantMemoryEnabled: typeof parsed.assistantMemoryEnabled === 'boolean'
                     ? parsed.assistantMemoryEnabled
                     : Object.keys(parsed).some((key) => key !== 'settingsSchemaVersion'),
@@ -950,12 +955,18 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     }, [replaceSettings])
 
     useEffect(() => {
+        const library = settings.appearanceThemeLibrary
+        if (library.selected) {
+            const selected = resolveInterfaceTheme(library.themes[library.selected], settings.theme)
+            applyTheme(selected.baseTheme, selected.accentColor, selected.tokens, settings.appearanceContrastScale)
+            return
+        }
         const customTokens = settings.appearanceCustomThemeActive
             && settings.appearanceCustomTheme?.baseTheme === settings.theme
             ? settings.appearanceCustomTheme.tokens
             : undefined
         applyTheme(settings.theme, settings.accentColor, customTokens, settings.appearanceContrastScale)
-    }, [settings.accentColor, settings.appearanceContrastScale, settings.appearanceCustomTheme, settings.appearanceCustomThemeActive, settings.theme])
+    }, [settings.accentColor, settings.appearanceContrastScale, settings.appearanceCustomTheme, settings.appearanceCustomThemeActive, settings.appearanceThemeLibrary, settings.theme])
 
     useEffect(() => {
         const root = document.documentElement
@@ -1023,6 +1034,14 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     }, [replaceSettings])
 
     const updateSettings = useCallback((partial: Partial<Settings>, options?: { persist?: boolean }) => {
+        const library = settingsRef.current.appearanceThemeLibrary
+        if (library.selected && !partial.appearanceThemeLibrary && (partial.appearanceCustomTheme !== undefined ||
+            partial.appearanceDarkTheme !== undefined || partial.appearanceLightTheme !== undefined ||
+            partial.appearanceCustomThemeActive === true || partial.accentColor !== undefined)) {
+            partial = { ...partial, appearanceThemeLibrary: { ...library, selected: null } }
+        }
+        const protectPreview = Boolean(partial.appearanceUiParts || partial.appearanceChatWallpaper || partial.appearanceThemeLibrary)
+        const previewRevision = revisionRef.current
         const capturePersistedAnalyticsChanges = () => {
             if (partial.appearanceThemeMode) {
                 captureProductEvent({ event: 'zyra_v1_workspace_ui', properties: { action: 'theme_mode', theme_mode: partial.appearanceThemeMode } })
@@ -1073,12 +1092,13 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
         writeQueueRef.current = writeQueueRef.current.then(async () => {
             const save = () => window.devscope.preferences.update({
                 surface: bootstrap.surface,
-                expectedRevision: revisionRef.current,
+                expectedRevision: protectPreview ? previewRevision : revisionRef.current,
                 patch: preferencePatch
             })
             let result = await save()
             if (!result.success && (result as typeof result & { code?: string }).code === 'REVISION_CONFLICT') {
                 await refreshPreferences()
+                if (protectPreview) throw new Error('Settings changed elsewhere. Review the latest appearance and try again.')
                 result = await save()
             }
             if (!result.success) throw new Error(result.error || 'Could not save device preferences.')
@@ -1091,7 +1111,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
             return refreshPreferences().catch(() => undefined)
         })
         // Shortcut recording must not report success when persistence failed.
-        return partial.keyboardShortcuts ? writeQueueRef.current.then(() => { if (persistenceError) throw persistenceError }) : writeQueueRef.current
+        return partial.keyboardShortcuts || protectPreview ? writeQueueRef.current.then(() => { if (persistenceError) throw persistenceError }) : writeQueueRef.current
     }, [applyPreferenceSnapshot, bootstrap.surface, refreshPreferences, replaceSettings, updateHostedAiSecrets])
 
     const clearCache = useCallback(() => {

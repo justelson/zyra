@@ -1,3 +1,4 @@
+import { installLiveDictationFixture } from './live-dictation'
 import { flushSync } from 'react-dom'
 import type { Root } from 'react-dom/client'
 import { useAssistantSpeechInput } from '../../src/renderer/src/pages/assistant/useAssistantSpeechInput'
@@ -48,7 +49,7 @@ export async function checkVoiceRecorderInput(root: Root): Promise<string[]> {
     Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: async () => ({ getTracks: () => [{ stop() { stops++ } }] }) } })
     ;(window as any).devscope = {
         preferences: {
-            get: async () => ({ success: true, snapshot: { revision: 1, desktopLegacyMigrationComplete: true, settings: { assistantTranscriptionEngine: 'codex' } } }),
+            get: async () => ({ success: true, snapshot: { revision: 1, desktopLegacyMigrationComplete: true, settings: { assistantChatGptVoiceEnabled: true, assistantTranscriptionEnabled: true, assistantTranscriptionEngine: 'codex' } } }),
             onChanged: () => () => {}
         },
         secrets: { migrateLegacyHostedAiKeys: async () => ({ success: false }) },
@@ -259,48 +260,100 @@ export async function checkVoiceRecorderInput(root: Root): Promise<string[]> {
     await wait(() => !voice.isTranscribing && sent.length === 5, 'Post-click edit send finishes')
     check(sent[4].prompt === 'clicked send text delayed speech', 'Transcribe-and-send dispatches the draft captured at the send gesture')
     check(draft === 'clicked send text plus newer typing delayed speech', 'Accepted send cannot clear edits made after clicking while transcription was pending')
-    let committed = false
-    const channel = { onmessage: null as any, bufferedAmount: 0, send(data: string) {
-        if (JSON.parse(data).type === 'input_audio_buffer.commit') committed = true
-    } }
-    const deliver = (type: string, fields: object) => channel.onmessage({ data: JSON.stringify({ type, ...fields }) })
-    ;(window as any).RTCPeerConnection = class {
-        localDescription = { sdp: 'synthetic' }
-        createDataChannel() { return channel }
-        addTransceiver() {}
-        createOffer() { return {} }
-        setLocalDescription() {}
-        setRemoteDescription() {}
-        close() {}
+    // Native Desktop has an ordered live stream. Keep the remote method
+    // present as a tripwire for accidental second-pass transcription.
+    const recordedCalls = apiCalls
+    const { state, notes, recovery, deliver, acknowledge, finish, preview, restore } = installLiveDictationFixture()
+    const startLive = async (prefix: string) => {
+        await start(prefix)
+        preview('keep this')
+        await wait(() => draft === prefix + ' keep this', 'Live transcript appears')
     }
-    assistant.openDictation = async () => ({ success: true, sdp: 'synthetic' })
-    assistant.finishDictation = async (id: string, note?: unknown) => { closed = id; check(!note, 'Live preview must not create history'); return { success: true } }
     for (const send of [false, true]) {
-        committed = false
-        closed = ''
-        const before = apiCalls
-        release = undefined as any
-        await start('Notes:')
-        deliver('session.updated', { session: { type: 'transcription', audio: { input: { transcription: { model: 'gpt-live-transcribe' } } } } })
-        deliver('conversation.item.input_audio_transcription.delta', { delta: 'keep this' })
-        await wait(() => draft === 'Notes: keep this', 'Live transcript appears')
+        await startLive('Notes:')
+        const tracks = stops, peers = state.peersClosed
         if (send) action('Transcribe and send voice note').click()
         else keepVoiceDraft()
-        check(closed && !committed, 'Stop and Send immediately close live preview without requesting a live final')
-        deliver('conversation.item.input_audio_transcription.delta', { delta: ' unwanted late words' })
-        await wait(() => voice.isTranscribing && Boolean(release), 'Whole-note transcription starts directly')
-        deliver('conversation.item.input_audio_transcription.completed', { transcript: 'Stale live completion.' })
+        voice.submitAndSendRecording()
+        check(stops === tracks + 1 && !state.closed && state.peersClosed === peers && state.commits === 1,
+            'Stop and Send release the mic now and commit once without closing the live channel')
+        await wait(() => voice.isTranscribing, 'Waiting for the live completion')
+        acknowledge()
+        deliver('conversation.item.input_audio_transcription.delta', { item_id: 'voice', delta: ' last sentence' })
         await sleep()
-        check(draft === 'Notes: keep this' && apiCalls === before + 1, 'Preview is frozen until the single whole-note result')
         check(!voice.isRecording && !!document.querySelector('.assistant-waveform-shimmer') && sent.length === 5, 'No early dispatch or premature return to idle')
-        release({ success: true, text: 'Keep this last sentence.' })
+        finish('Keep this last sentence.')
         await wait(() => !voice.isTranscribing, 'Final text settles')
         check(send ? sent.length === 6 && sent[5].prompt === 'Notes: Keep this last sentence.' : sent.length === 5 && draft === 'Notes: Keep this last sentence.', 'Stop keeps and Send dispatches exactly one complete note')
+        const note = notes.at(-1)
+        check(state.closed === state.opened && state.peersClosed === peers + 1 && note?.transcript === 'Keep this last sentence.'
+            && 'durationMs' in note && note.durationMs === 171 && !('recording' in note), 'One metadata-only save, never a second copy of the recording')
     }
-    window.RTCPeerConnection = Peer
-    delete assistant.openDictation
-    delete assistant.finishDictation
+    check(sent[5].files.length === 1 && notes.length === 2 && apiCalls === recordedCalls, 'Live Send retains attachments and never calls the recorded model')
+
+    await startLive('Cancelled')
+    voice.submitAndSendRecording()
+    await wait(() => voice.isTranscribing, 'Cancel can interrupt a pending live completion')
+    action('Cancel transcription').click()
+    acknowledge()
+    finish('No resurrected words')
+    await wait(() => !voice.isTranscribing, 'Live cancellation settles')
+    check(draft === 'Cancelled' && sent.length === 6 && notes.length === 2 && !recovery.length, 'No cancelled audio, text or submission survives')
+
+    await startLive('Partial')
+    voice.submitAndSendRecording()
+    acknowledge()
+    deliver('error')
+    await wait(() => !voice.isTranscribing && !!voice.speechError, 'Interrupted live session reports a failure')
+    check(draft === 'Partial keep this' && sent.length === 6 && recovery.length === 1 &&
+        recovery[0].engine === 'codex' && recovery[0].failed && recovery[0].recording.durationMs === 171,
+        'An interrupted live result keeps editable words and saves recoverable audio without sending')
+
+    const open = assistant.openDictation
+    assistant.openDictation = async () => ({ success: false, error: 'ChatGPT Voice authentication expired. Reconnect your account and try again.' })
+    await start('Login expired')
+    await wait(() => voice.liveUnavailable, 'Rejected signaling is visible during capture')
+    voice.submitAndSendRecording()
+    await wait(() => !voice.isTranscribing && !!voice.speechError, 'A rejected connection must finish without a model switch')
+    check(voice.speechError?.includes('ChatGPT account') && recovery.length === 2 && draft === 'Login expired' &&
+        sent.length === 6 && apiCalls === recordedCalls, 'Reconnect stays available after a rejected offer, without a second model')
+    assistant.openDictation = open
+
+    const save = assistant.saveVoiceHistory
+    assistant.saveVoiceHistory = async () => ({ success: false, error: 'Voice history is full.' })
+    await startLive('No space')
+    voice.submitAndSendRecording()
+    acknowledge()
+    finish('  ')
+    await wait(() => !voice.isTranscribing && !!voice.speechError, 'Empty speech with a full history settles')
+    check(sent.length === 6 && draft === 'No space keep this' && voice.speechError === 'Voice history is full.',
+        'Do not report a successful save or submit an unconfirmed preview when storage is full')
+    assistant.saveVoiceHistory = save
+
+    await startLive('Edited')
+    flushSync(() => setDraft('Edited keep my correction'))
+    voice.submitAndSendRecording()
+    acknowledge()
+    finish('Keep this, plus the last words.')
+    await wait(() => !voice.isTranscribing && sent.length === 7, 'Edited live send finishes')
+    check(sent[6].prompt === 'Edited keep my correction plus the last words.', 'The finalized suffix respects user corrections')
+
+    await startLive('Other tab')
+    voice.submitAndSendRecording()
+    await wait(() => voice.isTranscribing, 'Live Send waits during navigation')
+    scope = 'voice-fixture:other'
+    render()
+    await sleep()
+    const otherDraft = draft
+    finish('Keep this in the first chat.')
+    acknowledge()
+    await wait(() => sent.length === 8, 'Live completion follows the original chat')
+    check(draft === otherDraft && sent[7].sessionId === originalScope && sent[7].prompt === 'Other tab Keep this in the first chat.',
+        'Out-of-order acknowledgement preserves the target chat')
+    check(apiCalls === recordedCalls && notes.length === 4, 'All native completions use only live transcription')
+    restore()
     root.unmount()
     delete (performance as any).now
-    return ['actual composer controller + speech hook: long PCM capture, explicit Send/Enter with original configuration/files, delayed cross-chat completion without focus theft, navigation and unmount recording recovery, returned-owner typed edits, persistence debounce, failures and exact-request cancellation pass (synthetic microphone/API)']
+    return ['Actual composer and hook with synthetic audio and provider. Live Stop, Send, corrections, cancellation, late results, recovery, single history save and zero recorded-model requests passed.',
+        'Recording-only client retains long PCM capture, Enter, original configuration and attachments, cross-chat completion, focus, unmount, edits, persistence and cancellation.']
 }

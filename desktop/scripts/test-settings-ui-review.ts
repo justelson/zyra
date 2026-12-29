@@ -25,7 +25,7 @@ for (const status of ['checking', 'downloading', 'unknown']) assert.equal(getSet
 assert.equal(getSettingsUpdateAction('downloaded', false, false).disabled, true)
 assert.equal(getSettingsUpdateAction('available', true, true).disabled, true)
 assert.equal(getSettingsUpdateAction('up-to-date', true, false).disabled, false)
-assert.deepEqual(SETTINGS_NAVIGATION_ITEMS.filter(item => settingsNavigationItemMatchesPath(item, '/settings/assistant/providers')).map(item => item.id), ['account'], 'a moved legacy page belongs to only its current category')
+assert.deepEqual(SETTINGS_NAVIGATION_ITEMS.filter(item => settingsNavigationItemMatchesPath(item, '/settings/assistant/providers')).map(item => item.id), ['assistant'], 'a moved legacy page belongs to only its current category')
 
 const root = join(import.meta.dir, '../src/renderer/src/pages/settings')
 const files: string[] = []
@@ -42,6 +42,8 @@ for (const file of files) {
     const source = readFileSync(file, 'utf8')
     new Bun.Transpiler({ loader: file.endsWith('.tsx') ? 'tsx' : 'ts' }).transformSync(source)
     for (const match of source.matchAll(/\bdescription="([^"]+)"/g)) {
+        // Dialog info tips can explain how a measurement or access policy works.
+        if (/^\s*descriptionMode="info"/.test(source.slice(match.index + match[0].length))) continue
         assert.ok((match[1].match(/\.(?:\s|$)/g) || []).length <= 1, `${file}: normal descriptions must be a single sentence`)
     }
 }

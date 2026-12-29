@@ -96,7 +96,7 @@ export function createAssistantDictationJob(input: {
             apply({ ...state, draft: original + current.slice(start + segment.value.length) })
         },
         get cancelled() { return cancelled },
-        /** Both interim updates and the full-recording result replace the same live segment. */
+        /** Interim updates and the final transcript replace the same live segment. */
         transcript(spoken: string, live = false): string {
             const state = read()
             const current = state.draft || ''

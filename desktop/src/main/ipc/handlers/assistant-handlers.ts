@@ -48,6 +48,7 @@ import type {
     AssistantUpdateSessionConfigurationInput,
     AssistantTranscribeVoiceInput,
     AssistantSaveVoiceHistoryInput,
+    AssistantDictationFinal,
     AssistantUpdateProjectInput,
     AssistantUserInputResponseInput,
     FleetOperationInput
@@ -59,7 +60,8 @@ import { persistAssistantClipboardImage, resolveAssistantClipboardAttachment } f
 import { getCodexVoiceTranscriptionState } from '../../assistant/codex-voice-transcription'
 import { VoiceTranscriptionJobs } from '../../assistant/voice-transcription-jobs'
 import { createChatGptDictationOffer } from '../../assistant/codex-realtime-voice'
-import { deleteVoiceHistory, getFailedVoiceRecording, listVoiceHistory, saveVoiceHistory, transcribeVoiceAndSave } from '../../assistant/voice-history'
+import { chatGptVoiceAccess } from '../../assistant/voice/chatgpt-voice-access'
+import { deleteVoiceHistory, getFailedVoiceRecording, listVoiceHistory, saveCompletedDictation, saveFailedDictation, saveVoiceHistory, transcribeVoiceAndSave } from '../../assistant/voice-history'
 
 async function withAssistantResult<T>(work: () => Promise<T> | T): Promise<T | { success: false; error: string }> {
     try {
@@ -583,6 +585,7 @@ const dictations = new Map<string, { close: () => void; ready: boolean }>()
 
 export function handleAssistantOpenDictation(event: Electron.IpcMainInvokeEvent, id: string, offer: string) {
     return withAssistantResult(async () => {
+        const grant = chatGptVoiceAccess.requireSignal()
         const key = `${event.sender.id}:${id}`
         if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/i.test(id) || dictations.has(key) || dictations.size >= 4) {
             throw new Error('Cannot open another live dictation right now.')
@@ -591,10 +594,12 @@ export function handleAssistantOpenDictation(event: Electron.IpcMainInvokeEvent,
         const close = () => {
             clearTimeout(expiry)
             controller.abort()
+            grant.removeEventListener('abort', close)
             event.sender.removeListener('destroyed', close)
             dictations.delete(key)
         }
         const expiry = setTimeout(close, 9 * 60_000)
+        grant.addEventListener('abort', close, { once: true })
         event.sender.once('destroyed', close)
         const session = { close, ready: false }
         dictations.set(key, session)
@@ -610,16 +615,13 @@ export function handleAssistantOpenDictation(event: Electron.IpcMainInvokeEvent,
     })
 }
 
-export function handleAssistantFinishDictation(event: Electron.IpcMainInvokeEvent, id: string,
-    final?: { recording: AssistantTranscribeVoiceInput; transcript: string }) {
+export function handleAssistantFinishDictation(event: Electron.IpcMainInvokeEvent, id: string, final?: AssistantDictationFinal) {
     return withAssistantResult(async () => {
         const session = dictations.get(`${event.sender.id}:${id}`)
         session?.close()
         if (final) {
-            if (!session?.ready || typeof final.transcript !== 'string' || !final.transcript.trim() || final.transcript.length > 100_000) {
-                throw new Error('Invalid dictation result.')
-            }
-            await saveVoiceHistory({ engine: 'codex', recording: final.recording, transcript: final.transcript })
+            if (!session?.ready) throw new Error('No active dictation for this window.')
+            await saveCompletedDictation(final)
         }
         return { success: true as const }
     })
@@ -648,8 +650,9 @@ export function handleAssistantTranscribeVoice(event: Electron.IpcMainInvokeEven
 
 export function handleAssistantSaveVoiceHistory(_event: Electron.IpcMainInvokeEvent, input: AssistantSaveVoiceHistoryInput) {
     return withAssistantResult(async () => {
-        if (input?.engine !== 'browser') throw new Error('Invalid voice history engine.')
-        await saveVoiceHistory(input)
+        if (input?.engine === 'codex' && input.failed === true) await saveFailedDictation(input.recording)
+        else if (input?.engine === 'browser') await saveVoiceHistory(input)
+        else throw new Error('Invalid voice history engine.')
         return { success: true as const }
     })
 }

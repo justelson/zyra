@@ -24,6 +24,7 @@ import {
     type LightTheme,
     type Theme
 } from '@/lib/settings'
+import { resolveInterfaceTheme } from '@shared/preferences/interface-themes'
 import type { AccentColor } from '@shared/preferences/accent-presets'
 import type { ThemeTokens } from '@/lib/settings-theme-catalog'
 import {
@@ -74,7 +75,11 @@ const appearanceModelDependencies: AppearanceModelDependencies = {
 }
 
 export function useAppearanceSettingsController(loadFonts = true) {
-    const { settings, updateSettings } = useSettings()
+    const { settings: current, updateSettings } = useSettings()
+    const library = current.appearanceThemeLibrary
+    const selected = library?.selected ? library.themes[library.selected] : null
+    const palette = selected ? resolveInterfaceTheme(selected, current.theme) : null
+    const settings = palette ? { ...current, accentColor: palette.accentColor } : current
     const displayPreferenceTimers = useRef<Partial<Record<'appearanceInterfaceScale' | 'appearanceCodeScale' | 'appearanceContrastScale' | 'appearanceAnimationScale', ReturnType<typeof setTimeout>>>>({})
     const [fontManagerTarget, setFontManagerTarget] = useState<'ui' | 'code' | null>(null)
     const [managedFonts, setManagedFonts] = useState<DevScopeManagedFont[]>(() => cachedManagedFonts || [])
@@ -96,10 +101,11 @@ export function useAppearanceSettingsController(loadFonts = true) {
     const baseSelectedTheme = THEMES.find((theme) => theme.id === settings.theme) || THEMES[0]
     const customThemeActive = settings.appearanceCustomThemeActive
         && settings.appearanceCustomTheme?.baseTheme === settings.theme
-    const selectedTheme = customThemeActive && settings.appearanceCustomTheme
+    const selectedTheme = palette && selected ? { ...baseSelectedTheme, name: selected.name, tokens: palette.tokens }
+        : customThemeActive && settings.appearanceCustomTheme
         ? { ...baseSelectedTheme, tokens: settings.appearanceCustomTheme.tokens }
         : baseSelectedTheme
-    const resetAvailable = hasAppearanceChanges(
+    const resetAvailable = Boolean(selected) || hasAppearanceChanges(
         settings,
         DEFAULT_APPEARANCE_LIGHT_THEME,
         DEFAULT_APPEARANCE_DARK_THEME,
@@ -130,7 +136,16 @@ export function useAppearanceSettingsController(loadFonts = true) {
         ))
     }
 
+    const selectSavedTheme = (id: string) => {
+        const entry = library.themes[id]
+        return updateSettings({
+            appearanceThemeLibrary: { ...library, selected: entry ? id : null },
+            appearanceCustomThemeActive: false,
+            ...(entry ? { appearanceThemeMode: entry.appearance } : {})
+        })
+    }
     const selectThemeMode = (appearanceThemeMode: AppearanceThemeMode) => {
+        if (selected) { void updateSettings({ appearanceThemeMode }); return }
         void updateSettings(createThemeModePatch(settings, appearanceThemeMode, appearanceModelDependencies))
     }
 
@@ -204,6 +219,7 @@ export function useAppearanceSettingsController(loadFonts = true) {
         updateManagedFonts,
         resolveFontLabel,
         selectThemeMode,
+        selectSavedTheme,
         selectLightTheme,
         selectDarkTheme,
         selectThemePreset,

@@ -1,5 +1,11 @@
 import type { DevScopeGitFileStatus } from './devscope-git-contracts'
 
+export type DevScopeScanOptions = {
+    forceRefresh?: boolean
+    /** The catalog needs project markers, never a file listing or a full Git inspection. */
+    mode?: 'discovery' | 'project'
+}
+
 export type DevScopeProject = {
     name: string
     path: string

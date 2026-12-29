@@ -2,7 +2,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 const read = name => readFileSync(new URL('../' + name, import.meta.url), 'utf8');
 const defaults = read('desktop/src/shared/preferences/default-theme-tokens.ts');
-const themes = read('desktop/src/renderer/src/lib/settings-theme-catalog.ts');
+const themes = read('desktop/src/shared/preferences/theme-catalog.ts');
 const literal = themes.split('export const THEMES = ')[1].split(' as const satisfies')[0]
   .replace(/DEFAULT_(?:LIGHT|DARK)_THEME_TOKENS/g, name => defaults.split('export const ' + name + ' = ')[1].split('}')[0] + '}');
 // Only parse the catalog's literal string properties. Never evaluate source files.

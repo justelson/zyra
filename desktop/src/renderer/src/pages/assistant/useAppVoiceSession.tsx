@@ -4,6 +4,7 @@ import type { AssistantSendRealtimeVoiceMessageInput } from '@shared/assistant/c
 import { idleVoiceWidgetState, type VoiceWidgetLaunch, type VoiceWidgetState } from '@shared/assistant/voice-widget'
 import { useInstructorVoiceSession } from './useInstructorVoiceSession'
 import { getNativeVoiceWidgetClient } from '@/lib/native-voice-widget'
+import { useSettings } from '@/lib/settings'
 
 type Voice = ReturnType<typeof useInstructorVoiceSession>
 type StartResult = { success: boolean; error?: string; disposition?: 'started' | 'existing' | 'handoff-required'; state?: VoiceWidgetState }
@@ -11,19 +12,27 @@ type BrowserOwner = { voice: Voice; state: VoiceWidgetState; open(launch: VoiceW
 const NativeVoice = createContext<VoiceWidgetState>(idleVoiceWidgetState())
 const BrowserVoice = createContext<BrowserOwner | null>(null)
 function BrowserVoiceProvider({ children }: { children: ReactNode }) {
+    const { settings } = useSettings()
+    const enabled = settings.assistantChatGptVoiceEnabled === true
     const [launchState, setLaunchState] = useState<{ callId: string; launch: VoiceWidgetLaunch } | null>(null)
-    const voice = useInstructorVoiceSession(launchState ? { conversationId: launchState.launch.conversationId, sessionId: launchState.launch.sessionId } : undefined)
+    const voice = useInstructorVoiceSession(launchState ? { conversationId: launchState.launch.conversationId, sessionId: launchState.launch.sessionId } : undefined, enabled)
     const voiceRef = useRef(voice), startedRef = useRef<string | null>(null)
     voiceRef.current = voice
     const state: VoiceWidgetState = { ...idleVoiceWidgetState(), ...launchState, status: launchState && startedRef.current !== launchState.callId ? 'connecting' : voice.status, startedAt: voice.startedAt, transcript: voice.transcript, error: voice.error, microphoneMuted: voice.microphoneMuted, speakerMuted: voice.speakerMuted, realtimeVersion: voice.realtimeVersion, activityLevel: voice.activityLevel }
     const stateRef = useRef(state)
     stateRef.current = state
     useEffect(() => {
+        if (!enabled) {
+            setLaunchState(null)
+            startedRef.current = null
+            return
+        }
         if (!launchState || startedRef.current === launchState.callId) return
         startedRef.current = launchState.callId
         void voice.start(launchState.launch.options)
-    }, [launchState, voice.start])
+    }, [enabled, launchState, voice.start])
     const open = useCallback(async (launch: VoiceWidgetLaunch, expectedCallId?: string): Promise<StartResult> => {
+        if (!enabled) return { success: false, error: 'Enable ChatGPT voice in Settings → Voice.' }
         const current = stateRef.current
         if (current.callId && current.status !== 'idle' && current.status !== 'error') {
             if (current.launch?.conversationId === launch.conversationId) return { success: true, disposition: 'existing', state: current }
@@ -32,7 +41,7 @@ function BrowserVoiceProvider({ children }: { children: ReactNode }) {
         } else if (expectedCallId && expectedCallId !== current.callId) return { success: false, error: 'The active call changed. Start Voice again.' }
         setLaunchState({ launch, callId: crypto.randomUUID() })
         return { success: true, disposition: 'started' }
-    }, [])
+    }, [enabled])
     return <BrowserVoice.Provider value={{ voice, state, open }}><SidebarVoiceProvider state={state}>{children}</SidebarVoiceProvider></BrowserVoice.Provider>
 }
 /** Browser fallback owns audio at application lifetime, never at the selected conversation. */

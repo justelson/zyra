@@ -31,13 +31,12 @@ import {
     type DevScopeBrowserGuestTargetInput,
     type DevScopeBrowserRecordingFrame
 } from '../../../shared/contracts/devscope-api'
-import { ZYRA_BROWSER_GLOBAL_PARTITION } from './browser-preview-handlers'
+import { profileSession } from './browser-preview-handlers'
 import {
     BROWSER_PREVIEW_ANNOTATION_CANCEL_SOURCE,
     BROWSER_PREVIEW_ANNOTATION_CAPTURED_SOURCE,
     browserPreviewAnnotationSource
 } from './browser-preview-annotation-script'
-import { session } from 'electron'
 import { stageAssistantClipboardImageFile } from '../../assistant/clipboard-attachments'
 import { getBrowserUserZoomFactor, setManagedBrowserUserZoomFactor } from '../../browser-view-presentation'
 import { BrowserCaptureLibrary } from '../../browser-capture-library'
@@ -90,9 +89,6 @@ function resolveGuest(event: IpcMainInvokeEvent, input: DevScopeBrowserGuestTarg
     return trustedBrowserGuests.resolveOwned(event.sender.id, guestWebContentsId, tabId).guest
 }
 
-function getBrowserSession() {
-    return session.fromPartition(ZYRA_BROWSER_GLOBAL_PARTITION, { cache: true })
-}
 
 async function ensureDebugger(guest: WebContents): Promise<void> {
     if (guest.isDestroyed()) throw new Error('The Browser tab was closed.')
@@ -445,7 +441,7 @@ export async function handleOpenBrowserPreviewDevTools(event: IpcMainInvokeEvent
 
 export async function handleClearBrowserPreviewCache(_event: IpcMainInvokeEvent) {
     try {
-        await getBrowserSession().clearCache()
+        await profileSession(_event).clearCache()
         return { success: true as const, cleared: true as const }
     } catch (error) {
         return { success: false as const, error: errorMessage(error, 'Could not clear the Browser cache.') }
@@ -454,7 +450,7 @@ export async function handleClearBrowserPreviewCache(_event: IpcMainInvokeEvent)
 
 export async function handleClearBrowserPreviewCookies(_event: IpcMainInvokeEvent) {
     try {
-        const browserSession = getBrowserSession()
+        const browserSession = profileSession(_event)
         await browserSession.clearStorageData({ storages: ['cookies'] })
         await browserSession.clearAuthCache()
         await browserSession.cookies.flushStore()

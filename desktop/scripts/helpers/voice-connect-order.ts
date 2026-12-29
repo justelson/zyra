@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { ChatGptVoiceAccess } from '../../src/main/assistant/voice/chatgpt-voice-access'
 import { composerCodexTier } from '../../src/main/assistant/canonical-live-sync'
 
 // Exercise the actual service method without constructing the credential-backed service.
@@ -18,12 +19,14 @@ export async function assertVoiceConnectOrder(source: string): Promise<void> {
         let announceConnect!: () => void
         const connected = new Promise<void>((resolve) => { finishConnect = resolve })
         const started = new Promise<void>((resolve) => { announceConnect = resolve })
-        const Constructor = new Function('deps', `
+        const chatGptVoiceAccess = new ChatGptVoiceAccess()
+        chatGptVoiceAccess.setEnabled(true)
+        const Constructor = new Function('chatGptVoiceAccess', 'deps', `
             const { connectAssistantSession, requireSession, getSelectedSession, getActiveThread,
                 isAssistantDevelopmentChatFixtureSessionId, requireCanonicalVoiceExecutionConfiguration } = deps;
             ${code}
             return VoiceConnectProbe;
-        `)({
+        `)(chatGptVoiceAccess, {
             connectAssistantSession: async (_deps: unknown, options: { voicePreparation?: unknown }) => {
                 assert.equal(options.voicePreparation, voice ? configuration : undefined)
                 calls.push('connect:start')

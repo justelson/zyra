@@ -4,24 +4,15 @@ import { createReadStream } from 'node:fs'
 import { createZstdDecompress } from 'node:zlib'
 import { mkdir, readFile, readdir, stat, writeFile, rename, open } from 'node:fs/promises'
 import { dirname, join, basename } from 'node:path'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { UsageEntry, UsageHarness, UsageSource } from '../../../shared/assistant/usage-summary'
 import { initialParserState, parseHarnessRecord, putUsageRecord, type ParserState } from './harness-parsers'
 
-type CachedFile = { size: number; mtime: number; offset: number; tail: string; state: ParserState; records: Record<string, UsageEntry> }
-export type HarnessRoot = { id: UsageHarness; paths: string[]; database?: string }
-export function harnessRoots(home: string, env: NodeJS.ProcessEnv = process.env): HarnessRoot[] {
-    const codex = env.CODEX_HOME || join(home, '.codex')
-    const oc = join(env.XDG_DATA_HOME || join(home, '.local', 'share'), 'opencode')
-    return [
-        { id: 'codex', paths: [join(codex,'sessions'), join(codex,'archived_sessions')] },
-        { id: 'claude', paths: [join(env.CLAUDE_CONFIG_DIR || join(home,'.claude'),'projects')] },
-        { id: 'pi', paths: [join(env.ZYRA_CODING_AGENT_DIR || join(home,'.pi','agent'),'sessions')] },
-        { id: 'opencode', paths: [join(oc,'storage','message')], database: join(oc,'opencode.db') },
-        { id: 'devscope', paths: [join(home,'.dvs.pi','agent','sessions')] },
-        { id: 'zyra-cli', paths: [join(home,'.zyra','sessions')] }
-    ]
-}
+import type { HarnessRoot } from './harness-roots'
+export { harnessRoots, type HarnessRoot } from './harness-roots'
+
+type CachedFile = { harness?: UsageHarness; size: number; mtime: number; offset: number; tail: string; state: ParserState; records: Record<string, UsageEntry> }
+
 async function* files(root: string): AsyncGenerator<string> {
     let entries
     try { entries = await readdir(root, { withFileTypes: true }) } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error }
@@ -40,9 +31,16 @@ export class HarnessIndex {
     readonly sources = new Map<UsageHarness, UsageSource>()
     private cache: Record<string, CachedFile> = {}
     private cacheDirty = true
+    private persistedRevision = ''
+    get revision() { return this.persistedRevision }
+    get countersChanged() { return this.cacheDirty }
     private loaded = false
     private databaseRecords: Record<string, UsageEntry> = {}
     private databaseStamp = ''
+    // A summary may outlive a missing or corrupt detail cache. In that case a
+    // targeted pass would silently drop the counters for every skipped source.
+    get hasCounters() { return this.loaded && (!this.cacheDirty || this.hasScanned) }
+    private hasScanned = false
     constructor(readonly roots: HarnessRoot[], private readonly cachePath: string) { for (const root of roots) this.sources.set(root.id,{id:root.id,state:'indexing',files:0,records:0}) }
     async load() {
         if (this.loaded) return
@@ -51,6 +49,12 @@ export class HarnessIndex {
             const saved = JSON.parse(await readFile(this.cachePath,'utf8'))
             if (saved.version === 4 && saved.files && typeof saved.files === 'object' && !Array.isArray(saved.files)) {
                 this.cache = saved.files
+                this.persistedRevision = typeof saved.revision === 'string' ? saved.revision : ''
+                if (typeof saved.databaseStamp === 'string' && this.roots.some(root => root.database && saved.databaseStamp.startsWith(root.database + ':'))
+                    && saved.databaseRecords && typeof saved.databaseRecords === 'object') {
+                    this.databaseStamp = saved.databaseStamp
+                    this.databaseRecords = saved.databaseRecords
+                }
                 this.cacheDirty = false
             }
         } catch { /* A cache is disposable; original logs remain authoritative. */ }
@@ -65,11 +69,12 @@ export class HarnessIndex {
         await this.scanSources(onProgress)
         await this.saveCache()
     }
-    async scanSources(onProgress?: () => void) {
+    async scanSources(onProgress?: () => void, selected?: ReadonlySet<UsageHarness>) {
         let reportedAt = Date.now()
         await this.load()
         const seen = new Set<string>()
         for (const root of this.roots) {
+            if (selected && !selected.has(root.id)) continue
             const source: UsageSource = { id:root.id, state:'indexing', files:0, records:0 }
             this.sources.set(root.id,source)
             try {
@@ -77,7 +82,7 @@ export class HarnessIndex {
                     await this.scanDatabase(root.database)
                     source.files = 1; source.records = Object.keys(this.databaseRecords).length
                 } else {
-                    if (root.database) { this.databaseRecords = {}; this.databaseStamp = '' }
+                    if (root.database && this.databaseStamp) { this.databaseRecords = {}; this.databaseStamp = ''; this.cacheDirty = true }
                     for (const directory of root.paths) for await (const path of files(directory)) {
                         seen.add(path)
                         try { await this.scanFile(path,root.id) } catch { source.state = 'error'; source.error = 'Some files could not be indexed. Totals may be incomplete.' }
@@ -92,11 +97,13 @@ export class HarnessIndex {
         // Retain stale counters for a failed source, but remove files actually deleted from a healthy source.
         for (const [path,file] of Object.entries(this.cache)) {
             if (seen.has(path)) continue
-            const harness = Object.values(file.records)[0]?.harness
+            const harness = file.harness ?? Object.values(file.records)[0]?.harness
+            if (selected && (!harness || !selected.has(harness))) continue
             if (harness && this.sources.get(harness)?.state === 'error') continue
             delete this.cache[path]
             this.cacheDirty = true
         }
+        this.hasScanned = true
     }
     async saveCache() {
         // Refresh source status every scan, but persist only changed transcript counters.
@@ -105,8 +112,10 @@ export class HarnessIndex {
         try {
             await mkdir(dirname(this.cachePath),{recursive:true})
             const temporary = this.cachePath + '.tmp'
-            await writeFile(temporary,JSON.stringify({version:4,files:this.cache}),{mode:0o600})
+            const revision = randomUUID()
+            await writeFile(temporary,JSON.stringify({version:4,revision,files:this.cache,databaseStamp:this.databaseStamp,databaseRecords:this.databaseRecords}),{mode:0o600})
             await rename(temporary,this.cachePath)
+            this.persistedRevision = revision
         } catch (error) {
             this.cacheDirty = true
             throw error
@@ -164,6 +173,7 @@ export class HarnessIndex {
             if (compressed) parseLine()
         }
         if (compressed) cached.offset = info.size
+        cached.harness = harness
         cached.size = info.size; cached.mtime = info.mtimeMs; cached.tail = compressed ? '' : await tailHash(path,cached.offset)
         // The append overlay contains only changed counters, with prior records
         // available for deduplication. Publish after all fallible stream/hash reads.
@@ -173,7 +183,7 @@ export class HarnessIndex {
     }
     private async scanDatabase(path: string) {
         const main = await stat(path), wal = await stat(path+'-wal').catch(() => null)
-        const stamp = `${main.size}:${main.mtimeMs}:${wal?.size}:${wal?.mtimeMs}`
+        const stamp = `${path}:${main.size}:${main.mtimeMs}:${wal?.size}:${wal?.mtimeMs}`
         if (stamp === this.databaseStamp) return
         const { DatabaseSync } = await import('node:sqlite')
         const db = new DatabaseSync(path,{readOnly:true})
@@ -187,6 +197,7 @@ export class HarnessIndex {
                 putUsageRecord(records,parseHarnessRecord('opencode',obj,initialParserState(String(row.session_id))))
             }
             this.databaseRecords = records; this.databaseStamp = stamp
+            this.cacheDirty = true
         } finally { db.close() }
     }
 }

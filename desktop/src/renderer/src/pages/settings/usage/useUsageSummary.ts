@@ -1,17 +1,21 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { UsageSummary, UsageSummaryInput, UsageRange } from '@shared/assistant/usage-summary'
+
+function updating(summary: UsageSummary) {
+    return !!summary.refreshing || !!summary.pricingPending || !!summary.sources?.some(source => source.state === 'indexing')
+}
 
 const cache = new Map<string, { value: UsageSummary; at: number }>()
 const pending = new Map<string, Promise<UsageSummary>>()
 export async function fetchUsageSummary(input: UsageSummaryInput, force = false): Promise<UsageSummary> {
     const key = JSON.stringify(input)
     const saved = cache.get(key)
-    if (!force && saved && Date.now() - saved.at < (saved.value.pricingPending || saved.value.sources?.some(source => source.state === 'indexing') ? 2_000 : 30_000)) return saved.value
+    if (!force && saved && Date.now() - saved.at < (updating(saved.value) ? 2_000 : 30_000)) return saved.value
     const existing = pending.get(key)
     if (existing) return existing
     let timer: ReturnType<typeof setTimeout>
     const request = Promise.race([
-        window.devscope.assistant.getUsageSummary(input).then(result => {
+        window.devscope.assistant.getUsageSummary(force ? { ...input, refresh: true } : input).then(result => {
             if (!result.success) throw new Error(result.error || 'Could not read usage.')
             return result.summary
         }),
@@ -29,6 +33,7 @@ export function useUsageSummary(days: UsageRange, harness: UsageSummaryInput['ha
     const [loading, setLoading] = useState(true)
     const [error, setError] = useState<string | null>(null)
     const [revision, setRevision] = useState(0)
+    const appliedRevision = useRef(0)
     const refresh = useCallback(() => setRevision(value => value + 1), [])
     useEffect(() => {
         if (!active) { setLoading(false); return }
@@ -41,11 +46,12 @@ export function useUsageSummary(days: UsageRange, harness: UsageSummaryInput['ha
         const load = async (force = false) => {
             if (running) return
             running = true; setLoading(true); setError(null)
-            try { const value = await fetchUsageSummary(input, force); if (!disposed) { setSummary(value); indexing = !!value.pricingPending || !!value.sources?.some(source => source.state === 'indexing'); lastLoadedAt = Date.now() } }
+            try { const value = await fetchUsageSummary(input, force); if (!disposed) { setSummary(value); indexing = updating(value); lastLoadedAt = Date.now() } }
             catch (reason) { if (!disposed) setError(reason instanceof Error ? reason.message : 'Could not read usage.') }
             finally { running = false; if (!disposed) setLoading(false) }
         }
-        void load(revision > 0)
+        void load(revision !== appliedRevision.current)
+        appliedRevision.current = revision
         const visible = () => { if (document.visibilityState === 'visible' && (indexing || Date.now()-lastLoadedAt >= 60_000)) void load() }
         const interval = setInterval(visible, 3_000)
         window.addEventListener('focus', visible)

@@ -40,6 +40,7 @@ function fixture(api: unknown) {
     const context: Record<string, any> = {
         exports: {}, window: { devscope: { voiceWidget: api } }, ...helper,
         idleVoiceWidgetState, crypto, SidebarVoiceProvider: (props: any) => props.children,
+        useSettings: () => ({ settings: { assistantChatGptVoiceEnabled: true } }),
         createContext: (initial: unknown) => {
             const box: any = { value: initial }
             box.Provider = (props: any) => { box.value = props.value; return props.children }

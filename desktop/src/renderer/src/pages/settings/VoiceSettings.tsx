@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
+import { useSettings } from '@/lib/settings'
 import { AudioLines, ChevronLeft, ChevronRight, LoaderCircle, Pause, Play } from 'lucide-react'
 import { INSTRUCTOR_REALTIME_VOICES } from '@shared/assistant/contracts'
 import { VoiceTranscriptionSettings } from './VoiceTranscriptionSettings'
@@ -24,17 +25,30 @@ import {
     SettingsSection,
     SettingsSegmented,
     SettingsStatusPill,
+    SettingsSwitch,
     SettingsTextarea
 } from './settings-layout'
 
 export type VoiceSettingsView = 'dictation' | 'conversation' | 'history'
 
 export default function VoiceSettings({ view = 'dictation' }: { view?: VoiceSettingsView }) {
+    const { settings, updateSettings, preferencesHydrated } = useSettings()
+    const enabled = settings.assistantChatGptVoiceEnabled === true
     return (
         <SettingsPageContainer title="Voice" navigation={<SettingsPageTabs family="voice" />}>
+            {view !== 'history' ? (
+                <SettingsSection title="Voice access">
+                    <SettingsRow
+                        title="ChatGPT voice"
+                        description="Live voice and dictation send audio from this computer and paired devices to ChatGPT, so review your account terms and enable at your own risk."
+                        control={<SettingsSwitch label="Enable ChatGPT voice" checked={enabled} disabled={!preferencesHydrated}
+                            onCheckedChange={assistantChatGptVoiceEnabled => void updateSettings({ assistantChatGptVoiceEnabled })} />}
+                    />
+                </SettingsSection>
+            ) : null}
             {view === 'dictation' ? <VoiceTranscriptionSettings /> : null}
             {view === 'history' ? <VoiceHistorySettings /> : null}
-            {view === 'conversation' ? <VoiceConversationSettings /> : null}
+            {view === 'conversation' && enabled ? <VoiceConversationSettings /> : null}
         </SettingsPageContainer>
     )
 }

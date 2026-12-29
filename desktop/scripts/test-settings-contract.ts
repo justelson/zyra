@@ -385,7 +385,7 @@ for (const mode of chatModes) {
 }
 assert.match(providerModelsSource, /ariaLabel="Chat title model" value=\{settings\.assistantTitleModel\}.*updateSettings\(\{ assistantTitleModel \}\)/,
     'Providers exposes the persisted chat-title model selector')
-assert.match(providerModelsSource, /Used for later title refreshes\. Initial titles come from the chat model\./,
+assert.match(providerModelsSource, /model for later title refreshes\." info="Initial titles come from the chat model\./,
     'The title model row explains when the chat model or refresh model is used')
 assert.match(
     assistantSettingsSource,
@@ -404,7 +404,8 @@ assert.match(memorySource, /memoryModel\.save\(value \|\| 'auto'\)/, 'handle aut
 assert.match(memorySource, /window\.devscope\.memory\.setModelPreference\(nextPreference\)/, 'save through the shared memory API')
 assert.match(providerModelsSource, /settings\.assistantTitleAutoRegenerate \? \(/, 'Title refresh interval is shown only while automatic refresh is on')
 assert.match(voiceTranscriptionSource, /settings\.assistantTranscriptionEnabled \? \(/, 'Voice input owns the visibility of its dependent controls')
-assert.match(voiceTranscriptionSource, /disabled=\{!settings\.assistantTranscriptionEnabled\}/, 'transcription controls retain their disabled-state guard')
+assert.match(voiceTranscriptionSource, /const checkAccount = chatGptEnabled && settings\.assistantTranscriptionEnabled && settings\.assistantTranscriptionEngine === 'codex'/, 'only opted-in ChatGPT input checks the account')
+assert.doesNotMatch(voiceTranscriptionSource, /ChatGPT fallback/, 'browser dictation does not silently send audio to ChatGPT')
 const generalSettingsSource = readFileSync(resolve(import.meta.dir, '../src/renderer/src/pages/Settings.tsx'), 'utf8')
 assert.match(generalSettingsSource, /title="Start hidden"(?:(?!<SettingsRow\b|<\/SettingsSection>)[\s\S])*disabled=\{!settings\.startWithWindows\}/, 'Start hidden must stay mounted for exact search navigation when login startup is off')
 const accountSettingsSource = readFileSync(resolve(import.meta.dir, '../src/renderer/src/pages/settings/AccountSettings.tsx'), 'utf8')
@@ -421,6 +422,10 @@ const appSource = readFileSync(resolve(import.meta.dir, '../src/renderer/src/App
 const settingsOverviewSource = readFileSync(resolve(import.meta.dir, '../src/renderer/src/pages/settings/SettingsOverview.tsx'), 'utf8')
 const commandPaletteSource = readFileSync(resolve(import.meta.dir, '../src/renderer/src/components/CommandPalette.tsx'), 'utf8')
 const titleBarSource = readFileSync(resolve(import.meta.dir, '../src/renderer/src/components/layout/TitleBar.tsx'), 'utf8')
+assert.equal(findAllSettingsSearchMatches('computer use')[0]?.destination.to, '/settings/account/devices')
+assert.doesNotMatch(titleBarSource, /agentControl|AssistantControlStatus|controlActive/, 'the title bar should not subscribe to computer use')
+assert.doesNotMatch(readFileSync(resolve(import.meta.dir, '../src/renderer/src/pages/assistant/utility/AssistantUtilityWindow.tsx'), 'utf8'), /AssistantControlStatus|agentControl\.onStateChange/, 'utility windows must not duplicate computer use status')
+assert.match(connectionsSettingsSource, /<ComputerUseSettings/, 'computer access and emergency stop belong in This device')
 assert.match(readFileSync(resolve(import.meta.dir, '../src/renderer/src/pages/settings/AccountUsageLimits.tsx'), 'utf8'), /data-settings-search-target=\{createSettingsRowTargetId\('Usage limits', 'Usage windows'\)\}/, 'dynamic account usage cards must keep one stable exact search target')
 assert.match(gitSettingsSource, /gitPullRequestGlobalGuide\.mode === 'text' \? \(/, 'only the active guide editor is shown')
 assert.match(gitSettingsSource, /title="Global guide"[\s\S]{0,420}disabled=\{settings\.gitPullRequestGlobalGuide\.mode !== 'text'\}/, 'the text guide retains its editing guard')
@@ -467,7 +472,7 @@ assert.match(
 )
 assert.match(
     voiceTranscriptionSource,
-    /title="Browser dictation"[\s\S]{0,220}status=\{browserSpeechAvailable \? 'Available' : transcriptionState\?\.status === 'ready' \? 'ChatGPT fallback' : 'Unavailable'\}[\s\S]{0,140}statusTone=\{browserSpeechAvailable \|\| transcriptionState\?\.status === 'ready' \? 'ready' : 'warning'\}/,
+    /title="Browser dictation"[\s\S]{0,220}status=\{browserSpeechAvailable \? 'Available' : 'Unavailable'\}[\s\S]{0,140}statusTone=\{browserSpeechAvailable \? 'ready' : 'warning'\}/,
     'Browser availability should use the shared compact status beside the setting name'
 )
 assert.doesNotMatch(

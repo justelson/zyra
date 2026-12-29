@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react'
 import { startLiveDictation, type LiveDictation } from './assistant-live-dictation'
+import { completeLiveDictation } from './assistant-dictation-completion'
 import type { AssistantTranscriptionEngine } from '@/lib/settings'
 import { createAssistantDictationJob, registerAssistantDictationOwner, type AssistantDictationJob } from './assistant-dictation-jobs'
 import {
@@ -52,6 +53,7 @@ type SpeechRecognitionWindow = Window & {
 }
 
 type RecorderRuntime = {
+    engine: AssistantTranscriptionEngine
     audioContext: AudioContext
     sourceNode: MediaStreamAudioSourceNode
     processorNode: ScriptProcessorNode
@@ -61,6 +63,9 @@ type RecorderRuntime = {
     capturedSampleCount: number
     sampleRateHz: number
     startedAt: number
+    // The remote browser bridge has no live endpoint. A failed native
+    // connection must remain distinct from that recording-only client.
+    nativeDictation: boolean
     live: LiveDictation | null
 }
 
@@ -95,7 +100,8 @@ const microphoneErrorKind = (error: unknown): AssistantSpeechErrorKind => {
 export function useAssistantSpeechInput({
     text,
     setText,
-    disabled,
+    enabled,
+    disabled: blocked,
     engine,
     scopeKey,
     onSubmitTranscript,
@@ -106,12 +112,14 @@ export function useAssistantSpeechInput({
     setComposerCursor: Dispatch<SetStateAction<number>>
     textareaRef: RefObject<HTMLTextAreaElement | null>
     disabled: boolean
+    enabled: boolean
     isConnected: boolean
     engine: AssistantTranscriptionEngine
     scopeKey: string
     onSubmitTranscript?: (draftText: string) => void | Promise<void>
     createDictationJob?: () => AssistantDictationJob
 }) {
+    const disabled = blocked || !enabled
     const speechRecognitionCtor = useMemo(() => getSpeechRecognitionCtor(), [])
     const audioContextCtor = useMemo(() => getAudioContextCtor(), [])
     const recognitionRef = useRef<BrowserSpeechRecognition | null>(null)
@@ -121,6 +129,7 @@ export function useAssistantSpeechInput({
     const waveformLastEmitAtRef = useRef(0)
     const jobRef = useRef<AssistantDictationJob | null>(null)
     const startingLive = useRef<LiveDictation | null>(null)
+    const finishingLive = useRef<LiveDictation | null>(null)
     const [liveUnavailable, setLiveUnavailable] = useState(false)
     const draftRef = useRef(text)
     draftRef.current = text
@@ -142,8 +151,8 @@ export function useAssistantSpeechInput({
     const mountedRef = useRef(true)
     const startingRef = useRef(false)
     const autoSubmitRef = useRef(false)
-    const availableRef = useRef({ disabled, engine, scopeKey })
-    availableRef.current = { disabled, engine, scopeKey }
+    const availableRef = useRef({ enabled, disabled, engine, scopeKey })
+    availableRef.current = { enabled, disabled, engine, scopeKey }
     const submittingRef = useRef<number | null>(null)
     const transcriptionRequestRef = useRef<string | null>(null)
     const cancelPendingTranscription = useCallback(() => {
@@ -166,7 +175,8 @@ export function useAssistantSpeechInput({
             && Boolean(audioContextCtor)
             && (engine === 'browser'
                 ? Boolean(speechRecognitionCtor)
-                : typeof window.devscope?.assistant?.transcribeVoice === 'function')
+                : typeof window.devscope?.assistant?.openDictation === 'function'
+                    || typeof window.devscope?.assistant?.transcribeVoice === 'function')
     }, [audioContextCtor, engine, speechRecognitionCtor])
 
     const durationLabel = useMemo(() => formatAssistantVoiceDuration(durationMs), [durationMs])
@@ -198,8 +208,7 @@ export function useAssistantSpeechInput({
         }
 
         runtime.processorNode.onaudioprocess = null
-        // Live text is a preview only. Close it synchronously before awaiting any audio cleanup.
-        runtime.live?.cancel()
+        if (resetPresentation) runtime.live?.cancel()
         try { runtime.sourceNode.disconnect() } catch {}
         try { runtime.processorNode.disconnect() } catch {}
         try { runtime.silentGainNode.disconnect() } catch {}
@@ -353,6 +362,7 @@ export function useAssistantSpeechInput({
         const recordingScopeKey = scopeKey
 
         const chunks: Int16Array[] = []
+        const nativeDictation = recordingEngine === 'codex' && Boolean(window.devscope.assistant.openDictation || window.devscope.assistant.finishDictation)
         let live: LiveDictation | null = null
         let stream: MediaStream | null = null
         let audioContext: AudioContext | null = null
@@ -362,14 +372,14 @@ export function useAssistantSpeechInput({
         try {
             // Only start signaling on the recording gesture. No mic track is attached to WebRTC.
             setLiveUnavailable(false)
-            if (recordingEngine === 'codex') {
+            if (nativeDictation) {
                 const active = () => mountedRef.current && requestIdRef.current === recordingRequestId
                     && availableRef.current.scopeKey === recordingScopeKey && availableRef.current.engine === recordingEngine && !job.cancelled
                 try {
                     live = startLiveDictation(chunks, words => {
                         if (active() && recorderRuntimeRef.current?.chunks === chunks) job.transcript(words, true)
                     }, () => { if (active()) setLiveUnavailable(true) })
-                } catch { /* Keep recording for whole-note transcription. */ }
+                } catch { /* Preserve capture for local recovery if WebRTC is unavailable. */ }
                 startingLive.current = live
                 if (!live) setLiveUnavailable(true)
             }
@@ -405,6 +415,7 @@ export function useAssistantSpeechInput({
             silentGainNode.gain.value = 0
 
             const runtime: RecorderRuntime = {
+                engine: recordingEngine,
                 audioContext,
                 sourceNode,
                 processorNode,
@@ -414,6 +425,7 @@ export function useAssistantSpeechInput({
                 capturedSampleCount: 0,
                 sampleRateHz: audioContext.sampleRate,
                 startedAt: performance.now(),
+                nativeDictation,
                 live
             }
             processorNode.onaudioprocess = (event) => {
@@ -495,13 +507,15 @@ export function useAssistantSpeechInput({
     }, [audioContextCtor, disabled, isRecording, isTranscribing, resetRecorderPresentation, scopeKey, text])
 
     const submitCodexRecording = useCallback(async (send = false) => {
-        if (!recorderRuntimeRef.current || submittingRef.current !== null) return
+        const runtime = recorderRuntimeRef.current
+        if (runtime?.engine !== 'codex' || !availableRef.current.enabled || submittingRef.current !== null) return
         const job = jobRef.current
-        const submission = send ? job?.captureSubmission() : undefined
+        if (!job || job.cancelled) return
+        const submission = send ? job.captureSubmission() : undefined
         if (send && !submission) return
         const submittedScope = availableRef.current.scopeKey
         const requestId = requestIdRef.current + 1
-        const transcriptionRequestId = crypto.randomUUID()
+        let transcriptionRequestId: string | null = null
         requestIdRef.current = requestId
         submittingRef.current = requestId
         if (mountedRef.current) {
@@ -511,19 +525,31 @@ export function useAssistantSpeechInput({
         }
 
         try {
-            const recording = await teardownRecorder(false)
-            if (!recording || job?.cancelled) return
+            // Detach the mic synchronously. Commit the ordered audio while
+            // AudioContext.close() is pending so the last words can arrive.
+            const stopped = teardownRecorder(false)
+            finishingLive.current = runtime.live
+            const completion = runtime.live?.finish()
+            const recording = await stopped
+            if (!recording || job.cancelled) return
+            if (runtime.nativeDictation) {
+                const result = await completion ?? { success: false, reason: 'failed' } as const
+                await completeLiveDictation(result, recording.chunks, job, submission)
+                return
+            }
+            // Older remote clients only support submitting a recording.
             const payload = createAssistantVoicePcmPayload(recording.chunks)
             if (!payload) throw new Error('No audio was captured. Try recording again.')
+            transcriptionRequestId = crypto.randomUUID()
             payload.requestId = transcriptionRequestId
             if (mountedRef.current && requestIdRef.current === requestId && availableRef.current.scopeKey === submittedScope) {
                 transcriptionRequestRef.current = transcriptionRequestId
             }
             const result = await window.devscope.assistant.transcribeVoice(payload)
-            if (job?.cancelled) return
+            if (job.cancelled) return
             if (!result.success) throw new Error(result.error || 'Voice transcription failed.')
             if (!result.text.trim()) throw new Error('ChatGPT returned an empty transcription.')
-            job?.transcript(result.text)
+            job.transcript(result.text)
             if (submission) await submission(result.text)
         } catch (error) {
             if (mountedRef.current && availableRef.current.scopeKey === submittedScope && requestIdRef.current === requestId) {
@@ -532,6 +558,7 @@ export function useAssistantSpeechInput({
             }
         } finally {
             if (jobRef.current === job) jobRef.current = null
+            if (finishingLive.current === runtime.live) finishingLive.current = null
             if (transcriptionRequestRef.current === transcriptionRequestId) transcriptionRequestRef.current = null
             if (submittingRef.current === requestId) submittingRef.current = null
             if (mountedRef.current && availableRef.current.scopeKey === submittedScope && requestIdRef.current === requestId) {
@@ -546,6 +573,8 @@ export function useAssistantSpeechInput({
         jobRef.current = null
         startingLive.current?.cancel()
         startingLive.current = null
+        finishingLive.current?.cancel()
+        finishingLive.current = null
         cancelPendingTranscription()
         requestIdRef.current += 1
         submittingRef.current = null
@@ -563,7 +592,7 @@ export function useAssistantSpeechInput({
     }, [cancelCodexRecording, engine, stopBrowserRecording])
 
     const startRecording = useCallback(() => {
-        if (recognitionRef.current || recorderRuntimeRef.current || startingRef.current || isTranscribing) return
+        if (availableRef.current.disabled || !isSupported || recognitionRef.current || recorderRuntimeRef.current || startingRef.current || isTranscribing) return
         if (engine === 'browser') {
             void startCodexRecording('browser').then(() => {
                 if (mountedRef.current && availableRef.current.scopeKey === scopeKey
@@ -572,7 +601,7 @@ export function useAssistantSpeechInput({
         } else {
             void startCodexRecording()
         }
-    }, [engine, isTranscribing, scopeKey, startBrowserRecording, startCodexRecording])
+    }, [engine, isSupported, isTranscribing, scopeKey, startBrowserRecording, startCodexRecording])
 
     const submitRecording = useCallback(() => {
         if (engine === 'browser') {
@@ -611,13 +640,13 @@ export function useAssistantSpeechInput({
 
     useEffect(() => {
         if (disabled) recoverRecordingRef.current()
-    }, [disabled])
+    }, [disabled, enabled])
 
     const recoverRecordingRef = useRef(() => {})
     recoverRecordingRef.current = () => {
         // Only a captured Chat job has a durable destination after navigation.
         // Replaced question scopes must discard their recording and late answers.
-        if (!createDictationJob) {
+        if (!availableRef.current.enabled || !createDictationJob) {
             cancelBrowserRecording()
             cancelCodexRecording()
             return
@@ -626,7 +655,7 @@ export function useAssistantSpeechInput({
             stopBrowserRecording()
             // Some engines never emit onend after leaving the page.
             recognitionRef.current?.onend?.()
-        } else if (startingRef.current) {
+        } else if (startingRef.current || recorderRuntimeRef.current?.engine === 'browser') {
             cancelCodexRecording()
         } else if (recorderRuntimeRef.current) {
             void submitCodexRecording(false)
@@ -642,6 +671,7 @@ export function useAssistantSpeechInput({
         requestIdRef.current += 1
         submittingRef.current = null
         transcriptionRequestRef.current = null
+        finishingLive.current = null
         setIsTranscribing(false)
         setIsStarting(false)
         setSpeechError(null)

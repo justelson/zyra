@@ -6,6 +6,9 @@ import { SettingsButton, SettingsRow, SettingsSection, SettingsSegmented, Settin
 
 export function VoiceTranscriptionSettings() {
     const { settings, updateSettings } = useSettings()
+    const chatGptEnabled = settings.assistantChatGptVoiceEnabled === true
+    const live = typeof window !== 'undefined' && Boolean(window.devscope?.assistant?.openDictation && window.devscope?.assistant?.finishDictation)
+    const checkAccount = chatGptEnabled && settings.assistantTranscriptionEnabled && settings.assistantTranscriptionEngine === 'codex'
     const [transcriptionState, setTranscriptionState] = useState<AssistantVoiceTranscriptionState | null>(null)
     const [transcriptionStateLoading, setTranscriptionStateLoading] = useState(false)
     const [transcriptionError, setTranscriptionError] = useState<string | null>(null)
@@ -26,10 +29,14 @@ export function VoiceTranscriptionSettings() {
         }
     }, [])
     useEffect(() => {
-        if (settings.assistantTranscriptionEnabled) void loadTranscriptionState()
-        else setTranscriptionStateLoading(false)
+        if (checkAccount) void loadTranscriptionState()
+        else {
+            setTranscriptionStateLoading(false)
+            setTranscriptionState(null)
+            setTranscriptionError(null)
+        }
         return () => { requestRef.current += 1 }
-    }, [loadTranscriptionState, settings.assistantTranscriptionEnabled, settings.assistantTranscriptionEngine])
+    }, [loadTranscriptionState, checkAccount])
 
     const browserSpeechAvailable = typeof window !== 'undefined' && ('SpeechRecognition' in window || 'webkitSpeechRecognition' in window)
     const chatGptVoiceStatus: { label: string; tone: 'ready' | 'warning' | 'muted'; title?: string } = transcriptionStateLoading
@@ -42,19 +49,24 @@ export function VoiceTranscriptionSettings() {
     return <SettingsSection title="Voice transcription">
         <SettingsRow title="Voice input" description="Dictate messages or record voice notes in chat." control={<SettingsSwitch checked={settings.assistantTranscriptionEnabled} onCheckedChange={(assistantTranscriptionEnabled) => updateSettings({ assistantTranscriptionEnabled })} label="Enable voice input" />} />
         {settings.assistantTranscriptionEnabled ? (<>
-        <SettingsRow title="Transcription engine" description="Choose live browser dictation or recorded ChatGPT transcription." control={<SettingsSegmented value={settings.assistantTranscriptionEngine} options={[{ value: 'browser', label: 'Browser' }, { value: 'codex', label: 'ChatGPT' }]} onChange={(assistantTranscriptionEngine) => updateSettings({ assistantTranscriptionEngine })} label="Transcription engine" disabled={!settings.assistantTranscriptionEnabled} />} />
-        {settings.assistantTranscriptionEngine === 'codex' ? (<SettingsRow
+        {chatGptEnabled ? <SettingsRow title="Transcription engine" description="Choose how Zyra turns speech into text." control={<SettingsSegmented value={settings.assistantTranscriptionEngine} options={[{ value: 'browser', label: 'Browser' }, { value: 'codex', label: 'ChatGPT' }]} onChange={(assistantTranscriptionEngine) => updateSettings({ assistantTranscriptionEngine })} label="Transcription engine" />} /> : null}
+        {settings.assistantTranscriptionEngine === 'codex' && !chatGptEnabled ? (
+            <SettingsRow title="ChatGPT transcription" description="Enable ChatGPT voice above to use your saved engine, or switch to browser dictation."
+                control={<SettingsButton onClick={() => void updateSettings({ assistantTranscriptionEngine: 'browser' })}>Use browser</SettingsButton>} />
+        ) : settings.assistantTranscriptionEngine === 'codex' ? (<SettingsRow
             title="ChatGPT transcription"
-            description="Record notes up to eight minutes. Longer notes are transcribed in short sections with your connected ChatGPT account."
             status={chatGptVoiceStatus.label}
             statusTone={chatGptVoiceStatus.tone}
             statusTitle={chatGptVoiceStatus.title}
+            description={live
+                ? 'Dictate for up to eight minutes. Stop and Send use the same live transcript.'
+                : 'Record for up to eight minutes. Your connected ChatGPT account transcribes the recording when you stop.'}
             control={<SettingsButton variant="ghost" className="!size-7 !px-0" aria-label="Refresh ChatGPT transcription status" title="Refresh status" onClick={() => void loadTranscriptionState()} disabled={!settings.assistantTranscriptionEnabled || settings.assistantTranscriptionEngine !== 'codex' || transcriptionStateLoading}><RefreshCw size={12} className={transcriptionStateLoading ? 'animate-spin motion-reduce:animate-none' : ''} /></SettingsButton>}
         />) : (<SettingsRow
             title="Browser dictation"
-            description="Use live speech recognition when available. If it fails, the recording is transcribed with your connected ChatGPT account."
-            status={browserSpeechAvailable ? 'Available' : transcriptionState?.status === 'ready' ? 'ChatGPT fallback' : 'Unavailable'}
-            statusTone={browserSpeechAvailable || transcriptionState?.status === 'ready' ? 'ready' : 'warning'}
+            description="Your browser transcribes speech without Zyra sending audio to ChatGPT."
+            status={browserSpeechAvailable ? 'Available' : 'Unavailable'}
+            statusTone={browserSpeechAvailable ? 'ready' : 'warning'}
         />)}
         </>) : null}
     </SettingsSection>

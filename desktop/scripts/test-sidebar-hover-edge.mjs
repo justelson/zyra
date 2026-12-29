@@ -12,6 +12,7 @@ import electronPath from 'electron'
 const desktop = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const pluginEntry = process.argv.includes('--plugin-entry')
 const priorityPins = pluginEntry || process.argv.includes('--priority-pins')
+const reducedMotion = process.argv.includes('--reduced-motion')
 const stopRecovery = process.argv.includes('--stop-recovery')
 const chatMenus = process.argv.includes('--chat-menus') || stopRecovery
 const screenshotDirectory = process.argv.find(arg => arg.startsWith('--screenshots='))?.slice('--screenshots='.length)
@@ -42,17 +43,20 @@ try {
         html,body,#root{height:100%;margin:0}</style></head><body><div id="root"></div><script>window.pluginEntryOnly=${pluginEntry};window.stopRecoveryOnly=${stopRecovery};${bundle.outputFiles[0].text}</script></body>`)
     const harness = join(directory, 'run.cjs')
     await writeFile(harness, `const {app,BrowserWindow}=require('electron');app.setPath('userData',${JSON.stringify(join(directory, 'profile'))});
+        if (${reducedMotion}) app.commandLine.appendSwitch('force-prefers-reduced-motion');
         const timer=setTimeout(()=>{console.error('Edge fixture timed out');app.exit(1)},30000);
         app.whenReady().then(async()=>{const window=new BrowserWindow({show:false,width:900,height:700,webPreferences:{offscreen:true,backgroundThrottling:false,sandbox:true,contextIsolation:true,nodeIntegration:false}});
         window.webContents.setFrameRate(60);window.webContents.on('paint',()=>{});
         window.webContents.on('console-message',(event)=>{if(event.level==='error')console.error(event.message)});
         await window.loadFile(${JSON.stringify(html)});
         ${chatMenus ? "window.webContents.debugger.attach('1.3');" : ''}
+        if(${reducedMotion} && !await window.webContents.executeJavaScript('matchMedia("(prefers-reduced-motion: reduce)").matches'))throw Error("Reduced motion was not applied");
         let pumping=true;const pump=(async()=>{while(pumping){const request=await window.webContents.executeJavaScript('window.sidebarPointerRequest && !window.sidebarPointerRequest.done ? {x:window.sidebarPointerRequest.x,y:window.sidebarPointerRequest.y,type:window.sidebarPointerRequest.type} : null');
         if(request){${chatMenus ? "await window.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type:request.type==='mouseDown'?'mousePressed':request.type==='mouseUp'?'mouseReleased':'mouseMoved',x:request.x,y:request.y,...(request.type==='mouseMove'?{}:{button:'left',buttons:request.type==='mouseDown'?1:0,clickCount:1})});" : 'window.webContents.sendInputEvent({type:request.type,x:request.x,y:request.y});'}await window.webContents.executeJavaScript('window.sidebarPointerRequest.done=true')}
         await new Promise(resolve=>setTimeout(resolve,10))}})();
         const results=await window.webContents.executeJavaScript('window.sidebarEdgeCheck');
         for(const result of results)console.log('PASS: '+result);
+        ${priorityPins && screenshotDirectory ? `const image=await window.webContents.capturePage({x:0,y:0,width:322,height:650},{stayHidden:true,stayAwake:true});require('fs').writeFileSync(require('path').join(${JSON.stringify(resolve(screenshotDirectory))},'custom-row.png'),image.toPNG())` : ''}
         ${chatMenus && screenshotDirectory ? `for(const surface of ${JSON.stringify(stopRecovery ? ['header'] : ['header', 'sidebar'])}){await window.webContents.executeJavaScript('window.chatMenuReview('+JSON.stringify(surface)+')');const image=await window.webContents.capturePage();require('fs').writeFileSync(require('path').join(${JSON.stringify(resolve(screenshotDirectory))},surface+'-chat-menu.png'),image.toPNG())}` : ''}
         pumping=false;await pump;clearTimeout(timer);window.destroy();app.quit()}).catch(error=>{console.error(error);clearTimeout(timer);app.exit(1)});`)
     const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE

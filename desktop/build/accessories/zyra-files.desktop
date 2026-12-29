@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Zyra File Explorer
+Exec=/opt/Zyra/zyra-desktop --zyra-accessory=files
+TryExec=/opt/Zyra/zyra-desktop
+Icon=/opt/Zyra/resources/accessories/files.png
+Terminal=false
+Categories=System;FileManager;

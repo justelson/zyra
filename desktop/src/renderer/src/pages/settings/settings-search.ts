@@ -107,6 +107,7 @@ const PREVIOUS_SETTINGS_SEARCH_TARGETS: Readonly<Record<string, readonly Setting
         row('Banked resets', 'Reset credits', 'banked reset credit consume usage limit')
     ],
     connections: [
+        sectionTarget('Computer use', 'Computer use', 'computer access control cursor emergency stop release Chrome Zyra browser active chats'),
         ...rows('This device', ['Zyra in your browser', 'Connection scope'], {
             'Zyra in your browser': 'browser link url chrome open copy local host',
             'Connection scope': 'loopback local network reach'
@@ -156,6 +157,9 @@ const PREVIOUS_SETTINGS_SEARCH_TARGETS: Readonly<Record<string, readonly Setting
         row('When changes apply', 'New chats', 'reload existing active agent')
     ],
     voice: [
+        ...rows('Voice access', ['ChatGPT voice'], {
+            'ChatGPT voice': 'opt in enable realtime conversation dictation microphone audio permissions'
+        }),
         ...rows('Voice transcription', ['Voice input', 'Transcription engine', 'ChatGPT transcription', 'Browser dictation'], {
             'Voice input': 'microphone speech to text voice note',
             'Transcription engine': 'browser chatgpt codex speech',
@@ -345,10 +349,17 @@ function reorganizeSearchTargets(): Record<string, SettingsSearchTarget[]> {
         const section = target.label === 'Web access' ? 'Tools & approvals' : 'Chat behavior'
         return { ...target, section, sectionTargetId: createSettingsSectionTargetId(section) }
     })
-    move('general', 'appearance-layout', target => target.section === 'Interface')
+    move('general', 'appearance-layout', target => target.section === 'Interface', 'Sidebar')
     result.general = result.general.map(target => target.section === 'Desktop host' ? { ...target, section: 'Startup', sectionTargetId: createSettingsSectionTargetId('Startup') } : target)
     move('appearance', 'appearance-typography', labels('UI font', 'Code font', 'Interface size', 'Code size'), 'Typography')
-    move('appearance', 'appearance-layout', target => target.section === 'Preferences')
+    move('appearance', 'appearance-layout', target => target.section === 'Preferences', 'Spacing and motion')
+    result['appearance-layout'] = result['appearance-layout'].map(target => target.label === 'Animation speed'
+        ? { ...target, label: 'Motion feel' } : target)
+    result['appearance-interface'] = [sectionTarget('Interface details', 'Customize chat rows and surfaces', 'inspector pick in chat arrange sidebar layout colors corners radius preview')]
+    result['appearance-wallpaper'] = [
+        row('Conversation wallpaper', 'Background image', 'chat wallpaper photo picture'),
+        ...rows('Conversation wallpaper', ['Wallpaper opacity', 'Image fit', 'Horizontal position', 'Vertical position'])
+    ]
     move('appearance', 'appearance-colors', labels('Custom theme'), 'Custom theme')
     move('appearance', 'appearance-colors', labels('Accent primary', 'Accent secondary'), 'Accent values')
     move('appearance', 'appearance-colors', target => !['Appearance mode', 'Light and dark themes', 'Custom theme', 'Accent preset', 'Contrast'].includes(target.label), 'Theme colors')
@@ -422,8 +433,8 @@ export function resolveSettingsSearchLocation(pageId: string | null, targetId: s
     if (controlling) return resolveSettingsSearchLocation(pageId, controlling)
     const at = (id: string, nextTarget: string) => ({ pathname: SETTINGS_DESTINATIONS.find(entry => entry.id === id)!.to, targetId: nextTarget })
     const sectionMoves: Array<[string, string, string]> = [
-        ['Desktop host', 'general', 'Startup'], ['Interface', 'appearance-layout', 'Interface'],
-        ['Preferences', 'appearance-layout', 'Preferences'], ['Assistant defaults', 'assistant', 'Chat behavior'],
+        ['Desktop host', 'general', 'Startup'], ['Interface', 'appearance-layout', 'Sidebar'],
+        ['Preferences', 'appearance-layout', 'Spacing and motion'], ['Assistant defaults', 'assistant', 'Chat behavior'],
         ['New chat permissions', 'chat-defaults', 'New chat setup'],
         ['Reasoning and context', 'memory', 'Context'], ['Output and history', 'chat-display', 'Conversation display'],
         ['OpenAI connections', 'providers', 'Connections'], ['Other model providers', 'providers', 'Connections'],

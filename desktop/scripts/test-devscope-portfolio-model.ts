@@ -18,6 +18,10 @@ assert.deepEqual(paths.map(item => item.path), [
     'C:\\Users\\developer\\my_coding_play\\zyra',
     'C:\\Users\\developer\\my_coding_play\\playground\\pianora'
 ])
+assert.deepEqual(collapseNestedProjects([
+    { path: '/src/Index' }, { path: '/src/index' }, { path: '/src/index/deps' },
+    { path: 'C:/project/' }, { path: 'c:/PROJECT' }, { path: 'C:/project-sibling' }
+]).map(entry => entry.path), ['/src/Index', '/src/index', 'C:/project/', 'C:/project-sibling'])
 assert.equal(isWithinPath('C:\\code\\zyra', 'C:\\code\\zyra\\desktop'), true)
 assert.equal(isWithinPath('C:\\code\\zyra', 'C:\\code\\zyra-other'), false)
 assert.equal(isSystemProjectPath('C:\\Users\\developer\\AppData\\Local\\Programs\\Zyra'), true)
@@ -41,13 +45,15 @@ const toolbar = renderToStaticMarkup(createElement(DevScopePortfolioToolbar, {
 }))
 assert.match(toolbar, /Latest activity/)
 assert.match(toolbar, /aria-label="Search projects"/)
-assert.match(toolbar, /placeholder="Search projects or paths"/)
+assert.match(toolbar, /placeholder="Search projects, paths or technologies"/)
 assert.match(toolbar, /focus-within:border-/)
 const scannedPaths: string[] = []
 const project = (path: string, type: string) => ({ name: path.split('/').pop() || path, path, type, markers: ['package.json'], frameworks: [], isProject: true })
 Object.assign(globalThis, { window: { devscope: {
-    getProjectDetails: async () => ({ success: true, project: { markers: [], type: 'unknown', frameworks: [] } }),
-    scanProjects: async (path: string) => {
+    getProjectDetails: async () => { throw new Error('Opening DevScope must not fully inspect a project') },
+    scanProjects: async (path: string, options: { mode?: string }) => {
+        assert.equal(options.mode, 'discovery')
+        if (path === 'C:/offline') return { success: false, error: 'offline' }
         scannedPaths.push(path)
         if (path === 'C:/coding') return { success: true, projects: [project('C:/coding/zyra', 'node')], folders: [
             { path: 'C:/coding/tools' }, { path: 'C:/coding/AppData' }
@@ -59,6 +65,7 @@ Object.assign(globalThis, { window: { devscope: {
 const discovered = await scanLocation('C:/coding', false)
 assert.deepEqual(discovered.map(item => item.path), ['C:/coding/zyra', 'C:/coding/tools/utility'])
 assert.deepEqual(scannedPaths, ['C:/coding', 'C:/coding/tools'])
+await assert.rejects(scanLocation('C:/offline', true), /offline/)
 assert.deepEqual(matchGitHubRemote('C:/coding/zyra', [
     { name: 'origin', fetchUrl: 'git@github.com:owner/zyra.git', pushUrl: '' }
 ], new Set(['owner/zyra'])), { path: 'C:/coding/zyra', fullName: 'owner/zyra' })

@@ -14,7 +14,7 @@ function describeAppPermission({ domain, operation, params = {} }, undo, namedAc
   const words = key => String(key).replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[._-]+/g, ' ').toLowerCase();
   const target = params.target && params.target !== 'current' ? String(params.target) : '';
   const keys = undo?.keys || (Array.isArray(params.keys) ? params.keys : Object.keys(params.patch || {}));
-  const labels = { appearanceUiParts: 'interface appearance', assistantMemoryEnabled: 'assistant memory',
+  const labels = { appearanceThemeLibrary: 'saved themes', edits: 'interface details', sidebarRowLayout: 'chat row layout', appearanceUiParts: 'interface appearance', assistantMemoryEnabled: 'assistant memory',
     assistantDefaultRuntimeMode: 'default chat permissions', runtimeMode: 'chat permissions' };
   const settings = keys.map(key => Object.hasOwn(labels, key) ? labels[key] : words(key)).join(', ');
   const scope = target || (params.area === 'chat' ? 'this chat' : undo?.surface || params.surface || 'this device');

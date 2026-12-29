@@ -88,6 +88,35 @@ try {
     assert.equal((await app.execute(patch)).applied, true)
     assert.equal(await preferences.getAssistantMemoryEnabled(), false, 'ordinary preference writes cannot silently enable Memory before first UI migration')
     assert.equal((await app.execute(patch)).replayed, true)
+    const look = await app.execute(operation('settings', 'get', { area: 'interface' }))
+    assert.ok(Array.isArray(look.builtIn) && look.builtIn.length >= 20 && look.guide && look.sidebarRowLayout)
+    const restyle = { area: 'interface', patch: {
+        themeId: 'lake', theme: { name: 'Lake', appearance: 'dark', accent: '#23b6d4', canvas: '#092335',
+            css: '[data-zyra-part="chat.composer"] { border-radius: 18px }',
+            variants: { light: { bg: '#f8ffff' } } },
+        sidebarRowLayout: 'Title first', wallpaper: { opacity: 60 },
+        edits: [{ part: 'chat.userMessage', property: 'radius', value: 8 }]
+    } }
+    const staged = await app.execute(operation('settings', 'preview', restyle))
+    assert.equal(staged.revision, look.revision)
+    const applyLook = { ...restyle, expectedRevision: staged.revision }
+    await assert.rejects(app.execute(operation('settings', 'apply', applyLook, { child: true })), /cannot mutate/)
+    const change = operation('settings', 'apply', applyLook)
+    const applied = await app.execute(change)
+    assert.equal(applied.applied, true)
+    assert.notEqual(applied.undoEligible, false)
+    const cold = await new DevicePreferencesService(join(directory, 'prefs.json')).get({ surface: 'browser' })
+    assert.equal((cold.settings.appearanceThemeLibrary as {selected: string}).selected, 'lake')
+    assert.notEqual((cold.settings.appearanceChatWallpaper as {opacity?: number})?.opacity, 60, 'wallpaper is per surface')
+    const changed = await app.execute(operation('settings', 'get', { area: 'interface', input: { themeId: 'lake' } }))
+    assert.equal((changed.theme as {name:string}).name, 'Lake')
+    assert.equal((changed.wallpaper as {opacity:number}).opacity, 60)
+    assert.deepEqual((changed.sidebarRowLayout as {top:string[]}).top, ['title:wrap', 'spacer', 'time'])
+    await assert.rejects(app.execute(operation('settings', 'apply', applyLook)), /revision conflict/)
+    await app.execute(operation('settings', 'undo', { expectedRevision: applied.revision, input: { operationId: change.operationId } }))
+    const restored = await app.execute(operation('settings', 'get', { area: 'interface' }))
+    assert.deepEqual(restored.saved, look.saved)
+    assert.deepEqual(restored.sidebarRowLayout, look.sidebarRowLayout)
     const rename = operation('app', 'rename', { area: 'chats', target: 'other', input: { title: 'Updated', expectedTitle: 'other' } })
     await app.execute(rename)
     assert.deepEqual(renames, ['other'])

@@ -286,9 +286,10 @@ assert.match(speechHookSource, /ASSISTANT_VOICE_MAX_DURATION_MS/u, 'the recorder
 assert.match(speechHookSource, /capturedSampleCount/u, 'captured PCM must stay bounded even while renderer timers are throttled')
 assert.match(speechHookSource, /latest\.scopeKey !== recordingScopeKey/u, 'pending microphone permission cannot start recording in another chat')
 assert.match(speechHookSource, /recoverRecordingRef/u, 'navigation and unmount recover captured audio instead of cancelling it')
-assert.match(speechHookSource, /job\?\.transcript\(result\.text\)/u, 'late transcription applies through the captured owner job')
+assert.match(speechHookSource, /job\.transcript\(result\.text\)/u, 'remote recording results apply through the captured owner job')
 assert.doesNotMatch(speechHookSource, /!mountedRef\.current \|\| availableRef\.current\.scopeKey !== submittedScope/u, 'successful late results must not be dropped on navigation')
-assert.match(speechHookSource, /transcribeVoice\(payload\)/u, 'only the finalized WAV payload should cross IPC')
+assert.match(speechHookSource, /runtime\.live\?\.finish\(\)[\s\S]*?if \(runtime\.nativeDictation\)[\s\S]*?await completeLiveDictation[\s\S]*?return[\s\S]*?transcribeVoice\(payload\)/u,
+    'the live turn completes before the separate recording-only bridge path')
 assert.doesNotMatch(speechHookSource, /setInterval[\s\S]{0,300}transcribeVoice/u, 'recording must not repeatedly upload growing snapshots')
 assert.match(recorderBarSource, /aria-label=\{isTranscribing \? 'Cancel transcription' : 'Cancel voice note'\}/u, 'recording and transcription should both expose an explicit cancel action')
 assert.match(recorderBarSource, /isTranscribing \? <Loader2[^>]+animate-spin[^>]+\/> : <Square/u, 'the spinner replaces the Stop glyph in place')

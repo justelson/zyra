@@ -8,16 +8,21 @@ import { AppearanceThemePage } from './appearance/AppearanceThemePage'
 import { AppearanceTypographyPage } from './appearance/AppearanceTypographyPage'
 import { useAppearanceSettingsController } from './appearance/useAppearanceSettingsController'
 
+const InterfaceDetails = lazy(async () => ({ default: (await import('@/components/ui-parts/UiPartsInspector')).UiPartsInspector }))
+const ChatWallpaper = lazy(async () => ({ default: (await import('./appearance/ChatWallpaperSettings')).ChatWallpaperSettings }))
+
 const AppearanceFontManagerDialog = lazy(async () => ({
     default: (await import('./appearance/AppearanceFontManagerDialog')).AppearanceFontManagerDialog
 }))
 
-export type AppearanceSettingsView = 'theme' | 'typography' | 'layout' | 'colors'
+export type AppearanceSettingsView = 'theme' | 'typography' | 'layout' | 'colors' | 'wallpaper' | 'interface'
 
 const VIEW_DESCRIPTIONS: Record<AppearanceSettingsView, string> = {
     theme: 'Choose the palette Zyra uses across chats, code and settings.',
     typography: 'Choose the fonts used for interface text and code.',
     layout: 'Adjust spacing, motion and the chat rail.',
+    interface: 'Arrange chat rows and fine-tune the surfaces you use.',
+    wallpaper: 'Choose a background for your conversations on this device.',
     colors: 'Edit the exact values stored in your custom theme.'
 }
 
@@ -25,6 +30,15 @@ export default function AppearanceSettings({ view = 'theme' }: { view?: Appearan
     const controller = useAppearanceSettingsController(view === 'typography')
     const { fontManagerTarget, settings } = controller
 
+    if (view === 'interface' || view === 'wallpaper') {
+        return <SettingsPageContainer title={view === 'interface' ? 'Interface details' : 'Chat wallpaper'}
+            description={VIEW_DESCRIPTIONS[view]} navigation={<></>}
+            showSettingsBack backTo="/settings/app/appearance/layout" backLabel="Layout">
+            <Suspense fallback={<p role="status" className="py-5 text-sm text-sparkle-text-secondary">Loading…</p>}>
+                {view === 'interface' ? <InterfaceDetails /> : <ChatWallpaper />}
+            </Suspense>
+        </SettingsPageContainer>
+    }
     const page = view === 'typography'
         ? <AppearanceTypographyPage controller={controller} />
         : view === 'layout'

@@ -35,6 +35,8 @@ const destinationLoaders: Record<string, () => Promise<unknown>> = {
     appearance: loadAppearanceSettings,
     'appearance-typography': loadAppearanceSettings,
     'appearance-layout': loadAppearanceSettings,
+    'appearance-interface': () => Promise.all([loadAppearanceSettings(), import('@/components/ui-parts/UiPartsInspector')]),
+    'appearance-wallpaper': () => Promise.all([loadAppearanceSettings(), import('./appearance/ChatWallpaperSettings')]),
     'appearance-colors': loadAppearanceSettings,
     usage: loadProviderSettings,
     providers: loadProviderSettings,

@@ -18,7 +18,7 @@ Credentials are kept in local authentication storage and used to authenticate to
 
 Browser and computer assistance can observe tab titles, URLs, page text, screenshots and other information visible on the surfaces you share. Authorized tools can interact with those surfaces and return observations to your assistant. Visible screenshots may contain personal or confidential information.
 
-Voice features use microphone audio and may send audio or transcripts to the provider configured for the feature. Connected services may process documents, messages or other content needed for a requested action. Select the access and permission mode appropriate for your task; broader access allows the assistant to use more information and tools.
+Voice features use microphone audio and may send audio or transcripts to the provider configured for the feature. ChatGPT voice features in Desktop are off by default. Enabling them in Settings allows audio to be sent during dictation or a voice session. Connected services may process documents, messages or other content needed for a requested action. Select the access and permission mode appropriate for your task; broader access allows the assistant to use more information and tools.
 
 The Chrome companion connects to Desktop on your computer through a loopback connection. It does not operate a separate hosted browser-data service. Requests entered there use the same configured Desktop providers and tools.
 
@@ -34,7 +34,7 @@ The local analytics queue discards events older than seven days. Turning analyti
 
 Desktop update checks and release downloads contact GitHub or the configured release service. The embedded CastLabs Electron runtime can automatically download and update the Widevine media component from Google for protected web playback. Zyra does not bundle that component in its installer. These requests can occur without an AI prompt.
 
-Browser blocking features can download filter lists when enabled. Provider catalogs, plugins, extensions and other optional features may contact their configured services when you use them. Websites opened in the integrated browser make their own requests and may store cookies or site data.
+Browser blocking features can download filter lists when enabled. Provider catalogs, plugins, extensions and other optional features may contact their configured services when you use them. Websites opened in the integrated browser make their own requests and may store cookies or site data. Saved browser profiles keep separate site data and browsing histories. Incognito uses a temporary session and does not add visits to saved history. Downloads can still remain on disk.
 
 Network recipients normally receive connection information such as your IP address and request time. Application-level exclusions do not remove all network metadata. The source requires the analytics project to disable IP capture; this is an administrative setting, not a guarantee that network infrastructure never processes an IP address.
 

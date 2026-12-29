@@ -9,7 +9,7 @@ import { addOverlayEventListener, addOverlayWindowBlurListener } from '@/compone
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { AudioLines, ChevronDown, Copy, Minus, PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Puzzle, RotateCw, Search, Settings2, Square, SquarePen, X } from 'lucide-react'
+import { ChevronDown, Copy, Minus, PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Puzzle, RotateCw, Search, Settings2, Square, SquarePen, X } from 'lucide-react'
 import { useAssistantStoreActions, useAssistantStoreSelector } from '@/lib/assistant/store'
 import { useAssistantTitleBarContent, useAssistantTitleBarEndRegion } from '@/lib/assistant/assistant-title-bar'
 import { useLoadingScreenActive } from '@/components/ui/LoadingState'
@@ -29,8 +29,6 @@ import {
 import { buildAssistantChatRoute } from '@/pages/assistant/assistant-chat-route'
 import { createAssistantChatAndNavigate } from '@/pages/assistant/create-assistant-chat-and-navigate'
 import { cn } from '@/lib/utils'
-import { AssistantControlStatus } from '@/pages/assistant/AssistantControlStatus'
-import type { ControlStateSnapshot } from '@shared/agent-control/contracts'
 import { useWindowChrome } from '@/lib/useWindowChrome'
 import { useRuntimeConnection } from '@/lib/runtime-connection'
 import { isPreviewDistribution } from '@shared/distribution-identity'
@@ -93,8 +91,6 @@ export default function TitleBar() {
     const [sidebarCollapsed, setSidebarCollapsed] = useState(settings.sidebarCollapsed)
     const [appMenuOpen, setAppMenuOpen] = useState(false)
     const [accessoryError, setAccessoryError] = useState<string | null>(null)
-    const [controlState, setControlState] = useState<ControlStateSnapshot | null>(null)
-    const controlActive = Boolean(controlState?.active || (controlState && controlState.pairing.state !== 'stopped') || controlState?.pendingGrants.length)
     const [filePreviewFocusState, setFilePreviewFocusState] = useState<FilePreviewFocusState>({ active: false, leftPanelOpen: false })
     const [appHistory, setAppHistory] = useState<{ entries: AppNavEntry[]; index: number }>({ entries: [], index: -1 })
     const assistantWorkspaceActive = location.pathname.startsWith('/assistant') && location.pathname !== '/assistant/instructor'
@@ -105,13 +101,6 @@ export default function TitleBar() {
     const nativeDesktop = runtime.platform !== 'browser'
     const isMac = runtime.platform === 'darwin'
     const desktopWindowControlsAvailable = windowChromePolicy.customWindowControls
-
-    useEffect(() => {
-        void window.devscope.agentControl.getState().then((result) => {
-            if (result.success) setControlState(result.state)
-        }).catch(() => undefined)
-        return window.devscope.agentControl.onStateChange(setControlState)
-    }, [])
 
     useLayoutEffect(() => {
         const root = titleBarRootRef.current
@@ -125,7 +114,7 @@ export default function TitleBar() {
         const observer = new ResizeObserver(syncControlsWidth)
         observer.observe(controls)
         return () => observer.disconnect()
-    }, [controlActive, desktopWindowControlsAvailable])
+    }, [desktopWindowControlsAvailable])
 
     useEffect(() => {
         sidebarCollapsedRef.current = settings.sidebarCollapsed
@@ -135,6 +124,11 @@ export default function TitleBar() {
     useEffect(() => {
         const handleSidebarState = (event: Event) => {
             const detail = (event as CustomEvent<{ collapsed?: boolean; width?: number }>).detail
+            const zone = assistantAppZoneRef.current
+            if (zone) {
+                if (typeof detail?.collapsed === 'boolean' && detail.collapsed !== sidebarCollapsedRef.current) zone.style.removeProperty('transition')
+                else if (typeof detail?.width === 'number' && detail.width !== sidebarWidthRef.current) zone.style.setProperty('transition', 'none')
+            }
             if (typeof detail?.collapsed === 'boolean') {
                 sidebarCollapsedRef.current = detail.collapsed
                 setSidebarCollapsed(detail.collapsed)
@@ -293,10 +287,24 @@ export default function TitleBar() {
         ],
         [
             ...(pluginsEnabled ? [{ id: 'plugins', label: 'Plugins', icon: <Puzzle size={14} />, action: () => navigate('/plugins') }] : []),
-            { id: 'settings', label: 'Settings', icon: <Settings2 size={14} />, shortcut: shortcut('app.settings'), action: () => navigate('/settings') },
-            ...(!nativeDesktop ? [{ id: 'voice-lab', label: 'Voice Lab', icon: <AudioLines size={14} />, action: () => navigate('/assistant/instructor') }] : [])
+            { id: 'settings', label: 'Settings', icon: <Settings2 size={14} />, shortcut: shortcut('app.settings'), action: () => navigate('/settings') }
         ]
     ]
+
+    const sidebarToggle = sidebarWorkspaceActive ? (
+        <button
+            type="button"
+            onClick={handleToggleSidebar}
+            data-shortcut-command={!filePreviewFocusState.active ? 'app.sidebar' : undefined}
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center text-sparkle-text-secondary transition-colors hover:text-sparkle-text focus:outline-none focus-visible:text-sparkle-text"
+            style={{ WebkitAppRegion: 'no-drag' } as any}
+            title={`${sidebarActionLabel}${!filePreviewFocusState.active && shortcut('app.sidebar') ? ` (${shortcut('app.sidebar')})` : ''}`}
+            aria-label={sidebarActionLabel}
+            aria-pressed={effectiveSidebarOpen}
+        >
+            <SidebarIcon size={15} strokeWidth={1.7} />
+        </button>
+    ) : null
 
     const expandedSidebar = sidebarWorkspaceActive && !filePreviewFocusState.active && !sidebarCollapsed
     const baseAppZoneWidth = loadingScreenActive && assistantWorkspaceActive
@@ -309,7 +317,6 @@ export default function TitleBar() {
         paddingLeft: isMac ? '76px' : '10px',
         paddingRight: '10px'
     }
-    const rightChromeVisible = desktopWindowControlsAvailable || controlActive
 
     return (
         <div
@@ -325,24 +332,12 @@ export default function TitleBar() {
                 ref={assistantAppZoneRef}
                 className={cn(
                     'flex h-full shrink-0 items-center gap-1.5',
+                    sidebarWorkspaceActive && !loadingScreenActive && 'zyra-sidebar-zone',
                     sidebarWorkspaceActive && !(assistantWorkspaceActive && loadingScreenActive) && 'border-r border-[var(--surface-panel-divider)]'
                 )}
                 style={appZoneStyle}
             >
-                {sidebarWorkspaceActive ? (
-                    <button
-                        type="button"
-                        onClick={handleToggleSidebar}
-                        data-shortcut-command={!filePreviewFocusState.active ? 'app.sidebar' : undefined}
-                        className="inline-flex h-7 w-7 shrink-0 items-center justify-center text-sparkle-text-secondary transition-colors hover:text-sparkle-text focus:outline-none focus-visible:text-sparkle-text"
-                        style={{ WebkitAppRegion: 'no-drag' } as any}
-                        title={`${sidebarActionLabel}${!filePreviewFocusState.active && shortcut('app.sidebar') ? ` (${shortcut('app.sidebar')})` : ''}`}
-                        aria-label={sidebarActionLabel}
-                        aria-pressed={effectiveSidebarOpen}
-                    >
-                        <SidebarIcon size={15} strokeWidth={1.7} />
-                    </button>
-                ) : null}
+                {!isMac && sidebarToggle}
                 <div ref={appMenuRootRef} className="relative h-full" style={{ WebkitAppRegion: 'no-drag' } as any}>
                     <button
                         type="button"
@@ -381,7 +376,7 @@ export default function TitleBar() {
                                             {item.shortcut ? <span className="shrink-0 text-[11px] text-sparkle-text-muted/75">{item.shortcut}</span> : null}
                                         </button>
                                     ))}
-                                    {groupIndex === 0 && nativeDesktop ? <AccessoriesMenu onVoiceLab={() => runAppMenuAction(() => navigate('/assistant/instructor'))} onOpen={input => {
+                                    {groupIndex === 0 && nativeDesktop ? <AccessoriesMenu onOpen={input => {
                                         setAppMenuOpen(false); setAccessoryError(null)
                                         void openAccessory(input).then(result => { if (!result.success) setAccessoryError(result.error || 'Could not open Accessories.') })
                                     }} /> : null}
@@ -395,12 +390,13 @@ export default function TitleBar() {
                     ) : null}
                     {accessoryError ? <div role="alert" className="fixed left-3 top-12 z-[220] flex max-w-sm items-center gap-3 rounded-lg border border-[var(--surface-divider)] bg-[var(--surface-floating)] px-3 py-2 text-[12px] text-sparkle-text"><span>{accessoryError}</span><button type="button" aria-label="Dismiss accessory error" onClick={() => setAccessoryError(null)}><X size={13} /></button></div> : null}
                 </div>
+                {isMac && sidebarToggle}
             </div>
 
             <div
                 className="drag-region min-w-0 flex-1 self-stretch"
                 style={{
-                    paddingRight: rightChromeVisible && assistantWorkspaceActive && !loadingScreenActive && !assistantTitleBarEndRegion?.open
+                    paddingRight: desktopWindowControlsAvailable && assistantWorkspaceActive && !loadingScreenActive && !assistantTitleBarEndRegion?.open
                         ? 'var(--zyra-titlebar-controls-width, 120px)'
                         : undefined
                 }}
@@ -420,7 +416,7 @@ export default function TitleBar() {
 
             {assistantWorkspaceActive && !loadingScreenActive ? assistantTitleBarEndRegion?.content : null}
 
-            {rightChromeVisible ? (
+            {desktopWindowControlsAvailable ? (
                 <div
                     ref={titleBarControlsRef}
                     className={cn(
@@ -429,20 +425,15 @@ export default function TitleBar() {
                     )}
                     style={{ WebkitAppRegion: 'no-drag' } as any}
                 >
-                    {controlActive ? <AssistantControlStatus state={controlState} /> : null}
-                    {desktopWindowControlsAvailable ? (
-                        <>
-                            <button onClick={handleMinimize} className={cn(windowControlClass, 'hover:bg-[var(--surface-hover)]')} aria-label="Minimize">
-                                <Minus size={14} />
-                            </button>
-                            <button onClick={handleMaximize} className={cn(windowControlClass, 'hover:bg-[var(--surface-hover)]')} aria-label={isMaximized ? 'Restore window' : 'Maximize window'}>
-                                {isMaximized ? <Copy size={12} /> : <Square size={12} />}
-                            </button>
-                            <button onClick={handleClose} className={cn(windowControlClass, 'hover:bg-red-600 hover:text-white')} aria-label="Close">
-                                <X size={14} />
-                            </button>
-                        </>
-                    ) : null}
+                    <button onClick={handleMinimize} className={cn(windowControlClass, 'hover:bg-[var(--surface-hover)]')} aria-label="Minimize">
+                        <Minus size={14} />
+                    </button>
+                    <button onClick={handleMaximize} className={cn(windowControlClass, 'hover:bg-[var(--surface-hover)]')} aria-label={isMaximized ? 'Restore window' : 'Maximize window'}>
+                        {isMaximized ? <Copy size={12} /> : <Square size={12} />}
+                    </button>
+                    <button onClick={handleClose} className={cn(windowControlClass, 'hover:bg-red-600 hover:text-white')} aria-label="Close">
+                        <X size={14} />
+                    </button>
                 </div>
             ) : null}
         </div>

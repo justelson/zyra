@@ -7,10 +7,10 @@ import { fileURLToPath } from 'node:url'
 import electronPath from 'electron'
 const desktop=resolve(dirname(fileURLToPath(import.meta.url)),'..')
 const directory=await mkdtemp(join(tmpdir(),'zyra-voice-widget-review-'))
-const evidence=join(desktop,'../docs.local/ui-review/voice-widget')
+const evidence=process.env.ZYRA_VOICE_EVIDENCE || (process.env.GITHUB_ACTIONS === 'true' ? join(directory,'evidence') : join(desktop,'../docs.local/ui-review/voice-widget'))
 try {
     await mkdir(evidence,{recursive:true})
-    const bundle=await build({entryPoints:[join(desktop,'scripts/fixtures/voice-widget-review.tsx')],outfile:join(directory,'fixture.js'),bundle:true,write:false,format:'iife',platform:'browser',jsx:'automatic',define:{'import.meta.env.DEV':'false','import.meta.hot':'undefined'},alias:{'@':join(desktop,'src/renderer/src'),'@shared':join(desktop,'src/shared')},loader:{'.svg':'dataurl','.png':'dataurl'},plugins:[{name:'synthetic-voice-cues',setup(builder){builder.onResolve({filter:/\.wav\?url$/},args=>({path:args.path,namespace:'voice-cue'}));builder.onLoad({filter:/.*/,namespace:'voice-cue'},()=>({contents:'export default "synthetic-cue.wav"',loader:'js'}))}}]})
+    const bundle=await build({entryPoints:[join(desktop,'scripts/fixtures/voice-widget-review.tsx')],outfile:join(directory,'fixture.js'),bundle:true,write:false,format:'iife',platform:'browser',jsx:'automatic',define:{'import.meta.env.DEV':'false','import.meta.hot':'undefined'},alias:{'@':join(desktop,'src/renderer/src'),'@shared':join(desktop,'src/shared')},loader:{'.svg':'dataurl','.png':'dataurl','.woff2':'dataurl'},plugins:[{name:'synthetic-voice-cues',setup(builder){builder.onResolve({filter:/\.wav\?url$/},args=>({path:args.path,namespace:'voice-cue'}));builder.onLoad({filter:/.*/,namespace:'voice-cue'},()=>({contents:'export default "synthetic-cue.wav"',loader:'js'}))}}]})
     for(const file of bundle.outputFiles)await writeFile(file.path,file.contents)
     const css=bundle.outputFiles.find(file=>file.path.endsWith('.css'))
     const html=join(directory,'index.html')

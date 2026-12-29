@@ -49,11 +49,13 @@ import {
     createIncognitoBrowserSession,
     disposeIncognitoBrowserSession,
     getGlobalBrowserSession,
+    getNamedBrowserSession,
     isSafeBrowserNavigationUrl,
     registerBrowserPermissionTarget,
     scheduleGlobalBrowserProfileFlush,
     transferBrowserPermissionTargetOwner
 } from './ipc/handlers/browser-preview-handlers'
+import { assertBrowserScope, browserProfileId } from './browser-profile-scope'
 import { assertBrowserPreviewDeveloperTransferable, transferBrowserPreviewDeveloperOwner } from './ipc/handlers/browser-preview-developer-handlers'
 import { registerManagedBrowserPresentation, setManagedBrowserPresentationScale, setManagedBrowserControlViewport, isManagedBrowserRetainedForAgent } from './browser-view-presentation'
 import { classifyAnalyticsErrorCode as browserAnalyticsErrorCode } from '../shared/analytics/error-code'
@@ -101,6 +103,7 @@ type BrowserViewRecord = {
 
 type ReportedSlot = {
     revision: number
+    fullscreen?: boolean
     bounds: BrowserViewBounds | null
     contentSize: { width: number; height: number } | null
     active: boolean
@@ -204,6 +207,7 @@ export class BrowserViewManager implements BrowserViewTransferHost {
     private readonly pendingTransfers = new Map<string, PendingTransfer>()
     private readonly releaseTimers = new Map<string, NodeJS.Timeout>()
     private readonly observedWindows = new WeakSet<BrowserWindow>()
+    private readonly windowedSlots = new WeakMap<BrowserWindow, Map<string, ReportedSlot>>()
     private readonly presentationObservers = new Set<(presentation: BrowserViewPresentation) => void>()
     private incognitoSession: { session: Session; tabIds: Set<string> } | null = null
     private backgroundHost: BaseWindow | null = null
@@ -343,6 +347,7 @@ export class BrowserViewManager implements BrowserViewTransferHost {
 
         const record = this.records.get(tabId)
         if (!record || record.disposed) throw new Error('The live Browser source view is unavailable.')
+        assertBrowserScope(destinationWindow.webContents.id, record.sessionMode, record.ownerWindow.webContents.id)
         if (options.expectedSourceWindow && record.ownerWindow !== options.expectedSourceWindow) throw new Error('The Browser source window changed before transfer.')
         if (options.expectedSourceOwnerId && record.ownerId !== options.expectedSourceOwnerId) throw new Error('The Browser source owner changed before transfer.')
         if (options.expectedSessionMode && record.sessionMode !== options.expectedSessionMode) throw new Error('The Browser tab session mode does not match the transfer.')
@@ -429,6 +434,7 @@ export class BrowserViewManager implements BrowserViewTransferHost {
             throw new Error('Accessory Browser ownership does not match this window.')
         }
         const sessionMode = normalizeSessionMode(input?.sessionMode)
+        assertBrowserScope(window.webContents.id, sessionMode)
         let existing = this.records.get(tabId)
         const pending = this.pendingTransfers.get(tabId)
         const isPendingDestination = pending?.destinationWindow === window
@@ -478,9 +484,10 @@ export class BrowserViewManager implements BrowserViewTransferHost {
     }
 
     private createRecord(input: { tabId: string; threadId: string; sessionMode: BrowserSessionMode; ownerWindow: BrowserWindow; ownerId: string }, agentOwned = false): BrowserViewRecord {
+        const profileId = browserProfileId(input.ownerWindow.webContents.id)
         const browserSession = input.sessionMode === 'incognito'
             ? this.acquireIncognitoSession(input.tabId)
-            : getGlobalBrowserSession()
+            : profileId ? getNamedBrowserSession(profileId) : getGlobalBrowserSession()
         let view: WebContentsView
         try {
             view = new WebContentsView({
@@ -696,6 +703,7 @@ export class BrowserViewManager implements BrowserViewTransferHost {
             if (isRecordingShortcut(record.ownerWindow.webContents)) return
             const find = resolveShortcut(input, browserShortcutPlatform(), 'app') === 'app.findInChat'
             if (!find && handleGuestAppShortcut(input, record.ownerWindow.webContents)) { event.preventDefault(); return }
+            if (input.type === 'keyDown' && input.key === 'Escape' && (input.isAutoRepeat || input.isComposing)) return
             if (record.fullscreen && input.type === 'keyDown' && input.key === 'Escape') {
                 event.preventDefault()
                 this.exitPlayer(record, 'escape')
@@ -705,7 +713,9 @@ export class BrowserViewManager implements BrowserViewTransferHost {
                 this.checkPlayerExit(record)
                 return
             }
-            const action = find ? { type: 'find-page' as const } : resolveBrowserShortcut(input, browserShortcutPlatform())
+            const exitBrowser = input.type === 'keyDown' && input.key === 'Escape' && record.ownerWindow.isFullScreen()
+            const action = exitBrowser ? { type: 'exit-fullscreen' as const }
+                : find ? { type: 'find-page' as const } : resolveBrowserShortcut(input, browserShortcutPlatform())
             if (!action) {
                 if (resolveBrowserShortcut(input, browserShortcutPlatform(), {})) event.preventDefault()
                 return
@@ -777,7 +787,7 @@ export class BrowserViewManager implements BrowserViewTransferHost {
         const tabId = String(command?.tabId || '')
         const record = this.requireOwnedRecord(tabId, window)
         const page = record.view.webContents
-        if (command.type !== 'blur' && command.type !== 'set-muted' && command.type !== 'find-page' && command.type !== 'stop-find') await wakeBrowserPage(page)
+        if (command.type !== 'blur' && command.type !== 'set-muted' && command.type !== 'find-page' && command.type !== 'stop-find' && command.type !== 'exit-player-fullscreen') await wakeBrowserPage(page)
         let accepted = true
         let snapshotDataUrl: string | undefined
         if (command.type === 'navigate') {
@@ -804,6 +814,8 @@ export class BrowserViewManager implements BrowserViewTransferHost {
             if (typeof command.query !== 'string' || !command.query || command.query.length > 4096 || typeof command.token !== 'string' || command.token.length > 80) throw new Error('Invalid page search.')
             const requestId = page.findInPage(command.query, { findNext: !command.direction || !record.find, forward: command.direction !== 'previous' })
             record.find = { requestId, token: command.token }
+        } else if (command.type === 'exit-player-fullscreen') {
+            if (record.fullscreen) this.exitPlayer(record, 'escape')
         } else if (command.type === 'stop-find') {
             record.find = undefined
             page.stopFindInPage('clearSelection')
@@ -867,7 +879,7 @@ export class BrowserViewManager implements BrowserViewTransferHost {
         if (record.disposed || page.isDestroyed()) return
         let install = this.webStoreInstalls.get(record)
         if (!install) {
-            if (record.sessionMode !== 'normal' || !chromeWebStoreIdFromUrl(page.getURL())) return
+            if (record.sessionMode !== 'normal' || browserProfileId(record.ownerWindow.webContents.id) || !chromeWebStoreIdFromUrl(page.getURL())) return
             let presentationRevision = 0
             install = new BrowserWebStoreInstall({
                 current: () => ({
@@ -972,10 +984,14 @@ export class BrowserViewManager implements BrowserViewTransferHost {
             this.slotsByOwner.set(event.sender.id, ownerSlots)
             const previous = ownerSlots.get(tabId)
             if (previous && revision < previous.revision) return
+            const record = this.records.get(tabId)
+            // A delayed full-window rectangle must never cover restored chrome.
+            if (input.fullscreen && !this.windowedSlots.has(window) && !record?.fullscreen) return
             const contentWidth = Math.round(Number(input?.contentSize?.width) || 0)
             const contentHeight = Math.round(Number(input?.contentSize?.height) || 0)
             ownerSlots.set(tabId, {
                 revision,
+                fullscreen: input.fullscreen === true,
                 bounds: normalizeSlotBounds(input?.bounds || null, window),
                 contentSize: contentWidth >= 1 && contentHeight >= 1 && contentWidth <= MAX_BROWSER_VIEW_BOUNDS && contentHeight <= MAX_BROWSER_VIEW_BOUNDS
                     ? { width: contentWidth, height: contentHeight }
@@ -983,7 +999,6 @@ export class BrowserViewManager implements BrowserViewTransferHost {
                 active: input?.active === true,
                 visible: input?.visible === true
             })
-            const record = this.records.get(tabId)
             if (record?.ownerWindow === window) this.applyCurrentSlot(record)
             const pending = this.pendingTransfers.get(tabId)
             if (pending?.destinationWindow === window) this.attemptTransfer(pending)
@@ -1315,6 +1330,12 @@ export class BrowserViewManager implements BrowserViewTransferHost {
         if (this.observedWindows.has(window)) return
         this.observedWindows.add(window)
         const ownerWebContentsId = window.webContents.id
+        if (window.isFullScreen()) this.windowedSlots.set(window, new Map())
+        window.on('enter-full-screen', () => {
+            if (this.windowedSlots.has(window)) return
+            const slots = this.slotsByOwner.get(ownerWebContentsId)
+            this.windowedSlots.set(window, new Map([...(slots ?? [])].filter(([, slot]) => slot.active && slot.visible && !slot.fullscreen)))
+        })
         const navigateActiveBrowser = (direction: 'back' | 'forward'): boolean => {
             const slots = this.slotsByOwner.get(ownerWebContentsId)
             const tabId = slots && [...slots.entries()].find(([, slot]) => slot.active && slot.visible && slot.bounds)?.[0]
@@ -1345,8 +1366,21 @@ export class BrowserViewManager implements BrowserViewTransferHost {
             }
         })
         window.on('leave-full-screen', () => {
+            const before = this.windowedSlots.get(window)
+            this.windowedSlots.delete(window)
+            const slots = this.slotsByOwner.get(ownerWebContentsId)
             for (const record of this.records.values()) {
-                if (record.ownerWindow === window) this.exitPlayer(record, 'window')
+                if (record.ownerWindow !== window || record.disposed) continue
+                this.exitPlayer(record, 'window')
+                // Windows can stop scheduling the shell's animation frames when
+                // WebContentsView covers every pixel. Expose the toolbar now,
+                // without waiting for a resize, repaint or focus change.
+                const prior = before?.get(record.tabId)
+                const current = slots?.get(record.tabId)
+                if (!slots || !prior?.bounds || !current?.fullscreen || !current.active || !current.visible || !record.view.getVisible()) continue
+                const restored = { ...prior, revision: current.revision }
+                slots.set(record.tabId, restored)
+                this.applySlot(record, restored)
             }
         })
         window.once('closed', () => {

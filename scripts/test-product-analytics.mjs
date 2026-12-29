@@ -1226,7 +1226,7 @@ async function testInstrumentationReachability() {
   assert.doesNotMatch(sources["desktop/src/renderer/src/pages/assistant/AssistantBrowserHistoryImportDialog.tsx"], /captureProductEvent|zyra_v1_browser/);
   assert.doesNotMatch(sources["desktop/src/renderer/src/pages/assistant/AssistantBrowserWorkspace.tsx"], /captureProductEvent|zyra_v1_browser/);
   assert.match(sources["desktop/src/main/ipc/handlers/browser-preview-handlers.ts"], /captureBrowserActionAnalytics/);
-  assert.match(sources["desktop/src/main/ipc/handlers/browser-preview-handlers.ts"], /handleImportExternalBrowserHistory[\s\S]*const analyticsAllowed[\s\S]*await getExternalBrowserHistoryService\(\)\.import/);
+  assert.match(sources["desktop/src/main/ipc/handlers/browser-preview-handlers.ts"], /handleImportExternalBrowserHistory[\s\S]*?const analyticsAllowed = resolveBrowserActionAnalyticsAllowed\?\.\(event\.sender\.id\) === true[\s\S]*?await profiles\.get\(persistentProfile\(event\)\)\.imports\.import\(input\)\s+if \(analyticsAllowed\) captureBrowserActionAnalytics/);
   assert.match(sources["desktop/src/main/ipc/handlers/browser-preview-handlers.ts"], /handleSetBrowserAdBlockEnabled[\s\S]*const analyticsAllowed[\s\S]*await service\.setEnabled/);
   assert.match(sources["desktop/src/main/ipc/handlers/browser-preview-handlers.ts"], /getPendingWarning[\s\S]*warningAtStart\.sourceGuestWebContentsId/);
   assert.match(sources["desktop/src/main/index.ts"], /isAnalyticsAllowedForOwner[\s\S]*isAnalyticsAllowedForGuest/);

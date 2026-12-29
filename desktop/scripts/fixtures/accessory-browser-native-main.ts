@@ -8,6 +8,7 @@ import { registerTrustedIpcSender } from '../../src/main/ipc/trusted-ipc'
 import { bindTrustedBrowserTarget } from '../../src/main/agent-control'
 import { trustedBrowserGuests } from '../../src/main/agent-control/trusted-guest-registry'
 import type { AccessoryWindowState } from '../../src/shared/accessories'
+import { BrowserProfileStore } from '../../src/main/browser-profile-store'
 import { handleSetBrowserPreviewZoom, handleSetBrowserPreviewColorScheme } from '../../src/main/ipc/handlers/browser-preview-developer-handlers'
 
 const profile = process.env.ZYRA_ACCESSORY_NATIVE_PROFILE!
@@ -66,7 +67,7 @@ app.whenReady().then(async () => {
         void window.loadFile(shellHtml)
         return window
     }
-    accessoryManager = new AccessoryWindowManager({ rootPath: profile, createWindow, preferences: new DevicePreferencesService(profile + '/preferences.json') })
+    accessoryManager = new AccessoryWindowManager({ rootPath: profile, createWindow, profiles: new BrowserProfileStore(profile), preferences: new DevicePreferencesService(profile + '/preferences.json') })
     accessoryManager.registerIpc()
     const presentations = new Map<string, BrowserViewPresentation>()
     let failNextPopupOwnerTransfer = false
@@ -253,6 +254,42 @@ app.whenReady().then(async () => {
     assert.equal(presentations.get(sourceCloseTabId)?.ownerWindow, sourceCloseWindow, 'source closure keeps the transferred view alive')
     assert.equal(await presentations.get(sourceCloseTabId)!.guestWebContents.executeJavaScript(`globalThis.__sourceCloseState`), 'alive', 'source closure keeps live JavaScript state')
 
+    const chooser = accessoryManager.open({ kind: 'browser' })
+    if (!chooser.success) throw new Error(chooser.error)
+    assert.ok(chooser.state.chooseProfile && chooser.state.browserTabs.length === 0)
+    const pick = windows.get(chooser.state.id)!
+    await waitFor(() => !pick.webContents.isLoading(), 'Profile picker did not load')
+    assert.equal((await pick.webContents.executeJavaScript('window.accessoryNative.listProfiles()')).profiles.length, 1)
+    const work = await pick.webContents.executeJavaScript("window.accessoryNative.saveProfile({name:'Work'})")
+    assert.equal(work.success, true)
+    const selectWork = 'window.accessoryNative.open(' + JSON.stringify({ kind: 'browser', profileId: work.profile.id }) + ')'
+    const chosen = await pick.webContents.executeJavaScript(selectWork)
+    assert.equal(chosen.success, true)
+    assert.equal((await pick.webContents.executeJavaScript(selectWork)).state.id, chosen.state.id, 'reselecting a profile reuses its own window')
+    assert.notEqual(chosen.state.id, sourceCloseEntry[0])
+    const named = windows.get(chosen.state.id)!
+    await waitFor(() => !named.webContents.isLoading(), 'Named profile did not load')
+    assert.equal((await named.webContents.executeJavaScript('window.accessoryNative.listProfiles()')).success, false)
+    const workTab = chosen.state.browserTabs[0].id
+    const loadWork = (sessionMode: string) => named.webContents.executeJavaScript('window.accessoryNative.ensure(' + JSON.stringify({
+        tabId: workTab, threadId: 'accessory:' + chosen.state.id, sessionMode, initialUrl: origin + '/echo'
+    }) + ')')
+    assert.equal((await loadWork('incognito')).success, false, 'renderer cannot switch its assigned scope')
+    assert.equal((await loadWork('normal')).success, true)
+    await waitFor(() => presentations.get(workTab)?.guestWebContents.getURL() === origin + '/echo', 'Named tab did not load')
+    const workPage = presentations.get(workTab)!.guestWebContents
+    const defaultPage = presentations.get(sourceCloseTabId)!.guestWebContents
+    assert.notEqual(workPage.session, defaultPage.session)
+    assert.ok(workPage.session.isPersistent())
+    await workPage.session.cookies.set({ url: origin, name: 'workCookie', value: 'only-here' })
+    assert.equal((await defaultPage.session.cookies.get({ url: origin, name: 'workCookie' })).length, 0)
+    await assert.rejects(browserManager.transferTo(workTab, sourceCloseWindow, { destinationThreadId: 'accessory:' + sourceCloseEntry[0] }), /profile/)
+    assert.equal(presentations.get(workTab)!.ownerWindow, named)
+    await pick.webContents.executeJavaScript('window.accessoryNative.saveProfile(' + JSON.stringify({id: work.profile.id, name: 'Studio'}) + ')')
+    assert.equal((await named.webContents.executeJavaScript('window.accessoryNative.getState()')).state.profile.name, 'Studio')
+    assert.equal((await workPage.session.cookies.get({url:origin,name:'workCookie'})).length, 1)
+    assert.equal((await new BrowserProfileStore(profile).list())[1]?.name, 'Studio')
+    console.log('Named browser profile, live rename, owner validation, reuse, persistence, cookies and cross-profile transfer protection: ok')
     const incognitoOpen = accessoryManager.open({ kind: 'browser', sessionMode: 'incognito' })
     assert.equal(incognitoOpen.success, true)
     if (!incognitoOpen.success) throw new Error(incognitoOpen.error)

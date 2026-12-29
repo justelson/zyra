@@ -16,7 +16,9 @@ export type BrowserPopupState = {
     canGoForward: boolean
     audible: boolean
     fullscreen: boolean
+    /** A popup always inherits the opener's session, including Incognito. */
     profileShared: true
+    sessionMode?: 'normal' | 'incognito'
 }
 
 export type BrowserPopupSummary = {

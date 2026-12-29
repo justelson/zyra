@@ -460,6 +460,7 @@ function AssistantTimelineImpl({
                     startedAt={row.startedAt}
                     completedAt={row.completedAt}
                     running={row.running}
+                    workingLabel={row.running && !row.terminalResponseVisible ? workingLabel : undefined}
                     statusLabel={row.running && waitingForCompaction ? 'Letting compaction finish' : null}
                     collapseForTerminalResponse={row.terminalResponseVisible}
                     outcome={row.outcome}

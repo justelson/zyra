@@ -123,9 +123,9 @@ export default function BrowserControlSettings({ view = 'browsing' }: { view?: '
     }, [integratedBrowserAvailable, view])
 
     const runMaintenance = async (action: 'history' | 'cache' | 'cookies' | 'profile') => {
-        if (action === 'history' && !window.confirm('Clear visited addresses and omnibox suggestions from Zyra Browser?')) return
-        if (action === 'cookies' && !window.confirm('Sign out of every website in Zyra Browser? History and cached files will stay.')) return
-        if (action === 'profile' && !window.confirm('Reset Zyra’s complete local Browser profile, including history, cache, cookies, and site data? This cannot be undone.')) return
+        if (action === 'history' && !window.confirm('Clear visited addresses and suggestions from the Local profile?')) return
+        if (action === 'cookies' && !window.confirm('Sign out of websites in the Local profile? History and cached files will stay.')) return
+        if (action === 'profile' && !window.confirm('Reset the Local profile used by chats, including history, cache, cookies, and site data? This cannot be undone.')) return
         setStatus(null)
         try {
             const result = action === 'history'
@@ -216,11 +216,12 @@ export default function BrowserControlSettings({ view = 'browsing' }: { view?: '
                         </SettingsSection>
                     ) : (
                         <SettingsSection title="Site data" searchSection="Browser workspace">
+                            <p className="px-4 py-3 text-xs text-[var(--settings-text-secondary)]">These controls affect the Local profile used in chats. Manage another profile from its own Browser window.</p>
                             <SettingsRow title="Retained workspaces" description="Clear saved tab layouts without deleting chats or files." status={`${retainedWorkspaceCount} saved`} statusTone={retainedWorkspaceCount > 0 ? 'info' : 'muted'} control={<SettingsButton variant="ghost" onClick={clearRetainedWorkspaces} disabled={retainedWorkspaceCount === 0}><Trash2 size={12} />Clear layouts</SettingsButton>} />
                             <SettingsRow title="Browser history" description="Clear visited addresses while keeping website sign-ins." status={browserHistoryState === 'checking' ? 'Checking…' : browserHistoryState === 'present' ? 'Saved locally' : browserHistoryState === 'empty' ? 'Empty' : 'Unavailable'} statusTone={browserHistoryState === 'present' ? 'info' : 'muted'} control={<SettingsButton variant="ghost" onClick={() => void runMaintenance('history')} disabled={browserHistoryState !== 'present'}>Clear history</SettingsButton>} />
                             <SettingsRow title="Temporary cache" description="Clear downloaded resources while keeping website sign-ins." control={<SettingsButton variant="ghost" onClick={() => void runMaintenance('cache')}>Clear cache</SettingsButton>} />
-                            <SettingsRow title="Sign out of websites" description="Clear cookies and sign out of all Browser websites." info="This requires confirmation and does not involve saved passwords because Zyra does not store them." control={<SettingsButton variant="ghost" onClick={() => void runMaintenance('cookies')}>Sign out everywhere</SettingsButton>} />
-                            <SettingsRow title="Reset Browser profile" description="Remove all local Browser history, cookies and site data." info="This also clears cached resources and site permissions after confirmation." control={<SettingsButton variant="danger" onClick={() => void runMaintenance('profile')}>Reset profile</SettingsButton>} />
+                            <SettingsRow title="Sign out of websites" description="Clear cookies and sign out of websites in the Local profile." info="This requires confirmation and does not involve saved passwords because Zyra does not store them." control={<SettingsButton variant="ghost" onClick={() => void runMaintenance('cookies')}>Sign out of sites</SettingsButton>} />
+                            <SettingsRow title="Reset Browser profile" description="Remove history, cookies and site data from the Local profile." info="This also clears cached resources and site permissions after confirmation." control={<SettingsButton variant="danger" onClick={() => void runMaintenance('profile')}>Reset profile</SettingsButton>} />
                         </SettingsSection>
                     )}
                     {status && status.view === view ? <SettingsNotice tone={status.tone}>{status.message}</SettingsNotice> : null}

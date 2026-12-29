@@ -1,6 +1,6 @@
 {
     "name": "zyra-desktop",
-    "version": "0.8.5",
+    "version": "0.8.6",
     "private": true,
     "description": "Zyra desktop UI for project work, Zyra agent chat, memory, and settings.",
     "main": "./out/main/index.js",
@@ -17,7 +17,7 @@
         "test:developer-workflow": "bun scripts/test-project-content-search.ts && bun scripts/test-project-content-search-race.ts && bun scripts/test-developer-workflow.ts && bun scripts/test-assistant-worktree-cleanup.ts && bun scripts/test-developer-ipc.ts && bun scripts/test-developer-shutdown.ts && bun scripts/test-developer-workflow-renderer.tsx && bun scripts/test-command-palette-account-usage.tsx && bun scripts/test-chatgpt-account-identity.tsx && bun scripts/test-composer-presentation.tsx",
         "test:chatgpt-account-identity": "bun scripts/test-command-palette-account-usage.tsx && bun scripts/test-chatgpt-account-identity.tsx",
         "test:reasoning-options": "node scripts/test-reasoning-options.mjs",
-        "test:agent-ui-edits": "bun scripts/test-wallpaper-import.ts && bun scripts/test-ui-parts.ts && node scripts/test-ui-parts-renderer.mjs",
+        "test:agent-ui-edits": "bun scripts/test-wallpaper-import.ts && bun scripts/test-ui-parts.ts && bun scripts/test-agent-interface.ts && node scripts/test-ui-parts-renderer.mjs",
         "test:composer-presentation": "bun scripts/test-model-route-pairs.ts && bun scripts/test-composer-presentation.tsx",
         "test:project-content-search": "bun scripts/test-project-content-search.ts && bun scripts/test-project-content-search-race.ts",
         "test:chatgpt-accounts": "bun scripts/test-chatgpt-account-controls.ts && bun scripts/test-chatgpt-limits-renderer.tsx",
@@ -75,7 +75,7 @@
         "test:timeline-interruption-marker": "node scripts/test-timeline-interruption-marker.mjs",
         "test:assistant-action-batch-intent": "bun scripts/test-assistant-action-batch-intent.ts",
         "test:desktop-links": "bun scripts/test-desktop-link-policy.ts",
-        "test:accessories": "bun scripts/test-accessory-header-layout.tsx && bun scripts/test-accessory-tab-drag.ts && bun scripts/test-browser-tab-order.ts && bun scripts/test-accessories-ui.tsx && bun scripts/test-accessories-contract.ts && node scripts/test-accessory-browser-sync.mjs && node scripts/test-accessory-browser-native.mjs",
+        "test:accessories": "bun scripts/test-accessory-profiles.ts && bun scripts/test-devscope-catalog.ts && bun scripts/test-devscope-portfolio-model.ts && bun scripts/test-accessory-header-layout.tsx && bun scripts/test-accessory-tab-drag.ts && bun scripts/test-browser-tab-order.ts && bun scripts/test-accessories-ui.tsx && bun scripts/test-accessories-contract.ts && node scripts/test-accessory-browser-sync.mjs && node scripts/test-accessory-browser-native.mjs && node scripts/test-accessory-surfaces.mjs",
         "test:html-preview": "bun scripts/test-local-html-policy.ts && bun scripts/test-local-file-protocol.ts && bun scripts/test-file-preview-navigation.ts && bun scripts/test-preview-path-copy.ts && bun scripts/test-preview-viewport-icons.tsx && bun scripts/test-html-preview-navigation.ts && node scripts/test-html-rendered-preview.mjs",
         "test:settings": "bun scripts/test-delegation-settings.ts && bun scripts/test-settings-consistency.tsx && bun scripts/test-plugin-settings.tsx && bun scripts/test-settings-disclosures-providers.tsx && bun scripts/test-about-font-layout.tsx && bun scripts/test-settings-refinement.tsx && bun src/renderer/src/pages/settings/SensitiveSettingValue.test.tsx && bun src/renderer/src/pages/settings/appearance/font-manager-model.test.ts && bun src/renderer/src/pages/settings/appearance/AppearanceFontManagerSources.test.tsx && bun src/renderer/src/pages/settings/appearance/font-preview-queue.test.ts && bun scripts/test-desktop-link-policy.ts && bun scripts/test-settings-choice-dropdown.tsx && bun scripts/test-diff-layout-settings.tsx && bun scripts/test-files-editor-settings.tsx && bun scripts/test-voice-conversation-settings.tsx && bun scripts/test-connection-action-reveal.tsx && bun scripts/test-settings-breadcrumbs.ts && bun scripts/test-settings-page-views.tsx && bun scripts/test-settings-sidebar.tsx && bun scripts/test-settings-page-sections.ts && bun scripts/test-settings-relocations.ts && bun scripts/test-settings-ui-review.ts && bun scripts/test-settings-redistributed-pages.ts && bun scripts/test-settings-redistribution.ts && bun scripts/test-project-settings-catalog.tsx && node scripts/test-project-settings-catalog-rendering.mjs && bun src/renderer/src/pages/settings/appearance/appearance-settings-model.test.ts && bun scripts/test-analytics-privacy-row.tsx && bun scripts/test-account-overview-polling.ts && bun scripts/test-skill-settings.ts && bun scripts/test-skill-settings-ui.tsx && bun scripts/test-settings-contract.ts && bun scripts/test-settings-performance.ts",
         "test:skill-settings": "bun scripts/test-skill-settings.ts && bun scripts/test-skill-settings-ui.tsx",
@@ -220,6 +220,7 @@
         "test:file-icon-system": "bun scripts/test-material-file-icon-system.ts && node scripts/test-windows-file-icons.cjs",
         "test:windows-file-icons": "node scripts/test-windows-file-icons.cjs",
         "icons:windows": "node scripts/maint/generate-windows-file-icons.cjs",
+        "icons:accessories": "node scripts/maint/generate-accessory-icons.cjs",
         "benchmark:assistant-history-streaming": "bun scripts/benchmark-assistant-history-streaming.ts",
         "benchmark:chat-selectors": "node scripts/benchmark-chat-selectors.mjs",
         "benchmark:chat-events": "node scripts/benchmark-chat-events.mjs",
@@ -433,6 +434,7 @@
         },
         "files": [
             "!dist/**",
+            "!resources/accessories/**/*",
             "!.release/**",
             "!resources/branding/icons/*-source.png",
             "!resources/branding/tui/**/*",
@@ -451,6 +453,10 @@
             "output": "dist"
         },
         "extraResources": [
+            {
+                "from": "resources/accessories",
+                "to": "accessories"
+            },
             {
                 "from": "../LICENSE",
                 "to": "LICENSE"
@@ -738,6 +744,14 @@
         },
         "dmg": {
             "sign": false
+        },
+        "deb": {
+            "fpm": [
+                "build/accessories/zyra-browser.desktop=/usr/share/applications/zyra-browser.desktop",
+                "build/accessories/zyra-terminal.desktop=/usr/share/applications/zyra-terminal.desktop",
+                "build/accessories/zyra-files.desktop=/usr/share/applications/zyra-files.desktop",
+                "build/accessories/zyra-devscope.desktop=/usr/share/applications/zyra-devscope.desktop"
+            ]
         },
         "linux": {
             "target": [

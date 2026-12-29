@@ -1,5 +1,19 @@
 # Zyra roadmap
 
+## 0.8.6
+
+- Browser, File Explorer, Terminal and DevScope can launch from dedicated shortcuts. Check taskbar grouping in the Windows Preview channel and verify Start entries after reinstall. Debian launchers and the macOS Dock menu use the same public launch arguments.
+- Browser opens a profile chooser. Check isolated bookmarks, history, permissions and sessions with `test:accessories` and `test:shortcut-focus`. Existing links open in the original profile unless a different profile is specified.
+- DevScope shows the saved portfolio before discovery finishes. Pin projects, filter by technology, review branch status and open a terminal or editor from a project. The portfolio and Git contracts run with `test:accessories`.
+- Layout links to Chat wallpaper and Interface details. Check selection, previews, saved themes, row order, protected surfaces and undo with `test:agent-ui-edits`, `test:agent-app` and `test:accessories`. Test normal and reduced sidebar motion, including the macOS app menu order.
+
+- With ChatGPT voice enabled, Desktop dictation uses one live session for the preview and final text. Stop updates the draft. Send waits for the confirmed transcript. If the session fails, the preview stays editable and Zyra tries to save the audio locally in Voice history. Verify with `test:assistant-voice-transcription` and `test:voice-history-storage`.
+- Browser video can leave fullscreen with the tab strip and address bar visible again. F11 stays active when it was already on before the video started. See the [fullscreen checks](development/fast-validation.md#browser-fullscreen) and `test:shortcut-focus`.
+- In-app terminals keep their live screens across tab switches and restore cleared prompts correctly after a remount. Check with `test-assistant-terminal-input.mjs` and the terminal isolation and transfer tests.
+- The composer keeps Fast and Ultra Fast visible while the same model refreshes. Startup labels distinguish connection, environment setup and active work. Supervised uses a shield and flame. The chat preferences fixture checks both narrow and wide layouts.
+- Device settings show which chats have computer access and let you release it. ChatGPT voice requires explicit opt-in on the host, including for paired clients. Voice Lab is available through Voice settings. Desktop settings and voice tests and Android voice unit tests cover the preference boundary. Check with a paired device before release.
+- Usage reuses saved summaries across worker restarts. File notifications, periodic reconciliation and manual refresh keep totals current. Verify using `test-harness-usage.mjs` and `test-usage-page.tsx`.
+
 ## [0.8.5 candidate](releases/0.8.5.md)
 
 [Issue #53](https://github.com/justelson/zyra/issues/53) is included for Preview testing. Separate conversations started by an agent use normal project chats. Direct messages retain their user identity, peer messages keep their sender and permission changes apply to the existing conversation with approval. Earlier scoped workers keep their original restrictions. Checks include `test:side-chats` and `test:subagent-messages`.

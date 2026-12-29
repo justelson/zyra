@@ -68,6 +68,21 @@ export function supportsAssistantFastMode(modelId: string): boolean {
 // Existing drafts store Standard/Fast as booleans.
 export type AssistantSpeedPreference = boolean | 'ultrafast'
 
+export function selectedComposerModel(
+    catalog: readonly AssistantModelInfo[],
+    selected: string,
+    confirmedModel?: string,
+    confirmedSpeed?: AssistantSpeedPreference
+): AssistantModelInfo | null {
+    const model = catalog.find(entry => entry.id === selected)
+    // A cold shell may know the selected tier before the full catalog arrives.
+    // Never infer additional tiers from the model name or a global preference.
+    if (model?.serviceTiers !== undefined || !confirmedSpeed || confirmedModel !== selected || !supportsAssistantFastMode(selected)) {
+        return model ?? null
+    }
+    return { ...model, id: selected, label: model?.label ?? selected, serviceTiers: [confirmedSpeed === 'ultrafast' ? 'ultrafast' : 'fast'] }
+}
+
 export function threadModelSpeed(thread: Pick<import('@shared/assistant/contracts').AssistantThread, 'model' | 'codexServiceTier' | 'latestTurn'>): AssistantSpeedPreference {
     if (thread.model.startsWith('opencode-harness/')) return /-ultra-?fast$/.test(thread.model) ? 'ultrafast' : thread.model.endsWith('-fast')
     if (!supportsAssistantFastMode(thread.model)) return false

@@ -33,7 +33,7 @@ export const approval: AssistantPendingApproval = {
     id: 'approval', requestId: 'permission', requestType: 'command', title: 'Command approval', command: 'Write-Output "exact target"',
     grantLabel: 'Allow shell commands for this chat', status: 'pending', decision: null, turnId: 'turn', createdAt: '2026-09-17T00:00:00Z', resolvedAt: null,
 }
-export function createPaneFixture() {
+export function createPaneFixture(wrap: (content: React.ReactElement) => React.ReactElement = content => content) {
     const root = createRoot(document.getElementById('root')!)
     const sends: string[] = [], responses: Array<{ id: string; answers: unknown; files: unknown }> = [], dismissals: string[] = [], decisions: Array<{ id: string; decision: string }> = []
     const blockedSends: string[] = []
@@ -63,7 +63,7 @@ export function createPaneFixture() {
     }
     const render = (patch: Partial<typeof props> = {}) => {
         Object.assign(props, patch)
-        flushSync(() => root.render(<MemoryRouter><div style={{ position: 'relative', height: '100%' }}><AssistantConversationComposerPane {...props} /></div></MemoryRouter>))
+        flushSync(() => root.render(<MemoryRouter>{wrap(<div style={{ position: 'relative', height: '100%' }}><AssistantConversationComposerPane {...props} /></div>)}</MemoryRouter>))
     }
     return { props, render, sends, responses, dismissals, decisions, blockedSends, rejectAnswer(value: boolean) { rejectAnswer = value }, rejectDismiss(value: boolean) { rejectDismiss = value }, unmount() { flushSync(() => root.unmount()) } }
 }

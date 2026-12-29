@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Video fullscreen</title>
+<style>
+body { margin: 0; display:grid; place-items:center; height:100vh; background:#14181e; color:white; font:16px system-ui }
+video { width:min(80vw,900px); max-height:70vh; border-radius:10px }
+video:fullscreen { width:100%; height:100%; max-height:none; border-radius:0 }
+</style>
+<video muted playsinline controls></video>
+<script>
+const video = document.querySelector('video')
+const canvas = document.createElement('canvas')
+canvas.width = 960
+canvas.height = 540
+const ctx = canvas.getContext('2d')
+video.srcObject = canvas.captureStream(5)
+function draw() {
+    ctx.fillStyle = '#15333a'
+    ctx.fillRect(0,0,960,540)
+    ctx.fillStyle = '#80e3cf'
+    ctx.font = '30px system-ui'
+    ctx.fillText('Zyra    /    Fullscreen test',60,80)
+    ctx.fillRect(0,300,960,3)
+}
+draw()
+setInterval(draw,200)
+video.play()
+document.addEventListener('keydown', event => {
+    if (event.key.toLowerCase() !== 'f' || event.repeat || event.ctrlKey || event.altKey || event.metaKey) return
+    if (document.fullscreenElement) document.exitFullscreen()
+    else video.requestFullscreen()
+})
+</script></html>

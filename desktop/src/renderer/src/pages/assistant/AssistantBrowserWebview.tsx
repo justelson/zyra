@@ -34,6 +34,7 @@ export const AssistantBrowserWebview = memo(forwardRef<AssistantBrowserWebviewHa
     config: DevScopeBrowserPreviewConfig
     active: boolean
     visible: boolean
+    fullscreen?: boolean
     placement: 'full' | 'primary' | 'secondary'
     controlled: boolean
     agentControlEnabled?: boolean
@@ -50,6 +51,7 @@ export const AssistantBrowserWebview = memo(forwardRef<AssistantBrowserWebviewHa
     config: _config,
     active,
     visible,
+    fullscreen = false,
     placement,
     controlled,
     agentControlEnabled = true,
@@ -297,6 +299,7 @@ export const AssistantBrowserWebview = memo(forwardRef<AssistantBrowserWebviewHa
                 window.devscope.browserView.reportSlot({
                     tabId: tab.id,
                     revision: nextAssistantBrowserSlotRevision(window),
+                    fullscreen,
                     bounds,
                     contentSize: bounds ? { width: Math.max(1, slot.offsetWidth), height: Math.max(1, slot.offsetHeight) } : null,
                     active,
@@ -305,9 +308,11 @@ export const AssistantBrowserWebview = memo(forwardRef<AssistantBrowserWebviewHa
                 callbacksRef.current.onViewportRectChange(tab.id, active && liveEffectiveVisible && bounds ? bounds : null)
             }
         }
+        // A native guest can cover the whole renderer and suspend animation frames.
+        // Measure in this layout effect on both edges, before waiting on observers.
         report(true)
         return active ? observeAssistantBrowserSlotGeometry(slot, () => report()) : undefined
-    }, [active, effectiveVisible, placement, tab.id, tab.url, visible])
+    }, [active, effectiveVisible, fullscreen, placement, tab.id, tab.url, visible])
 
     useLayoutEffect(() => () => {
             window.devscope.browserView.reportSlot({

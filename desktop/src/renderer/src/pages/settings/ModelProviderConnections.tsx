@@ -141,7 +141,7 @@ export function ModelProviderConnections({ children, notices, onRefresh, refresh
             {error ? <SettingsNotice tone="error">{error}<SettingsButton variant="ghost" onClick={() => { setError(''); void load().catch(() => setError('Could not refresh providers.')) }}>Retry</SettingsButton></SettingsNotice> : null}
             {loading ? <SettingsNotice>Checking provider connections…</SettingsNotice> : null}
             {children}
-            {connections.map(connection => <ProviderConnectionRow key={connection.provider} title={connection.label} description={connection.model}
+            {connections.map(connection => <ProviderConnectionRow key={connection.provider} title={connection.label} description={null}
                 icon={<SettingsProviderIcon provider={connection.provider === 'anthropic' ? 'claude' : connection.provider} />}
                 status={connection.verified ? 'Connected' : 'Needs attention'} statusTone={connection.verified ? 'ready' : 'warning'}
                 control={desktopHost ? <SettingsActionsMenu ariaLabel={`Manage ${connection.label}`} label="Manage" disabled={busy || connecting} items={[

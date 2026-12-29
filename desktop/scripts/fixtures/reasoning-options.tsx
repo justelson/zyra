@@ -240,6 +240,19 @@ function checkModelSummary(expected: string) {
     activeModel = first; activeEffort = 'high'; mode = 'edits-only'; latestTurnSpeed = 'ultrafast'; snapshotSequence = 12; render()
     check(!controller.configurationLoading && controller.effectiveSpeed === 'ultrafast' && controller.selectedRuntimeMode === mode && controller.selectedModel === first, 'first visible controls use confirmed settings together')
     checkModelSummary('Future model (ChatGPT), High reasoning, Ultra Fast speed')
+    const completeCatalog = models
+    models = models.map(m => m.id === first ? { ...m, serviceTiers: undefined } : m)
+    render(); await sleep()
+    check(controller.effectiveSpeed === 'ultrafast', 'partial attach cannot silently downgrade the confirmed tier')
+    checkModelSummary('Future model (ChatGPT), High reasoning, Ultra Fast speed')
+    flushSync(() => controller.setShowTraitsDropdown(true))
+    await wait(() => Boolean(document.querySelector('button[aria-label^="Response speed: Ultra Fast"]')), 'the confirmed speed stays in the picker while metadata loads')
+    flushSync(() => controller.setShowTraitsDropdown(false))
+    models = models.map(m => m.id === first ? { ...m, serviceTiers: [] } : m)
+    render(); await sleep()
+    check(controller.effectiveSpeed === false, 'explicitly empty catalog tiers remove unavailable speed')
+    models = completeCatalog
+    render(); await sleep()
     await checkPermissionPicker()
     activeModel = unknown; activeEffort = 'default'; mode = 'edits-only'
     render()

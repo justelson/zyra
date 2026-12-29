@@ -12,6 +12,7 @@ import type { AssistantProject, AssistantSession, AssistantThread } from '@share
 import { FileActionsMenu, type FileActionsMenuItem } from '@/components/ui/FileActionsMenu'
 import { cn } from '@/lib/utils'
 import { isAssistantUserFacingSession } from '@/lib/assistant/selectors'
+import { SidebarRowContents, useSidebarRowLayout } from '@/components/ui-parts/SidebarRowContents'
 import { inboxModel, InboxModelLabel, useSidebarCall } from './SidebarVoice'
 import { AssistantProjectIcon } from './AssistantProjectIcon'
 import { AssistantWorkContextIcon } from './AssistantWorkContextIcon'
@@ -213,6 +214,8 @@ function InboxRowActions({ item, action, onAction, props, showLabel = false }: {
 function AgentInboxCard({ item, onSettle, props }: { item: SidebarItem; onSettle: (item: SidebarItem) => void; props: SidebarRowProps }) {
     const title = getSessionDisplayTitle(item.session)
     const work = resolveSidebarWorkContext(item.session, item.thread)
+    const layout = useSidebarRowLayout()
+    const folder = work?.folderPath || item.thread?.cwd || item.project.path
     const call = useSidebarCall(item.session.id, item.thread?.id)
     const model = inboxModel(item.thread, call)
     const hasStatus = item.status !== 'ready'
@@ -222,7 +225,18 @@ function AgentInboxCard({ item, onSettle, props }: { item: SidebarItem; onSettle
     return (
         <li data-agent-inbox-layout-id={item.session.id} data-shortcut-command={props.getSidebarShortcutCommand(item)} className="list-none py-0.5">
             <div data-zyra-part="sidebar.chatRow" data-row-layout="card" data-zyra-state={rowStates(item)} {...props.getSidebarDragProps?.(item)} role="button" aria-current={item.active ? 'page' : undefined} tabIndex={0} onClick={activate} onDoubleClick={() => void props.onRename(item.session)} onContextMenu={(event) => props.onOpenContextMenu(event, item.session, menuItems)} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); activate() } }} className={cn('group/agent-inbox-row relative w-full cursor-pointer overflow-hidden rounded-md text-left outline-none select-none data-[sidebar-dragging=true]:opacity-40 data-[sidebar-drop=before]:shadow-[inset_0_2px_0_var(--accent-primary)] data-[sidebar-drop=after]:shadow-[inset_0_-2px_0_var(--accent-primary)]', item.active ? 'bg-[var(--surface-active)] text-sparkle-text' : receded ? 'text-sparkle-text-muted/75 hover:bg-[var(--surface-hover)] hover:text-sparkle-text' : 'bg-transparent text-sparkle-text hover:bg-[var(--surface-hover)]', (item.status === 'working' || item.status === 'approval' || item.status === 'input') && !item.active && 'opacity-70 transition-opacity hover:opacity-100')}>
-                <div className="relative z-10 grid min-h-20 grid-cols-1 content-start gap-y-1 px-2.5 py-2">
+                {layout ? <SidebarRowContents layout={layout} actions={<InboxRowActions item={item} action="settle" onAction={onSettle} props={props} />} content={{
+                    projectIcon: work ? <AssistantWorkContextIcon work={work} /> : <ProjectMark group={item.project} />,
+                    projectName: <span data-zyra-part="sidebar.chatRow.context" className="truncate" title={folder || undefined}>{work?.label || (item.project.path ? item.project.label : 'Chat')}</span>,
+                    title: <AssistantSessionTitleText sidebar title={title} generating={item.session.titleGenerating === true} />,
+                    time: <span data-agent-inbox-status data-zyra-part="sidebar.chatRow.activityIndicator" className="whitespace-nowrap tabular-nums">{topStatus(item)}</span>,
+                    model: form => <span data-zyra-part="sidebar.chatRow.model" data-agent-inbox-model={model.modelName || undefined} className="inline-flex min-w-0 items-center gap-1.5 text-[11px]"><InboxModelLabel info={model} compact={form === 'compact'} /></span>,
+                    pin: item.pinned ? <Pin aria-label="Pinned chat" size={12} /> : null,
+                    agents: item.thread?.agentNickname || item.thread?.source === 'subagent' ? <AssistantAgentPresenceIndicator thread={item.thread} /> : null,
+                    terminals: item.tuiOpen ? <AssistantTuiPresenceIndicator focusable={false} /> : null,
+                    phone: item.mobileDevices.length ? <AssistantTuiPresenceIndicator focusable={false} mobileDevices={item.mobileDevices} /> : null,
+                    workspace: form => folder ? <span title={folder} className="inline-flex min-w-0 items-center gap-1"><Folder className="shrink-0" size={13} />{form !== 'compact' && <span className="truncate">{folder.split(/[\\/]/).filter(Boolean).pop() || folder}</span>}</span> : null
+                }} /> : <div className="relative z-10 grid min-h-20 grid-cols-1 content-start gap-y-1 px-2.5 py-2">
                     <div className="col-start-1 row-start-1 flex h-5 min-w-0 items-center gap-1.5" data-agent-inbox-heading>
                         {work ? <AssistantWorkContextIcon work={work} /> : <ProjectMark group={item.project} />}
                         <span data-zyra-part="sidebar.chatRow.context" data-work-label={work ? true : undefined} title={[work?.folderPath, model.modelName ? `Model: ${model.model}` : null].filter(Boolean).join('\n') || undefined} className="min-w-0 flex-1 truncate text-xs font-normal text-sparkle-text-muted/85">{work?.label || (item.project.path ? item.project.label : 'Chat')}</span>
@@ -247,7 +261,7 @@ function AgentInboxCard({ item, onSettle, props }: { item: SidebarItem; onSettle
                     <div className={cn('pointer-events-none relative col-start-1 h-0 w-[max(3.25rem,52px)] justify-self-end self-center', hasStatus ? 'row-start-3' : 'row-start-1')}>
                         <InboxRowActions item={item} action="settle" onAction={onSettle} props={props} />
                     </div>
-                </div>
+                </div>}
             </div>
         </li>
     )

@@ -43,6 +43,7 @@ type PreviewTerminalSession = {
     scopeKey: string
     runtimeId: string | null
     screen: TerminalScreen
+    hasViewport?: boolean
     proc: pty.IPty | null
     legacyWebContents: TerminalReceiver | null
     shell: string
@@ -223,7 +224,8 @@ function serializeSession(session: PreviewTerminalSession): DevScopePreviewTermi
         startedAt: session.startedAt,
         lastActivityAt: session.lastActivityAt,
         exitCode: session.exitCode,
-        recentOutput: session.outputBuffer
+        recentOutput: session.outputBuffer,
+        hasViewport: session.hasViewport
     }
 }
 
@@ -371,13 +373,23 @@ export async function handleReleasePreviewTerminalWorkspace(
 
 export async function handleListPreviewTerminalSessions(
     event: TerminalContext,
-    input?: { targetPath?: string; workspaceCapability?: string }
+    input?: { targetPath?: string; workspaceCapability?: string; restoreSessionId?: string }
 ) {
     try {
         const scope = resolveSessionScope(event, input?.workspaceCapability)
         const cwd = input?.targetPath ? await resolveTerminalCwd(input.targetPath) : undefined
         const groupKey = cwd ? normalizeGroupKey(cwd) : undefined
-        const sessions = listSessionsForScope(scope.key, groupKey).map(serializeSession)
+        const scoped = listSessionsForScope(scope.key, groupKey)
+        // Only serialize a screen when a previously attached pane actually remounts.
+        // A new ConPTY still needs its original startup cursor handshake.
+        if (input?.restoreSessionId) {
+            const session = scoped.find(item => item.sessionId === input.restoreSessionId)
+            if (!session?.hasViewport) return { success: true, sessions: [] }
+            const screen = await session.screen.snapshot()
+            if (previewTerminalSessions.get(session.key) !== session) return { success: true, sessions: [] }
+            return { success: true, sessions: [{ ...serializeSession(session), recentOutput: undefined, screen }] }
+        }
+        const sessions = scoped.map(serializeSession)
         return {
             success: true,
             cwd,
@@ -636,6 +648,7 @@ export async function handleResizePreviewTerminal(
         const rows = Math.max(4, Math.min(120, Math.floor(Number(input?.rows) || 28)))
         session.screen.resize(cols, rows)
         session.proc.resize(cols, rows)
+        session.hasViewport = true
         emitTerminalEvent(session, { sessionId, type: 'resize', cols, rows })
         return { success: true }
     } catch (err: any) {

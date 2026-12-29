@@ -49,6 +49,7 @@ interface FileActionsMenuProps {
     containEscape?: boolean
     accentColor?: string
     contextAnchor?: { x: number; y: number }
+    onOpen?: () => void
     onDismiss?: () => void
     revealSecondaryOnHover?: boolean
 }
@@ -79,6 +80,7 @@ export function FileActionsMenu({
     containEscape = false,
     accentColor,
     contextAnchor,
+    onOpen,
     onDismiss,
     revealSecondaryOnHover = false
 }: FileActionsMenuProps) {
@@ -133,9 +135,10 @@ export function FileActionsMenu({
         if (!contextAnchor || disabled) closeMenu()
     }, [closeMenu, disabled, contextAnchor])
     useEffect(() => {
+        if (!wasOpen.current && open) onOpen?.()
         if (wasOpen.current && !open) onDismiss?.()
         wasOpen.current = open
-    }, [open, onDismiss])
+    }, [open, onOpen, onDismiss])
     useEffect(() => () => { if (submenuCloseTimer.current) clearTimeout(submenuCloseTimer.current) }, [])
     const setMenuElement = useCallback((element: HTMLDivElement | null) => {
         menuRef.current = element

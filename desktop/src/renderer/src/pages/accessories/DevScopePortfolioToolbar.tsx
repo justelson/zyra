@@ -13,6 +13,10 @@ type Props = {
     onSortOrderChange: (value: ProjectSortOrder) => void
     view: 'list' | 'cards'
     onViewChange: (value: 'list' | 'cards') => void
+    technology?: string
+    technologies?: string[]
+    onTechnologyChange?: (value: string) => void
+    onOpenFirst?: () => void
     refreshing: boolean
     onRefresh: () => void
 }
@@ -38,6 +42,17 @@ export function DevScopePortfolioToolbar(props: Props) {
         }
     }, [searchOptionsOpen])
 
+    useEffect(() => {
+        const keydown = (event: KeyboardEvent) => {
+            if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f' && !event.altKey &&
+                !document.querySelector('[role="dialog"],input[aria-label="Project name"]')) {
+                event.preventDefault()
+                inputRef.current?.select()
+            }
+        }
+        window.addEventListener('keydown', keydown)
+        return () => window.removeEventListener('keydown', keydown)
+    }, [])
     return <div className="pt-6">
         <div ref={searchRef} className="relative flex w-full items-center gap-2 border-b border-[var(--surface-divider)] pb-2 transition-colors focus-within:border-[var(--accent-primary)]">
             <Search size={15} className="shrink-0 text-sparkle-text-muted" />
@@ -46,19 +61,24 @@ export function DevScopePortfolioToolbar(props: Props) {
                 aria-label="Search projects"
                 value={props.query}
                 onChange={event => props.onQueryChange(event.target.value)}
-                placeholder={props.searchField === 'name' ? 'Search project names' : props.searchField === 'path' ? 'Search project paths' : 'Search projects or paths'}
+                onKeyDown={event => {
+                    if (event.nativeEvent.isComposing) return
+                    if (event.key === 'Escape') props.onQueryChange('')
+                    if (event.key === 'Enter' && props.query.trim()) props.onOpenFirst?.()
+                }}
+                placeholder={props.searchField === 'name' ? 'Search project names' : props.searchField === 'path' ? 'Search project paths' : 'Search projects, paths or technologies'}
                 className="min-w-0 flex-1 bg-transparent py-0.5 text-sm text-sparkle-text outline-none placeholder:text-sparkle-text-muted"
             />
             <button
                 type="button"
                 aria-label="Search fields"
                 aria-expanded={searchOptionsOpen}
-                title="Search names or paths"
+                title="Choose search fields"
                 onClick={() => setSearchOptionsOpen(value => !value)}
                 className="rounded p-1 text-sparkle-text-muted hover:bg-white/5 hover:text-sparkle-text"
             ><SlidersHorizontal size={14} /></button>
             {searchOptionsOpen ? <div role="menu" aria-label="Search fields" className="absolute right-0 top-full z-30 mt-1 w-40 rounded-lg border border-[var(--surface-divider)] bg-[var(--surface-floating)] p-1 shadow-xl">
-                {([['both', 'Names and paths'], ['name', 'Names only'], ['path', 'Paths only']] as const).map(([value, label]) =>
+                {([['both', 'All fields'], ['name', 'Names only'], ['path', 'Paths only']] as const).map(([value, label]) =>
                     <button key={value} type="button" role="menuitemradio" aria-checked={props.searchField === value}
                         onClick={() => { props.onSearchFieldChange(value); setSearchOptionsOpen(false); inputRef.current?.focus() }}
                         className="flex w-full items-center justify-between rounded px-2.5 py-2 text-left text-xs hover:bg-white/10">
@@ -66,14 +86,19 @@ export function DevScopePortfolioToolbar(props: Props) {
                     </button>)}
             </div> : null}
         </div>
-        <div className="mt-3 flex min-h-9 w-full items-center justify-between gap-2">
+        <div className="mt-3 flex min-h-9 w-full flex-wrap items-center gap-2">
             <select aria-label="Sort projects" value={props.sortOrder} onChange={event => props.onSortOrderChange(event.target.value as ProjectSortOrder)}
-                className="max-w-40 cursor-pointer border-0 border-b border-transparent bg-transparent px-1 py-1.5 text-xs text-sparkle-text-secondary outline-none hover:border-[var(--surface-divider)] focus:border-[var(--accent-primary)]">
+                className="max-w-40 cursor-pointer rounded-md border border-[var(--surface-divider)] bg-[var(--surface-floating)] px-2 py-1.5 text-xs text-sparkle-text-secondary outline-none hover:border-[var(--surface-divider)] focus:border-[var(--accent-primary)]">
                 <option value="recent">Latest activity</option>
                 <option value="oldest">Oldest activity</option>
                 <option value="name">Name A–Z</option>
             </select>
-            <div className="flex items-center gap-2">
+            {props.technologies?.length ? <select aria-label="Filter by technology" value={props.technology ?? ''} onChange={event => props.onTechnologyChange?.(event.target.value)}
+                className="max-w-40 cursor-pointer rounded-md border border-[var(--surface-divider)] bg-[var(--surface-floating)] px-2 py-1.5 text-xs text-sparkle-text-secondary outline-none focus:border-[var(--accent-primary)]">
+                <option value="">All technologies</option>
+                {props.technologies.map(tag => <option key={tag} value={tag}>{tag}</option>)}
+            </select> : null}
+            <div className="ml-auto flex items-center gap-2">
                 <div className="inline-flex items-center">
                     <button type="button" aria-label="List view" aria-pressed={props.view === 'list'} onClick={() => props.onViewChange('list')}
                         className={`rounded p-1.5 ${props.view === 'list' ? 'bg-white/10 text-sparkle-text' : 'text-sparkle-text-muted hover:text-sparkle-text'}`}><List size={15} /></button>

@@ -65,7 +65,7 @@ export function OpenAIConnectionRows({ connection, onBackToProviders, showChatGp
                 open={apiKeyDialogOpen}
                 title="Connect OpenAI API"
                 titleIcon={<SettingsProviderIcon provider="openai" />}
-                description="Paste an API key. Zyra verifies it before saving."
+                description="Paste an API key for Zyra to verify before saving."
                 descriptionMode="info"
                 onClose={() => {
                     if (connectionAction === 'api-key') return

@@ -62,7 +62,7 @@ export function ProviderModelSettings() {
             <SettingsSection title="Automatic titles" searchSection="Chat defaults" headerAction={<SettingsButton variant="ghost" onClick={() => void loadModels(true)} disabled={modelsLoading}><RefreshCw size={12} className={modelsLoading ? 'animate-spin' : ''} />Refresh</SettingsButton>}>
                 <SettingsRow
                     title="Title refresh model"
-                    description="Used for later title refreshes. Initial titles come from the chat model."
+                    description="Choose the model for later title refreshes." info="Initial titles come from the chat model."
                     status={modelsError ? 'Catalog unavailable' : savedTitleUnavailable ? 'Saved model unavailable' : null}
                     statusTone={modelsError || savedTitleUnavailable ? 'warning' : 'muted'}
                     statusTitle={modelsError || undefined}

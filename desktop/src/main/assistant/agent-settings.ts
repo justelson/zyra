@@ -1,4 +1,5 @@
 import { applyUiPartEdits } from '../../shared/ui-parts'
+import { interfacePatch, readInterface } from './agent-interface'
 import { DEFAULT_DEVICE_SETTINGS } from '../../shared/preferences/default-settings'
 import { SHARED_DEVICE_PREFERENCE_KEYS, SURFACE_DEVICE_PREFERENCE_KEYS, OS_DEVICE_PREFERENCE_KEYS, SECRET_DEVICE_PREFERENCE_KEYS, DERIVED_DEVICE_PREFERENCE_KEYS, getDevicePreferenceOwnership, type DevicePreferenceSurface } from '../../shared/preferences/contracts'
 import { describeDevicePreferenceValue, sanitizeDevicePreferenceValue, type DevicePreferencesService } from '../setup/device-preferences-service'
@@ -6,14 +7,14 @@ import type { DeviceSecretsService } from '../setup/device-secrets-service'
 import type { AppOperationReceipts } from './app-operation-receipts'
 
 const MIRRORS = new Set(['assistantDefaultModel', 'assistantDefaultEffort', 'assistantDefaultRuntimeMode', 'assistantContextCompactionThresholdTokens'])
-const isUiOwned = (key: string) => key === 'assistantPromptPredictionEnabled' || key.endsWith('PromptDismissed')
+const isUiOwned = (key: string) => key === 'assistantPromptPredictionEnabled' || key === 'assistantChatGptVoiceEnabled' || key.endsWith('PromptDismissed')
 const defaults = DEFAULT_DEVICE_SETTINGS as Record<string, unknown>
 const allKeys = [...SHARED_DEVICE_PREFERENCE_KEYS, ...SURFACE_DEVICE_PREFERENCE_KEYS, ...OS_DEVICE_PREFERENCE_KEYS, ...SECRET_DEVICE_PREFERENCE_KEYS, ...DERIVED_DEVICE_PREFERENCE_KEYS]
 const groupFor = (key: string) => key.startsWith('appearance') || key === 'theme' || key === 'accentColor' || key === 'compactMode' || key.startsWith('accessibility') ? 'appearance'
     : key.startsWith('assistantBrowser') || key.startsWith('browser') ? 'browser'
     : key.startsWith('git') || key === 'commitAIProvider' ? 'git'
     : key.startsWith('file') ? 'files' : key.startsWith('terminal') || key === 'defaultShell' || key === 'packageRuntimePreference' ? 'terminal'
-    : /Memory|Compaction/.test(key) ? 'memory' : /Transcription/.test(key) ? 'voice'
+    : /Memory|Compaction/.test(key) ? 'memory' : /Transcription|ChatGptVoice/.test(key) ? 'voice'
     : /Model|Title/.test(key) ? 'models' : /projectsFolder|additionalFolders|projectIcon|explorerHome/.test(key) ? 'projects'
     : key === 'keyboardShortcuts' ? 'shortcuts' : key.startsWith('assistant') ? 'chats' : 'general'
 const routeFor = (group: string) => ({ appearance: '/settings/app/appearance', browser: '/settings/workspace/browser', git: '/settings/workspace/source-control', files: '/settings/workspace/files', terminal: '/settings/workspace/terminal', memory: '/settings/assistant/memory', voice: '/settings/assistant/voice', models: '/settings/providers/models', projects: '/settings/workspace/projects', shortcuts: '/settings/app/keyboard-shortcuts', chats: '/settings/assistant/defaults', general: '/settings/app/general' })[group]!
@@ -25,6 +26,12 @@ export type AgentSettingDescriptor = Record<string, unknown> & { id: string; are
     effect: string; requiresApproval: boolean; settingsRoute: string }
 
 export class AgentSettings {
+    async inspectInterface(params: Record<string, unknown>) {
+        const surface = params.surface === 'browser' ? 'browser' : 'desktop'
+        const snapshot = await this.preferences.get({ surface })
+        return { owner: 'device-preferences', revision: snapshot.revision, surface,
+            ...readInterface(snapshot.settings, record(params.input).themeId) }
+    }
     constructor(private readonly preferences: DevicePreferencesService, private readonly secrets: Pick<DeviceSecretsService, 'getHostedAiStatus'>) {}
     async inspect(params: Record<string, unknown>) {
         const surface: DevicePreferenceSurface = params.surface === 'browser' ? 'browser' : 'desktop'
@@ -64,6 +71,18 @@ export class AgentSettings {
         return keys
     }
     async preview(params: Record<string, unknown>, reset = false) {
+        if (params.area === 'interface') {
+            if (reset || params.keys !== undefined) throw Error('Use a specific interface patch. Choose a stock theme or {} for the stock row layout.')
+            const surface = params.surface === 'browser' ? 'browser' : 'desktop'
+            const snapshot = await this.preferences.get({ surface })
+            const patch = interfacePatch(snapshot.settings, params.patch)
+            const result = await this.previewValues({ surface, patch }, false)
+            if (snapshot.revision !== result.revision) throw Error('Settings revision conflict. Read the current interface and preview again.')
+            return result
+        }
+        return this.previewValues(params, reset)
+    }
+    private async previewValues(params: Record<string, unknown>, reset: boolean) {
         const keys = this.keys(params)
         const patch = record(params.patch)
         const current = await this.inspect({ ...params, keys, area: undefined, query: undefined })

@@ -72,6 +72,7 @@ export type BrowserViewEnsureInput = {
 export type BrowserViewSlotInput = {
     tabId: string
     revision: number
+    fullscreen?: boolean
     bounds: BrowserViewBounds | null
     contentSize: { width: number; height: number } | null
     active: boolean
@@ -99,6 +100,7 @@ export type BrowserViewCommand =
     | { tabId: string; type: 'set-muted'; muted: boolean }
     | { tabId: string; type: 'find-page'; token: string; query: string; direction?: 'next' | 'previous' }
     | { tabId: string; type: 'stop-find' }
+    | { tabId: string; type: 'exit-player-fullscreen' }
     | { tabId: string; type: 'new-tab' }
     | { tabId: string; type: 'stop' }
     | { tabId: string; type: 'focus' }

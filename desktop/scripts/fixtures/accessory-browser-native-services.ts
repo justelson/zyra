@@ -9,6 +9,12 @@ export function getGlobalBrowserSession(): Session {
     return globalSession
 }
 
+export function getNamedBrowserSession(id: string): Session {
+    return session.fromPartition('persist:zyra-profile-test-' + id)
+}
+
+export const profileSession = getGlobalBrowserSession
+
 export function createIncognitoBrowserSession(): Session {
     return session.fromPartition(`zyra-accessory-native-private-${randomUUID()}`, { cache: false })
 }

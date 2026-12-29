@@ -33,6 +33,7 @@ export interface GitStatusEntryStats {
 
 export interface ProjectGitOverview {
     path: string
+    branch?: string
     isGitRepo: boolean
     changedCount: number
     unpushedCount: number

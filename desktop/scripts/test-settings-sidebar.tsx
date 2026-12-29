@@ -5,14 +5,15 @@ import { MemoryRouter } from 'react-router-dom'
 import { SettingsSidebarNavigation } from '../src/renderer/src/pages/settings/SettingsSidebarNavigation'
 import { SETTINGS_DESTINATIONS, SETTINGS_NAVIGATION_ITEMS, findSettingsDestinationById, findSettingsNavigationItem, getSettingsCategoryDestinations, getSettingsCategoryEntry } from '../src/renderer/src/pages/settings/settings-navigation'
 
-const render = (route: string, hidden = false) => renderToStaticMarkup(
-    <MemoryRouter initialEntries={[route]}><SettingsSidebarNavigation hidden={hidden} preloadRoute={() => { throw Error('Rendering must not preload page modules') }} /></MemoryRouter>
+const render = (route: string, hidden = false, pluginsEnabled = true) => renderToStaticMarkup(
+    <MemoryRouter initialEntries={[route]}><SettingsSidebarNavigation pluginsEnabled={pluginsEnabled} hidden={hidden} preloadRoute={() => { throw Error('Rendering must not preload page modules') }} /></MemoryRouter>
 )
 const anchors = (html: string) => html.match(/<a\b[^>]*>/g) || []
 const appSource = readFileSync(new URL('../src/renderer/src/App.tsx', import.meta.url), 'utf8')
 assert.deepEqual(SETTINGS_NAVIGATION_ITEMS.map(item => item.id), ['app', 'assistant', 'workspace', 'account', 'data'])
 assert.deepEqual(getSettingsCategoryDestinations('assistant').map(item => item.id), ['assistant', 'archived', 'providers', 'plugins', 'skills', 'voice', 'memory'])
 assert.notEqual(findSettingsDestinationById('plugins')?.icon, findSettingsDestinationById('skills')?.icon, 'Plugins and Skills need distinct navigation icons')
+assert.doesNotMatch(render('/settings/assistant', false, false), /href="\/settings\/assistant\/plugins"/, 'Plugins are hidden until enabled')
 assert.ok(render('/settings/assistant/plugins').includes('aria-current="page"'), 'Plugins is reachable as an Assistant settings page')
 assert.deepEqual(getSettingsCategoryDestinations('account').map(item => item.id), ['connections'])
 assert.deepEqual(getSettingsCategoryDestinations('workspace').map(item => item.id), ['projects', 'files-editor', 'terminal-runtime', 'source-control', 'browser-control'])

@@ -16,7 +16,7 @@ import { resolveAgentThreadOwner } from '../../shared/assistant/thread-owner'
 import { buildUsageSummary, mergeUsageSummaries, usageWindow, type UsageSummaryInput } from '../../shared/assistant/usage-summary'
 import { isAssistantSessionProjectLocked } from '../../shared/assistant/session-project'
 import { validateAssistantSessionConfiguration } from '../../shared/assistant/session-configuration'
-import { isAssistantModelCatalogRefreshDue } from './model-catalog-refresh-policy'
+import { isAssistantModelCatalogRefreshDue, mergeAttachedModel } from './model-catalog-refresh-policy'
 import { withCanonicalAssistantHistoryAvailability } from './canonical-history-availability'
 import { MobileVoicePresence, clearRestoredMobileVoice } from './mobile-voice-presence'
 import { settleActivityAtTurnEnd } from '../../shared/assistant/activity-settlement'
@@ -140,6 +140,7 @@ import { CanonicalVoiceTranscriptCommitter } from './voice/canonical-voice-trans
 import { CanonicalTypedVoiceResponseCommitter } from './voice/canonical-typed-voice-response-committer'
 import { ChatGptRealtimeForegroundAdapter } from './voice/codex-realtime-foreground-adapter'
 import { probeDirectChatGptRealtimeCapabilitiesAsync } from './voice/codex-realtime-capability-probe'
+import { chatGptVoiceAccess } from './voice/chatgpt-voice-access'
 import {
     boundedVoiceTaskResult,
     buildVoiceStrongInspectionPrompt,
@@ -246,7 +247,7 @@ function areAssistantModelListsEqual(left: readonly AssistantModelInfo[], right:
             && candidate.description === model.description
             && candidate.reasoningStatus === model.reasoningStatus
             && candidate.contextWindow === model.contextWindow
-            && (candidate.serviceTiers || []).join('|') === (model.serviceTiers || []).join('|')
+            && candidate.serviceTiers?.join('|') === model.serviceTiers?.join('|')
             && (candidate.supportedEfforts || []).join('|') === (model.supportedEfforts || []).join('|')
             && (candidate.inputModes || []).join('|') === (model.inputModes || []).join('|')
     })
@@ -379,6 +380,7 @@ export class AssistantService {
     private modelCatalogLastAttemptAt = 0
     private modelCatalogLastRefreshFailed = false
     private modelCatalogTimer: ReturnType<typeof setInterval> | null = null
+    private usageWarmupTimer?: ReturnType<typeof setTimeout>
     private modelCatalogRefreshPromise: Promise<{ success: true; models: AssistantModelInfo[] } | { success: false; error: string }> | null = null
     private readonly accountService = new ZyraAccountService()
     private readonly realtimeVoiceRuntime = new ChatGptRealtimeVoiceRuntime()
@@ -834,6 +836,7 @@ export class AssistantService {
 
     async startMobileRealtimeVoice(canonicalChatId: string,
         input: { sdp: string; voice?: AssistantStartRealtimeVoiceInput['voice']; deviceName?: string }, owner: number, signal: AbortSignal) {
+        signal = chatGptVoiceAccess.requireSignal(signal)
         await this.ensureReady()
         signal.throwIfAborted()
         const find = () => this.state.snapshot.sessions.flatMap(session => session.threads.map(thread => ({ session, thread })))
@@ -1290,6 +1293,7 @@ export class AssistantService {
         }
 
         const voicePreparation = options?.voicePreparation || null
+        if (voicePreparation) chatGptVoiceAccess.requireSignal()
         const preparationGeneration = voicePreparation
             ? ++this.voicePrimaryPreparationGeneration
             : null
@@ -2139,6 +2143,7 @@ export class AssistantService {
     }
 
     async startRealtimeVoice(input: AssistantStartRealtimeVoiceInput, senderId: number) {
+        const grant = chatGptVoiceAccess.requireSignal()
         if (!Number.isSafeInteger(senderId)) throw new Error('Voice owner identity is invalid.')
         const fixtureSessionId = input.conversationId
             ? findThreadRecord(this.state.snapshot, input.conversationId)?.session.id
@@ -2174,7 +2179,7 @@ export class AssistantService {
             this.realtimeVoiceOwnerId = senderId
             this.voiceTransitioningThreadIds.add(transitionKey)
             try {
-                return await this.startCanonicalRealtimeVoice(input, senderId, pending.abortController.signal)
+                return await this.startCanonicalRealtimeVoice(input, senderId, AbortSignal.any([grant, pending.abortController.signal]))
             } catch (error) {
                 if (!this.voiceFailureCaptured) {
                     this.voiceFailureCaptured = true
@@ -2193,7 +2198,9 @@ export class AssistantService {
         this.realtimeVoiceOwnerId = senderId
         try {
             await mkdir(REALTIME_VOICE_LAB_CWD, { recursive: true })
+            grant.throwIfAborted()
             const result = await this.realtimeVoiceRuntime.start({
+                signal: grant,
                 cwd: REALTIME_VOICE_LAB_CWD,
                 sdp: input.sdp,
                 instructions: input.instructions,
@@ -2212,6 +2219,7 @@ export class AssistantService {
     }
 
     async sendRealtimeVoiceMessage(input: AssistantSendRealtimeVoiceMessageInput, senderId: number, options?: { desktopAttachments: true }) {
+        chatGptVoiceAccess.requireSignal()
         if (!Number.isSafeInteger(senderId)) throw new Error('Voice owner identity is invalid.')
         if (this.realtimeVoiceOwnerId !== senderId) {
             throw new Error('Only the Zyra window running Voice can send to this session.')
@@ -2417,6 +2425,7 @@ export class AssistantService {
     }
 
     async ingestRealtimeVoiceEvent(input: AssistantIngestRealtimeVoiceEventInput, senderId: number) {
+        chatGptVoiceAccess.requireSignal()
         if (!Number.isSafeInteger(senderId)) throw new Error('Voice owner identity is invalid.')
         if (this.realtimeVoiceOwnerId !== senderId || !this.activeCanonicalVoice) {
             throw new Error('This Zyra window does not own the canonical Voice session.')
@@ -2435,6 +2444,11 @@ export class AssistantService {
         }
         this.requireCanonicalRealtimeAdapter().ingestWebRtcEvent(input.adapterSessionId, input.payload)
         return { success: true as const }
+    }
+
+    async revokeChatGptVoice() {
+        this.invalidateVoicePrimaryWorkerPreparation()
+        if (this.realtimeVoiceOwnerId !== null) await this.stopRealtimeVoice(this.realtimeVoiceOwnerId)
     }
 
     async stopRealtimeVoice(senderId: number) {
@@ -2480,6 +2494,7 @@ export class AssistantService {
         if (this.disposePromise) return this.disposePromise
         this.disposeRequested = true
         if (this.modelCatalogTimer) clearInterval(this.modelCatalogTimer)
+        if (this.usageWarmupTimer) clearTimeout(this.usageWarmupTimer)
         this.modelCatalogTimer = null
         this.externalEventSubscribers.clear()
         this.externalRealtimeVoiceSubscribers.clear()
@@ -2543,7 +2558,7 @@ export class AssistantService {
             log.warn('[Assistant] Active canonical runtime recovery failed', error)
         })
         await this.initializeCanonicalVoiceController()
-        void this.ensureCanonicalVoiceSetup().catch((error) => {
+        if (chatGptVoiceAccess.enabled) void this.ensureCanonicalVoiceSetup().catch((error) => {
             log.warn('[AssistantVoice] Background capability setup failed', error)
         })
         const persistedFleets = await this.persistence.readFleets(
@@ -2562,6 +2577,15 @@ export class AssistantService {
                 if (!this.disposeRequested && isAssistantModelCatalogRefreshDue(this.modelCatalogLastAttemptAt, Date.now(), this.modelCatalogLastRefreshFailed)) void this.listModels(false).catch(error => log.warn('[Assistant] Model catalog refresh failed', error))
             }, 60_000)
             this.modelCatalogTimer.unref()
+            this.usageWarmupTimer = setTimeout(() => {
+                if (this.disposeRequested) return
+                void import('./usage/harness-client').then(({warmHarnessUsage}) => {
+                    if (!this.disposeRequested) return warmHarnessUsage(() => Promise.all([
+                        this.persistence.readUsageOwners(), this.persistence.readUsageProjectPaths()
+                    ]))
+                }).catch(() => { /* Opening Usage can retry a failed background check. */ })
+            }, 30_000)
+            this.usageWarmupTimer.unref()
         }
     }
 
@@ -2655,6 +2679,7 @@ export class AssistantService {
     }
 
     private async ensureCanonicalVoiceSetup(): Promise<void> {
+        const grant = chatGptVoiceAccess.requireSignal()
         if (this.disposeRequested) throw new Error('Assistant Voice is disposing.')
         if (this.canonicalVoiceSetupPromise) return this.canonicalVoiceSetupPromise
         this.canonicalVoiceSetupPromise = (async () => {
@@ -2662,6 +2687,7 @@ export class AssistantService {
                 transcriptIdentityBridge: true,
                 ownerScopedClientCommands: true
             })
+            grant.throwIfAborted()
             if (this.disposeRequested) throw new Error('Assistant Voice is disposing.')
             const adapter = new ChatGptRealtimeForegroundAdapter(this.realtimeVoiceRuntime, probe.evidence)
             const sessions = new CanonicalVoiceSessionController(
@@ -4402,7 +4428,7 @@ export class AssistantService {
                 const models = this.state.snapshot.knownModels.slice()
                 const index = models.findIndex(model => model.id === modelInfo.id)
                 if (index < 0) models.push(modelInfo)
-                else models[index] = modelInfo
+                else models[index] = mergeAttachedModel(models[index], modelInfo)
                 if (!areAssistantModelListsEqual(this.state.snapshot.knownModels, models)) {
                     this.appendEvent('models.updated', event.createdAt, { models })
                 }

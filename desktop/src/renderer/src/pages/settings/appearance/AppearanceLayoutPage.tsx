@@ -1,5 +1,6 @@
 import { DEFAULT_APPEARANCE_ANIMATION_SCALE, type AppearanceAnimationSpeed } from '@/lib/settings'
-import { ChatWallpaperSettings } from './ChatWallpaperSettings'
+import { createSettingsRowTargetId } from '../settings-search'
+import { SettingsPageLink } from '../SettingsPageTabs'
 import type { AppearanceSettingsController } from './useAppearanceSettingsController'
 import { SettingResetButton, SettingsRow, SettingsSection, SettingsSegmented, SettingsSlider, SettingsSwitch } from '../settings-layout'
 
@@ -8,7 +9,12 @@ export function AppearanceLayoutPage({ controller }: { controller: AppearanceSet
 
     return (
         <>
-            <SettingsSection title="Preferences">
+            <SettingsSection title="Personalize">
+                <SettingsPageLink to="/settings/app/appearance/layout/wallpaper" title="Chat wallpaper"
+                    description={settings.appearanceChatWallpaper?.asset ? 'Adjust the image, position and opacity.' : 'Use a local image behind your messages.'} />
+                <SettingsPageLink to="/settings/app/appearance/layout/interface" title="Interface details" description="Arrange chat rows and adjust colors and corners." />
+            </SettingsSection>
+            <SettingsSection title="Spacing and motion" searchSection="Preferences">
                 <SettingsRow
                     title="Interface density"
                     description="Choose comfortable spacing or fit more information on screen."
@@ -30,8 +36,8 @@ export function AppearanceLayoutPage({ controller }: { controller: AppearanceSet
                     control={<SettingsSwitch checked={settings.accessibilityReduceMotion} onCheckedChange={controller.setReduceMotion} label="Reduce motion" />}
                 />
                 <SettingsRow
-                    title="Motion feel"
-                    description="Choose a default feel for every transition and animation. Reduce motion still overrides it."
+                    title="Motion feel" searchTargetId={createSettingsRowTargetId('Preferences', 'Animation speed')}
+                    description="Adjust animation speed when motion is enabled."
                     control={(
                         <SettingsSegmented
                             value={settings.appearanceAnimationSpeed}
@@ -58,12 +64,10 @@ export function AppearanceLayoutPage({ controller }: { controller: AppearanceSet
                 ) : null}
             </SettingsSection>
 
-            <ChatWallpaperSettings />
-            <SettingsSection title="Interface">
-                <SettingsRow title="Interface inspector" description="Find a named part or select it on screen." control={<button type="button" onClick={() => window.dispatchEvent(new Event('zyra:inspect-ui'))}>Inspect parts</button>} />
+            <SettingsSection title="Sidebar" searchSection="Interface">
                 <SettingsRow
                     title="Chat rail"
-                    description="Keep the conversation sidebar collapsed across restarts on this surface."
+                    description="Start with the chat sidebar hidden."
                     control={<SettingsSwitch checked={settings.sidebarCollapsed} onCheckedChange={controller.setSidebarCollapsed} label="Collapse chat rail" />}
                 />
                 {settings.sidebarCollapsed ? (<SettingsRow
@@ -74,7 +78,7 @@ export function AppearanceLayoutPage({ controller }: { controller: AppearanceSet
                 <SettingsRow
                     title="Agent Inbox sidebar"
                     description="Keep chats in creation order with compact completed rows."
-                    info="Active work uses expanded cards; turn this off to return to the standard chat list."
+                    info="Active chats use cards. Turn this off for the standard list."
                     control={<SettingsSwitch checked={settings.assistantAgentInboxSidebarEnabled} onCheckedChange={controller.setAgentInboxSidebarEnabled} label="Use Agent Inbox sidebar" />}
                 />
             </SettingsSection>

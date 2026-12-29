@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Copy, ExternalLink } from 'lucide-react'
 import { BROWSER_CLIENT_HOST_ORIGIN } from '@shared/browser-assistant-bridge'
 import { isElectronRendererRuntime } from '@/lib/browser-file-url'
+import { ComputerUseSettings } from './ComputerUseSettings'
 import { ChromeBrowserConnectionSettings } from './ChromeBrowserConnectionSettings'
 import { MobileConnectionSettings } from './MobileConnectionSettings'
 import { SettingsPageTabs } from './SettingsPageTabs'
@@ -27,7 +28,10 @@ export default function ConnectionsSettings({ view = 'device' }: { view?: Connec
 
     return (
         <SettingsPageContainer title="Devices" navigation={<SettingsPageTabs family="devices" />}>
-            {view === 'device' ? <ThisDeviceSettings desktopHost={desktopHost} /> : null}
+            {view === 'device' ? <>
+                <ThisDeviceSettings desktopHost={desktopHost} />
+                {desktopHost ? <ComputerUseSettings /> : null}
+            </> : null}
             {view === 'chrome' ? (
                 <div data-settings-search-target={createSettingsRowTargetId('Chrome browser', 'Zyra Browser extension')} tabIndex={-1}>
                     {desktopHost

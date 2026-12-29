@@ -18,7 +18,7 @@ export function AssistantWorkStatus({ label, startedAt }: { label: string; start
         return () => window.clearInterval(timer)
     }, [start])
     const elapsed = Number.isFinite(start) ? elapsedTime(Math.max(0, Math.floor((Date.now() - start) / 1000))) : null
-    return <div className="pointer-events-none mx-auto mb-2 flex w-full max-w-[760px] justify-end" data-assistant-work-status
+    return <div className="pointer-events-none mx-auto mb-2 flex w-full max-w-[760px] justify-center" data-assistant-work-status
         style={{ paddingBottom: 'max(var(--work-inactivity, 0px), calc(var(--assistant-attention-shelf-offset, 0px) + var(--work-attention, 0px)))' }}>
         <div className="inline-flex max-w-full items-center gap-2 rounded-full border border-[var(--surface-divider)] bg-[var(--surface-floating)] px-3 py-1.5 text-[12px] leading-4 shadow-sm">
             <LoaderCircle className="shrink-0 text-[var(--accent-primary)] motion-safe:animate-spin" size={14} aria-hidden="true" />

@@ -98,7 +98,7 @@ export async function handleGetUserHomePath() {
 export async function handleScanProjects(
     _event: Electron.IpcMainInvokeEvent,
     folderPath: string,
-    options?: { forceRefresh?: boolean }
+    options?: import('../../../shared/contracts/devscope-project-contracts').DevScopeScanOptions
 ): Promise<ScanProjectsResult> {
     log.info('IPC: scanProjects', folderPath)
     const result = await devscopeCore.projects.scanProjects(folderPath, options)

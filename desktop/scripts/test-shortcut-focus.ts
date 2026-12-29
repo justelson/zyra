@@ -9,15 +9,15 @@ import { subscribeAssistantComposerFocus } from '../src/renderer/src/pages/assis
 // Execute the actual native guest input callback without booting Desktop,
 // opening a page, reading a user profile, or attaching control services.
 const noop = () => {}
-mock.module('electron', () => ({ BaseWindow: class {}, BrowserWindow: class {}, WebContentsView: class {}, dialog: {}, nativeImage: {} }))
+mock.module('electron', () => ({ BaseWindow: class {}, BrowserWindow: class {}, WebContentsView: class {}, dialog: {}, nativeImage: {}, Menu: {}, clipboard: {} }))
 mock.module('electron-log', () => ({ default: { info: noop, debug: noop, warn: noop, error: noop } }))
 mock.module('../src/main/ipc/trusted-ipc', () => ({ assertTrustedIpcEvent: noop, ipcMain: { handle: noop, on: noop } }))
 mock.module('../src/main/agent-control', () => ({ bindTrustedBrowserTarget: noop, transferTrustedBrowserTargetOwner: noop }))
 mock.module('../src/main/browser-threat-protection-service', () => ({ getBrowserThreatProtectionService: () => null }))
 mock.module('../src/main/browser-extension-manager', () => ({ getBrowserExtensionManager: () => null }))
 mock.module('../src/main/browser-web-store-install', () => ({ BrowserWebStoreInstall: class {} }))
-mock.module('../src/main/ipc/handlers/browser-preview-handlers', () => ({ createIncognitoBrowserSession: noop, disposeIncognitoBrowserSession: noop, getGlobalBrowserSession: noop, isSafeBrowserNavigationUrl: () => true, registerBrowserPermissionTarget: noop, scheduleGlobalBrowserProfileFlush: noop, transferBrowserPermissionTargetOwner: noop }))
-mock.module('../src/main/ipc/handlers/browser-preview-developer-handlers', () => ({ assertBrowserPreviewDeveloperTransferable: noop, transferBrowserPreviewDeveloperOwner: noop }))
+mock.module('../src/main/ipc/handlers/browser-preview-handlers', () => ({ createIncognitoBrowserSession: noop, disposeIncognitoBrowserSession: noop, getGlobalBrowserSession: noop, getNamedBrowserSession: noop, profileSession: noop, isSafeBrowserNavigationUrl: () => true, registerBrowserPermissionTarget: noop, scheduleGlobalBrowserProfileFlush: noop, transferBrowserPermissionTargetOwner: noop, recordGlobalBrowserHistory: noop }))
+mock.module('../src/main/ipc/handlers/browser-preview-developer-handlers', () => ({ assertBrowserPreviewDeveloperTransferable: noop, transferBrowserPreviewDeveloperOwner: noop, inheritBrowserPreviewPresentation: noop, openBrowserPreviewDevTools: noop }))
 mock.module('../src/main/browser-local-file-service', () => ({ authorizeBrowserLocalAddress: noop, chooseBrowserLocalFile: noop, getBrowserLocalFilePresentation: noop, isAuthorizedBrowserLocalFileUrl: () => false, revokeBrowserLocalFilesForTab: noop }))
 const { BrowserViewManager } = await import('../src/main/browser-view-manager')
 const { registerKeybindingRecording } = await import('../src/main/keybindings')
@@ -99,6 +99,50 @@ const press = (key: string, extra = {}) => {
     assert.equal(full,false)
     const resolve = lifecycle.resolveSender
     lifecycle.resolveSender = () => ({window:shell})
+    full = true
+    enter()
+    video.emit('before-input-event', { preventDefault: noop }, { type: 'keyDown', key: 'Escape', isAutoRepeat: true })
+    assert.ok(html && full, 'holding Escape does not unwind a second fullscreen mode')
+    await lifecycle.command({}, {type:'exit-player-fullscreen', tabId: record.tabId})
+    assert.ok(!record.fullscreen && !html && full, 'Escape in browser chrome leaves just the player over F11')
+    video.emit('before-input-event', { preventDefault: noop }, { type: 'keyDown', key: 'Escape' })
+    assert.deepEqual(deliveries.at(-1), {sourceGuestWebContentsId: video.id, action:{type:'exit-fullscreen'}}, 'Escape in a guest routes to the browser that owns F11')
+    shell.setFullScreen(false)
+    // An occluded renderer does not have to paint a frame after YouTube exits.
+    // Supply both layouts, then send no new slot until after the native exit.
+    const normal = {x:0,y:74,width:1201,height:728}
+    const expanded = {x:0,y:0,width:1536,height:864}
+    let actual = normal
+    Object.assign(record.view, {setVisible:noop, getBounds:()=>actual, setBounds:(bounds: typeof normal)=>{ actual = bounds }})
+    Object.assign(shell, {
+        contentView: {children:[record.view]},
+        getContentBounds: () => full ? expanded : {width:1201,height:802}
+    })
+    const report = (revision: number, fullscreen: boolean, bounds: typeof normal) => lifecycle.reportSlot(
+        {sender:shell.webContents}, {tabId:record.tabId,active:true,visible:true,fullscreen,bounds,revision}
+    )
+    report(1,false,normal)
+    enter()
+    shell.emit('enter-full-screen')
+    report(2,true,expanded)
+    assert.deepEqual(actual,expanded)
+    html = false
+    video.emit('leave-html-full-screen')
+    assert.deepEqual(actual,normal,'native player exit uncovers tabs and address before a renderer frame')
+    report(3,true,expanded)
+    assert.deepEqual(actual,normal,'delayed fullscreen slot cannot hide the toolbar again')
+    const moved = {...normal,y:92,height:710}
+    report(4,false,moved)
+    assert.deepEqual(actual,moved,'normal layout updates resume immediately')
+    full = true
+    shell.emit('enter-full-screen')
+    report(5,true,expanded)
+    enter()
+    html = false
+    video.emit('leave-html-full-screen')
+    assert.deepEqual(actual,expanded,'an explicit F11 session keeps its full window beneath the player')
+    shell.setFullScreen(false)
+    assert.deepEqual(actual,moved,'F11 exit also restores the latest normal layout before the next frame')
     for (const value of [true,false]) {
         const result = await lifecycle.command({}, {type:'set-muted',tabId:record.tabId,muted:value})
         assert.equal(result.state.muted,value)
@@ -113,6 +157,70 @@ const press = (key: string, extra = {}) => {
     assert.equal(cleared,true)
     lifecycle.resolveSender = resolve
     lifecycle.records.delete(record.tabId)
+}
+// Popups lay out their own native view. On Windows the event can arrive
+// before the getter changes, and there may be no second resize afterwards.
+{
+    const { BrowserPopupManager } = await import('../src/main/browser-popup-manager')
+    const popupManager = new BrowserPopupManager({} as never)
+    let full = false
+    let html = false
+    let top = -1
+    let reported: boolean | undefined
+    let sessionMode: string | undefined
+    let persistent = false
+    const shell = Object.assign(new EventEmitter(), owner, {
+        webContents: Object.assign(new EventEmitter(), owner.webContents, {
+            send: (_channel: string, state: { fullscreen: boolean, sessionMode: string }) => {
+                reported = state.fullscreen
+                sessionMode = state.sessionMode
+            }
+        }),
+        getContentBounds: () => ({ width: 1100, height: 760 }),
+        setTitle: noop,
+        isFullScreen: () => full,
+        setFullScreen(value: boolean) {
+            if (value !== full) shell.emit(value ? 'enter-full-screen' : 'leave-full-screen')
+            full = value
+        }
+    })
+    const video = Object.assign(new EventEmitter(), {
+        id: 104, isDestroyed: () => false, getURL: () => 'about:blank', getTitle: () => 'Video',
+        session: { isPersistent: () => persistent },
+        isLoading: () => false, isCurrentlyAudible: () => false,
+        navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+        executeJavaScript: async (script: string) => {
+            if (html && script.includes('exitFullscreen')) {
+                html = false
+                video.emit('leave-html-full-screen')
+            }
+        }
+    })
+    const popup = {
+        ownerWindow: owner, shellWindow: shell, pageContents: video, windowBeforePlayer: null, fullscreen: false,
+        pageView: { setBounds: (bounds: { y: number }) => { top = bounds.y } }
+    }
+    ;(popupManager as any).configurePopupLifecycle(popup, page)
+    const enter = () => { html = true; video.emit('enter-html-full-screen') }
+    const escape = () => video.emit('before-input-event', { preventDefault: noop }, { type: 'keyDown', key: 'Escape' })
+    enter()
+    assert.ok(full && top === 0 && reported, 'popup player covers the chrome')
+    assert.equal(sessionMode, 'incognito', 'temporary sessions stay marked Incognito')
+    html = false
+    video.emit('leave-html-full-screen')
+    assert.ok(!full && top > 0 && !reported, 'leaving the popup player restores the toolbar')
+    persistent = true
+    shell.setFullScreen(true)
+    assert.equal(sessionMode, 'normal', 'saved profiles are identified as persistent')
+    enter()
+    escape()
+    assert.ok(full && !html && top === 0 && reported, 'popup preserves preexisting F11')
+    escape()
+    assert.ok(!full && top > 0 && !reported, 'second Escape restores the popup')
+    ownerFocused = false
+    enter()
+    ownerFocused = true
+    assert.ok(!full && !html && top > 0, 'background popup cannot activate fullscreen')
 }
 assert.equal(press('t'), true)
 assert.equal(keyboardOwner, 'host', 'Ctrl/Cmd+T from a focused guest must hand native keyboard ownership back to app chrome')

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ChevronDown, Copy, LayoutGrid, Search, PanelLeft, PanelLeftClose, PanelLeftOpen, PanelTop, Plus, X } from 'lucide-react'
+import { ChevronDown, Copy, LayoutGrid, Search, PanelLeft, PanelLeftClose, PanelLeftOpen, PanelTop, Plus, UsersRound, X } from 'lucide-react'
 import { AnchoredNativeOverlay } from '@/components/ui/AnchoredNativeOverlay'
 import { AnchoredMenuPopover } from '@/components/ui/AnchoredMenuPopover'
 import { FileActionsMenu } from '@/components/ui/FileActionsMenu'
@@ -15,18 +15,21 @@ import './browser-tab-rail.css'
 type MenuProps = {
     vertical: boolean
     incognito: boolean
+    profileName?: string
+    chooseProfile?: () => void
     changeLayout: (vertical: boolean) => void
     create: () => void
     duplicate?: () => void
     close: () => void
 }
 
-export function BrowserTitleMenu({ vertical, incognito, changeLayout, create, duplicate, close }: MenuProps) {
+export function BrowserTitleMenu({ vertical, incognito, profileName, chooseProfile, changeLayout, create, duplicate, close }: MenuProps) {
     return <FileActionsMenu title="Browser menu" density="compact" menuWidth={198} preferredDirection="down"
         buttonClassName="!w-auto gap-1.5 px-1.5 text-[12px] !text-sparkle-text-secondary hover:!text-sparkle-text"
-        triggerIcon={<><strong className="font-semibold text-sparkle-text">Zyra</strong><span className="text-sparkle-text-muted">/</span>{incognito ? 'Incognito Browser' : 'Browser'}<ChevronDown size={12} /></>}
+        triggerIcon={<><strong className="font-semibold text-sparkle-text">Zyra</strong><span className="text-sparkle-text-muted">/</span><span className="max-w-[110px] truncate" title={profileName}>{incognito ? 'Incognito Browser' : profileName || 'Browser'}</span><ChevronDown size={12} /></>}
         items={[
-            { id: 'vertical', icon: <PanelLeft size={14} />, label: 'Vertical tabs', checked: vertical, onSelect: () => changeLayout(true) },
+            ...(chooseProfile ? [{ id: 'profiles', icon: <UsersRound size={14} />, label: 'Choose profile', onSelect: chooseProfile }] : []),
+            { id: 'vertical', separatorBefore: !!chooseProfile, icon: <PanelLeft size={14} />, label: 'Vertical tabs', checked: vertical, onSelect: () => changeLayout(true) },
             { id: 'horizontal', icon: <PanelTop size={14} />, label: 'Horizontal tabs', checked: !vertical, onSelect: () => changeLayout(false) },
             { id: 'new', icon: <Plus size={14} />, label: 'New tab', separatorBefore: true, onSelect: create },
             ...(duplicate ? [{ id: 'duplicate', icon: <Copy size={14} />, label: 'Duplicate tab', onSelect: duplicate }] : []),
@@ -39,7 +42,8 @@ const pinKey = 'zyra:browser:vertical-tabs-pinned'
 const HOVER_OPEN_MS = 120
 const HOVER_HOLD_MS = 310
 
-export function BrowserTabRail({ menu, tabs, activeId, groups, setGroups, dragging, renderStrip, getClosedTabs, choose, history, openSite, closeTab, toggleMute }: {
+export function BrowserTabRail({ profileId, menu, tabs, activeId, groups, setGroups, dragging, renderStrip, getClosedTabs, choose, history, openSite, closeTab, toggleMute }: {
+    profileId?: string
     closeTab: (id: string) => void
     toggleMute: (id: string, muted: boolean) => void
     history: DevScopeBrowserHistoryEntry[] | null
@@ -58,7 +62,7 @@ export function BrowserTabRail({ menu, tabs, activeId, groups, setGroups, draggi
     const [resizing, setResizing] = useState(false)
     const [peek, setPeek] = useState<'closed' | 'open' | 'closing'>('closed')
     const [panel, setPanel] = useState<'search' | 'groups' | 'overflow' | ShortcutPanel | null>(null)
-    const shortcuts = useBrowserShortcuts(history)
+    const shortcuts = useBrowserShortcuts(history, profileId)
     const shortcutAnchor = useRef<HTMLElement>(null)
     const sorting = useRef(false)
     const showShortcut = (next: ShortcutPanel, anchor: HTMLElement) => {

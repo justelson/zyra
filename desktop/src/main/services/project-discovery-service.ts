@@ -1,5 +1,7 @@
 import { access, readdir, readFile, stat } from 'fs/promises'
-import { dirname, join } from 'path'
+import { basename, dirname, join } from 'path'
+import { isSystemProjectPath } from '../../shared/devscope-paths'
+import type { DevScopeScanOptions } from '../../shared/contracts/devscope-project-contracts'
 import log from 'electron-log'
 import {
     detectFrameworksFromPackageJson,
@@ -46,6 +48,7 @@ export type ScanProjectsSuccess = {
     files: ScannedFile[]
     cached?: boolean
     cachedAt?: number
+    unavailable?: string[]
 }
 
 export type ScanProjectsError = {
@@ -54,9 +57,6 @@ export type ScanProjectsError = {
 }
 
 export type ScanProjectsResult = ScanProjectsSuccess | ScanProjectsError
-type ScanProjectsOptions = {
-    forceRefresh?: boolean
-}
 
 type IndexAllFoldersOptions = {
     forceRefresh?: boolean
@@ -80,7 +80,7 @@ const indexAllFoldersCache = new Map<string, { timestamp: number; value: IndexAl
 const indexAllFoldersInFlight = new Map<string, Promise<IndexAllFoldersResult>>()
 
 function normalizeScanPathKey(folderPath: string): string {
-    return folderPath.replace(/\\/g, '/').toLowerCase()
+    return process.platform === 'win32' ? folderPath.replace(/\\/g, '/').toLowerCase() : folderPath
 }
 
 function normalizeIndexFolders(folders: string[]): string[] {
@@ -149,15 +149,46 @@ export function invalidateScanProjectsCache(folderPath: string, options?: { incl
     indexAllFoldersInFlight.clear()
 }
 
-async function scanProjectsUncached(folderPath: string): Promise<ScanProjectsResult> {
+async function projectInFolder(path: string, entries: string[]): Promise<ScannedProject | null> {
+    const names = new Set(entries)
+    const markers = PROJECT_MARKERS.filter(marker => marker.startsWith('*')
+        ? entries.some(entry => entry.endsWith(marker.slice(1)))
+        : names.has(marker))
+    if (names.has('.git') && !markers.includes('.git')) markers.unshift('.git')
+    if (!markers.length) return null
+    const typeInfo = detectProjectTypeFromMarkers(markers)
+    let frameworkInfo: FrameworkDefinition[] = []
+    let pkg = null
+    if (typeInfo?.id === 'node' && names.has('package.json')) {
+        try {
+            pkg = JSON.parse(await readFile(join(path, 'package.json'), 'utf-8'))
+            frameworkInfo = detectFrameworksFromPackageJson(pkg, entries)
+        } catch (error) {
+            log.warn(`Could not parse package.json in ${path}`, error)
+        }
+    }
+    const [stats, projectIconPath] = await Promise.all([stat(path), resolveProjectIconPath(path, entries, pkg)])
+    return {
+        path, name: basename(path) || path, type: typeInfo?.id || 'unknown', typeInfo, markers, projectIconPath,
+        frameworks: frameworkInfo.map(framework => framework.id), frameworkInfo, lastModified: stats.mtimeMs, isProject: true
+    }
+}
+
+async function scanProjectsUncached(folderPath: string, mode?: DevScopeScanOptions['mode']): Promise<ScanProjectsResult> {
     await access(folderPath)
     const entries = await readdir(folderPath, { withFileTypes: true })
     const projects: ScannedProject[] = []
     const folders: ScannedFolder[] = []
     const files: ScannedFile[] = []
+    const unavailable: string[] = []
+    if (mode) {
+        const root = await projectInFolder(folderPath, entries.map(entry => entry.name))
+        if (root || mode === 'project') return { success: true, projects: root ? [root] : [], folders, files }
+    }
 
     for (const entry of entries) {
         if (entry.isFile()) {
+            if (mode) continue
             const isHidden = entry.name.startsWith('.')
             if (!isHidden) {
                 try {
@@ -183,68 +214,16 @@ async function scanProjectsUncached(folderPath: string): Promise<ScanProjectsRes
 
         const isHidden = entry.name.startsWith('.')
         const projectPath = join(folderPath, entry.name)
-        const markers: string[] = []
-        let frameworks: string[] = []
-        let frameworkInfo: FrameworkDefinition[] = []
-        let packageJson: any = null
-
+        if (mode && isSystemProjectPath(entry.name)) continue
         try {
-            const projectEntries = await readdir(projectPath)
-
-            if (projectEntries.includes('.git')) {
-                markers.push('.git')
-            }
-
-            for (const marker of PROJECT_MARKERS) {
-                if (marker === '.git') continue
-                if (marker.startsWith('*')) {
-                    const ext = marker.slice(1)
-                    if (projectEntries.some((projectEntry) => projectEntry.endsWith(ext))) {
-                        markers.push(marker)
-                    }
-                } else if (projectEntries.includes(marker)) {
-                    markers.push(marker)
-                }
-            }
-
-            const projectType = detectProjectTypeFromMarkers(markers)
-            if (projectType?.id === 'node' && projectEntries.includes('package.json')) {
-                try {
-                    const pkgPath = join(projectPath, 'package.json')
-                    const pkgContent = await readFile(pkgPath, 'utf-8')
-                    packageJson = JSON.parse(pkgContent)
-                    frameworkInfo = detectFrameworksFromPackageJson(packageJson, projectEntries)
-                    frameworks = frameworkInfo.map((framework) => framework.id)
-                } catch (err) {
-                    log.warn(`Could not parse package.json in ${projectPath}`, err)
-                }
-            }
-
-            const stats = await stat(projectPath)
-
-            if (markers.length > 0) {
-                const projectIconPath = await resolveProjectIconPath(projectPath, projectEntries, packageJson)
-                projects.push({
-                    name: entry.name,
-                    path: projectPath,
-                    type: projectType?.id || 'unknown',
-                    projectIconPath,
-                    typeInfo: projectType,
-                    markers,
-                    frameworks,
-                    frameworkInfo,
-                    lastModified: stats.mtimeMs,
-                    isProject: true
-                })
-            } else if (!isHidden) {
-                folders.push({
-                    name: entry.name,
-                    path: projectPath,
-                    lastModified: stats.mtimeMs,
-                    isProject: false
-                })
+            const project = await projectInFolder(projectPath, await readdir(projectPath))
+            if (project) projects.push(project)
+            else if (!isHidden) {
+                folders.push({ name: entry.name, path: projectPath, isProject: false,
+                    lastModified: mode ? undefined : (await stat(projectPath)).mtimeMs })
             }
         } catch (err) {
+            if (mode) unavailable.push(projectPath)
             log.warn(`Could not scan project folder: ${projectPath}`, err)
         }
     }
@@ -253,10 +232,23 @@ async function scanProjectsUncached(folderPath: string): Promise<ScanProjectsRes
     folders.sort((a, b) => a.name.localeCompare(b.name))
     files.sort((a, b) => a.name.localeCompare(b.name))
 
-    return { success: true, projects, folders, files }
+    return { success: true, projects, folders, files, ...(unavailable.length ? { unavailable } : {}) }
 }
 
-export async function scanProjects(folderPath: string, options?: ScanProjectsOptions): Promise<ScanProjectsResult> {
+export async function scanProjects(folderPath: string, options?: DevScopeScanOptions): Promise<ScanProjectsResult> {
+    const mode = options?.mode
+    if (mode === 'project' || mode === 'discovery') {
+        // DevScope owns a persistent catalog. Share concurrent scans but never cache
+        // a partial catalog listing as the full file explorer response.
+        const key = mode + '\0' + normalizeScanPathKey(folderPath)
+        const current = scanProjectsInFlight.get(key)
+        if (current) return current
+        const pending = scanProjectsUncached(folderPath, mode)
+            .catch((err): ScanProjectsError => ({ success: false, error: err?.message || 'Could not read this location.' }))
+            .finally(() => scanProjectsInFlight.delete(key))
+        scanProjectsInFlight.set(key, pending)
+        return pending
+    }
     if (options?.forceRefresh) {
         invalidateScanProjectsCache(folderPath, { includeParents: false })
     }

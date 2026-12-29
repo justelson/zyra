@@ -159,6 +159,8 @@ export class AgentAppService {
                 return { undoOperationId: receipt.operationId, keys: receipt.keys, requiresApproval: receipt.requiresApproval, surface: receipt.result.surface }
             }
             if (operation === 'undo') return this.settings.undo(params, actor.canonicalChatId, actor.approved, this.receipts)
+            if (area === 'interface' && (operation === 'get' || operation === 'list')) return this.settings.inspectInterface(params)
+            if (area === 'interface' && operation === 'open') return this.deps.open('/settings/app/appearance/layout/interface', actor)
             if (operation === 'get' && (!area || area === 'all') && !Array.isArray(params.keys)) throw new Error('Discover with settings list, then get one area or exact setting IDs. Private effective values are not dumped by default.')
             if (operation === 'get' || operation === 'list') {
                 const readOwner = ({ delegation: 'delegation.get', runtime: 'runtime.inspect', startup: 'startup.get', extensions: 'browser.extensions' } as Record<string, string>)[area]

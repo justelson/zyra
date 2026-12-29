@@ -4,13 +4,13 @@ import log from 'electron-log'
 import type { DevScopeBrowserBackgroundCategory, DevScopeBrowserHistoryRecordInput, DevScopeBrowserLinkPreview, DevScopeBrowserThreatCheckInput } from '../../../shared/contracts/devscope-api'
 import type { ExternalBrowserHistoryImportInput } from '../../../shared/external-browser-history-contracts'
 import { fetchBrowserLinkPreview } from './browser-link-preview'
-import { BrowserHistoryStore, getBrowserHistoryFilePath } from '../../browser-history-store'
-import { BrowserBookmarksStore, getBrowserBookmarksFilePath } from '../../browser-bookmarks-store'
+import { BrowserProfileData } from '../../browser-profile-data'
+import { namedBrowserId } from '../../browser-profile-store'
+import { ownerBrowserScope } from '../../browser-profile-scope'
 import { fetchGoogleBrowserSearchSuggestions } from '../../browser-new-tab-service'
 import { getBrowserAdBlockService } from '../../browser-adblock-service'
 import { getBrowserBackgroundService } from '../../browser-background-service'
 import { getProtectedMediaStatus, initializeProtectedMedia } from '../../protected-media-service'
-import { ExternalBrowserHistoryService } from '../../external-browser-history/service'
 import { getBrowserDownloadService } from '../../browser-download-service'
 import { getBrowserPageIcon } from '../../browser-favicon-service'
 import type { BrowserDownloadAction, BrowserDownloadsFolderAction } from '../../../shared/browser-downloads'
@@ -35,30 +35,27 @@ const linkPreviewCache = new Map<string, { expiresAt: number; preview: DevScopeB
 const pendingLinkPreviews = new Map<string, Promise<DevScopeBrowserLinkPreview | null>>()
 const queuedLinkPreviewTasks: Array<() => void> = []
 let activeLinkPreviewTasks = 0
-let browserHistoryStore: BrowserHistoryStore | null = null
-let browserBookmarksStore: BrowserBookmarksStore | null = null
-let externalBrowserHistoryService: ExternalBrowserHistoryService | null = null
+const profiles = new BrowserProfileData(() => app.getPath('userData'))
+const namedSessions = new Map<string, Session>()
+const profileBySession = new WeakMap<Session, string>()
 let browserProfileFlushTimer: ReturnType<typeof setTimeout> | null = null
 let browserProfileFlushPromise: Promise<void> | null = null
 let browserProfileInitialized = false
 
-function getBrowserHistoryStore(): BrowserHistoryStore {
-    if (!browserHistoryStore) browserHistoryStore = new BrowserHistoryStore(getBrowserHistoryFilePath(app.getPath('userData')))
-    return browserHistoryStore
+function persistentProfile(event: IpcMainInvokeEvent) {
+    const scope = ownerBrowserScope(event?.sender?.id)
+    if (scope && scope.mode !== 'normal') throw new Error('Choose a regular Browser profile first.')
+    return scope?.profileId
 }
 
-function getBrowserBookmarksStore(): BrowserBookmarksStore {
-    if (!browserBookmarksStore) browserBookmarksStore = new BrowserBookmarksStore(getBrowserBookmarksFilePath(app.getPath('userData')))
-    return browserBookmarksStore
+export function profileSession(event: IpcMainInvokeEvent) {
+    const id = persistentProfile(event)
+    return id ? getNamedBrowserSession(id) : getGlobalBrowserSession()
 }
 
-export function recordGlobalBrowserHistory(input: DevScopeBrowserHistoryRecordInput) {
-    return getBrowserHistoryStore().record(input)
-}
-
-function getExternalBrowserHistoryService(): ExternalBrowserHistoryService {
-    if (!externalBrowserHistoryService) externalBrowserHistoryService = new ExternalBrowserHistoryService(getBrowserHistoryStore())
-    return externalBrowserHistoryService
+export function recordGlobalBrowserHistory(input: DevScopeBrowserHistoryRecordInput, source?: Session) {
+    if (source && !source.isPersistent()) return Promise.resolve(null)
+    return profiles.get(source && profileBySession.get(source)).history.record(input)
 }
 
 function drainLinkPreviewQueue(): void {
@@ -147,6 +144,19 @@ export function getGlobalBrowserSession(): Session {
     return browserSession
 }
 
+export function getNamedBrowserSession(id: string): Session {
+    if (!namedBrowserId(id)) throw new Error('Invalid Browser profile.')
+    const current = namedSessions.get(id)
+    if (current) return current
+    const partition = deriveBrowserPartition('profile:' + id)
+    const browserSession = session.fromPartition(partition, { cache: true })
+    configureBrowserSession(browserSession, partition)
+    getBrowserAdBlockService()?.attachNetworkOnlySession(browserSession)
+    profileBySession.set(browserSession, id)
+    namedSessions.set(id, browserSession)
+    return browserSession
+}
+
 export function createIncognitoBrowserSession(): Session {
     const partition = `zyra-browser-incognito-${randomUUID()}`
     const browserSession = session.fromPartition(partition, { cache: false })
@@ -176,17 +186,18 @@ export function transferBrowserPermissionTargetOwner(webContents: Electron.WebCo
 }
 
 export async function flushGlobalBrowserProfileStorage(): Promise<void> {
-    if (!browserProfileInitialized) return
+    if (!browserProfileInitialized && !namedSessions.size) return
     if (browserProfileFlushTimer) {
         clearTimeout(browserProfileFlushTimer)
         browserProfileFlushTimer = null
     }
     if (browserProfileFlushPromise) return browserProfileFlushPromise
-    const browserSession = getGlobalBrowserSession()
-    browserProfileFlushPromise = (async () => {
+    const sessions = [...namedSessions.values()]
+    if (browserProfileInitialized) sessions.push(getGlobalBrowserSession())
+    browserProfileFlushPromise = Promise.all(sessions.map(async browserSession => {
         browserSession.flushStorageData()
         await browserSession.cookies.flushStore()
-    })().finally(() => {
+    })).then(() => undefined).finally(() => {
         browserProfileFlushPromise = null
     })
     return browserProfileFlushPromise
@@ -310,13 +321,15 @@ export async function handleGetBrowserPreviewConfig(_event: IpcMainInvokeEvent) 
     try {
         const protectedMedia = getProtectedMediaStatus()
         void initializeProtectedMedia()
-        getGlobalBrowserSession()
+        const scope = ownerBrowserScope(_event?.sender?.id)
+        const incognito = scope?.mode === 'incognito'
+        if (!incognito) profileSession(_event)
         return {
             success: true as const,
-            partition: ZYRA_BROWSER_GLOBAL_PARTITION,
+            partition: incognito ? '' : scope?.profileId ? deriveBrowserPartition('profile:' + scope.profileId) : ZYRA_BROWSER_GLOBAL_PARTITION,
             webPreferences: ZYRA_BROWSER_WEB_PREFERENCES,
-            profileScope: 'global' as const,
-            persistent: true as const,
+            profileScope: incognito ? 'incognito' as const : scope?.profileId ? 'profile' as const : 'global' as const,
+            persistent: !incognito,
             protectedMedia
         }
     } catch (error: unknown) {
@@ -414,7 +427,8 @@ export async function handleGetBrowserHistory(
     input?: { query?: string; limit?: number }
 ) {
     try {
-        const entries = await getBrowserHistoryStore().list(input)
+        const entries = ownerBrowserScope(_event?.sender?.id)?.mode === 'incognito'
+            ? [] : await profiles.get(persistentProfile(_event)).history.list(input)
         return { success: true as const, entries }
     } catch (error: unknown) {
         log.error('[BrowserPreview] Failed to read Browser history:', error)
@@ -424,7 +438,8 @@ export async function handleGetBrowserHistory(
 
 export async function handleGetBrowserBookmarks(_event: IpcMainInvokeEvent) {
     try {
-        return { success: true as const, entries: await getBrowserBookmarksStore().list() }
+        return { success: true as const, entries: ownerBrowserScope(_event?.sender?.id)?.mode === 'incognito'
+            ? [] : await profiles.get(persistentProfile(_event)).bookmarks.list() }
     } catch (error) {
         return { success: false as const, error: error instanceof Error ? error.message : 'Could not read bookmarks.' }
     }
@@ -432,7 +447,7 @@ export async function handleGetBrowserBookmarks(_event: IpcMainInvokeEvent) {
 
 export async function handleSaveBrowserBookmark(_event: IpcMainInvokeEvent, input: { url: string; title?: string | null; faviconUrl?: string | null }) {
     try {
-        return { success: true as const, entry: await getBrowserBookmarksStore().save(input) }
+        return { success: true as const, entry: await profiles.get(persistentProfile(_event)).bookmarks.save(input) }
     } catch (error) {
         return { success: false as const, error: error instanceof Error ? error.message : 'Could not save bookmark.' }
     }
@@ -440,7 +455,7 @@ export async function handleSaveBrowserBookmark(_event: IpcMainInvokeEvent, inpu
 
 export async function handleRemoveBrowserBookmark(_event: IpcMainInvokeEvent, url: string) {
     try {
-        return { success: true as const, removed: await getBrowserBookmarksStore().remove(url) }
+        return { success: true as const, removed: await profiles.get(persistentProfile(_event)).bookmarks.remove(url) }
     } catch (error) {
         return { success: false as const, error: error instanceof Error ? error.message : 'Could not remove bookmark.' }
     }
@@ -460,7 +475,7 @@ export async function handleGetBrowserSearchSuggestions(
 
 export async function handleScanExternalBrowserHistoryProfiles(_event: IpcMainInvokeEvent) {
     try {
-        const scan = await getExternalBrowserHistoryService().scan()
+        const scan = await profiles.get(persistentProfile(_event)).imports.scan()
         return { success: true as const, ...scan }
     } catch (error: unknown) {
         log.warn('[BrowserPreview] External browser profile scan failed', { errorType: error instanceof Error ? error.name : 'UnknownError' })
@@ -474,7 +489,7 @@ export async function handleImportExternalBrowserHistory(
 ) {
     const analyticsAllowed = resolveBrowserActionAnalyticsAllowed?.(event.sender.id) === true
     try {
-        const result = await getExternalBrowserHistoryService().import(input)
+        const result = await profiles.get(persistentProfile(event)).imports.import(input)
         if (analyticsAllowed) captureBrowserActionAnalytics?.({ action: 'history_import', outcome: 'completed', item_count: result.added + result.updated })
         return { success: true as const, result }
     } catch (error: unknown) {
@@ -489,7 +504,7 @@ export async function handleRecordBrowserHistory(
     input: DevScopeBrowserHistoryRecordInput
 ) {
     try {
-        const entry = await getBrowserHistoryStore().record(input)
+        const entry = await profiles.get(persistentProfile(_event)).history.record(input)
         return { success: true as const, entry }
     } catch (error: unknown) {
         log.error('[BrowserPreview] Failed to record Browser history:', error)
@@ -571,7 +586,7 @@ export async function handleTrackBrowserRemoteBackground(
 
 export async function handleClearBrowserHistory(_event: IpcMainInvokeEvent) {
     try {
-        await getBrowserHistoryStore().clear()
+        await profiles.get(persistentProfile(_event)).history.clear()
         return { success: true as const, cleared: true as const }
     } catch (error: unknown) {
         log.error('[BrowserPreview] Failed to clear Browser history:', error)
@@ -580,19 +595,14 @@ export async function handleClearBrowserHistory(_event: IpcMainInvokeEvent) {
 }
 
 export async function handleClearBrowserPreviewData(_event: IpcMainInvokeEvent) {
-    const historyStore = getBrowserHistoryStore()
-    historyStore.suppressRecordingFor(30_000)
     try {
-        const browserSession = getGlobalBrowserSession()
+        const historyStore = profiles.get(persistentProfile(_event)).history
+        historyStore.suppressRecordingFor(30_000)
+        const browserSession = profileSession(_event)
         await browserSession.clearStorageData()
         await browserSession.clearCache()
         await browserSession.clearAuthCache()
         await browserSession.cookies.flushStore()
-        await Promise.all([...activeIncognitoSessions].map((activeSession) => Promise.allSettled([
-            activeSession.clearStorageData(),
-            activeSession.clearCache(),
-            activeSession.clearAuthCache()
-        ])))
         await historyStore.clear()
         return { success: true as const, cleared: true as const }
     } catch (error: unknown) {

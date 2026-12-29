@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.zyra.mobile.R
 import dev.zyra.mobile.data.ConnectionState
+import kotlinx.coroutines.launch
 
 @Composable fun ChatComposer(state: MobileState, vm: MobileSession) {
     val attachments by vm.attachments.state.collectAsStateWithLifecycle()
@@ -42,6 +43,7 @@ import dev.zyra.mobile.data.ConnectionState
     LaunchedEffect(voice.inCall) { if (!voice.inCall) outputs = false }
     var permissionOwner by remember { mutableStateOf<Pair<String?, String>?>(null) }
     var permissionDictation by remember { mutableStateOf(false) }
+    val microphoneScope = rememberCoroutineScope()
     val microphone = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
         val current = vm.state.value
         if (permissionOwner == (current.machine?.id to current.session.id) && current.page == "chat") {
@@ -51,9 +53,25 @@ import dev.zyra.mobile.data.ConnectionState
     }
     fun requestMicrophone(dictating: Boolean) {
         if (permissionOwner != null) return
-        keyboard?.hide()
-        permissionOwner = state.machine?.id to state.session.id; permissionDictation = dictating
-        microphone.launch(if (!dictating && android.os.Build.VERSION.SDK_INT >= 33) arrayOf(android.Manifest.permission.RECORD_AUDIO, android.Manifest.permission.POST_NOTIFICATIONS) else arrayOf(android.Manifest.permission.RECORD_AUDIO))
+        val owner = state.machine?.id to state.session.id
+        permissionOwner = owner
+        permissionDictation = dictating
+        microphoneScope.launch {
+            var launched = false
+            try {
+                val current = vm.state.value
+                if (owner != (current.machine?.id to current.session.id) || !vm.canRequestMicrophone(dictating)) return@launch
+                keyboard?.hide()
+                val permissions = if (!dictating && android.os.Build.VERSION.SDK_INT >= 33) {
+                    arrayOf(android.Manifest.permission.RECORD_AUDIO, android.Manifest.permission.POST_NOTIFICATIONS)
+                } else arrayOf(android.Manifest.permission.RECORD_AUDIO)
+                microphone.launch(permissions)
+                launched = true
+            } finally {
+                // A cancelled status request has no permission callback to release this guard.
+                if (!launched && permissionOwner == owner) permissionOwner = null
+            }
+        }
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(12)) { vm.completeAttachmentPicker(it) }
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { vm.completeAttachmentPicker(it) }

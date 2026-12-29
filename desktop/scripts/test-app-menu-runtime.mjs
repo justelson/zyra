@@ -12,18 +12,17 @@ import config from '../tailwind.config.js'
 
 const desktop = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const directory = await mkdtemp(join(tmpdir(), 'zyra-menu-review-'))
-const screenshots = process.argv.includes('--screenshots') ? resolve(desktop, '../docs.local/reviews/app-menu-runtime/screenshots') : null
+const screenshots = process.argv.includes('--screenshots') ? resolve(process.env.ZYRA_MENU_EVIDENCE || resolve(desktop, '../docs.local/reviews/app-menu-runtime/screenshots')) : null
 try {
     // Keep the real TitleBar, menu, router and runtime subscription/presentation.
     // Other application contexts and native window services are isolated here.
     const stubs = {
         '@/lib/keybindings': `export const isShortcutRecording=()=>false,isProtectedShortcutTarget=()=>false,keyboardInput=()=>({}),shortcutPlatform=()=> 'windows';export const useShortcutLabel=()=>id=>({'app.newChat':'Ctrl+N','app.search':'Ctrl+K','app.settings':'Ctrl+,'}[id]||'');`,
         '@/lib/assistant/store': 'export const useAssistantStoreActions=()=>({}),useAssistantStoreSelector=selector=>selector({snapshot:{sessions:[],selectedSessionId:null}});',
-        '@/lib/settings': 'export const useSettings=()=>({settings:{sidebarCollapsed:false}});',
-        '@/lib/useWindowChrome': 'export const useWindowChrome=()=>({runtime:{platform:"win32"},policy:{customWindowControls:true},isMaximized:false});',
+        '@/lib/settings': 'export const useSettings=()=>({settings:{sidebarCollapsed:false,assistantChatGptVoiceEnabled:window.voiceEnabled}});',
+        '@/lib/useWindowChrome': 'export const useWindowChrome=()=>({runtime:{platform:window.testBrowser?"browser":window.testPlatform||"win32"},policy:{customWindowControls:!window.testBrowser&&(!window.testPlatform||window.testPlatform==="win32")},isMaximized:false});',
         '@/lib/commandPalette': 'export const useCommandPalette=()=>({open:()=>{}});',
         '@/components/ui/LoadingState': 'export const useLoadingScreenActive=()=>false;',
-        '@/pages/assistant/AssistantControlStatus': 'export const AssistantControlStatus=()=>null;'
     }
     const bundle = await build({
         entryPoints: [join(desktop, 'scripts/fixtures/app-menu-runtime.tsx')], bundle: true, write: false, format: 'iife', jsx: 'automatic', platform: 'browser',
@@ -46,7 +45,7 @@ try {
 session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*']},(_,done)=>done({cancel:true}));
 const win=new BrowserWindow({show:false,focusable:false,width:560,height:400,webPreferences:{offscreen:true,backgroundThrottling:false,sandbox:true,contextIsolation:true,nodeIntegration:false}});win.webContents.on('paint',()=>{});win.webContents.startPainting();win.webContents.on('console-message',event=>{if(event.level==='error'||/PASS:/.test(event.message))console.log(event.message)});
 await win.loadFile(${JSON.stringify(join(directory, 'index.html'))});const run=code=>win.webContents.executeJavaScript(code);await run('window.appMenuReview.run().catch(error=>{console.error(error.stack);throw error})');
-${screenshots ? `for(const view of ['connected','update','connecting','disconnected','light']){await run('window.appMenuReview.preview('+JSON.stringify(view)+')');await run('window.appMenuReview.bounds()');await win.webContents.capturePage();win.webContents.invalidate();await new Promise(r=>setTimeout(r,160));await fs.writeFile(${JSON.stringify(screenshots)}+'/'+view+'.png',(await win.webContents.capturePage({x:0,y:0,width:300,height:320},{stayHidden:true,stayAwake:true})).toPNG())}` : `await run('window.appMenuReview.preview("update")');await run('window.appMenuReview.bounds()');`}
+${screenshots ? `for(const view of ['connected','accessories','update','connecting','disconnected','light','mac']){await run('window.appMenuReview.preview('+JSON.stringify(view)+')');await run('window.appMenuReview.bounds()');await win.webContents.capturePage();win.webContents.invalidate();await new Promise(r=>setTimeout(r,160));await fs.writeFile(${JSON.stringify(screenshots)}+'/'+view+'.png',(await win.webContents.capturePage({x:0,y:0,width:view==='accessories'?540:300,height:320},{stayHidden:true,stayAwake:true})).toPNG())}` : `await run('window.appMenuReview.preview("update")');await run('window.appMenuReview.bounds()');`}
 if(win.isVisible()||win.isFocused())throw Error('Preview must not take desktop focus');win.destroy();clearTimeout(timer);app.quit()}).catch(error=>{console.error(error);app.exit(1)});`)
     const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE
     const code = await new Promise((accept, reject) => { const child = spawn(electron, [join(directory, 'main.cjs')], { env, stdio: 'inherit', windowsHide: true }); child.once('error', reject); child.once('exit', accept) })

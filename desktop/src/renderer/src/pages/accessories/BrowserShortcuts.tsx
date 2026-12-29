@@ -7,24 +7,25 @@ import type { AssistantBrowserTabState } from '../assistant/assistant-browser-wo
 import { movePin, parseShortcuts, pinSite, rankSites, removeSite, shortcutKey, shortcutList, siteOrigin, visibleCount, type Shortcuts } from './browser-shortcuts'
 import './browser-shortcuts.css'
 
-function load() {
-    try { return parseShortcuts(localStorage.getItem(shortcutKey)) }
+function load(key: string) {
+    try { return parseShortcuts(localStorage.getItem(key)) }
     catch { return parseShortcuts(null) }
 }
 
-export function useBrowserShortcuts(history: DevScopeBrowserHistoryEntry[] | null) {
-    const [state, setState] = useState(() => history ? load() : parseShortcuts(null))
+export function useBrowserShortcuts(history: DevScopeBrowserHistoryEntry[] | null, profileId?: string) {
+    const key = profileId ? shortcutKey + ':' + profileId : shortcutKey
+    const [state, setState] = useState(() => history ? load(key) : parseShortcuts(null))
     const [error, setError] = useState(false)
     const [ranking, setRanking] = useState<string[]>([])
     const enabled = !!history
     useEffect(() => {
         if (!enabled) return
         const sync = (event: StorageEvent) => {
-            if (event.key === shortcutKey || event.key === null) setState(load())
+            if (event.key === key || event.key === null) setState(load(key))
         }
         window.addEventListener('storage', sync)
         return () => window.removeEventListener('storage', sync)
-    }, [enabled])
+    }, [enabled, key])
     useEffect(() => {
         // Keep existing suggestions in place during navigation. Re-rank on a new
         // session, fill vacancies immediately and forget cleared history.
@@ -41,7 +42,7 @@ export function useBrowserShortcuts(history: DevScopeBrowserHistoryEntry[] | nul
     }, [history])
     function save(next: Shortcuts) {
         if (!enabled) return
-        try { localStorage.setItem(shortcutKey, JSON.stringify(next)); setError(false) }
+        try { localStorage.setItem(key, JSON.stringify(next)); setError(false) }
         catch { setError(true); return }
         setState(next)
     }
@@ -132,8 +133,8 @@ export function ShortcutListMenu({ model, tabs, active, anchor, picker, overflow
     </AnchoredMenuPopover>
 }
 
-export function HorizontalShortcuts({history, ...props}: SiteListProps & { history: DevScopeBrowserHistoryEntry[] }) {
-    const model = useBrowserShortcuts(history)
+export function HorizontalShortcuts({history, profileId, ...props}: SiteListProps & { profileId?: string; history: DevScopeBrowserHistoryEntry[] }) {
+    const model = useBrowserShortcuts(history, profileId)
     const anchor = useRef<HTMLButtonElement>(null)
     const picker = useRef<HTMLDivElement>(null)
     const [panel,setPanel] = useState<'list' | ShortcutPanel | null>(null)

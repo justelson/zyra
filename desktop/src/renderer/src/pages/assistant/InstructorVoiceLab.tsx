@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react'
 import { ArrowLeft, MessageSquareText, SlidersHorizontal } from 'lucide-react'
-import { useNavigate } from 'react-router-dom'
+import { Navigate, useNavigate } from 'react-router-dom'
+import { useSettings } from '@/lib/settings'
 import { cn } from '@/lib/utils'
 import { InstructorVoiceComposer, type InstructorVoiceComposerImage } from './InstructorVoiceComposer'
 import { InstructorVoiceConversation } from './InstructorVoiceConversation'
@@ -26,6 +27,13 @@ const statusLabels = {
 } as const
 
 export default function InstructorVoiceLab() {
+    const { settings, preferencesHydrated } = useSettings()
+    if (!preferencesHydrated) return null
+    if (settings.assistantChatGptVoiceEnabled !== true) return <Navigate to="/settings/assistant/voice/conversation" replace />
+    return <EnabledVoiceLab />
+}
+
+function EnabledVoiceLab() {
     const navigate = useNavigate()
     const [preferences, setPreferences] = useState<InstructorVoicePreferences>(readInstructorVoicePreferences)
     const [settingsOpen, setSettingsOpen] = useState(false)
@@ -40,7 +48,7 @@ export default function InstructorVoiceLab() {
         stop,
         sendMessage,
         toggleMicrophone
-    } = useInstructorVoiceSession()
+    } = useInstructorVoiceSession(undefined, true)
     const active = status === 'active' || status === 'connecting' || status === 'requesting-microphone'
     const stopping = status === 'stopping'
     const busy = active || stopping

@@ -87,6 +87,10 @@ Downloaded Plugin packages are separate from the bundled directory. Each release
 
 The `voice-ready.wav` and `voice-ended.wav` cues are adapted from `switch3.wav` and `switch4.wav` in [Kenney UI Audio](https://kenney.nl/assets/ui-audio). Kenney released the audio under [CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/). The CC0 text is included in `THIRD_PARTY_LICENSES.txt`.
 
+## Tabler accessory icons
+
+The Browser, Terminal, File Explorer and DevScope badges adapt the world, terminal-2, folder and code glyphs from [Tabler Icons](https://github.com/tabler/tabler-icons/tree/5efeb4ef919a7c0b3a1cf99dd90cbbd7f46627e0/icons/outline). The [MIT license](desktop/resources/accessories/LICENSE.txt) is included alongside the icons.
+
 ## Bootstrap Icons incognito icon
 
 Zyra includes the hat-and-glasses [Incognito icon from Bootstrap Icons](https://icons.getbootstrap.com/icons/incognito/). Bootstrap Icons is distributed under the [MIT License](https://github.com/twbs/icons/blob/main/LICENSE).

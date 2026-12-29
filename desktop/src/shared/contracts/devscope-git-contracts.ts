@@ -153,6 +153,7 @@ export type DevScopeGitStashSummary = {
 
 export type DevScopeProjectGitOverviewItem = {
     path: string
+    branch?: string
     isGitRepo: boolean
     changedCount: number
     unpushedCount: number

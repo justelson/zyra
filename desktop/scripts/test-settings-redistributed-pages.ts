@@ -45,7 +45,7 @@ const terminalCommand = sources['TerminalCommandSettings.tsx']
 const about = sources['AboutSettings.tsx']
 assert.match(terminal, /<TerminalCommandSettings \/>/)
 assert.doesNotMatch(terminal, /filePreviewTerminalPanelHeight|title="Preview panel height"/)
-assert.match(terminalCommand, /searchSection="Terminal"[\s\S]*title="zyra command"/)
+assert.match(terminalCommand, /searchSection="Terminal"[\s\S]*title=\{isPreviewDistribution\(\) \? 'zyra-dev command' : 'zyra command'\}/)
 assert.match(terminalCommand, /getTerminalCommandStatus\(\)[\s\S]*removeTerminalCommand\(\)[\s\S]*installTerminalCommand\(\)/)
 assert.doesNotMatch(about, /TerminalCommand|zyra command|getTerminalCommandStatus|installTerminalCommand|removeTerminalCommand/)
 assert.ok(about.indexOf('title="Updates"') < about.indexOf('title="About Zyra"'), 'update controls appear first')
@@ -67,13 +67,13 @@ for (const target of [
 ]) assert.ok(gitWriting.includes(target), `${target} stays stable`)
 
 const browser = sources['BrowserControlSettings.tsx']
-assert.match(browser, /BrowserControlSettings\(\{ view = 'browsing' \}: \{ view\?: 'browsing' \| 'privacy' \| 'data' \}\)/)
+assert.match(browser, /BrowserControlSettings\(\{ view = 'browsing' \}: \{ view\?: 'browsing' \| 'privacy' \| 'data' \| 'extensions' \}\)/)
 assert.match(browser, /useEffect\(\(\) => \{\s*if \(view !== 'data'\) return[\s\S]*getBrowserHistory/, 'site-data inspection runs only in the data view')
 assert.match(browser, /view === 'browsing'[\s\S]*title="Browsing"[\s\S]*view === 'privacy'[\s\S]*title="Browser privacy"[\s\S]*title="Site data"/)
 assert.equal((browser.match(/searchSection="Browser workspace"/g) || []).length, 3, 'Browser exact-row IDs remain under their original search section')
-assert.match(browser, /window\.confirm\('Clear visited addresses and omnibox suggestions from Zyra Browser\?'\)/)
-assert.match(browser, /window\.confirm\('Sign out of every website in Zyra Browser\? History and cached files will stay\.'\)/)
-assert.match(browser, /window\.confirm\('Reset Zyra’s complete local Browser profile,[^']+cannot be undone\.'\)/)
+assert.match(browser, /window\.confirm\('Clear visited addresses and suggestions from the Local profile\?'\)/)
+assert.match(browser, /window\.confirm\('Sign out of websites in the Local profile\? History and cached files will stay\.'\)/)
+assert.match(browser, /window\.confirm\('Reset the Local profile used by chats,[^']+cannot be undone\.'\)/)
 assert.doesNotMatch(browser, /setBrowserAdBlockEnabled[\s\S]{0,500}updateSettings\(\{[\s\S]{0,160}assistantBrowserAdBlockEnabled/, 'ad-block failures cannot persist an optimistic toggle')
 
 console.log('Scoped Settings redistribution, lazy view state, stable row targets and preserved safety controls: ok')

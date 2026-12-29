@@ -59,8 +59,10 @@ const validators = method('function normalizeClientVoiceMessageCreatedAt(', 'fun
 const typed = new Bun.Transpiler({ loader: 'ts' }).transformSync(`${validators}
 class TypedFixture { ${typedBody} }
 fixture.sendRealtimeVoiceMessage = TypedFixture.prototype.sendRealtimeVoiceMessage`)
-new Function('fixture', 'normalizeInstructorRealtimeMessage', 'prepareAssistantPromptImages', 'createHash', 'foregroundRouteClaim', typed)(
-    service, normalizeInstructorRealtimeMessage, prepareAssistantPromptImages, createHash, () => ({})
+const { ChatGptVoiceAccess } = await import('../src/main/assistant/voice/chatgpt-voice-access')
+const voiceAccess = new ChatGptVoiceAccess()
+new Function('fixture', 'normalizeInstructorRealtimeMessage', 'prepareAssistantPromptImages', 'createHash', 'foregroundRouteClaim', 'chatGptVoiceAccess', typed)(
+    service, normalizeInstructorRealtimeMessage, prepareAssistantPromptImages, createHash, () => ({}), voiceAccess
 )
 const commits: any[] = [], context: any[] = []
 service.requireConversationGateway = () => ({ commitMessage: async message => { commits.push(message) } })
@@ -73,6 +75,8 @@ const attachments = { images: [{ path, name: 'diagram.png', mimeType: 'image/png
     contextText: text + '\n\nAttached files (1):\n1. diagram.png [Image]' }
 const input = { clientMessageId: 'two', clientMessageCreatedAt: new Date().toISOString(), text, attachments }
 const desktop = { desktopAttachments: true }
+await assert.rejects(service.sendRealtimeVoiceMessage(input, 42), /Enable ChatGPT voice/)
+voiceAccess.setEnabled(true)
 await assert.rejects(service.sendRealtimeVoiceMessage(input, 42), /desktop Voice/)
 await assert.rejects(service.sendRealtimeVoiceMessage(input, 99, desktop), /Only the Zyra window/)
 await assert.rejects(service.sendRealtimeVoiceMessage({ ...input, attachments: { ...attachments, images: [{ path: path + '.missing' }] } }, 42, desktop), /no longer available/)

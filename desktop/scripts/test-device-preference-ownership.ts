@@ -13,6 +13,7 @@ import {
     sanitizeDevicePreferenceValue
 } from '../src/main/setup/device-preferences-service'
 import { DeviceSecretsService } from '../src/main/setup/device-secrets-service'
+import { DEFAULT_DEVICE_SETTINGS } from '../src/shared/preferences/default-settings'
 
 const root = await mkdtemp(join(tmpdir(), 'zyra-preferences-test-'))
 let tick = Date.parse('2026-08-14T11:00:00.000Z')
@@ -72,6 +73,22 @@ try {
 
     const path = join(root, 'device-preferences.json')
     const service = new DevicePreferencesService(path, now)
+    assert.equal(DEFAULT_DEVICE_SETTINGS.assistantChatGptVoiceEnabled, false, 'ChatGPT voice requires an explicit opt-in on new and upgraded profiles')
+    assert.equal(getDevicePreferenceOwnership('assistantChatGptVoiceEnabled'), 'shared')
+    assert.equal(sanitizeDevicePreferenceValue('assistantChatGptVoiceEnabled', 'true'), undefined)
+    const voicePath = join(root, 'voice-access.json')
+    const voicePreferences = new DevicePreferencesService(voicePath, now)
+    const initial = await voicePreferences.get({surface:'desktop'})
+    const legacy = await voicePreferences.update({surface:'desktop',expectedRevision:initial.revision,
+        patch:{assistantTranscriptionEnabled:true,assistantTranscriptionEngine:'codex'}})
+    assert.equal(voicePreferences.isChatGptVoiceEnabled(), false, 'legacy dictation settings do not count as consent')
+    await voicePreferences.update({surface:'desktop',expectedRevision:legacy.revision,patch:{assistantChatGptVoiceEnabled:true}})
+    const reloaded = new DevicePreferencesService(voicePath,now)
+    const enabled = await reloaded.get({surface:'browser'})
+    assert.equal(enabled.settings.assistantChatGptVoiceEnabled,true,'paired UI reads the host setting')
+    assert.equal(reloaded.isChatGptVoiceEnabled(),true)
+    await reloaded.update({surface:'desktop',expectedRevision:enabled.revision,patch:{assistantChatGptVoiceEnabled:false}})
+    assert.equal(reloaded.isChatGptVoiceEnabled(),false)
     assert.equal(await service.getAssistantPromptPredictionEnabled(), false, 'prediction needs explicit opt-in')
     assert.deepEqual(
         await service.getNewChatWebDefaults(),

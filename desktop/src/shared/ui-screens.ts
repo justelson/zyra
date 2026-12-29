@@ -8,6 +8,8 @@ export const UI_SCREENS: readonly (readonly [string,string,string])[] = [
     ["/settings/app/appearance", "screen.settings.app.appearance", "Settings / App / Appearance"],
     ["/settings/app/appearance/typography", "screen.settings.app.appearance.typography", "Settings / App / Appearance / Typography"],
     ["/settings/app/appearance/layout", "screen.settings.app.appearance.layout", "Settings / App / Appearance / Layout"],
+    ["/settings/app/appearance/layout/wallpaper", "screen.settings.app.appearance.wallpaper", "Settings / Appearance / Wallpaper"],
+    ["/settings/app/appearance/layout/interface", "screen.settings.app.appearance.interface", "Settings / Appearance / Interface details"],
     ["/settings/app/appearance/colors", "screen.settings.app.appearance.colors", "Settings / App / Appearance / Colors"],
     ["/settings/providers", "screen.settings.providers", "Settings / Providers"],
     ["/settings/providers/models", "screen.settings.providers.models", "Settings / Providers / Models"],

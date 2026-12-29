@@ -1,6 +1,17 @@
 import type { DevScopeProject } from '@shared/contracts/devscope-project-contracts'
 
-export const pathKey = (path: string) => path.replace(/[\\/]+$/, '').replace(/\\/g, '/').toLowerCase()
+import { isSystemProjectPath, pathKey } from '../../../../shared/devscope-paths'
+export { isSystemProjectPath, pathKey }
+
+export function uniqueRoots(paths: string[]): string[] {
+    const seen = new Set<string>()
+    return paths.filter(path => {
+        const key = pathKey(path)
+        if (!path.trim() || seen.has(key)) return false
+        seen.add(key)
+        return true
+    })
+}
 
 export const folderName = (path: string) => path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path
 
@@ -10,22 +21,23 @@ export function isWithinPath(parent: string, child: string): boolean {
     return target === base || target.startsWith(`${base}/`)
 }
 
-const SYSTEM_PARTS = new Set([
-    'appdata', 'programdata', 'program files', 'program files (x86)',
-    'windows', 'node_modules', '.git', '.zyra-worktrees', '.venv', 'venv',
-    'dist', 'build', 'target', '__pycache__'
-])
-
-export function isSystemProjectPath(path: string): boolean {
-    return pathKey(path).split('/').some(part => SYSTEM_PARTS.has(part))
-}
-
 export function collapseNestedProjects<T extends Pick<DevScopeProject, 'path'>>(projects: T[]): T[] {
     const sorted = projects.filter(project => !isSystemProjectPath(project.path))
-        .sort((left, right) => pathKey(left.path).length - pathKey(right.path).length)
+        .map(project => ({ project, key: pathKey(project.path) }))
+        .sort((left, right) => left.key.length - right.key.length)
+    const included = new Set<string>()
     const result: T[] = []
-    for (const project of sorted) {
-        if (!result.some(parent => isWithinPath(parent.path, project.path))) result.push(project)
+    for (const { project, key } of sorted) {
+        let ancestor = key
+        while (!included.has(ancestor)) {
+            const slash = ancestor.lastIndexOf('/')
+            if (slash === -1) {
+                included.add(key)
+                result.push(project)
+                break
+            }
+            ancestor = ancestor.slice(0, slash)
+        }
     }
     return result
 }
@@ -57,7 +69,7 @@ export function projectTechnologyTags(project: DevScopeProject): ProjectTechnolo
         const framework = FRAMEWORKS[id] || { label: id, color: '#8B9AA5' }
         if (!tags.some(tag => tag.label === framework.label)) tags.push({ id, kind: 'framework', ...framework })
     }
-    return tags.slice(0, 4)
+    return tags
 }
 
 export const projectTags = (project: DevScopeProject): string[] => projectTechnologyTags(project).map(tag => tag.label)

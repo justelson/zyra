@@ -7,7 +7,7 @@ import { BrowserTabRail, BrowserTitleMenu } from './BrowserTabRail'
 import { HorizontalShortcuts } from './BrowserShortcuts'
 import { siteOrigin } from './browser-shortcuts'
 import { assignGroup, groupedOrder, type BrowserTabGroup, type RenderTab } from './BrowserTabGroups'
-import type { AccessoryNavigationRequest } from '@shared/accessories'
+import type { AccessoryNavigationRequest, BrowserProfile } from '@shared/accessories'
 import type { BrowserSessionMode } from '@shared/browser-view'
 import FilePreviewModal from '@/components/ui/FilePreviewModal'
 import { useFilePreview } from '@/components/ui/file-preview/useFilePreview'
@@ -39,6 +39,7 @@ type ActiveTabDrag = {
 
 export function AccessoryBrowser({
     workspaceId,
+    profile,
     sessionMode,
     request,
     onRequestHandled,
@@ -46,6 +47,7 @@ export function AccessoryBrowser({
     onPreviewOpenChange
 }: {
     workspaceId: string
+    profile?: BrowserProfile
     sessionMode: BrowserSessionMode
     request: AccessoryNavigationRequest | null
     onRequestHandled: (requestId: string) => void
@@ -396,7 +398,12 @@ export function AccessoryBrowser({
             if (!result.success) onError(result.error)
         } catch { onError('Could not change tab audio.') }
     }
-    const menu = <BrowserTitleMenu vertical={vertical} incognito={sessionMode === 'incognito'}
+    const namedProfile = profile?.id !== 'local' ? profile : undefined
+    const menu = <BrowserTitleMenu profileName={namedProfile?.name}
+        chooseProfile={() => void window.devscope.accessories.open({ kind: 'browser' })
+            .then(result => { if (!result.success) onError(result.error) })
+            .catch(() => onError('Could not open Browser profiles.'))}
+        vertical={vertical} incognito={sessionMode === 'incognito'}
         changeLayout={value => updateSettings({ assistantBrowserVerticalTabs: value })}
         create={() => createTab()} duplicate={activeUrl ? () => createTab(activeUrl) : undefined} close={() => closeTab(displayedActiveTabId)} />
     const newTab = <button type="button" aria-label="New Browser tab" title="New tab" style={{ WebkitAppRegion: 'no-drag' } as CSSProperties} onClick={() => createTab()} className={cn('sticky right-0 z-20 inline-flex size-7 shrink-0 items-center justify-center rounded-md bg-[var(--surface-topbar)] text-sparkle-text-muted hover:bg-[var(--surface-hover)] hover:text-sparkle-text', !vertical && tabRailOverflow && 'before:pointer-events-none before:absolute before:inset-y-0 before:-left-5 before:w-5 before:bg-gradient-to-r before:from-transparent before:to-[var(--surface-topbar)]')}><Plus size={vertical ? 17 : 13} /></button>
@@ -455,7 +462,7 @@ export function AccessoryBrowser({
 
     return (
         <div data-shortcut-scope="browser" className={cn("accessory-browser-workspace flex min-h-0 flex-1 overflow-hidden bg-sparkle-bg", vertical ? "flex-row" : "flex-col")}>
-            {vertical ? <BrowserTabRail key={sessionMode} history={sessionMode === 'normal' ? history : null} openSite={createTab} closeTab={closeTab} toggleMute={toggleMute} menu={menu} tabs={workspaceState.tabs} activeId={displayedActiveTabId} groups={groups} setGroups={saveGroups} dragging={!!draggingTabId} renderStrip={tabStrip}
+            {vertical ? <BrowserTabRail key={sessionMode} profileId={namedProfile?.id} history={sessionMode === 'normal' ? history : null} openSite={createTab} closeTab={closeTab} toggleMute={toggleMute} menu={menu} tabs={workspaceState.tabs} activeId={displayedActiveTabId} groups={groups} setGroups={saveGroups} dragging={!!draggingTabId} renderStrip={tabStrip}
                 getClosedTabs={() => controller?.getClosedTabs() ?? []} choose={(id, closed) => {
                     if (closed) { controller?.reopenTab(id); return }
                     setGroups(groups.map(group => group.ids.includes(id) ? { ...group, collapsed: false } : group))
@@ -463,7 +470,7 @@ export function AccessoryBrowser({
                     controller?.activateTab(id)
                 }} />
                 : <AccessoryHeaderPortal>{menu}
-                    {sessionMode === 'normal' && <HorizontalShortcuts history={history} tabs={workspaceState.tabs} active={siteOrigin(activeUrl)} open={site => {
+                    {sessionMode === 'normal' && <HorizontalShortcuts profileId={namedProfile?.id} history={history} tabs={workspaceState.tabs} active={siteOrigin(activeUrl)} open={site => {
                         const existing = workspaceState.tabs.find(tab => tab.id === displayedActiveTabId && siteOrigin(tab.url) === site)
                             ?? workspaceState.tabs.find(tab => tab.sessionMode === 'normal' && siteOrigin(tab.url) === site)
                         if (!existing) return createTab(site + '/')
@@ -491,6 +498,7 @@ export function AccessoryBrowser({
                 onOpenPreview={preview.openPreview}
                 chatIntegration={false}
                 defaultSessionMode={sessionMode}
+                namedProfile={namedProfile?.name}
                 tabIdPrefix={tabIdPrefix}
                 persistState={false}
             />

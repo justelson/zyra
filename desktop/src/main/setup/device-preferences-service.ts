@@ -52,6 +52,7 @@ const MAX_RECORD_ENTRIES = 100
 const MAX_JSON_DEPTH = 6
 
 const BOOLEAN_KEYS = new Set<string>([
+    'assistantChatGptVoiceEnabled',
     'assistantMemoryEnabled', 'assistantPromptPredictionEnabled', 'assistantBackgroundCompactionEnabled', 'appearanceCustomThemeActive', 'compactMode', 'accessibilityReduceMotion', 'explorerTabEnabled',
     'filePreviewOpenInFullscreen', 'fileEditorMinimapEnabled', 'fileCsvDistinctColorsEnabled',
     'terminalCursorBlink', 'gitAutoRefreshOnProjectOpen', 'gitInitCreateGitignore',
@@ -187,8 +188,10 @@ function sanitizeJson(value: unknown, depth = 0): unknown {
 
 import { isChatWallpaper } from '../../shared/chat-wallpaper'
 import { UI_PARTS, loadUiPartConfig, validateUiPartConfig } from '../../shared/ui-parts'
+import { validateThemeLibrary } from '../../shared/preferences/interface-themes'
 
 export function describeDevicePreferenceValue(key: string): Record<string, unknown> {
+    if (key === 'appearanceThemeLibrary') return { type: 'object', guide: 'Use settings get with area interface for supported theme colors, styles, examples and saved IDs.' }
     if (key === 'appearanceChatWallpaper') return { type: 'object', asset: 'The local image ID from the Appearance image picker, or empty for no wallpaper.', fit: ['cover', 'contain'], x: 'Horizontal focal point (0–100)', y: 'Vertical focal point (0–100)', opacity: 'Wallpaper image opacity: integer 0–100; default 100. Preserve the asset, fit and focal point when adjusting opacity.' }
     if (key === 'appearanceUiParts') return { type: 'object', version: 1, parts: UI_PARTS, editGuide: 'For targeted UI changes preview then apply patch.appearanceUiParts = {edits:[{part,property,value}]}. Use declared writable properties. Other overrides survive. The catalog default clears one property. Apply with the preview revision; undo with the operation receipt.' }
     if (key === 'assistantDefaultEffort') return { type: 'string', maxLength: 1536, description: 'Provider default, standard effort, or an advertised encoded native option ID.' }
@@ -204,6 +207,9 @@ export function describeDevicePreferenceValue(key: string): Record<string, unkno
 }
 
 export function sanitizeDevicePreferenceValue(key: string, value: unknown): unknown {
+    if (key === 'appearanceThemeLibrary') {
+        try { return validateThemeLibrary(value) } catch { return undefined }
+    }
     if (key === 'appearanceChatWallpaper') return isChatWallpaper(value) ? value : undefined
     if (key === 'appearanceUiParts') {
         try { return validateUiPartConfig(value) } catch { return undefined }
@@ -460,6 +466,10 @@ export class DevicePreferencesService {
             enabled: record.shared.assistantTitleAutoRegenerate === true,
             turnInterval: normalizeAssistantAutoTitleTurnInterval(record.shared.assistantTitleAutoRegenerateTurns)
         }
+    }
+
+    isChatGptVoiceEnabled(): boolean {
+        return this.hydrated?.kind === 'ready' && this.hydrated.record.shared.assistantChatGptVoiceEnabled === true
     }
 
     async getAssistantPromptPredictionEnabled(): Promise<boolean> {

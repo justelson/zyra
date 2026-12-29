@@ -1,4 +1,5 @@
 import { createRef } from 'react'
+import { installLiveDictationFixture } from './live-dictation'
 import { MemoryRouter } from 'react-router-dom'
 import { createRoot } from 'react-dom/client'
 import { AssistantConversationComposerPane } from '../../src/renderer/src/pages/assistant/AssistantConversationComposerPane'
@@ -578,6 +579,30 @@ const paste = () => {
     releaseVoice!({ success: true, text: 'discard stale recording' }); await sleep(); await sleep()
     check(input().value === '' && cancelledVoiceRequests.length > 0 && responses.length === initialVoiceResponses + 1, 'A replaced question cancels transcription and rejects late answers')
     deferVoice = false
+    const live = installLiveDictationFixture()
+    const recordedCalls = transcriptionCalls
+    await record()
+    live.preview('Incomplete')
+    await sleep()
+    keepVoiceDraft()
+    await wait(() => live.state.commits === 1, 'Question Stop commits the live input')
+    live.acknowledge()
+    live.finish('Complete answer.')
+    await wait(() => input()?.value === 'Complete answer.', 'Final text replaces the question preview')
+    await record()
+    live.preview('extra')
+    await sleep()
+    button('Transcribe and send voice note').click()
+    await wait(() => live.state.commits === 1, 'Question Send waits for the complete transcript')
+    questionId = 'voice-replaced-live'
+    render(); await sleep(); await sleep()
+    live.acknowledge()
+    live.finish('extra words for the previous question')
+    await sleep()
+    check(input().value === '' && responses.length === initialVoiceResponses + 1 && live.notes.length === 1 &&
+        transcriptionCalls === recordedCalls && live.state.closed === live.state.opened, 'Replacing a question discards pending live text and never answers the new question')
+    live.restore()
+    results.push('Live question dictation uses the confirmed text and discards a replaced question without sending')
     questionId = 'voice-numeric'; choice = false
     extraQuestions = [{ id: 'numeric', header: 'Number', question: 'Choose a number', type: 'number', min: 1, max: 10, required: true, options: [] }]
     render(); await sleep(); await sleep()

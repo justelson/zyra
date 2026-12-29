@@ -1,4 +1,5 @@
 import { forwardAssistantComposerWheel } from './assistant-timeline-scroll-events'
+import { assistantWorkStatus } from './assistant-work-status'
 import { assistantStore } from '@/lib/assistant/assistant-store-core'
 import { waitForAssistantStopConfirmation } from './assistant-stop-confirmation'
 import { createPendingAssistantUserMessage, isPendingAssistantUserMessage, useAssistantPendingMessages } from './useAssistantPendingMessages'
@@ -476,18 +477,16 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
     const isThreadConnecting = controller.phase.key === 'starting' || isReconnectPending
     const selectedCompacting = queueSessionStates.find(state => state.sessionId === selectedSessionId)?.compacting === true
     const liveTurn = controller.activeThread?.latestTurn
-    const progress = controller.activeThread?.modelRequestProgress
-    const phase = liveTurn?.state === 'running' && progress?.turnId === liveTurn.id ? progress.phase : null
     const submittingHere = optimisticPromptSending && optimisticBoundaryOwnsCurrentTurn
     const workStartedAt = liveTurn?.state === 'running' ? liveTurn.startedAt || liveTurn.requestedAt
         : compaction?.createdAt || (submittingHere ? optimisticPromptBoundary?.startedAt : null)
-    const activeStatusLabel = (liveTurn?.state === 'running' && liveTurn.runtimeRecoveryPending) || phase === 'recovering' || isReconnectPending ? 'Reconnecting'
-        : threadCompacting || selectedCompacting ? 'Compacting context'
-        : isThreadConnecting ? 'Connecting...'
-        : submittingHere && liveTurn?.state !== 'running' ? 'Sending'
-        : phase === 'waiting' ? 'Waiting for model'
-        : phase === 'streaming' ? progress?.firstTextAt ? 'Responding' : 'Thinking'
-        : 'Working...'
+    const activeStatusLabel = assistantWorkStatus({
+        thread: newChatHandoffActive ? null : controller.activeThread,
+        connecting: isThreadConnecting,
+        reconnecting: isReconnectPending && (connectionRecovery.reconnectPending || controller.phase.key !== 'starting'),
+        compacting: threadCompacting || selectedCompacting,
+        submitting: submittingHere
+    })
     const composerConnectionPresentation = resolveAssistantComposerConnectionPresentation({
         connected: controller.connected,
         hasComposerSession: Boolean(activeComposerSessionId),
@@ -1307,7 +1306,7 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
         props.onToggleRightSidebar()
     }, [props.onToggleRightSidebar])
 
-    const canonicalVoiceDisabled = !canonicalVoiceBinding
+    const canonicalVoiceDisabled = settings.assistantChatGptVoiceEnabled !== true || !canonicalVoiceBinding
         || controller.activeThread?.source === 'subagent'
         || isThreadWorking
         || controller.commandPending

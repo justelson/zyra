@@ -50,6 +50,7 @@ import type {
     AssistantUpdateSessionConfigurationInput,
     AssistantTranscribeVoiceInput,
     AssistantSaveVoiceHistoryInput,
+    AssistantDictationFinal,
     AssistantUpdateProjectInput,
     AssistantUserInputResponseInput,
     FleetOperationInput
@@ -199,7 +200,7 @@ export function createAssistantAdapter() {
             },
             getVoiceTranscriptionState: () => ipcRenderer.invoke(ASSISTANT_IPC.getVoiceTranscriptionState),
             openDictation: (id: string, offer: string) => ipcRenderer.invoke(ASSISTANT_IPC.openDictation, id, offer),
-            finishDictation: (id: string, final?: { recording: AssistantTranscribeVoiceInput; transcript: string }) => ipcRenderer.invoke(ASSISTANT_IPC.finishDictation, id, final),
+            finishDictation: (id: string, final?: AssistantDictationFinal) => ipcRenderer.invoke(ASSISTANT_IPC.finishDictation, id, final),
             transcribeVoice: (input: AssistantTranscribeVoiceInput) => ipcRenderer.invoke(ASSISTANT_IPC.transcribeVoice, input),
             cancelVoiceTranscription: (requestId: string) => ipcRenderer.invoke(ASSISTANT_IPC.cancelVoiceTranscription, requestId),
             saveVoiceHistory: (input: AssistantSaveVoiceHistoryInput) => ipcRenderer.invoke(ASSISTANT_IPC.saveVoiceHistory, input),

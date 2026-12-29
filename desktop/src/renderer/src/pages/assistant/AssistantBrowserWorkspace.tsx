@@ -84,6 +84,7 @@ import { AssistantBrowserPageIcon } from './AssistantBrowserPageIcon'
 import { AssistantBrowserThreatWarning } from './AssistantBrowserThreatWarning'
 import { AssistantBrowserViewportFrame } from './AssistantBrowserViewportFrame'
 import { AssistantBrowserWebview, type AssistantBrowserWebviewHandle } from './AssistantBrowserWebview'
+import { useBrowserFullscreen } from './useBrowserFullscreen'
 import { browserTabsToMount } from './assistant-browser-lazy-restore'
 import { useBackgroundBrowserState } from './useBackgroundBrowserState'
 import { BrowserPageFind } from './BrowserPageFind'
@@ -221,6 +222,7 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
     captureSessionId,
     chatIntegration = true,
     defaultSessionMode = 'normal',
+    namedProfile,
     tabIdPrefix = 'browser',
     persistState = true
 }: {
@@ -245,10 +247,13 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
     captureSessionId?: string | null
     chatIntegration?: boolean
     defaultSessionMode?: BrowserSessionMode
+    namedProfile?: string
     tabIdPrefix?: string
     persistState?: boolean
 }) {
     const { settings } = useSettings()
+    const profileLabel = namedProfile ? `the “${namedProfile}” profile` : 'the shared Local Zyra profile'
+    const privateWindow = !chatIntegration && defaultSessionMode === 'incognito'
     const browserToolsEnabled = chatIntegration || settings.assistantBrowserStandaloneAiTools !== false
     const captureChatId = chatIntegration ? (captureSessionId ?? workspaceKey) : null
     const shortcut = useShortcutLabel()
@@ -309,7 +314,6 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
     const [clearingProfile, setClearingProfile] = useState(false)
     const [profileNotice, setProfileNotice] = useState<{ tone: 'info' | 'error'; message: string } | null>(null)
     const [annotationTabId, setAnnotationTabId] = useState<string | null>(null)
-    const [fullscreenTabId, setFullscreenTabId] = useState<string | null>(null)
     const recordingState = useSyncExternalStore(subscribeAssistantBrowserRecording, readAssistantBrowserRecording)
     const recordingTabId = ['starting', 'recording', 'paused', 'stopping'].includes(recordingState.status) ? recordingState.tabId : null
     const [localServers, setLocalServers] = useState<DevScopeLocalServer[]>([])
@@ -359,12 +363,10 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
     const profileReloadHistorySuppressionRef = useRef(new Map<string, AssistantBrowserProfileReloadHistoryPhase>())
     const profileMenuRef = useRef<HTMLDivElement | null>(null)
     const annotationTabIdRef = useRef<string | null>(annotationTabId)
-    const fullscreenTabIdRef = useRef<string | null>(fullscreenTabId)
     const captureActiveScreenshotRef = useRef<() => Promise<void>>(async () => {})
 
     workspaceStateRef.current = workspaceState
     annotationTabIdRef.current = annotationTabId
-    fullscreenTabIdRef.current = fullscreenTabId
     controlTargetsByTabRef.current = controlTargetsByTab
     onSurfaceRequestHandledRef.current = onSurfaceRequestHandled
     const activeTab = workspaceState.tabs.find((tab) => tab.id === workspaceState.activeTabId)
@@ -375,7 +377,7 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
     const activeAddress = browserTabAddress(activeTab)
     const bookmarkableUrl = sanitizeBrowserPersistentUrl(activeTab?.url || '', 2_048)
     const activeBookmarked = Boolean(bookmarkableUrl && browserBookmarks.some((entry) => entry.url === bookmarkableUrl))
-    const browserFullscreen = Boolean(activeTab && fullscreenTabId === activeTab.id)
+    const { browserFullscreen, handleFullscreenChange, leaveFullscreen, toggleFullscreen, escapeFullscreen } = useBrowserFullscreen(active, workspaceState.activeTabId)
     const browserChromeReady = Boolean(normalizedProjectPath && config && !configLoading && !configError)
     const spotifyNeedsProductionVmp = Boolean(
         activeTab?.url
@@ -443,18 +445,15 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
 
     const transitionToBrowserTab = useCallback((tabId: string) => {
         const previousTabId = workspaceStateRef.current.activeTabId
-        if (previousTabId !== tabId) webviewRefs.current.get(previousTabId)?.blur()
-        const fullscreenTab = fullscreenTabIdRef.current
-        if (fullscreenTab && fullscreenTab !== tabId) {
-            fullscreenTabIdRef.current = null
-            setFullscreenTabId(null)
-            window.devscope.window.setFullScreen(false)
+        if (previousTabId !== tabId) {
+            webviewRefs.current.get(previousTabId)?.blur()
+            leaveFullscreen(previousTabId)
         }
         addressFocusedRef.current = false
         setAddressFocused(false)
         addressContainerRef.current?.querySelector<HTMLInputElement>('input')?.blur()
         mutateWorkspaceState((current) => activateAssistantBrowserTab(current, tabId))
-    }, [mutateWorkspaceState])
+    }, [leaveFullscreen, mutateWorkspaceState])
 
     const cancelAnnotation = useCallback(() => {
         const tabId = annotationTabIdRef.current
@@ -500,9 +499,6 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
         })
     }, [chatIntegration])
 
-    const handleFullscreenChange = useCallback((tabId: string, fullscreen: boolean) => {
-        setFullscreenTabId((current) => fullscreen ? tabId : current === tabId ? null : current)
-    }, [])
 
     const handleViewportRectChange = useCallback((tabId: string, rect: { x: number; y: number; width: number; height: number } | null) => {
         setViewportRects((current) => {
@@ -1107,11 +1103,7 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
         const closingHandle = webviewRefs.current.get(tabId)
         closingHandle?.blur()
         if (!transferred) void window.devscope.browserView.close(tabId).catch(() => undefined)
-        if (fullscreenTabIdRef.current === tabId) {
-            fullscreenTabIdRef.current = null
-            setFullscreenTabId(null)
-            window.devscope.window.setFullScreen(false)
-        }
+        leaveFullscreen(tabId)
         if (annotationTabIdRef.current === tabId) {
             if (transferred) {
                 annotationTabIdRef.current = null
@@ -1142,7 +1134,7 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
         const nextActiveTab = nextState.tabs.find((tab) => tab.id === nextState.activeTabId)
         setAddressValue(browserTabAddress(nextActiveTab))
         return nextState
-    }, [cancelAnnotation, defaultSessionMode, mutateWorkspaceState, onDeveloperToast, recordingTabId, tabIdPrefix])
+    }, [cancelAnnotation, defaultSessionMode, leaveFullscreen, mutateWorkspaceState, onDeveloperToast, recordingTabId, tabIdPrefix])
 
     const activateTab = transitionToBrowserTab
 
@@ -1301,12 +1293,12 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
             if (nextTab) selectBrowserTab(nextTab.id)
             return
         }
+        if (action.type === 'exit-fullscreen') {
+            if (sourceTabId === state.activeTabId) escapeFullscreen(sourceTabId)
+            return
+        }
         if (action.type === 'toggle-fullscreen') {
-            const enabled = fullscreenTabIdRef.current !== sourceTabId
-            fullscreenTabIdRef.current = enabled ? sourceTabId : null
-            setFullscreenTabId(enabled ? sourceTabId : null)
-            if (enabled) selectBrowserTab(sourceTabId)
-            window.devscope.window.setFullScreen(enabled)
+            if (sourceTabId === state.activeTabId && toggleFullscreen(sourceTabId)) selectBrowserTab(sourceTabId)
             return
         }
         const targetIndex = action.index === 'last'
@@ -1314,7 +1306,7 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
             : Math.min(action.index, state.tabs.length - 1)
         const targetTab = state.tabs[targetIndex]
         if (targetTab) selectBrowserTab(targetTab.id)
-    }, [cancelAnnotation, closeTab, createTab, onDeveloperToast, onRequestTabSelection, openLocalFileInTab, selectBrowserTab])
+    }, [cancelAnnotation, closeTab, createTab, escapeFullscreen, onDeveloperToast, onRequestTabSelection, openLocalFileInTab, selectBrowserTab, toggleFullscreen])
 
     const reorderTabs = useCallback((tabIds: string[]) => {
         mutateWorkspaceState(current => {
@@ -1389,22 +1381,6 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
         setThreatActionError(null)
     }, [threatWarning, workspaceState.tabs])
 
-    useEffect(() => {
-        if (active || !fullscreenTabIdRef.current) return
-        fullscreenTabIdRef.current = null
-        setFullscreenTabId(null)
-        window.devscope.window.setFullScreen(false)
-    }, [active])
-
-    useEffect(() => {
-        if (typeof window.devscope.window.onFullScreenChange !== 'function') return
-        return window.devscope.window.onFullScreenChange((fullscreen) => {
-            if (!fullscreen) {
-                fullscreenTabIdRef.current = null
-                setFullscreenTabId(null)
-            }
-        })
-    }, [])
 
     useEffect(() => {
         if (!active) return
@@ -1425,11 +1401,10 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
                 else void captureActiveScreenshotRef.current()
                 return
             }
-            if (browserFullscreen && event.key === 'Escape') {
+            if (browserFullscreen && event.key === 'Escape' && !event.isComposing) {
                 event.preventDefault()
-                fullscreenTabIdRef.current = null
-                setFullscreenTabId(null)
-                window.devscope.window.setFullScreen(false)
+                event.stopPropagation()
+                if (!event.repeat) escapeFullscreen(workspaceStateRef.current.activeTabId)
                 return
             }
             const action = resolveBrowserShortcut(keyboardInput(event), rendererBrowserShortcutPlatform())
@@ -1444,7 +1419,7 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
         }
         const removeOverlayListener3 = addOverlayEventListener('keydown', handleBrowserShortcut, true)
         return () => removeOverlayListener3()
-    }, [active, browserFullscreen, executeBrowserShortcut])
+    }, [active, browserFullscreen, escapeFullscreen, executeBrowserShortcut])
 
     const getWebviewRefCallback = useCallback((tabId: string) => {
         const existing = webviewRefCallbacks.current.get(tabId)
@@ -1789,19 +1764,19 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
             setSiteSignOutArmed(true)
             setHistoryClearArmed(false)
             setClearProfileArmed(false)
-            setProfileNotice({ tone: 'info', message: 'Click again to sign out of websites. History and cached files will stay.' })
+            setProfileNotice({ tone: 'info', message: `Sign out of websites in ${profileLabel}? History and cached files will stay.` })
             return
         }
         const result = await window.devscope.clearBrowserPreviewCookies()
         onDeveloperToast(result.success
-            ? { message: 'Website sign-ins cleared from the local Browser profile.' }
+            ? { message: 'Website sign-ins cleared for this profile.' }
             : { tone: 'error', message: result.error || 'Could not clear website sign-ins.' })
         if (result.success) {
             for (const handle of webviewRefs.current.values()) handle.reload()
             setSiteSignOutArmed(false)
             setProfileMenuOpen(false)
         }
-    }, [onDeveloperToast, siteSignOutArmed])
+    }, [onDeveloperToast, siteSignOutArmed, profileLabel])
 
     const openExternal = useCallback(async () => {
         if (!activeTab?.url || isBrowserLocalFileUrl(activeTab.url)) return
@@ -1814,7 +1789,7 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
             setHistoryClearArmed(true)
             setClearProfileArmed(false)
             setSiteSignOutArmed(false)
-            setProfileNotice({ tone: 'info', message: 'Click again to clear Zyra Browser history. Cookies and site data will stay.' })
+            setProfileNotice({ tone: 'info', message: `Clear history for ${profileLabel}? Cookies and site data will stay.` })
             return
         }
         try {
@@ -1831,10 +1806,10 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
         } catch (error: unknown) {
             onDeveloperToast({ tone: 'error', message: error instanceof Error ? error.message : 'Could not clear Browser history.' })
         }
-    }, [historyClearArmed, onDeveloperToast, clearOmniboxSuggestions])
+    }, [historyClearArmed, onDeveloperToast, clearOmniboxSuggestions, profileLabel])
 
     const clearHistoryFromPanel = useCallback(async () => {
-        if (!window.confirm('Clear visited addresses and omnibox suggestions from Zyra Browser?')) return
+        if (!window.confirm(`Clear visited addresses and suggestions from ${profileLabel}?`)) return
         try {
             const result = await window.devscope.clearBrowserHistory()
             if (!result.success) throw new Error(result.error || 'Could not clear Browser history.')
@@ -1846,14 +1821,14 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
         } catch (error: unknown) {
             onDeveloperToast({ tone: 'error', message: error instanceof Error ? error.message : 'Could not clear Browser history.' })
         }
-    }, [onDeveloperToast, clearOmniboxSuggestions])
+    }, [onDeveloperToast, clearOmniboxSuggestions, profileLabel])
 
     const clearLocalBrowserProfile = useCallback(async () => {
         if (!clearProfileArmed) {
             setClearProfileArmed(true)
             setSiteSignOutArmed(false)
             setHistoryClearArmed(false)
-            setProfileNotice({ tone: 'info', message: 'Click Clear now to sign every integrated Browser tab out and remove Browser history.' })
+            setProfileNotice({ tone: 'info', message: `This signs out of websites and clears history for ${profileLabel} across all its tabs.` })
             return
         }
         const previousHistorySuppression = suppressHistoryUntilRef.current
@@ -1877,7 +1852,7 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
             setSiteSignOutArmed(false)
             setHistoryClearArmed(false)
             setProfileMenuOpen(false)
-            onDeveloperToast({ message: 'Local Browser history, cookies, and site data were cleared.' })
+            onDeveloperToast({ message: 'History, cookies and site data were cleared for this profile.' })
         } catch (error: unknown) {
             suppressHistoryUntilRef.current = previousHistorySuppression
             onDeveloperToast({
@@ -1887,7 +1862,7 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
         } finally {
             setClearingProfile(false)
         }
-    }, [clearProfileArmed, onDeveloperToast, clearOmniboxSuggestions])
+    }, [clearProfileArmed, onDeveloperToast, clearOmniboxSuggestions, profileLabel])
 
     if (!normalizedProjectPath) {
         return (
@@ -2025,7 +2000,7 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
                                 aria-controls={omniboxOpen ? BROWSER_HISTORY_LISTBOX_ID : undefined}
                                 aria-activedescendant={resolveAssistantBrowserOmniboxActiveDescendant(BROWSER_HISTORY_LISTBOX_ID, historyActiveIndex, omniboxSuggestions)}
                             />
-                            <button type="button" onClick={() => void toggleActiveBookmark()} disabled={!bookmarkableUrl} className={cn(BROWSER_CHROME_BUTTON_CLASS, activeBookmarked && 'text-[var(--accent-primary)]')} title={activeBookmarked ? 'Remove bookmark' : 'Bookmark this page'} aria-label={activeBookmarked ? 'Remove bookmark' : 'Bookmark this page'} aria-pressed={activeBookmarked}><Star size={13} fill={activeBookmarked ? 'currentColor' : 'none'} /></button>
+                            {!privateWindow && <button type="button" onClick={() => void toggleActiveBookmark()} disabled={!bookmarkableUrl} className={cn(BROWSER_CHROME_BUTTON_CLASS, activeBookmarked && 'text-[var(--accent-primary)]')} title={activeBookmarked ? 'Remove bookmark' : 'Bookmark this page'} aria-label={activeBookmarked ? 'Remove bookmark' : 'Bookmark this page'} aria-pressed={activeBookmarked}><Star size={13} fill={activeBookmarked ? 'currentColor' : 'none'} /></button>}
                             {activeTab?.url && !isBrowserLocalFileUrl(activeTab.url) ? <button type="button" onClick={() => void openExternal()} className={cn(BROWSER_CHROME_BUTTON_CLASS, "!rounded-full")} title="Open in default browser" aria-label="Open in default browser"><ArrowUpRight size={14} /></button> : null}
                         </div>
                         {addressMenu && activeTab && <BrowserAddressMenu field={addressMenu} menu={omniboxMenuRef} close={() => setAddressMenu(null)} error={setAddressError}
@@ -2077,7 +2052,7 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
                     scopeKey={browserOverlayScope}
                     onOpenHere={openDownloadHere}
                 />
-                {activeTab?.sessionMode !== 'incognito' && <AssistantBrowserExtensionButton className={BROWSER_CHROME_BUTTON_CLASS} />}
+                {!namedProfile && activeTab?.sessionMode !== 'incognito' && <AssistantBrowserExtensionButton className={BROWSER_CHROME_BUTTON_CLASS} />}
                 {browserToolsEnabled && activeTab?.url && <>
                     <button
                         type="button"
@@ -2169,9 +2144,9 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
                                 <div className="my-1 h-px bg-[var(--surface-divider)]" />
                                 {browserToolsEnabled || recordingTabId ? <button type="button" onClick={() => void toggleActiveRecording()} disabled={recordingState.status === 'starting' || recordingState.status === 'stopping' || Boolean(recordingTabId && recordingTabId !== activeTab.id)} className={cn(BROWSER_MENU_ROW_CLASS, recordingTabId === activeTab.id && 'text-red-300')}><Circle size={11} fill={recordingTabId === activeTab.id ? 'currentColor' : 'none'} /><span>{recordingTabId === activeTab.id ? 'Stop and save recording' : 'Record Browser tab'}</span></button> : null}
                             </> : null}
-                            {isChromeWebStoreUrl(activeTab?.url || '') ? <button type="button" onClick={() => { setProfileMenuOpen(false); void installActiveWebStoreExtension() }} className={BROWSER_MENU_ROW_CLASS}><Puzzle size={12} /><span>Install extension in Zyra</span></button> : null}
+                            {!namedProfile && activeTab?.sessionMode !== 'incognito' && isChromeWebStoreUrl(activeTab?.url || '') ? <button type="button" onClick={() => { setProfileMenuOpen(false); void installActiveWebStoreExtension() }} className={BROWSER_MENU_ROW_CLASS}><Puzzle size={12} /><span>Install extension in Zyra</span></button> : null}
                             <div className="my-1 h-px bg-[var(--surface-divider)]" />
-                            <button type="button" onClick={() => {
+                            {!privateWindow && <><button type="button" onClick={() => {
                                 setProfileMenuOpen(false)
                                 setHistoryPanelOpen(false)
                                 setDownloadsPanelOpen(false)
@@ -2184,7 +2159,7 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
                                 setBookmarksPanelOpen(false)
                                 setHistoryPanelQuery('')
                                 setHistoryPanelOpen(true)
-                            }} className={BROWSER_MENU_ROW_CLASS}><Clock3 size={12} /><span>History</span></button>
+                            }} className={BROWSER_MENU_ROW_CLASS}><Clock3 size={12} /><span>History</span></button></>}
                             <button type="button" onClick={() => {
                                 setProfileMenuOpen(false)
                                 setHistoryPanelOpen(false)
@@ -2212,21 +2187,21 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
                                 </>
                             ) : null}
                             <div className="my-1 h-px bg-[var(--surface-divider)]" />
-                            <div>
+                            {!privateWindow && <div>
                                 <button type="button" onClick={() => setBrowserDataOpen((open) => !open)} aria-expanded={browserDataOpen} className={BROWSER_MENU_ROW_CLASS}><Trash2 size={12} /><span className="flex-1">Clear browser data</span><ChevronDown size={11} className={cn('transition-transform duration-[180ms] motion-reduce:transition-none', browserDataOpen && 'rotate-180')} /></button>
                                 <AnimatedHeight isOpen={browserDataOpen} duration={180} unmountOnExit>
                                 <div className="ml-2 border-l border-[var(--surface-divider)] pl-1">
                             <button type="button" onClick={() => void clearHistory()} className={cn(BROWSER_MENU_ROW_CLASS, historyClearArmed && 'text-red-300')}><Clock3 size={12} /><span>{historyClearArmed ? 'Confirm clear history' : 'Clear history'}</span></button>
                             <button type="button" onClick={() => void clearBrowserCookies()} className={cn(BROWSER_MENU_ROW_CLASS, siteSignOutArmed && 'text-red-300')}><ShieldCheck size={12} /><span>{siteSignOutArmed ? 'Confirm sign out of websites' : 'Sign out of websites'}</span></button>
                             <button type="button" onClick={() => void clearBrowserCache()} className={BROWSER_MENU_ROW_CLASS}><Trash2 size={12} /><span>Clear temporary cache</span></button>
-                            <button type="button" onClick={() => void clearLocalBrowserProfile()} disabled={clearingProfile} title="Clear the shared Local Zyra profile used by Browser tabs across chats and projects" className={cn(BROWSER_MENU_ROW_CLASS, clearProfileArmed && 'text-red-300')}>
+                            <button type="button" onClick={() => void clearLocalBrowserProfile()} disabled={clearingProfile} title={`Clear history, sign-ins and website data for ${profileLabel}`} className={cn(BROWSER_MENU_ROW_CLASS, clearProfileArmed && 'text-red-300')}>
                                 {clearingProfile ? <LoaderCircle size={11} className="animate-spin" /> : <Trash2 size={11} />}
-                                <span>{clearingProfile ? 'Resetting Browser profile' : clearProfileArmed ? 'Confirm reset Browser profile' : 'Reset Browser profile'}</span>
+                                <span>{clearingProfile ? 'Resetting Browser profile' : clearProfileArmed ? 'Clear now' : 'Reset Browser profile'}</span>
                             </button>
-                            {profileNotice ? <p className="px-2 py-1 text-[9px] leading-3.5 text-[color-mix(in_srgb,var(--color-text)_58%,transparent)]">{profileNotice.message}</p> : null}
+                            {profileNotice ? <p className="break-words px-2 py-1 text-[9px] leading-3.5 text-[color-mix(in_srgb,var(--color-text)_58%,transparent)]">{profileNotice.message}</p> : null}
                                 </div>
                                 </AnimatedHeight>
-                            </div>
+                            </div>}
                         </div></AnchoredNativeOverlay>
                     ) : null}
                 </div>
@@ -2272,6 +2247,7 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
                                 config={config}
                                 active={visible}
                                 visible={visible && !pageReplaced}
+                                fullscreen={browserFullscreen && visible}
                                 placement="full"
                                 controlled={Boolean(grant)}
                                 agentControlEnabled={chatIntegration}

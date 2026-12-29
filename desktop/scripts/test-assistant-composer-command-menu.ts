@@ -238,6 +238,7 @@ assert.match(composerSource, /PROMPT_RESOURCE_CACHE_MAX_PROJECTS = 24/, 'rendere
 assert.match(composerSectionsSource, /relative inline-flex h-7 w-fit min-w-0 max-w-full/, 'the model and speed trigger must not claim the footer spacer as a click target')
 assert.match(rendererStylesSource, /\.assistant-composer-footer-access-control\s*\{[\s\S]*?width:\s*var\(--assistant-access-expanded-width\);/, 'permission pill widths remain state-driven so transitions can interpolate')
 const permissionPickerSource = readFileSync(new URL('../src/renderer/src/pages/assistant/AssistantPermissionPicker.tsx', import.meta.url), 'utf8')
+assert.match(permissionPickerSource, /label: 'Supervised'.*icon: ShieldFlame/, 'the supervised pill and its menu use the shield and flame')
 assert.match(composerSectionsSource, /<AssistantPermissionPicker/)
 assert.match(permissionPickerSource, /transition-\[width,height,padding,gap,color,background-color,border-color\]/, 'permission mode changes must animate the pill width')
 assert.deepEqual(

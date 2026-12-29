@@ -40,10 +40,13 @@ const startVoice = async () => {
     check(/Compacting context2h 02m \d{2}s/.test(pill()?.textContent || ''), 'Long-running compaction retains hours, minutes and ticking seconds')
     const stamp = pill()?.textContent
     await wait(() => stamp !== pill()?.textContent, 'Long timers keep ticking')
-    for (const activeStatusLabel of ['Sending', 'Thinking', 'Working...', 'Responding']) {
+    for (const activeStatusLabel of ['Connecting', 'Starting environment', 'Sending', 'Thinking', 'Working...', 'Responding']) {
         fixture.render({ activeStatusLabel })
         await sleep()
         check(pill()?.querySelector('[role="status"]')?.textContent === activeStatusLabel.replace(/\.\.\.$/, ''), `Composer shows current phase: ${activeStatusLabel}`)
+        const box = pill()!.getBoundingClientRect()
+        const composer = editor()!.getBoundingClientRect()
+        check(Math.abs((box.left + box.right) - (composer.left + composer.right)) < 3, 'work status stays centered over the composer')
     }
     fixture.render({ activeStatusLabel: 'Working...' })
     await typeMessage('Immediate unsaved message')
@@ -201,7 +204,7 @@ let previewFixture: ReturnType<typeof createPaneFixture> | null = null
     if (scenario === 'permission') check(pill.textContent?.startsWith('Waiting for approval'), 'Permission state wins')
     if (scenario === 'working') {
         const bounds = pill.getBoundingClientRect()
-        check(Math.abs(frame.right - bounds.right) < 1 && Math.abs(frame.top - bounds.bottom - 8) < 1, 'Pill aligns to the right eight pixels above the composer')
+        check(Math.abs(frame.left + frame.right - bounds.left - bounds.right) < 2 && Math.abs(frame.top - bounds.bottom - 8) < 1, 'Pill stays centered eight pixels above the composer')
         check(getComputedStyle(pill.querySelector('svg')!).animationName !== 'none' || matchMedia('(prefers-reduced-motion: reduce)').matches, 'Spinner respects motion preference')
     }
     check(frameCount() === 1, 'Visual evidence retains exactly one composer')

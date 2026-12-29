@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { chatGptVoiceAccess } from './voice/chatgpt-voice-access'
 import { screen, type BrowserWindow, type WebContents } from 'electron'
 import { ipcMain } from '../ipc/trusted-ipc'
 import { idleVoiceWidgetState, voiceWidgetHitTest, VOICE_WIDGET_IPC as IPC, type VoiceWidgetCommand, type VoiceWidgetLaunch, type VoiceWidgetResult, type VoiceWidgetState } from '../../shared/assistant/voice-widget'
@@ -91,7 +92,13 @@ export class VoiceWidgetManager {
         const state = this.snapshot()
         for (const contents of this.observers.values()) if (!contents.isDestroyed()) contents.send(IPC.state, state)
     }
+    revokeAccess() {
+        // Closing the isolated owner releases the microphone even when its
+        // renderer is still connecting and cannot acknowledge a stop command.
+        if (this.window && !this.window.isDestroyed()) this.window.destroy()
+    }
     async open(launch: VoiceWidgetLaunch, expectedCallId?: string) {
+        const grant = chatGptVoiceAccess.requireSignal()
         if (!launch || !launch.sessionId?.trim() || !launch.conversationId?.trim() || !launch.options || typeof launch.options.instructions !== 'string') throw new Error('Select a chat before starting Voice.')
         const busy = this.state.callId !== null && this.state.status !== 'idle' && this.state.status !== 'error'
         if (busy) {
@@ -109,6 +116,7 @@ export class VoiceWidgetManager {
             const stopped = await this.command({ callId: this.state.callId, action: 'stop' })
             if (!stopped.success) return stopped
         }
+        grant.throwIfAborted()
         if (this.idleCloseTimer) clearTimeout(this.idleCloseTimer)
         this.idleCloseTimer = null
         this.inlineOwner = null

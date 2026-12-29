@@ -3,14 +3,14 @@ import type { AssistantSessionTurnUsageEntry } from './contracts'
 
 export type UsageRange = 7 | 30 | 90 | 365 | 'all'
 export type UsageHarness = 'zyra' | 'codex' | 'claude' | 'opencode' | 'pi' | 'devscope' | 'zyra-cli'
-export type UsageSummaryInput = { days?: UsageRange; timeZone?: string; harness?: UsageHarness | 'all' }
+export type UsageSummaryInput = { refresh?: boolean; days?: UsageRange; timeZone?: string; harness?: UsageHarness | 'all' }
 export const usageHarnessLabels: Record<UsageHarness, string> = { zyra: 'Zyra', codex: 'Codex', claude: 'Claude Code', opencode: 'OpenCode', pi: 'Pi', devscope: 'DevScope', 'zyra-cli': 'Zyra CLI' }
 export type UsageSource = { id: UsageHarness; state: 'ready' | 'indexing' | 'missing' | 'error'; files: number; records: number; updatedAt?: string; error?: string }
 export type UsageEntry = Pick<AssistantSessionTurnUsageEntry, 'id' | 'model' | 'requestedAt' | 'usage'> & Partial<Pick<AssistantSessionTurnUsageEntry, 'threadId' | 'sessionId' | 'updatedAt' | 'serviceTier'>> & { harness?: UsageHarness; providerResponseId?: string }
 export type UsageTotals = { input: number; output: number; cached: number; cacheWrite: number; tokens: number; costUsd: number; turns: number; meteredTurns: number; pricedTurns: number }
 export type UsageBreakdown = UsageTotals & { id: string; provider: string; model: string; harness?: UsageHarness }
 export type UsageDayModel = UsageBreakdown & { date: string }
-export type UsageSummary = { pricingPending?: boolean; predictions?: import('./prediction-usage').PredictionUsage | null; days: number; timeZone: string; fetchedAt: string; totals: UsageTotals; daily: Array<UsageTotals & { date: string }>; models: UsageBreakdown[]; /** Real date/model buckets; absent on legacy summaries, never inferred from totals. */ dayModels?: UsageDayModel[]; sources?: UsageSource[] }
+export type UsageSummary = { refreshing?: boolean; pricingPending?: boolean; predictions?: import('./prediction-usage').PredictionUsage | null; days: number; timeZone: string; fetchedAt: string; totals: UsageTotals; daily: Array<UsageTotals & { date: string }>; models: UsageBreakdown[]; /** Real date/model buckets; absent on legacy summaries, never inferred from totals. */ dayModels?: UsageDayModel[]; sources?: UsageSource[] }
 export const emptyUsageTotals = (): UsageTotals => ({ input: 0, output: 0, cached: 0, cacheWrite: 0, tokens: 0, costUsd: 0, turns: 0, meteredTurns: 0, pricedTurns: 0 })
 const usageTotalFields = Object.keys(emptyUsageTotals()) as Array<keyof UsageTotals>
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0
@@ -120,6 +120,6 @@ export function mergeUsageSummaries(left: UsageSummary, right: UsageSummary): Us
         for (const field of usageTotalFields) row[field] += bucket[field]
         buckets.set(key, row)
     }
-    return { ...left, ...(right.pricingPending ? { pricingPending: true } : {}), dayModels: complete ? [...buckets.values()] : undefined, fetchedAt: left.fetchedAt < right.fetchedAt ? left.fetchedAt : right.fetchedAt, totals, days: daily.size, daily: [...daily.values()].sort((a,b) => a.date.localeCompare(b.date)), models: [...left.models, ...right.models].sort((a,b) => b.tokens-a.tokens), sources: [...left.sources || [], ...right.sources || []] }
+    return { ...left, ...(right.refreshing ? { refreshing: true } : {}), ...(right.pricingPending ? { pricingPending: true } : {}), dayModels: complete ? [...buckets.values()] : undefined, fetchedAt: left.fetchedAt < right.fetchedAt ? left.fetchedAt : right.fetchedAt, totals, days: daily.size, daily: [...daily.values()].sort((a,b) => a.date.localeCompare(b.date)), models: [...left.models, ...right.models].sort((a,b) => b.tokens-a.tokens), sources: [...left.sources || [], ...right.sources || []] }
 }
 export const usageProviderLabel = (provider: string) => ({ 'openai-codex': 'ChatGPT', openai: 'OpenAI', anthropic: 'Anthropic', opencode: 'OpenCode', 'opencode-zen': 'OpenCode Zen', unknown: 'Unknown provider' }[provider] || provider)

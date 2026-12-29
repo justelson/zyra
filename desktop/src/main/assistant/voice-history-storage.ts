@@ -4,7 +4,7 @@ export const MAX_FAILED_VOICE_HISTORY_BYTES = 64 * 1024 * 1024
 export const MAX_FAILED_VOICE_HISTORY_RECORDINGS = 20
 const STORAGE_FULL_MESSAGE = 'Recording not saved because Voice history storage is full. Delete old recordings in Settings to free space.'
 
-/** Bound new retained audio without deleting existing user recordings. */
+/** Bound new audio without deleting saved recordings. Return whether this row retained its audio. */
 export function insertVoiceHistoryEntry(db: Database, input: {
     id: string
     createdAt: string
@@ -13,7 +13,7 @@ export function insertVoiceHistoryEntry(db: Database, input: {
     transcript: string | null
     error: string | null
     audio: Uint8Array | null
-}): void {
+}): boolean {
     db.run('BEGIN IMMEDIATE')
     try {
         const failed = !input.transcript
@@ -34,6 +34,7 @@ export function insertVoiceHistoryEntry(db: Database, input: {
             input.durationMs, input.transcript, error, audio
         ])
         db.run('COMMIT')
+        return audio !== null
     } catch (error) {
         db.run('ROLLBACK')
         throw error

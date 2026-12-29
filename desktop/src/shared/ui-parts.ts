@@ -1,9 +1,10 @@
+import { isDefaultRowLayout, validateRowLayout, type SidebarRowLayout } from './sidebar-row-layout'
 import { UI_SCREENS } from './ui-screens'
 
 // Public IDs describe user-visible objects, never DOM paths or session IDs.
 export type UiProperty = { type: 'enum' | 'number' | 'color'; default: string | number; values?: readonly string[]; min?: number; max?: number; writable: boolean }
 export type UiPart = { id: string; label: string; parent: string | null; states: readonly string[]; properties: Record<string, UiProperty>; protection: 'normal' | 'protected' | 'native' }
-export type UiPartConfig = { version: 1; overrides: Record<string, Record<string, string | number>> }
+export type UiPartConfig = { version: 1; overrides: Record<string, Record<string, string | number>>; sidebarRowLayout?: SidebarRowLayout }
 const part = (id: string, label: string, parent: string | null, states: string[] = [], protection: UiPart['protection'] = 'normal'): UiPart => ({ id, label, parent, states, protection, properties: {} })
 const background: UiProperty = { type: 'color', default: 'theme', writable: true }
 const radius: UiProperty = { type: 'number', min: 0, max: 24, default: 'theme', writable: true }
@@ -32,6 +33,12 @@ export const UI_PARTS: readonly UiPart[] = [
 export function loadUiPartConfig(input: unknown): UiPartConfig {
     const result: UiPartConfig = { version: 1, overrides: {} }
     if (!object(input) || input.version !== 1 || !object(input.overrides)) return result
+    if (Object.hasOwn(input, 'sidebarRowLayout')) {
+        try {
+            const layout = validateRowLayout(input.sidebarRowLayout)
+            if (!isDefaultRowLayout(layout)) result.sidebarRowLayout = layout
+        } catch { /* Obsolete layouts do not invalidate unrelated overrides. */ }
+    }
     for (const [id, changes] of Object.entries(input.overrides)) {
         if (!byId.has(id) || !object(changes)) continue
         for (const [key, value] of Object.entries(changes)) {
@@ -60,7 +67,7 @@ export function applyUiPartEdits(current: unknown, request: unknown): UiPartConf
 const byId = new Map(UI_PARTS.map(p => [p.id,p]))
 const object = (x: unknown): x is Record<string,unknown> => !!x && typeof x === 'object' && !Array.isArray(x) && (Object.getPrototypeOf(x) === Object.prototype || Object.getPrototypeOf(x) === null)
 export function validateUiPartConfig(input: unknown): UiPartConfig {
-    if (!object(input) || input.version !== 1 || !object(input.overrides) || Object.keys(input).some(k => k !== 'version' && k !== 'overrides')) throw Error('Unsupported UI parts configuration')
+    if (!object(input) || input.version !== 1 || !object(input.overrides) || Object.keys(input).some(k => k !== 'version' && k !== 'overrides' && k !== 'sidebarRowLayout')) throw Error('Unsupported UI parts configuration')
     const overrides: UiPartConfig['overrides'] = {}
     for (const [id, changes] of Object.entries(input.overrides)) {
         const p = byId.get(id)
@@ -73,5 +80,6 @@ export function validateUiPartConfig(input: unknown): UiPartConfig {
             ;(overrides[id] ??= {})[key] = value
         }
     }
-    return { version: 1, overrides }
+    const layout = Object.hasOwn(input, 'sidebarRowLayout') ? validateRowLayout(input.sidebarRowLayout) : null
+    return layout && !isDefaultRowLayout(layout) ? { version: 1, overrides, sidebarRowLayout: layout } : { version: 1, overrides }
 }

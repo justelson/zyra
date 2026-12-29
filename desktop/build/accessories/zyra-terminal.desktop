@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Zyra Terminal
+Exec=/opt/Zyra/zyra-desktop --zyra-accessory=terminal
+TryExec=/opt/Zyra/zyra-desktop
+Icon=/opt/Zyra/resources/accessories/terminal.png
+Terminal=false
+Categories=System;TerminalEmulator;

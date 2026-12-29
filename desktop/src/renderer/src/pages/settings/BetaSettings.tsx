@@ -28,7 +28,8 @@ export default function BetaSettings() {
             </div> : null}
             <SettingsRow
                 title="Prompt prediction"
-                description="Hold Tab and press 1–5 to preview. Tap Tab to insert. Esc hides suggestions and Tab brings them back. Suggestions use extra tokens in the reply and are saved locally until your next message."
+                description="Suggest replies using extra tokens and keep them on this device until your next message."
+                info="Hold Tab and press 1–5 to preview, then tap Tab to insert the full draft. Esc hides suggestions and Tab brings them back."
                 control={<SettingsSwitch
                     label="Prompt prediction"
                     checked={settings.assistantPromptPredictionEnabled === true}
@@ -38,7 +39,7 @@ export default function BetaSettings() {
             />
             <SettingsRow
                 title="Background compaction"
-                description="Prepare a chat summary early, before the context fills up. This may use additional tokens."
+                description="Prepare a summary early before context fills up, which may use additional tokens."
                 control={<SettingsSwitch
                     label="Background compaction"
                     checked={settings.assistantBackgroundCompactionEnabled === true}

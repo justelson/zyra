@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Zyra Browser
+Exec=/opt/Zyra/zyra-desktop --zyra-accessory=browser
+TryExec=/opt/Zyra/zyra-desktop
+Icon=/opt/Zyra/resources/accessories/browser.png
+Terminal=false
+Categories=Network;WebBrowser;

@@ -52,7 +52,8 @@ const runtimeDependencyResource = (buildConfig.extraResources || []).find(
 )
 assert(runtimeDependencyResource, 'electron-builder must copy staged dependencies through a non-node_modules matcher root')
 assert.equal(runtimeDependencyResource.from, '.release/zyra-runtime/node_modules')
-assert.deepEqual(runtimeDependencyResource.filter, ['**/*'])
+assert.deepEqual(runtimeDependencyResource.filter, ['**/*', '!**/*.d.{ts,mts,cts}'],
+    'runtime files are packaged except for TypeScript declarations')
 
 const macUniversalRuntimePattern = buildConfig.mac.x64ArchFiles
 assert.equal(typeof macUniversalRuntimePattern, 'string')

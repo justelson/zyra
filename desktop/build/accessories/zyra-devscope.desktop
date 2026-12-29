@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Zyra DevScope
+Exec=/opt/Zyra/zyra-desktop --zyra-accessory=devscope
+TryExec=/opt/Zyra/zyra-desktop
+Icon=/opt/Zyra/resources/accessories/devscope.png
+Terminal=false
+Categories=Development;

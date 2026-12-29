@@ -21,8 +21,7 @@ const render = (value: AssistantSkillSourceOverviewPayload) => renderToStaticMar
 </MemoryRouter>)
 
 const initial = render(overview)
-assert.match(initial, /Unresolved<span[^>]*>1<\/span><\/button>/)
-assert.match(initial, /aria-pressed="true"/)
+assert.match(initial, /aria-label="Filter skill conflicts"[^>]*>[\s\S]*?<option[^>]*value="unresolved"[^>]*selected=""[^>]*>Unresolved · 1<\/option>/)
 assert.match(initial, /audit/)
 assert.doesNotMatch(initial, /Source for release/, 'resolved names stay out of the default view')
 assert.match(initial, /Source for audit/)

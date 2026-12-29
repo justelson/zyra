@@ -30,6 +30,7 @@ import type {
 } from '@shared/assistant/contracts'
 import { cn } from '@/lib/utils'
 import { useSettings } from '@/lib/settings'
+import { canDictate } from './assistant-voice-permissions'
 import { useAssistantSpeechInput } from './useAssistantSpeechInput'
 import { AssistantQuestionTransition } from './AssistantQuestionTransition'
 import { ASSISTANT_COMPOSER_FOCUS_CLASS_NAME } from './assistant-composer-focus'
@@ -632,7 +633,8 @@ export const AssistantPendingUserInputPanel = memo(function AssistantPendingUser
         isResponding: responding,
         isReviewStep,
     })
-    const questionVoiceDisabled = !settings.assistantTranscriptionEnabled || !canDictateAnswer || composerCapabilities.voiceDisabled
+    const questionVoiceEnabled = canDictate(settings)
+    const questionVoiceDisabled = !questionVoiceEnabled || !canDictateAnswer || composerCapabilities.voiceDisabled
     const setDictatedAnswer = useCallback((value: string | ((current: string) => string)) => {
         if (!activeQuestion) return
         handleCustomAnswerChange(activeQuestion.id, typeof value === 'function' ? value(customAnswerValue) : value)
@@ -643,6 +645,7 @@ export const AssistantPendingUserInputPanel = memo(function AssistantPendingUser
         setComposerCursor: composerController.setComposerCursor,
         textareaRef: customTextareaRef,
         disabled: questionVoiceDisabled,
+        enabled: questionVoiceEnabled,
         isConnected: props.assistantConnected,
         engine: settings.assistantTranscriptionEngine,
         scopeKey: `${questionComposerSessionId}:${activeQuestion?.id || 'review'}`,
@@ -889,7 +892,7 @@ export const AssistantPendingUserInputPanel = memo(function AssistantPendingUser
                         activeServiceTier={props.activeServiceTier}
                         composerCapabilities={{ ...composerCapabilities, sendDisabled: composerCapabilities.sendDisabled || questionVoiceBusy }}
                         voiceInput={questionVoiceInput}
-                        voiceEnabled={settings.assistantTranscriptionEnabled}
+                        voiceEnabled={questionVoiceEnabled}
                         voiceDisabled={questionVoiceDisabled}
                         showRecorder={showQuestionRecorder}
                         responding={responding}

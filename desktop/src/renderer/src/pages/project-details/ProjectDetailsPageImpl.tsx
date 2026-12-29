@@ -19,7 +19,7 @@ import { useScriptRunModal } from './useScriptRunModal'
 
 export default function ProjectDetailsPage() {
     const { projectPath } = useParams<{ projectPath: string }>()
-    const decodedPath = projectPath ? decodeURIComponent(projectPath) : ''
+    const decodedPath = projectPath ?? '' // React Router already decoded this path, including literal percent signs.
     const navigateRoute = useNavigate()
     const accessoryMode = useLocation().pathname.startsWith('/accessories/')
     const navigate = useCallback((to: string) => {

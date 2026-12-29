@@ -2,6 +2,7 @@ import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import TitleBar from '../../src/renderer/src/components/layout/TitleBar'
+import { notifyPluginsEnabled } from '../../src/renderer/src/pages/plugins/usePluginsEnabled'
 import { AssistantTitleBarProvider } from '../../src/renderer/src/lib/assistant/assistant-title-bar'
 import { resolveThemeTokens } from '../../src/renderer/src/lib/settings-theme-semantics'
 import { getThemeDefinition } from '../../src/renderer/src/lib/settings-theme-catalog'
@@ -24,7 +25,8 @@ const initial = (): RuntimeActivationStatus => ({ phase: 'ready', connection: 'c
         onStateChange: (listener: (next: RuntimeActivationStatus) => void) => { listeners.add(listener); return () => listeners.delete(listener) },
         refresh: async () => { refreshes++; state = initial(); listeners.forEach(listener => listener(state)); return state }
     },
-    agentControl: { getState: async () => ({ success: false }), onStateChange: () => () => {} },
+    assistant: { getPluginCatalog: async () => ({ success:true, catalog:{ pluginsEnabled:true, pluginsOptedIn:true } }) },
+    get agentControl() { throw new Error('The title bar must not observe computer use') },
     window: { minimize: () => {}, maximize: () => {}, close: () => {} }
 }
 const theme = (light = false) => {
@@ -41,9 +43,11 @@ const update = async (patch: Partial<RuntimeActivationStatus>) => { state = { ..
 const open = async () => { if (trigger().getAttribute('aria-expanded') !== 'true') await click(trigger()) }
 ;(window as any).appMenuReview = {
     preview: async (view = 'connected') => {
+        ;(window as any).testPlatform = view === 'mac' ? 'darwin' : view === 'linux' ? 'linux' : 'win32'
         theme(view === 'light'); state = initial()
         await act(async () => root.render(<MemoryRouter key={Math.random()} initialEntries={['/assistant']}><AssistantTitleBarProvider><TitleBar /><Location /></AssistantTitleBarProvider></MemoryRouter>))
         await flush(); await update({}); await open()
+        if (view === 'accessories') await click(document.querySelector<HTMLButtonElement>('[role="menuitem"][aria-haspopup="menu"]'))
         if (view === 'disconnected') await update({ phase: 'failed', connection: 'disconnected' })
         if (view === 'connecting') await update({ phase: 'checking', connection: 'connecting' })
         if (view === 'update') await update({ updatePending: true })
@@ -70,6 +74,37 @@ const open = async () => { if (trigger().getAttribute('aria-expanded') !== 'true
         check(!document.querySelector('[role="menu"]'), 'selection closes the app menu')
         await (window as any).appMenuReview.preview(); await act(async () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))); await flush()
         check(!document.querySelector('[role="menu"]'), 'Escape still dismisses the menu')
+        const item = (name:string) => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(node=>node.textContent?.trim()===name)
+        await act(async()=>notifyPluginsEnabled(false))
+        await open()
+        check(!item('Plugins'),'Opted-out plugins stay hidden')
+        await act(async()=>notifyPluginsEnabled(true))
+        check(item('Plugins'),'Opted-in plugins are reachable')
+        const host=window as any
+        for(const browser of [false,true]) for(const consent of [false,true]) {
+            host.testBrowser=browser
+            host.voiceEnabled=consent
+            await host.appMenuReview.preview()
+            if (!browser) {
+                await click(item('Accessories') ?? null)
+                for(const label of ['Browser','Terminal','File Explorer','DevScope']) check(item(label),'Accessory remains available: '+label)
+                check(!item('Incognito Browser'), 'Incognito belongs to the Browser chooser')
+            }
+            check(!item('Voice Lab'),'Voice Lab stays out of the app menu even after opt-in on '+(browser?'web':'desktop'))
+        }
+        host.testBrowser=false
+        for (const platform of ['mac', 'linux', 'windows']) {
+            await host.appMenuReview.preview(platform)
+            const buttons = document.querySelectorAll<HTMLElement>('[data-shortcut-command="app.sidebar"]')
+            const toggle = buttons[0].getBoundingClientRect()
+            const app = trigger().getBoundingClientRect()
+            check(buttons.length === 1, 'One sidebar toggle')
+            check(platform === 'mac' ? app.left >= 76 && toggle.left >= app.right : toggle.right <= app.left, 'Sidebar position for ' + platform)
+            check(platform === 'mac' ? Boolean(trigger().compareDocumentPosition(buttons[0]) & Node.DOCUMENT_POSITION_FOLLOWING)
+                : Boolean(buttons[0].compareDocumentPosition(trigger()) & Node.DOCUMENT_POSITION_FOLLOWING), 'Keyboard order for ' + platform)
+        }
+        host.voiceEnabled=false
+        console.log('PASS: desktop and browser menu preferences, no control subscription')
         console.log('PASS: real TitleBar menu, live connection states, pending update, metadata, existing actions, status navigation and Escape')
     },
     bounds: () => {

@@ -87,7 +87,8 @@ export default function MemorySettings({ view = 'overview' }: { view?: MemorySet
     }, [])
 
     useEffect(() => {
-        void load()
+        // The overview only needs job metadata. Raw memory layers are opened on demand.
+        if (view === 'inspect') void load()
         return () => {
             requestIdRef.current += 1
             if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current)
@@ -136,19 +137,21 @@ function MemoryOverviewView({ state }: { state: LoadState }) {
     const { job, error: jobError } = useMemoryJobStatus()
     const memoryModel = useMemoryModelPreference()
     const hasSavedMemory = state.overview ? overviewHasSavedMemory(state.overview) : false
+    const showStatus = hasSavedMemory || Boolean(jobError || job?.lastError || job?.lastCheckedAt || job?.lastSuccessAt || job?.queued || job?.phase === 'running')
     const memoryStatusTooltip = jobError || job?.lastError
         ? <p>{jobError || job?.lastError}</p>
         : job?.lastSuccessAt
             ? <p>Last updated {new Date(job.lastSuccessAt).toLocaleString()}.</p>
             : job?.lastCheckedAt
                 ? <p>Last checked {new Date(job.lastCheckedAt).toLocaleString()}. No new memory was needed.</p>
-                : <p>Saved memory is available. An update will run after an eligible chat becomes idle.</p>
+                : job?.phase === 'running' ? <p>Updating memory.</p>
+                    : <p>Memory updates run after an eligible chat becomes idle.</p>
 
     return (
         <>
             <ModelCompactionSettings />
 
-            <SettingsSection title="Memory" titleAction={hasSavedMemory ? <SettingsInfoTooltip label="Memory update status"><div className="space-y-1.5">{memoryStatusTooltip}{!settings.assistantMemoryEnabled ? <p>Memory is off and will not be added to chats or updated.</p> : null}</div></SettingsInfoTooltip> : undefined}>
+            <SettingsSection title="Memory" titleAction={showStatus ? <SettingsInfoTooltip label="Memory update status"><div className="space-y-1.5">{memoryStatusTooltip}{!settings.assistantMemoryEnabled ? <p>Memory is off and will not be added to chats or updated.</p> : null}</div></SettingsInfoTooltip> : undefined}>
                 <SettingsRow
                     title="Remember useful details"
                     description="Save context from chats and use it in future conversations."

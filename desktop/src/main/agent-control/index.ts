@@ -2,6 +2,9 @@ import { app, BrowserWindow, screen, type WebContents } from 'electron'
 import { rmSync } from 'fs'
 import { join } from 'path'
 import { AgentControlBroker } from './agent-control-broker'
+import { sensitiveBrowserState } from '../browser-sensitive-handoff'
+import { isAuthenticationBrowserUrl } from '../../shared/browser-url-sanitization'
+import { redactControlUrl } from './redaction'
 import { ChromePairingServer } from './chrome-pairing-server'
 import { ChromeExtensionDriver } from './drivers/chrome-extension-driver'
 import { WindowsDesktopDriver } from './drivers/windows-desktop-driver'
@@ -84,12 +87,13 @@ export function bindTrustedBrowserTarget(ownerWebContentsId: number, guestWebCon
     if (!browserDriver) throw new Error('Integrated Browser control driver is unavailable.')
     const targetId = controlBroker.targets.createTargetId('zyra-browser')
     const url = guestEntry.guest.getURL()
+    const privateStep = sensitiveBrowserState(guestEntry.guest).paused || isAuthenticationBrowserUrl(url)
     const origin = /^https?:/.test(url) ? new URL(url).origin : null
     const target = controlBroker.registerTarget({
         target: {
             kind: 'zyra-browser', targetId, tabId, sessionMode, ownerThreadId, guestIdentity: guestEntry.guestIdentity, origin,
-            url: /^https?:/.test(url) ? url : null,
-            title: guestEntry.guest.getTitle().slice(0, 512) || null
+            url: privateStep ? origin : /^https?:/.test(url) ? redactControlUrl(url) ?? null : null,
+            title: privateStep ? null : guestEntry.guest.getTitle().slice(0, 512) || null
         },
         driver: browserDriver,
         trustedIdentity: guestEntry.guest,

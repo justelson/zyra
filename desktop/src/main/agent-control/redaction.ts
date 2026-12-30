@@ -1,20 +1,22 @@
 import type { ControlAuditEvent, ControlElement, ControlObservation } from '../../shared/agent-control/contracts'
+import { isAuthenticationBrowserUrl, isSensitiveBrowserQueryKey } from '../../shared/browser-url-sanitization'
 
 const sensitiveName = /pass(word|code)|secret|token|api[\s_-]?key|credit[\s_-]?card|cvv|cvc|social[\s_-]?security|one[\s_-]?time|otp/i
 const sensitiveRole = /password/i
-const querySecret = /^(?:access_?token|auth|authorization|code|credential|key|password|refresh_?token|secret|session|state|token)$/i
 
 export function redactControlUrl(value: string | undefined): string | undefined {
     if (!value) return value
     try {
         const url = new URL(value)
+        const auth = isAuthenticationBrowserUrl(url)
         for (const key of [...url.searchParams.keys()]) {
-            if (querySecret.test(key)) url.searchParams.set(key, '[REDACTED]')
+            if (auth || isSensitiveBrowserQueryKey(key)) url.searchParams.set(key, '[REDACTED]')
         }
+        url.username = url.password = ''
         url.hash = ''
         return url.toString()
     } catch {
-        return value.slice(0, 512)
+        return undefined
     }
 }
 
@@ -32,6 +34,8 @@ export function redactControlElement(element: ControlElement): ControlElement {
     return {
         ...element,
         sensitive: true,
+        name: undefined,
+        description: undefined,
         text: element.text ? '[REDACTED]' : undefined,
         value: element.value ? '[REDACTED]' : undefined,
         states: [...new Set([...(element.states || []), 'redacted'])]

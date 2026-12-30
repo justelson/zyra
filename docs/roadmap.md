@@ -1,5 +1,23 @@
 # Zyra roadmap
 
+## Updates and chat reliability · 0.8.7
+
+- [#131](https://github.com/justelson/zyra/issues/131) ties Windows update approval and completion to the initiating user and the reviewed installation. Update Center offers to resume a stopped agent after the installer closes and the original runtime is verified.
+- Windows session writers preserve existing chat records when adding entries from the terminal and desktop. Regression checks cover simultaneous appends, stale writers and deleted sessions.
+- [#53](https://github.com/justelson/zyra/issues/53) adds coverage for identical direct and peer messages after reopening a side chat. A read-only request for a normal chat is rejected explicitly. Supporting workers retain read-only access when requested.
+
+## Long tasks · 0.8.7
+
+- Automatic compaction can run again after fresh tool results in one uninterrupted task. A synthetic provider verified two checkpoints, one completion and reopening from the latest checkpoint with background preparation both on and off. An unchanged oversized request stops after one recovery. See the [focused checks](development/fast-validation.md).
+
+## Integrated Browser follow-up · 0.8.7
+
+- Sites can ask for microphone and camera access in Browser. Choices are separate by requesting site, embedding site, capability and profile. Reset beside the address bar, or in Settings for Local. Simulated devices and restart tested; Windows device and OS prompts still need acceptance.
+- Sign-in can pause control and capture. A disposable relying party verified a second-account passkey assertion. Windows Hello, external keys and phones remain unverified. Built-in password save/fill needs an approved provider.
+- Local extension installs use an in-app permissions review. Signed synthetic packages ran on first navigation after restart. Chrome-only APIs, including proxy protection, remain unavailable. Named profiles and Incognito do not share Local extensions.
+- [#132](https://github.com/justelson/zyra/issues/132): keep unsent address and New Tab edits per tab, including live window moves. Local and named profile names and avatars can be edited in the opening chooser. Automatic Google photos still need a verified Browser identity.
+- Late filter initialization no longer reloads an open YouTube document. The intermittent interruption banner is still under investigation.
+
 ## 0.8.6
 
 - Browser, File Explorer, Terminal and DevScope can launch from dedicated shortcuts. Check taskbar grouping in the Windows Preview channel and verify Start entries after reinstall. Debian launchers and the macOS Dock menu use the same public launch arguments.

@@ -1,3 +1,4 @@
+import { checkBrowserPrivacy, onSensitiveBrowserChange } from '../../browser-sensitive-handoff'
 import { enqueueBrowserCaptureDraft, readBrowserCaptureDraft, acknowledgeBrowserCaptureDraft } from '../../browser-capture-handoff'
 import { captureBrowserPage } from '../../browser-page-capture'
 import { browserRecordingCapture, resolveBrowserRecordingController, type BrowserRecordingAudioSource } from '../../browser-recording-capture'
@@ -63,6 +64,7 @@ type ActiveRecording = {
     guest: WebContents
     tabId: string
     startedAt: string
+    privacyTimer?: ReturnType<typeof setTimeout>
     started: boolean
     onOwnerDestroyed: () => void
     onDestroyed: () => void
@@ -347,13 +349,43 @@ function grantRecordingSave(recording: ActiveRecording): void {
     }
 }
 
+onSensitiveBrowserChange((guest, state) => {
+    if (!state.paused) return
+    for (const key of recordingSaveGrants.keys()) {
+        if (key.split(':')[1] === String(guest.id)) recordingSaveGrants.delete(key)
+    }
+    if (activeRecording?.guest === guest) {
+        activeRecording.started = false
+        cleanupRecording(activeRecording)
+    }
+})
+
+async function verifyRecordingPrivacy(recording: ActiveRecording) {
+    try { await checkBrowserPrivacy(recording.guest) }
+    catch {
+        if (activeRecording === recording) {
+            recording.started = false
+            cleanupRecording(recording)
+        }
+        return false
+    }
+    return activeRecording === recording
+}
+
+function monitorRecordingPrivacy(recording: ActiveRecording) {
+    recording.privacyTimer = setTimeout(async () => {
+        if (await verifyRecordingPrivacy(recording)) monitorRecordingPrivacy(recording)
+    }, 250)
+}
+
 function cleanupRecording(recording: ActiveRecording): void {
+    clearTimeout(recording.privacyTimer)
     grantRecordingSave(recording)
     browserRecordingCapture.cancel(recording.ownerWebContentsId)
     const owner = webContents.fromId(recording.ownerWebContentsId)
     owner?.removeListener('destroyed', recording.onOwnerDestroyed)
     if (owner && !owner.isDestroyed()) owner.send(BROWSER_PREVIEW_RECORDING_FRAME_CHANNEL, {
-        tabId: recording.tabId, data: '', width: 0, height: 0, receivedAt: new Date().toISOString(), ended: true
+        tabId: recording.tabId, data: recording.started ? '' : 'discard-sensitive', width: 0, height: 0, receivedAt: new Date().toISOString(), ended: true
     } satisfies DevScopeBrowserRecordingFrame)
     recording.guest.removeListener('destroyed', recording.onDestroyed)
     if (activeRecording === recording) activeRecording = null
@@ -612,6 +644,8 @@ export async function handleCancelBrowserPreviewAnnotation(event: IpcMainInvokeE
 export async function handleStartBrowserPreviewRecording(event: IpcMainInvokeEvent, input: DevScopeBrowserGuestTargetInput) {
     try {
         const guest = resolveGuest(event, input)
+        await checkBrowserPrivacy(guest)
+        if (resolveGuest(event, input) !== guest) throw new Error('Browser tab changed.')
         if (activeAnnotations.has(guest.id)) throw new Error('Attach or cancel the annotation before recording.')
         if (activeRecording) {
             if (activeRecording.guest.id === guest.id && activeRecording.tabId === input.tabId) {
@@ -632,6 +666,7 @@ export async function handleStartBrowserPreviewRecording(event: IpcMainInvokeEve
         event.sender.once('destroyed', recording.onOwnerDestroyed)
         guest.once('destroyed', recording.onDestroyed)
         activeRecording = recording
+        monitorRecordingPrivacy(recording)
         return { success: true as const, startedAt, tabAudioSupported: true, systemAudioSupported: process.platform === 'win32' }
     } catch (error) {
         return { success: false as const, error: errorMessage(error, 'Could not start Browser recording.') }
@@ -656,7 +691,7 @@ export async function handleStopBrowserPreviewRecording(event: IpcMainInvokeEven
     try {
         if (!activeRecording) return { success: true as const }
         const recording = resolveBrowserRecordingController(activeRecording, event.sender.id, event.senderFrame, input)
-        cleanupRecording(recording)
+        if (await verifyRecordingPrivacy(recording)) cleanupRecording(recording)
         return { success: true as const }
     } catch (error) {
         return { success: false as const, error: errorMessage(error, 'Could not stop Browser recording.') }

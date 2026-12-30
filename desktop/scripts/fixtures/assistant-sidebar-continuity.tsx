@@ -718,6 +718,26 @@ async function checkThreadMessages() {
     results.push('right aligned peer bubbles retain complete text and one-click sender navigation; outgoing actions are compact')
     const at = (seconds: number) => new Date(Date.parse(now) + seconds * 1000).toISOString()
     const msg = (id: string, role: 'user' | 'assistant', seconds: number, text: string) => ({ id, role, text, turnId: null, streaming: false, createdAt: at(seconds), updatedAt: at(seconds) })
+    const sameText = 'Please run that again.'
+    const incoming = projectThreadMessage({ ...details, messageId: 'peer', origin: 'peer', text: sameText, createdAt: at(2) }, at(2))!
+    const directRows = [msg('first', 'user', 1, sameText), msg('again', 'user', 3, sameText)]
+    for (const [stage, length] of [['direct', 1], ['with-peer', 2], ['reopened', 2]] as const) {
+        if (stage === 'reopened') flushSync(() => root.render(<div>Another chat</div>))
+        const messages = structuredClone(directRows.slice(0, length))
+        const activities = length === 1 ? [] : [structuredClone(incoming)]
+        const display = groupTimelineRowsIntoWorkSummaries({
+            rows: buildTimelineRows(getTimelineEntries(messages, activities), false, null), messages,
+            latestAssistantMessageId: null, latestTurnStartedAt: null, isWorking: false
+        })
+        flushSync(() => root.render(<div style={{ maxWidth: 900, margin: '0 auto', padding: 20 }}>{display.map(row => row.kind !== 'message' ? null
+            : row.threadMessage ? <AssistantTimelineThreadMessage key={row.id} activity={row.threadMessage} displayMode="minimal" />
+                : <TimelineMessage key={row.id} message={row.message} isLastAssistantInTurn={false} displayMode="minimal" />)}</div>))
+        await sleep(90)
+        check(document.querySelectorAll('[data-assistant-thread-message-bubble]').length === activities.length, stage + ' only genuine peers have agent labels')
+        check((document.body.textContent || '').split(sameText).length - 1 === length + activities.length, stage + ' identical but distinct messages display once each')
+        if (activities.length) check(document.querySelector('[data-assistant-thread-message-label]')?.textContent?.includes('Xara'), stage + ' preserves the sender')
+    }
+    results.push('Direct input appears once, two deliberate identical user sends and a matching peer message survive switching and reopening')
     const prompt = msg('task-prompt', 'user', 0, 'Check the adapter')
     const progress = msg('task-progress', 'assistant', 1, 'I am checking the adapter now.')
     const send = { id: 'sent-result', kind: 'thread-collaboration', tone: 'tool', summary: 'Sent a message to another thread', detail: 'Verified the adapter and its tests.', turnId: null, createdAt: at(4), payload: { action: 'send', status: 'completed', targetThreadId: 'parent', sentMessageId: 'result-receipt', args: { action: 'send', prompt: 'Verified the adapter and its tests.' } } } as any

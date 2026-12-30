@@ -14,7 +14,9 @@ export function createThreadTool(client) {
       messageId: Type.Optional(Type.String()),
       model: Type.Optional(Type.String({ description: 'Authenticated model id from action=models, or inherit.' })),
       effort: Type.Optional(Type.String({ maxLength: 1536, description: 'Exact supportedEfforts choice from action=models, or default for provider defaults.' })),
-      permissionMode: Type.Optional(Type.Union(['read-only', 'approval-required', 'auto-review', 'writer', 'edits-only', 'full-access'].map(value => Type.Literal(value)))),
+      permissionMode: Type.Optional(Type.Union(['read-only', 'approval-required', 'auto-review', 'writer', 'edits-only', 'full-access'].map(value => Type.Literal(value)), {
+        description: 'Use the choices from action=models. Omit for the normal new chat default. For side chats approval-required means Supervised and writer means Edits only. Read-only is limited to supporting workers. Do not broaden a requested restriction.',
+      })),
       readScope: Type.Optional(Type.Array(Type.String())),
       writeScope: Type.Optional(Type.Array(Type.String())),
       tools: Type.Optional(Type.Array(Type.String(), { description: 'For side chats, optional required tools to check against normal project policy. For scoped workers this is an allowlist.' })),

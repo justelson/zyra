@@ -15,7 +15,11 @@ export const ACCESSORIES_IPC = {
 } as const
 
 export type AccessoryKind = 'browser' | 'terminal' | 'files' | 'devscope'
-export type BrowserProfile = { id: string; name: string }
+// Fixed-size pixels, never a URL, path, or encoded file supplied to main.
+export const avatarSize = 72
+export type BrowserAvatar = 'automatic' | 'initials' | 'cat' | 'leaf' | 'moon' | `rgba:${string}`
+export type BrowserProfile = { id: string; name: string; avatar?: BrowserAvatar }
+export type ProfileEdit = { id?: string; name: string; avatar?: never } | { id: string; avatar: BrowserAvatar; name?: never }
 
 export type AccessoryOpenInput = {
     kind: AccessoryKind
@@ -83,7 +87,7 @@ export type AccessoryResult<T extends object = Record<string, never>> =
 export type AccessoriesApi = {
     open(input: AccessoryOpenInput): Promise<AccessoryResult<{ state: AccessoryWindowState }>>
     listProfiles(): Promise<AccessoryResult<{ profiles: BrowserProfile[] }>>
-    saveProfile(input: { id?: string; name: string }): Promise<AccessoryResult<{ profile: BrowserProfile }>>
+    saveProfile(input: ProfileEdit): Promise<AccessoryResult<{ profile: BrowserProfile }>>
     getState(): Promise<AccessoryResult<{ state: AccessoryWindowState }>>
     acknowledge(requestId: string): Promise<AccessoryResult<{ state: AccessoryWindowState }>>
     syncBrowserTabs(input: AccessoryBrowserTabsInput): Promise<AccessoryResult<{ state: AccessoryWindowState }>>

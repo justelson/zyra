@@ -96,6 +96,8 @@ try {
     } });
     return pending;
   };
+  await assert.rejects(run('no-silent-upgrade', { action: 'configure', threadId: id, permissionMode: 'read-only' }), /left unchanged/);
+  assert.equal(target.connectedResult.runtimeMode, 'full-access');
   await assert.rejects(setMode('approval-required', 'Deny'), /declined/);
   assert.equal(target.connectedResult.runtimeMode, 'full-access');
   const reduced = await setMode('approval-required', 'Allow once');

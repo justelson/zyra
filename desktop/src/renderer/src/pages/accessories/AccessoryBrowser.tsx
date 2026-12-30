@@ -399,7 +399,7 @@ export function AccessoryBrowser({
         } catch { onError('Could not change tab audio.') }
     }
     const namedProfile = profile?.id !== 'local' ? profile : undefined
-    const menu = <BrowserTitleMenu profileName={namedProfile?.name}
+    const menu = <BrowserTitleMenu profile={sessionMode === 'normal' ? profile : undefined}
         chooseProfile={() => void window.devscope.accessories.open({ kind: 'browser' })
             .then(result => { if (!result.success) onError(result.error) })
             .catch(() => onError('Could not open Browser profiles.'))}
@@ -499,6 +499,7 @@ export function AccessoryBrowser({
                 chatIntegration={false}
                 defaultSessionMode={sessionMode}
                 namedProfile={namedProfile?.name}
+                profileDisplayName={sessionMode === 'normal' ? profile?.name : undefined}
                 tabIdPrefix={tabIdPrefix}
                 persistState={false}
             />

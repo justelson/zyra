@@ -1,3 +1,4 @@
+import { assertBrowserAvailable, checkBrowserPrivacy } from './browser-sensitive-handoff'
 import { nativeImage, type NativeImage, type Rectangle, type WebContents } from 'electron'
 
 const captures = new WeakMap<WebContents, Promise<NativeImage>>()
@@ -5,11 +6,15 @@ const previews = new WeakMap<WebContents, Promise<string>>()
 
 /** Read a fresh owned frame without full-size PNG encoding/decoding or debugger attachment. */
 export function captureBrowserTabPreview(guest: WebContents): Promise<string> {
+    let epoch: number
+    try { epoch = assertBrowserAvailable(guest) } catch (error) { return Promise.reject(error) }
     const pending = previews.get(guest)
     if (pending) return pending
     const capture = (async () => {
         if (guest.isDestroyed()) throw new Error('The Browser tab was closed.')
-        const image = await capturePreviewFrame(guest)
+        await checkBrowserPrivacy(guest, epoch)
+        const image = await capturePreviewFrame(guest, epoch)
+        await checkBrowserPrivacy(guest, epoch)
         if (image.isEmpty()) throw new Error('The Browser preview is unavailable.')
         const size = image.getSize()
         // 3x the card's display width preserves crisp text on high-DPI screens.
@@ -26,9 +31,10 @@ export function captureBrowserTabPreview(guest: WebContents): Promise<string> {
     return capture
 }
 
-async function capturePreviewFrame(guest: WebContents): Promise<NativeImage> {
+async function capturePreviewFrame(guest: WebContents, epoch: number): Promise<NativeImage> {
     let active = true
     const assertAvailable = () => {
+        assertBrowserAvailable(guest, epoch)
         if (!active) throw new Error('Browser screenshot timed out.')
         if (guest.isDestroyed()) throw new Error('The Browser tab was closed.')
     }
@@ -57,10 +63,12 @@ async function bounded<T>(operation: Promise<T>): Promise<T> {
 
 // Electron capturePage can return the last presented frame for an occluded native view.
 // Ask Chromium for a fresh compositor frame first, including late canvas/app hydration.
-export function captureBrowserPage(guest: WebContents, rect?: Rectangle, surfaceOnly = false): Promise<NativeImage> {
+export async function captureBrowserPage(guest: WebContents, rect?: Rectangle, surfaceOnly = false): Promise<NativeImage> {
+    const epoch = assertBrowserAvailable(guest)
     const previous = captures.get(guest)
     const capture = (previous?.catch(() => undefined) || Promise.resolve()).then(async () => {
         if (guest.isDestroyed()) throw new Error('The Browser tab was closed.')
+        await checkBrowserPrivacy(guest, epoch)
         const errors: string[] = []
         try {
             // Keep this page-owned transport until close, agent release or DevTools takes over.
@@ -69,6 +77,7 @@ export function captureBrowserPage(guest: WebContents, rect?: Rectangle, surface
             const viewport = rect ? await bounded(guest.executeJavaScript('({ width: innerWidth, height: innerHeight })')) as { width: number; height: number } : undefined
             for (const fromSurface of surfaceOnly ? [true] : [true, false]) {
                 try {
+                    assertBrowserAvailable(guest, epoch)
                     const result = await bounded(guest.debugger.sendCommand('Page.captureScreenshot', {
                         format: 'png', fromSurface, captureBeyondViewport: false
                     }))
@@ -78,17 +87,21 @@ export function captureBrowserPage(guest: WebContents, rect?: Rectangle, surface
                         return rect && viewport ? image.resize({ width: viewport.width, height: viewport.height }).crop(rect) : image
                     }
                     errors.push('Chromium returned an empty frame.')
-                } catch (error) { errors.push(error instanceof Error ? error.message : String(error)) }
+                } catch (error) { errors.push('Capture failed.') }
             }
-        } catch (error) { errors.push(error instanceof Error ? error.message : String(error)) }
+        } catch (error) { errors.push('Capture failed.') }
         // Inactive previews must never fall back to the containing window's frame.
         if (surfaceOnly) throw new Error(`Could not capture the Browser tab surface: ${errors.join('; ')}`)
         // DevTools can own the debugger. Preserve ordinary screenshots in that case.
         try {
+            assertBrowserAvailable(guest, epoch)
             const image = await bounded(guest.capturePage(rect))
             if (!image.isEmpty()) return image
-        } catch (error) { errors.push(error instanceof Error ? error.message : String(error)) }
+        } catch (error) { errors.push('Capture failed.') }
         throw new Error(`Could not capture the Browser tab: ${errors.join('; ')}`)
+    }).then(async image => {
+        await checkBrowserPrivacy(guest, epoch)
+        return image
     })
     captures.set(guest, capture)
     void capture.finally(() => { if (captures.get(guest) === capture) captures.delete(guest) }).catch(() => undefined)

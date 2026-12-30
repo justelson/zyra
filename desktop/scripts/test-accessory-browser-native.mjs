@@ -42,7 +42,15 @@ try {
         }]
     })
     const preload = join(directory, 'preload.cjs')
-    await writeFile(preload, `const { contextBridge, ipcRenderer } = require('electron');
+    const adapter = await build({ stdin: { contents: `
+        import {contextBridge} from 'electron'
+        import {createBrowserViewAdapter} from './src/preload/adapters/browser-view-adapter'
+        const drafts = new Map()
+        createBrowserViewAdapter().browserView.onDraftMove(target=>drafts.get(target.tabId) ?? null,
+            (target, draft)=>drafts.set(target.tabId, draft))
+        contextBridge.exposeInMainWorld('editors',{set:(id,draft)=>{drafts.set(id,draft)},get:id=>drafts.get(id)})
+    `, resolveDir: desktop }, bundle: true, platform: 'node', format: 'iife', external: ['electron'], write: false })
+    await writeFile(preload, `${adapter.outputFiles[0].text}\nconst { contextBridge, ipcRenderer } = require('electron');
 const ACCESSORIES={
  getState:'devscope:accessories:getState',
  acknowledge:'devscope:accessories:acknowledge',

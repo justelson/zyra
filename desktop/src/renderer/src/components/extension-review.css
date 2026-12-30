@@ -1,0 +1,23 @@
+.extension-review-shade {
+    position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center;
+    padding: 12px; background: rgb(0 0 0 / 32%); -webkit-app-region: no-drag;
+}
+.extension-review {
+    display: flex; flex-direction: column; width: min(440px, calc(100vw - 24px)); max-height: min(620px, calc(100vh - 24px));
+    background: var(--color-card); color: var(--color-text); border: 1px solid var(--surface-divider); border-radius: 14px;
+    font-size: 13px; line-height: 1.5; text-align: left; overflow-wrap: anywhere;
+    box-shadow: 0 14px 52px rgb(0 0 0 / 24%);
+}
+.extension-review header, .extension-review footer { padding: 14px 20px; }
+.extension-review header { border-bottom: 1px solid var(--surface-divider); }
+.extension-review header strong { font-size: 16px; }
+.extension-review header div, .extension-review p { opacity: .78; }
+.extension-review-content { padding: 16px 20px; overflow: auto; overscroll-behavior: contain; }
+.extension-review section, .extension-review p { margin: 14px 0 0; }
+.extension-review ul { margin: 4px 0 0; padding-left: 18px; list-style: disc; }
+.extension-review li + li { margin-top: 4px; }
+.extension-review footer { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; border-top: 1px solid var(--surface-divider); }
+.extension-review button { font: inherit; padding: 6px 14px; border-radius: 8px; color: inherit; border: 1px solid var(--surface-divider); cursor: pointer; background: transparent; }
+.extension-review button + button { background: var(--accent-primary); color: var(--accent-foreground, white); }
+.extension-review button:hover { filter: brightness(1.1); text-decoration: underline; }
+.extension-review :focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 1px; }

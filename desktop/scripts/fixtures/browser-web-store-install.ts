@@ -31,7 +31,7 @@ app.whenReady().then(async () => {
     const flow = new BrowserWebStoreInstall({
         current: () => ({ url: page.getURL(), document, available: !page.isDestroyed() }),
         installer: {
-            inspectWebStore: async requested => { calls.push('download:' + requested); await pause(); return { id: requested, name: 'Example extension', version: '1', permissions: ['storage'], hostPermissions: [], warnings: [] } as unknown as BrowserExtensionRecord },
+            inspectWebStore: async requested => { calls.push('download:' + requested); await pause(); return { id: requested, reviewId: requested, name: 'Example extension', version: '1', permissions: ['storage'], hostPermissions: [], warnings: [] } as unknown as BrowserExtensionRecord },
             approveWebStore: async requested => { calls.push('install:' + requested); return {} as BrowserExtensionRecord },
             discardWebStore: async requested => { calls.push('discard:' + requested) }
         },

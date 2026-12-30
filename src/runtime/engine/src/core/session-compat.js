@@ -1,6 +1,11 @@
 // Generated from the maintained TypeScript in ../source by scripts/build-owned-runtime.mjs.
 import { isUtf8 } from "node:buffer";
-import { readSync } from "node:fs";
+import { constants, openSync, readSync } from "node:fs";
+function openSessionForAppend(file, create = false) {
+  if (create) return openSync(file, "ax+", 384);
+  const compat = process.platform === "win32" && process.versions.bun?.startsWith("1.3.") ? 1024 : 0;
+  return openSync(file, constants.O_RDWR | constants.O_APPEND | compat);
+}
 function normalizeLegacySession(header, entries) {
   const version = header.version ?? 1;
   if (version >= 3) return false;
@@ -124,6 +129,7 @@ function sessionAppendPrefix(fd, size) {
 export {
   InvalidSessionHeaderError,
   normalizeLegacySession,
+  openSessionForAppend,
   readSessionRecords,
   sessionAppendPrefix
 };

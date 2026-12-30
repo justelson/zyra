@@ -1,3 +1,5 @@
+import type { BrowserProfile } from '@shared/accessories'
+import { BrowserProfileAvatar } from './BrowserProfileAvatar'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronDown, Copy, LayoutGrid, Search, PanelLeft, PanelLeftClose, PanelLeftOpen, PanelTop, Plus, UsersRound, X } from 'lucide-react'
 import { AnchoredNativeOverlay } from '@/components/ui/AnchoredNativeOverlay'
@@ -15,7 +17,7 @@ import './browser-tab-rail.css'
 type MenuProps = {
     vertical: boolean
     incognito: boolean
-    profileName?: string
+    profile?: BrowserProfile
     chooseProfile?: () => void
     changeLayout: (vertical: boolean) => void
     create: () => void
@@ -23,10 +25,10 @@ type MenuProps = {
     close: () => void
 }
 
-export function BrowserTitleMenu({ vertical, incognito, profileName, chooseProfile, changeLayout, create, duplicate, close }: MenuProps) {
+export function BrowserTitleMenu({ vertical, incognito, profile, chooseProfile, changeLayout, create, duplicate, close }: MenuProps) {
     return <FileActionsMenu title="Browser menu" density="compact" menuWidth={198} preferredDirection="down"
         buttonClassName="!w-auto gap-1.5 px-1.5 text-[12px] !text-sparkle-text-secondary hover:!text-sparkle-text"
-        triggerIcon={<><strong className="font-semibold text-sparkle-text">Zyra</strong><span className="text-sparkle-text-muted">/</span><span className="max-w-[110px] truncate" title={profileName}>{incognito ? 'Incognito Browser' : profileName || 'Browser'}</span><ChevronDown size={12} /></>}
+        triggerIcon={<><strong className="font-semibold text-sparkle-text">Zyra</strong><span className="text-sparkle-text-muted">/</span>{!incognito && profile && <span className="grid h-5 w-5 place-items-center rounded-full bg-white/10" aria-hidden><BrowserProfileAvatar profile={profile}/></span>}<span className="max-w-[110px] truncate" title={incognito ? undefined : profile?.name}>{incognito ? 'Incognito Browser' : profile?.name || 'Browser'}</span><ChevronDown size={12} /></>}
         items={[
             ...(chooseProfile ? [{ id: 'profiles', icon: <UsersRound size={14} />, label: 'Choose profile', onSelect: chooseProfile }] : []),
             { id: 'vertical', separatorBefore: !!chooseProfile, icon: <PanelLeft size={14} />, label: 'Vertical tabs', checked: vertical, onSelect: () => changeLayout(true) },

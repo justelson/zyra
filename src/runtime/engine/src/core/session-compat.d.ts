@@ -1,3 +1,8 @@
+/**
+ * A new session must be exclusive. An existing one must append atomically
+ * without O_CREAT, even if it was removed immediately before this open.
+ */
+export declare function openSessionForAppend(file: string, create?: boolean): number;
 interface LegacyEntry {
     type: string;
     id?: string;

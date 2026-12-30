@@ -42,7 +42,7 @@ const projects = names.map((name, index) => ({
     name, path: '/code/' + name, type: ['node', 'python', 'rust', 'go'][index % 4],
     frameworks: index % 4 === 0 ? ['typescript', 'react'] : [], lastModified: Date.now() - (index + 1) * 650000,
 }))
-const profiles = [{ id: 'local', name: 'Local' }, { id: 'profile-work', name: 'Work' }]
+const profiles: { id: string; name: string; avatar?: string }[] = [{ id: 'home', name: 'Personal' }, { id: 'local', name: 'Local' }, { id: 'profile-work', name: 'Work' }]
 const opens: Array<{ sessionMode: string; profileId?: string }> = []
 let closeCount = 0
 let revision = 0
@@ -58,8 +58,9 @@ Object.assign(window, { devscope: {
     secrets: { migrateLegacyHostedAiKeys: async () => ({ success: false }) },
     accessories: {
         listProfiles: async () => ({ success: true, profiles: structuredClone(profiles) }),
-        saveProfile: async ({ id, name }: {id?: string; name: string}) => {
-            const profile = { id: id ?? 'profile-new', name }
+        saveProfile: async ({ id, ...patch }: {id?: string; name?: string; avatar?: string}) => {
+            if (profiles.some(p => p.name === patch.name && p.id !== id)) return { success: false, error: 'Duplicate name' }
+            const profile = { name: '', ...profiles.find(p => p.id === id), id: id ?? 'profile-new', ...patch }
             if (id) profiles[profiles.findIndex(p => p.id === id)] = profile
             else profiles.push(profile)
             return { success: true, profile }
@@ -98,14 +99,15 @@ async function placeWallpaper() {
 
 let sequence = 0
 async function paint(screen: string) {
+    settings.theme = screen.endsWith('-light') ? 'light' : 'dark'
     const tools = ['portfolio', 'cards', 'menu', 'empty'].includes(screen)
-    const chooser = screen === 'profiles' || screen === 'create'
+    const chooser = screen.startsWith('profile') || screen === 'create'
     if (tools) {
         sessionStorage.clear()
         localStorage.setItem('zyra:devscope:portfolio:v1', JSON.stringify({ added: screen === 'empty' ? [] : projects, roots: [] }))
     }
     const path = '/settings/app/appearance/layout' + (screen === 'layout' ? '' : '/' + (screen === 'arrange' ? 'interface' : screen === 'image' ? 'wallpaper' : screen))
-    flushSync(() => root.render(<SettingsProvider><MemoryRouter key={++sequence} initialEntries={[path]}>
+    flushSync(() => root.render(<SettingsProvider key={String(settings.theme)}><MemoryRouter key={++sequence} initialEntries={[path]}>
         <UiPartsRuntime>
             {chooser ? <BrowserProfileChooser /> : tools ? <div className="flex h-screen flex-col"><DevScopePortfolio /></div> : <SettingsPage />}
         </UiPartsRuntime>
@@ -114,6 +116,9 @@ async function paint(screen: string) {
     await wait(120)
     if (screen === 'wallpaper' || screen === 'image') await waitFor('input[type="file"]')
     if (screen === 'interface' || screen === 'arrange') await waitFor('[data-ui-inspector]')
+    if (screen.endsWith('-light')) check(document.body.classList.contains('light'), 'Light theme')
+    if (screen.startsWith('profile-avatar')) click('Change avatar for Home')
+    if (screen === 'profile-edit') click('Rename Studio')
     if (screen === 'create') click('Add profile')
     if (screen === 'image') await placeWallpaper()
     if (screen === 'cards') click('Card view')
@@ -137,6 +142,29 @@ async function paint(screen: string) {
 
 async function run() {
     await paint('profiles')
+    click('Rename Local'); await wait()
+    check(document.activeElement === get('#profile-name') && document.querySelectorAll('.browser-profile-row').length === 3, 'Inline edit')
+    change('#profile-name', 'Work'); await wait(); click('Save'); await wait()
+    check(get('[role="alert"]').textContent === 'Duplicate name', 'Duplicate')
+    change('#profile-name', 'Home'); await wait(); click('Save'); await wait()
+    click('Change avatar for Home'); await wait(); click('Moon'); await wait()
+    check(profiles[1].avatar === 'moon', 'Manual selection')
+    click('Change avatar for Home'); await wait()
+    const upload = get<HTMLInputElement>('.profile-options input')
+    for (const blob of [new Blob([]), await (await fetch(testImage)).blob()]) {
+        const files = new DataTransfer()
+        files.items.add(new File([blob], 'avatar.png', { type: 'image/png' }))
+        upload.files = files.files
+        upload.dispatchEvent(new Event('change', { bubbles: true }))
+        await waitFor(blob.size ? '.browser-profile-avatar canvas' : '[role="alert"]')
+    }
+    check(profiles[1].avatar?.length === 27653, 'Bounded pixels')
+    click('Change avatar for Home'); await wait(); click('Automatic'); await wait()
+    check(profiles[1].avatar === 'automatic', 'Automatic selection')
+    click('Rename Personal'); await wait()
+    change('#profile-name', 'Discard'); await wait()
+    get('#profile-name').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await wait()
+    check(get('[aria-label="Rename Personal"]'), 'Escape')
     click('Rename Work'); await wait()
     change('#profile-name', 'Studio'); await wait(); click('Save'); await wait()
     check(!opens.length && get('[aria-label="Rename Studio"]'), 'Rename must not launch')
@@ -144,7 +172,9 @@ async function run() {
     change('#profile-name', 'Weekend'); await wait(); click('Create and open'); await wait()
     check(opens[0]?.profileId === 'profile-new' && closeCount === 1, 'Open after creation')
     click('Incognito'); await wait()
-    check(opens[1]?.sessionMode === 'incognito' && !opens[1].profileId && closeCount === 2, 'Incognito handoff')
+    click('Home'); await wait()
+    check(opens[2]?.profileId === 'local', 'One-click Local')
+    check(opens[1]?.sessionMode === 'incognito' && !opens[1].profileId && closeCount === 3, 'Incognito handoff')
     await paint('portfolio')
     check(!editorChecks, 'Do not enumerate editors before the menu opens')
     check(gitBatches.flat().length === 12 && gitBatches.every(batch => batch.length <= 4), 'Git should check one visible page in small batches')

@@ -201,7 +201,7 @@ export class ZyraAgentServerClient extends EventEmitter {
   }
 
   async inspectInstallRecovery() { return inspectInstallRecovery(this.paths, this.root); }
-  async recoverInstallHandoff() { return recoverInstallHandoff(this.paths, this.root); }
+  async recoverInstallHandoff(expected) { return recoverInstallHandoff(this.paths, this.root, expected); }
 
   async cancelRuntimeInstallation() {
     if (!this.installLease) return;

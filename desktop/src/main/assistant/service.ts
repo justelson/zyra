@@ -2132,7 +2132,7 @@ export class AssistantService {
         await this.runtime.cancelRuntimeInstallation()
     }
     async inspectInstallRecovery() { return this.runtime.inspectInstallRecovery() }
-    async recoverInstallHandoff() { return this.runtime.recoverInstallHandoff() }
+    async recoverInstallHandoff(expected: import('../../../../src/agent-server/install-guard.mjs').InstallRecoveryProof) { return this.runtime.recoverInstallHandoff(expected) }
 
     async respondApproval(input: { requestId: string; decision: 'acceptOnce' | 'acceptForSession' | 'decline' }) {
         return respondAssistantApprovalAction(this.actionDeps, input)

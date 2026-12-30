@@ -187,7 +187,15 @@ export function AppUpdatesProvider({ children }: { children: ReactNode }) {
     }, [laterDownloadedVersion, updateState?.downloadedVersion])
 
     useEffect(() => {
-        if (!updateState?.enabled || !updateState.currentVersion) return
+        const recovery = updateState?.installationRecovery
+        if ((recovery === 'available' || recovery === 'repair') && !updateState?.externalInstaller) {
+            setIsModalOpen(true)
+            setUpdateSuccessToast(null)
+        }
+    }, [updateState?.installationRecovery, updateState?.externalInstaller?.id])
+
+    useEffect(() => {
+        if (!updateState?.enabled || !updateState.currentVersion || updateState.installationRecovery) return
         if (hasSeenUpdateSuccess(updateState.currentVersion)) return
 
         writeSeenUpdateSuccess(updateState.currentVersion)
@@ -195,7 +203,7 @@ export function AppUpdatesProvider({ children }: { children: ReactNode }) {
             versionLabel: updateState.currentDisplayVersion || `v${updateState.currentVersion}`,
             isVisible: true
         })
-    }, [updateState?.currentDisplayVersion, updateState?.currentVersion, updateState?.enabled])
+    }, [updateState?.currentDisplayVersion, updateState?.currentVersion, updateState?.enabled, updateState?.installationRecovery])
 
     useEffect(() => {
         if (!updateSuccessToast?.isVisible) return
@@ -249,8 +257,12 @@ export function AppUpdatesProvider({ children }: { children: ReactNode }) {
         }
     }
 
-    const resumePreviousAgent = () => window.devscope.updates.resumePreviousAgent
-        ? runAction('check', () => window.devscope.updates.resumePreviousAgent!()) : Promise.resolve(null)
+    const resumePreviousAgent = async () => {
+        if (!window.devscope.updates.resumePreviousAgent) return null
+        const result = await runAction('check', () => window.devscope.updates.resumePreviousAgent!())
+        if (result?.accepted && result.completed) setIsModalOpen(false)
+        return result
+    }
     const checkForUpdates = () => runAction('check', () => window.devscope.updates.checkForUpdates())
     const downloadUpdate = () => {
         setLaterDownloadedVersion(null)
@@ -354,7 +366,7 @@ export function AppUpdatesProvider({ children }: { children: ReactNode }) {
     }
 
     const shouldShowPrompt = useMemo(() => {
-        if (!updateState?.enabled) return false
+        if (!updateState?.enabled || updateState.installationRecovery || updateState.externalInstaller) return false
 
         if (updateState.status === 'available') {
             return Boolean(updateState.availableVersion && updateState.availableVersion !== skippedVersion)
@@ -378,6 +390,8 @@ export function AppUpdatesProvider({ children }: { children: ReactNode }) {
         updateState?.availableVersion,
         updateState?.downloadedVersion,
         updateState?.enabled,
+        updateState?.installationRecovery,
+        updateState?.externalInstaller,
         updateState?.status
     ])
 
@@ -433,6 +447,9 @@ export function useAppUpdateState(): DevScopeUpdateState | null {
 
 export function getUpdateActionLabel(updateState: DevScopeUpdateState | null): string {
     if (!updateState) return 'Updates unavailable'
+    if (updateState.installationRecovery === 'available') return 'Resume the previous agent'
+    if (updateState.installationRecovery === 'waiting') return 'Verifying installation'
+    if (updateState.installationRecovery === 'repair') return 'Repair installation'
     if (!updateState.enabled) {
         return 'Automatic updates unavailable'
     }

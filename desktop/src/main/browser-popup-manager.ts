@@ -27,7 +27,8 @@ import {
 import { inheritBrowserPreviewPresentation, openBrowserPreviewDevTools } from './ipc/handlers/browser-preview-developer-handlers'
 import { trustedBrowserGuests } from './agent-control/trusted-guest-registry'
 import { getBrowserThreatProtectionService } from './browser-threat-protection-service'
-import { isAuthenticationBrowserUrl } from '../shared/browser-url-sanitization'
+import { browserDisplayUrl, isAuthenticationBrowserUrl } from '../shared/browser-url-sanitization'
+import { onSensitiveBrowserChange, sensitiveBrowserState } from './browser-sensitive-handoff'
 import { isBrowserShortcutAction, resolveBrowserShortcut, type BrowserShortcutAction, type BrowserShortcutPlatform } from '../shared/browser-shortcuts'
 import {
     BROWSER_PREVIEW_SHORTCUT_CHANNEL,
@@ -248,10 +249,10 @@ export class BrowserPopupManager {
         } else if (command.type === 'navigate') {
             this.navigatePopup(popup, command.url)
         } else if (command.type === 'copy-address') {
-            const url = page.getURL()
-            if (isSafePopupUrl(url)) clipboard.writeText(url === 'about:blank' ? '' : url)
+            const url = this.readState(popup).url
+            if (isSafePopupUrl(url)) clipboard.writeText(url)
         } else if (command.type === 'open-in-tab') {
-            const url = page.getURL()
+            const url = this.readState(popup).url
             if (!isSafePopupUrl(url)) return
             this.options.requestTab(popup.ownerWindow, popup.sourceGuestWebContentsId, url === 'about:blank' ? '' : url, true)
             this.revealOwnerWindow(popup.ownerWindow)
@@ -278,13 +279,13 @@ export class BrowserPopupManager {
                 url,
                 proceed: () => {
                     if (!popup.disposed && !page.isDestroyed()) {
-                        void page.loadURL(url).catch((error) => log.debug('[BrowserThreatProtection] Allowed popup navigation failed.', error))
+                        void page.loadURL(url).catch(() => log.debug('[BrowserThreatProtection] Allowed popup navigation failed.'))
                     }
                 }
             })
             if (warning) return false
         }
-        void page.loadURL(url).catch((error) => log.debug('[BrowserPopup] Navigation failed', error))
+        void page.loadURL(url).catch(() => log.debug('[BrowserPopup] Navigation failed'))
         return true
     }
 
@@ -292,10 +293,11 @@ export class BrowserPopupManager {
         const page = popup.pageContents
         const url = page.isDestroyed() ? '' : page.getURL()
         let title = page.isDestroyed() ? 'Browser window' : page.getTitle() || popupFallbackTitle(url)
-        if (!page.isDestroyed() && isAuthenticationBrowserUrl(url)) title = popupFallbackTitle(url)
+        const paused = sensitiveBrowserState(page).paused
+        if (!page.isDestroyed() && (paused || isAuthenticationBrowserUrl(url))) title = popupFallbackTitle(url)
         return {
             title,
-            url: url === 'about:blank' ? '' : url,
+            url: url === 'about:blank' ? '' : browserDisplayUrl(url, paused),
             loading: !page.isDestroyed() && page.isLoading(),
             canGoBack: !page.isDestroyed() && page.navigationHistory.canGoBack(),
             canGoForward: !page.isDestroyed() && page.navigationHistory.canGoForward(),
@@ -493,7 +495,11 @@ export class BrowserPopupManager {
             this.configurePopupLifecycle(popup, sourceContents)
             this.registerWindowOpenHandler(ownerWindow, pageContents, sourceGuestWebContentsId)
             this.registerContextMenu(ownerWindow, pageContents, sourceGuestWebContentsId, shellWindow)
-            registerBrowserPermissionTarget(pageContents, shellWindow.webContents)
+            registerBrowserPermissionTarget(pageContents, shellWindow.webContents, {
+                tabId: 'popup',
+                visible: () => !!popup && !popup.disposed && !popup.fullscreen && pageView.getVisible()
+                    && popup.shellWindow.contentView.children.includes(pageView)
+            })
             void inheritBrowserPreviewPresentation(sourceContents, pageContents).catch((error) => {
                 log.debug('[BrowserPopup] Could not inherit page presentation', error)
             })
@@ -521,7 +527,7 @@ export class BrowserPopupManager {
                     ...(postBody ? { postData: postBody.data } : {}),
                     ...(contentType ? { extraHeaders: `Content-Type: ${contentType}` } : {})
                 }).catch((error) => {
-                    log.debug('[BrowserPopup] Deferred page navigation failed', error)
+                    log.debug('[BrowserPopup] Deferred page navigation failed')
                 })
             }
             return popup
@@ -545,8 +551,10 @@ export class BrowserPopupManager {
     private configurePopupLifecycle(popup: ManagedBrowserPopup, sourceContents: WebContents): void {
         const { shellWindow, pageContents } = popup
         const publish = () => this.publishState(popup)
+        const stop = onSensitiveBrowserChange(guest => { if (guest === pageContents) publish() })
+        pageContents.once('destroyed', stop)
         const recordNavigation = (url: string, incrementVisit: boolean) => {
-            if (!pageContents.session.isPersistent()) return
+            if (!pageContents.session.isPersistent() || sensitiveBrowserState(pageContents).paused || isAuthenticationBrowserUrl(url)) return
             if (!isSafeBrowserNavigationUrl(url)) return
             if (incrementVisit && popup.lastRecordedUrl === url) return
             if (incrementVisit) popup.lastRecordedUrl = url
@@ -637,7 +645,7 @@ export class BrowserPopupManager {
                 navigationKind: 'popup',
                 previousUrl: pageContents.getURL(),
                 url,
-                proceed: () => { void pageContents.loadURL(url).catch((error) => log.debug('[BrowserThreatProtection] Allowed popup navigation failed.', error)) }
+                proceed: () => { void pageContents.loadURL(url).catch(() => log.debug('[BrowserThreatProtection] Allowed popup navigation failed.')) }
             })
             if (warning) event.preventDefault()
         })
@@ -656,7 +664,7 @@ export class BrowserPopupManager {
                 navigationKind: 'popup',
                 previousUrl: pageContents.getURL(),
                 url,
-                proceed: () => { void pageContents.loadURL(url).catch((error) => log.debug('[BrowserThreatProtection] Allowed popup redirect failed.', error)) }
+                proceed: () => { void pageContents.loadURL(url).catch(() => log.debug('[BrowserThreatProtection] Allowed popup redirect failed.')) }
             })
             if (warning) event.preventDefault()
         })
@@ -750,7 +758,7 @@ export class BrowserPopupManager {
 
     private showPopupMenu(popup: ManagedBrowserPopup): void {
         const page = popup.pageContents
-        const url = page.isDestroyed() ? '' : page.getURL()
+        const url = page.isDestroyed() ? '' : this.readState(popup).url
         Menu.buildFromTemplate([
             { label: !page.isDestroyed() && !page.session.isPersistent() ? 'Incognito' : 'Same profile as the opening tab', enabled: false },
             { type: 'separator' },

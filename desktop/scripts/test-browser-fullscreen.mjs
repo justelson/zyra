@@ -19,7 +19,7 @@ const services = {
     'electron-log': 'export default {debug(){},info(){},warn(){},error:console.error}',
     'agent-control': 'export function bindTrustedBrowserTarget(){};export function transferTrustedBrowserTargetOwner(){}',
     'browser-threat-protection-service': 'export const getBrowserThreatProtectionService=()=>null',
-    'browser-extension-manager': 'export const getBrowserExtensionManager=()=>null',
+    'browser-extension-manager': 'export const getBrowserExtensionManager=()=>({ loadEnabled:async()=>{} })',
     'browser-web-store-install': 'export class BrowserWebStoreInstall{}',
     'browser-preview-developer-handlers': 'export function assertBrowserPreviewDeveloperTransferable(){};export function transferBrowserPreviewDeveloperOwner(){}',
     'browser-local-file-service': 'export const authorizeBrowserLocalAddress=()=>{},chooseBrowserLocalFile=()=>{},getBrowserLocalFilePresentation=()=>null,isAuthorizedBrowserLocalFileUrl=()=>false,revokeBrowserLocalFilesForTab=()=>{}',

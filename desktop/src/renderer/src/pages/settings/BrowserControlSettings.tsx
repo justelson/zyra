@@ -1,3 +1,6 @@
+import { ExtensionReviewHost } from '../../components/ExtensionReviewHost'
+import { SiteDecisions } from '../../components/BrowserSiteControls'
+import type { SiteRule } from '@shared/browser-site-access'
 import { BrowserExtensionRow } from './BrowserExtensionRow'
 import type { DesktopLinkPreference } from '@shared/desktop-link-policy'
 import type { BrowserExtensionRecord } from '@shared/browser-extensions'
@@ -21,6 +24,34 @@ import {
     SettingsSwitch
 } from './settings-layout'
 import { SettingsPageTabs, SettingsPageLink } from './SettingsPageTabs'
+
+function SitePermissionSettings() {
+    const [rules, setRules] = useState<SiteRule[]>()
+    const [error, setError] = useState(false)
+    const api = window.devscope.browserSite
+    useEffect(() => {
+        if (!api) return
+        let request = 0
+        const update = () => {
+            const revision = ++request
+            void api.settings().then(next => {
+                if (revision === request) { setRules(next); setError(false) }
+            }, () => { if (revision === request) setError(true) })
+        }
+        update()
+        const unsubscribe = api.onChanged(update)
+        window.addEventListener('focus', update)
+        return () => { ++request; unsubscribe(); window.removeEventListener('focus', update) }
+    }, [api])
+    if (!api) return null
+    return <SettingsSection title="Site permissions" searchSection="Browser workspace">
+        <div className="px-4 py-3 text-xs">
+            <p>Saved choices for the Local profile used in chats. Manage other profiles beside their address bar.</p>
+            {error ? <p role="alert">Could not update site permissions.</p> : !rules ? <p>Loading…</p> : !rules.length ? <p>No saved choices.</p>
+                : <SiteDecisions rules={rules} showSites reset={rule => void api.settings(rule.id).then(setRules, () => setError(true))} />}
+        </div>
+    </SettingsSection>
+}
 
 export default function BrowserControlSettings({ view = 'browsing' }: { view?: 'browsing' | 'privacy' | 'data' | 'extensions' }) {
     const { settings, updateSettings } = useSettings()
@@ -56,7 +87,7 @@ export default function BrowserControlSettings({ view = 'browsing' }: { view?: '
             const result = await window.devscope.installBrowserExtension()
             if (!result.success) throw new Error(result.error || 'Could not install the Browser extension.')
             await refreshExtensions()
-            showStatus({ tone: 'success', message: `${result.extension.name} is ready in Zyra Browser.` })
+            showStatus({ tone: 'success', message: `${result.extension.name} is installed in Zyra Browser.` })
         } catch (error) {
             if (error instanceof Error && error.message !== 'Extension installation cancelled.') showStatus({ tone: 'error', message: error.message })
         } finally { setExtensionsBusy(false) }
@@ -66,16 +97,11 @@ export default function BrowserControlSettings({ view = 'browsing' }: { view?: '
         if (!webStoreInput.trim()) return
         setExtensionsBusy(true)
         try {
-            const review = await window.devscope.inspectBrowserExtensionFromWebStore(webStoreInput.trim())
-            if (!review.success) throw new Error(review.error || 'Could not download the Chrome Web Store extension.')
-            const permissions = [...review.extension.permissions, ...review.extension.hostPermissions]
-            const approved = window.confirm(`Install ${review.extension.name} v${review.extension.version}?\n\n${permissions.length > 0 ? `Requested permissions:\n${permissions.join(', ')}` : 'This extension declares no permissions.'}\n\n${review.extension.warnings.length ? review.extension.warnings.join('\n') + '\n\n' : ''}Only approve extensions you trust. Some Chrome APIs may not work in Zyra.`)
-            if (!approved) {
-                await window.devscope.discardBrowserExtensionFromWebStore(review.extension.id)
-                throw new Error('Extension was not kept.')
+            const result = await window.devscope.inspectBrowserExtensionFromWebStore(webStoreInput.trim())
+            if (!result.success) {
+                if (result.error === 'Extension installation cancelled.') return
+                throw new Error(result.error || 'Could not install the Chrome Web Store extension.')
             }
-            const result = await window.devscope.approveBrowserExtensionFromWebStore(review.extension.id)
-            if (!result.success) throw new Error(result.error || 'Could not install the approved extension.')
             setWebStoreInput('')
             await refreshExtensions()
             showStatus({ tone: 'success', message: `${result.extension.name} is installed in Zyra Browser.` })
@@ -174,6 +200,7 @@ export default function BrowserControlSettings({ view = 'browsing' }: { view?: '
             backTo="/settings/workspace/browser"
             backLabel="Browser"
         >
+            {integratedBrowserAvailable && view === 'extensions' && <ExtensionReviewHost />}
             {integratedBrowserAvailable ? (
                 <>
                     {view === 'extensions' ? (
@@ -182,7 +209,7 @@ export default function BrowserControlSettings({ view = 'browsing' }: { view?: '
                                 <Plus size={15} aria-hidden="true" />
                             </SettingsButton>
                         }>
-                            <SettingsRow title="Chrome Web Store" description="Install an extension from its Chrome Web Store URL or ID." control={<div className="flex w-full gap-2 sm:w-auto"><SettingsInput value={webStoreInput} onChange={event => setWebStoreInput(event.target.value)} placeholder="Extension URL or ID" aria-label="Chrome Web Store extension URL or ID" /><SettingsButton variant="accent" disabled={extensionsBusy || !webStoreInput.trim()} onClick={() => void installFromWebStore()}>Install</SettingsButton></div>} />
+                            <SettingsRow title="Chrome Web Store" description="Review an extension for the Local profile. Named profiles and private browsing are not supported." control={<div className="flex w-full gap-2 sm:w-auto"><SettingsInput disabled={extensionsBusy} value={webStoreInput} onChange={event => setWebStoreInput(event.target.value)} placeholder="Extension URL or ID" aria-label="Chrome Web Store extension URL or ID" /><SettingsButton variant="accent" disabled={extensionsBusy || !webStoreInput.trim()} onClick={() => void installFromWebStore()}>{extensionsBusy ? 'Working…' : 'Install'}</SettingsButton></div>} />
                             {extensions.length === 0 ? <div className="px-4 py-6 text-xs text-[var(--settings-text-secondary)]">No extensions installed.</div> : extensions.map(extension => (
                                 <BrowserExtensionRow key={extension.id} extension={extension} busy={extensionsBusy}
                                     onToggle={enabled => setExtensionEnabled(extension.id, enabled)}
@@ -191,8 +218,8 @@ export default function BrowserControlSettings({ view = 'browsing' }: { view?: '
                                         setExtensionsBusy(true)
                                         try {
                                             const result = await window.devscope.reloadBrowserExtension(extension.id)
-                                            if (!result.success) throw new Error(result.error)
                                             await refreshExtensions()
+                                            if (!result.success) throw new Error(result.error)
                                         } catch (error) { showStatus({ tone: 'error', message: error instanceof Error ? error.message : 'Could not reload the extension.' }) }
                                         finally { setExtensionsBusy(false) }
                                     }} />
@@ -224,6 +251,7 @@ export default function BrowserControlSettings({ view = 'browsing' }: { view?: '
                             <SettingsRow title="Reset Browser profile" description="Remove history, cookies and site data from the Local profile." info="This also clears cached resources and site permissions after confirmation." control={<SettingsButton variant="danger" onClick={() => void runMaintenance('profile')}>Reset profile</SettingsButton>} />
                         </SettingsSection>
                     )}
+                    {view === 'privacy' && <SitePermissionSettings />}
                     {status && status.view === view ? <SettingsNotice tone={status.tone}>{status.message}</SettingsNotice> : null}
                 </>
             ) : (

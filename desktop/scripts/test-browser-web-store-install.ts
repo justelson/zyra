@@ -9,16 +9,16 @@ const id = 'a'.repeat(32), other = 'b'.repeat(32)
 const url = `https://chromewebstore.google.com/detail/example/${id}`
 for (const valid of [url, `${url}?hl=en`, `https://chromewebstore.google.com/detail/${id}`, `https://chrome.google.com/webstore/detail/example/${id}`]) assert.equal(chromeWebStoreIdFromUrl(valid), id)
 for (const invalid of [url.replace('https:', 'http:'), url.replace('.com/', '.com.evil.test/'), url.replace('https://', 'https://user:pass@'), `${url}/extra`, url.replace('/detail/', '/search/detail/'), url.replace('.com/', '.com:444/'), 'https://chromewebstore.google.com/category/extensions', `file:///detail/${id}`, `https://evil.test/detail/${id}`]) assert.equal(chromeWebStoreIdFromUrl(invalid), null, invalid)
-const review = { id, name: 'Fixture extension', version: '1', permissions: ['storage'], hostPermissions: ['https://example.test/*'], warnings: ['Fixture warning'] } as BrowserExtensionRecord
+const review = { id, reviewId: "token", name: 'Fixture extension', version: '1', permissions: ['storage'], hostPermissions: ['https://example.test/*'], warnings: ['Fixture warning'] } as BrowserExtensionRecord
 function fixture() {
-    const target = { url, document: 1, available: true }
+    const target = { url, document: 1, available: true, owner: {}, active: true }
     const calls: string[] = [], presentations: Array<WebStoreInstallPresentation | null> = []
     let confirm = async () => true, inspect = async () => review, approve = async () => review
     const flow = new BrowserWebStoreInstall({ current: () => target,
         installer: {
             inspectWebStore: async requested => { assert.equal(requested, id); calls.push('download'); return inspect() },
-            approveWebStore: async requested => { assert.equal(requested, id); calls.push('approve'); return approve() },
-            discardWebStore: async requested => { assert.equal(requested, id); calls.push('discard') }
+            approveWebStore: async requested => { assert.equal(requested, 'token'); calls.push('approve'); return approve() },
+            discardWebStore: async requested => { assert.equal(requested, 'token'); calls.push('discard') }
         },
         present: async value => { presentations.push(value) },
         confirm: async value => { assert.equal(value, review); calls.push('confirm'); return confirm() },
@@ -70,11 +70,26 @@ for (const phase of ['download', 'confirm'] as const) {
 for (const mutate of [(f: ReturnType<typeof fixture>) => { f.target.available = false }, (f: ReturnType<typeof fixture>) => { f.target.url = 'https://evil.test' }, (f: ReturnType<typeof fixture>) => { f.target.document++ }]) {
     const f = fixture(); await f.flow.refresh(); const request = f.request(); mutate(f); await f.flow.request(request); assert.deepEqual(f.calls, [])
 }
+for (const reason of ['transfer', 'inactive', 'listing', 'navigation']) {
+    const f = fixture()
+    f.setConfirm(async () => {
+        if (reason === 'transfer') f.target.owner = {}
+        if (reason === 'inactive') f.target.active = false
+        if (reason === 'listing') f.target.url += '?changed'
+        if (reason === 'navigation') f.flow.invalidate()
+        f.flow.checkOwner()
+        f.target.active = true
+        return true
+    })
+    await f.flow.refresh()
+    await f.flow.requestActive()
+    assert.deepEqual(f.calls, ['download', 'confirm', 'discard'], reason)
+}
 const source = readFileSync(new URL('../src/main/browser-view-manager.ts', import.meta.url), 'utf8')
 assert.match(source, /executeJavaScriptInIsolatedWorld\(998/)
 assert.match(source, /if \(!redirect\).*webStoreInstalls.get\(record\)\?\.request/)
 assert.match(source, /did-navigate-in-page[\s\S]*?injectChromeWebStoreInstallControl\(record\)/)
-assert.match(source, /defaultId: 1, cancelId: 1/)
+assert.match(source, /promptExtension/)
 assert.match(source, /BROWSER_VIEW_IPC\.refreshTheme[\s\S]*?injectChromeWebStoreInstallControl\(record\)/)
 const appSource = readFileSync(new URL('../src/renderer/src/App.tsx', import.meta.url), 'utf8')
 assert.match(appSource, /addEventListener\(ZYRA_THEME_CHANGED_EVENT, refreshBrowserTheme\)/)

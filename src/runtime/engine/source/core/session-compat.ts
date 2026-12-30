@@ -1,6 +1,19 @@
 // Zyra-maintained runtime. Derived from MIT-licensed Pi; see ../LICENSE and provenance.json.
 import { isUtf8 } from "node:buffer";
-import { readSync } from "node:fs";
+import { constants, openSync, readSync } from "node:fs";
+
+/**
+ * A new session must be exclusive. An existing one must append atomically
+ * without O_CREAT, even if it was removed immediately before this open.
+ */
+export function openSessionForAppend(file: string, create = false): number {
+	if (create) return openSync(file, "ax+", 0o600);
+	// Windows Bun 1.3.x accepts the Linux append bit in numeric flags, despite
+	// exposing Windows O_APPEND (8). With 8 alone it overwrites the header.
+	// Keep the native bit for fixed builds. Never combine this with O_CREAT.
+	const compat = process.platform === "win32" && process.versions.bun?.startsWith("1.3.") ? 0x400 : 0;
+	return openSync(file, constants.O_RDWR | constants.O_APPEND | compat);
+}
 
 interface LegacyEntry {
 	type: string;

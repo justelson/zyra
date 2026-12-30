@@ -1,23 +1,23 @@
+import { extensionAccess, asStringArray, type AccessManifest } from './browser-extension-access'
+import { extensionSnapshot } from './browser-extension-snapshot'
+import { extensionIdFromPublicKey } from './browser-extension-package'
 import { app, dialog, type BrowserWindow, type Extension, type Session } from 'electron'
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { cp, mkdir, readFile, realpath, stat, rm, writeFile } from 'node:fs/promises'
-import { existsSync } from 'node:fs'
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { existsSync, renameSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import log from 'electron-log'
 import { getGlobalBrowserSession } from './ipc/handlers/browser-preview-handlers'
 import type { BrowserExtensionRecord } from '../shared/browser-extensions'
 import { downloadChromeWebStoreCrx, extractCrxToDirectory } from './browser-extension-crx'
 import { chromeWebStoreIdFromUrl } from '../shared/browser-web-store'
 
-type StoredExtension = Omit<BrowserExtensionRecord, 'warnings'> & { warnings?: string[] }
-type ExtensionManifest = {
+type StoredExtension = Omit<BrowserExtensionRecord, 'warnings'> & { warnings?: string[]; packageDigest?: string }
+type ExtensionManifest = AccessManifest & {
     manifest_version?: number
     name?: string
     version?: string
     description?: string
-    permissions?: unknown
-    host_permissions?: unknown
-    optional_permissions?: unknown
     icons?: Record<string, unknown>
     default_locale?: string
     key?: string
@@ -26,12 +26,15 @@ type ExtensionManifest = {
 const STORE_DIRECTORY = 'zyra-browser-extensions'
 const STORE_FILE = 'browser-extensions.json'
 
-function asStringArray(value: unknown): string[] {
-    return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string').slice(0, 128) : []
-}
-
 function extensionStorageRoot(): string {
     return join(app.getPath('userData'), STORE_DIRECTORY)
+}
+
+// Only retire package copies created here, never a folder chosen by the user.
+// The original unpacked installer used 24 hexadecimal characters for its copies.
+function managedPackage(path: string): boolean {
+    return dirname(resolve(path)) === resolve(extensionStorageRoot())
+        && /^(?:[a-f0-9]{24}|\.(?:local|pending-[a-p]{32})-[a-f0-9-]{36})$/.test(basename(path))
 }
 
 function extensionConfigPath(): string {
@@ -72,8 +75,18 @@ async function readStored(): Promise<StoredExtension[]> {
     } catch { return [] }
 }
 
-async function writeStored(entries: StoredExtension[]): Promise<void> {
-    await writeFile(extensionConfigPath(), `${JSON.stringify(entries, null, 2)}\n`, 'utf8')
+async function writeStored(entries: StoredExtension[], valid?: () => boolean): Promise<void> {
+    const file = extensionConfigPath()
+    const temp = `${file}.${randomUUID()}.tmp`
+    try {
+        await writeFile(temp, `${JSON.stringify(entries, null, 2)}\n`, { flag: 'wx', flush: true })
+        // Commit immediately after the final owner check; don't race a navigation during an async write.
+        if (valid && !valid()) throw new Error('Extension installation cancelled.')
+        renameSync(temp, file)
+    } catch (error) {
+        await rm(temp, { force: true }).catch(() => undefined)
+        throw error
+    }
 }
 
 async function readExtensionIcon(root: string, icons?: Record<string, unknown>): Promise<string | undefined> {
@@ -92,7 +105,7 @@ async function readExtensionIcon(root: string, icons?: Record<string, unknown>):
     return `data:image/png;base64,${bytes.toString('base64')}`
 }
 
-function displayRecord(entry: StoredExtension): BrowserExtensionRecord {
+function displayRecord({ packageDigest: _, ...entry }: StoredExtension): BrowserExtensionRecord {
     return { ...entry, warnings: Array.isArray(entry.warnings) ? entry.warnings : [] }
 }
 
@@ -103,25 +116,12 @@ function parseChromeWebStoreId(value: string): string {
     return id
 }
 
-function extensionWarnings(manifest: ExtensionManifest): string[] {
-    const permissions = [...asStringArray(manifest.permissions), ...asStringArray(manifest.host_permissions)]
-    const warnings: string[] = []
-    if (permissions.includes('<all_urls>') || permissions.includes('*://*/*')) warnings.push('Can read or modify most websites.')
-    if (permissions.some(permission => ['cookies', 'history', 'downloads', 'management', 'nativeMessaging', 'debugger'].includes(permission))) warnings.push('Requests access to sensitive browser capabilities.')
-    const optional = asStringArray(manifest.optional_permissions)
-    if (optional.length > 0) warnings.push('Optional permission prompts are not supported in Zyra Browser.')
-    // Confirmed missing in the bundled Electron host. Unlisted APIs can be provisional.
-    const unsupported = [...new Set([...permissions, ...optional].filter(permission => ['contextMenus', 'fontSettings'].includes(permission)))]
-    if (unsupported.length > 0) warnings.push(`Some features may not work. Unsupported browser APIs: ${unsupported.join(', ')}.`)
-    if (permissions.includes('proxy') || optional.includes('proxy')) warnings.push('This extension requests the Chrome proxy API. Its popup may open, but VPN or proxy functionality is not supported in Zyra Browser.')
-    return [...new Set(warnings)]
-}
-
 export class BrowserExtensionManager {
     private browserSession: Session | undefined
     private readonly loaded = new Map<string, Extension>()
-    private readonly pending = new Map<string, { destination: string; manifest: ExtensionManifest & { name: string; version: string }; metadata: Pick<StoredExtension, 'source' | 'storeUrl' | 'sha256'> }>()
+    private readonly pending = new Map<string, { reviewId: string; digest: string; folder?: string; previous?: string; destination: string; manifest: ExtensionManifest & { name: string; version: string }; metadata: Pick<StoredExtension, 'source' | 'storeUrl' | 'sha256' | 'folder'> }>()
     private operation: Promise<unknown> = Promise.resolve()
+    private startup?: Promise<void>
 
     constructor(session?: Session) {
         this.browserSession = session
@@ -132,12 +132,18 @@ export class BrowserExtensionManager {
     }
 
     async list(): Promise<BrowserExtensionRecord[]> {
+        await this.startup
         return Promise.all((await readStored()).map(async entry => {
             const record = displayRecord(entry)
             const manifest = await readManifest(entry.path).catch(() => null)
             const iconDataUrl = manifest ? await readExtensionIcon(entry.path, manifest.icons).catch(() => undefined) : undefined
-            if (manifest) Object.assign(record, { name: manifest.name, description: manifest.description || '' })
-            return { ...record, iconDataUrl, hasPopup: Boolean(this.actionPopup(entry.id)) }
+            if (manifest && !entry.requiredAccess) {
+                // Older installations did not store the review summary.
+                try { Object.assign(record, extensionAccess(manifest)) } catch { /* Keep legacy declarations. */ }
+            }
+            const loadError = entry.enabled && this.startup && !this.loaded.has(entry.id)
+                ? 'Not running. Check the files and review the extension again.' : undefined
+            return { ...record, iconDataUrl, loadError, hasPopup: Boolean(this.actionPopup(entry.id)) }
         }))
     }
 
@@ -152,8 +158,21 @@ export class BrowserExtensionManager {
         return null
     }
 
-    async loadEnabled(): Promise<void> {
-        await this.runExclusive(async () => {
+    private async loadReviewed(entry: StoredExtension) {
+        if (entry.packageDigest && await extensionSnapshot(entry.path) !== entry.packageDigest) {
+            throw new Error('The installed extension has changed. Review it again before loading it.')
+        }
+        const extension = await this.session.extensions.loadExtension(entry.path, { allowFileAccess: false })
+        if (extension.id !== entry.id) {
+            this.session.extensions.removeExtension(extension.id)
+            throw new Error('The installed extension identity has changed.')
+        }
+        return extension
+    }
+
+    loadEnabled(): Promise<void> {
+        // Startup and every first Local navigation share exactly one registration barrier.
+        return this.startup ??= this.runExclusive(async () => {
             for (const entry of await readStored()) {
                 if (!entry.enabled || this.loaded.has(entry.id)) continue
                 if (!existsSync(join(entry.path, 'manifest.json'))) {
@@ -161,8 +180,7 @@ export class BrowserExtensionManager {
                     continue
                 }
                 try {
-                    const extension = await this.session.extensions.loadExtension(entry.path, { allowFileAccess: false })
-                    this.loaded.set(entry.id, extension)
+                    this.loaded.set(entry.id, await this.loadReviewed(entry))
                 } catch (error) {
                     log.warn(`[BrowserExtensions] Could not load ${entry.name}`, error)
                 }
@@ -178,17 +196,46 @@ export class BrowserExtensionManager {
 
     async install(sourcePath: string): Promise<BrowserExtensionRecord> {
         return this.runExclusive(async () => {
-            const source = resolve(sourcePath)
-            const manifest = await readManifest(source)
-            const sourceHash = createHash('sha256').update(`${source}\0${manifest.name}\0${manifest.version}`).digest('hex').slice(0, 24)
-            const destination = join(extensionStorageRoot(), sourceHash)
-            await mkdir(extensionStorageRoot(), { recursive: true })
-            if (source !== resolve(destination)) {
+            const folder = await realpath(sourcePath)
+            const digest = await extensionSnapshot(folder, true)
+            const destination = join(extensionStorageRoot(), `.local-${randomUUID()}`)
+            try {
+                await cp(folder, destination, { recursive: true, filter: path => basename(path) !== 'node_modules' })
+                const manifest = await readManifest(destination)
+                const existing = (await readStored()).find(entry => entry.source === 'local' && entry.folder === folder)
+                const id = manifest.key ? extensionIdFromPublicKey(Buffer.from(manifest.key, 'base64')) : existing?.id ?? randomUUID()
+                return await this.stage(id, destination, manifest, { source: 'local', folder }, folder, digest)
+            } catch (error) {
                 await rm(destination, { recursive: true, force: true })
-                await cp(source, destination, { recursive: true, dereference: true, filter: (path) => !path.includes('node_modules') })
+                throw error
             }
-            return this.registerInstalled(destination, manifest)
         })
+    }
+
+    private async stage(id: string, destination: string, manifest: Awaited<ReturnType<typeof readManifest>>,
+        metadata: Pick<StoredExtension, 'source' | 'storeUrl' | 'sha256' | 'folder'>, folder?: string, original?: string): Promise<BrowserExtensionRecord> {
+        if (this.pending.has(id)) throw new Error('This extension is already awaiting permission review.')
+        const digest = await extensionSnapshot(destination)
+        if (original && original !== digest) throw new Error('The extension folder changed. Select it again.')
+        const stored = await readStored()
+        const previous = stored.find(entry => entry.id === id)
+        if (folder && [...this.pending.values()].some(other => other.folder === folder)) throw new Error('This folder is already awaiting review.')
+        if (folder && previous?.source === 'chrome-web-store') throw new Error('An unpacked folder cannot replace a Store extension.')
+        const access = extensionAccess(manifest)
+        const prior = previous?.requiredAccess
+            ? { requiredAccess: previous.requiredAccess, optionalAccess: previous.optionalAccess ?? [] }
+            : previous && await readManifest(previous.path).then(extensionAccess).catch(() => undefined)
+        const newAccess = previous ? [
+            ...access.requiredAccess.filter(item => !prior?.requiredAccess.includes(item)),
+            ...access.optionalAccess.filter(item => !prior?.optionalAccess.includes(item)).map(item => `Optional: ${item}`)
+        ] : undefined
+        const reviewId = randomUUID()
+        this.pending.set(id, { destination, manifest, metadata, reviewId, digest, folder, previous: previous?.path })
+        return {
+            id, reviewId, folder, previousVersion: previous?.version, newAccess, ...access, ...metadata,
+            name: manifest.name, version: manifest.version, description: '', path: '', enabled: false, pending: true,
+            permissions: asStringArray(manifest.permissions), hostPermissions: asStringArray(manifest.host_permissions)
+        }
     }
 
     async inspectWebStore(urlOrId: string): Promise<BrowserExtensionRecord> {
@@ -202,56 +249,52 @@ export class BrowserExtensionManager {
             try {
                 await extractCrxToDirectory(downloaded.bytes, destination, id)
                 manifest = await readManifest(destination)
+                return await this.stage(id, destination, manifest, { source: 'chrome-web-store', storeUrl: `https://chromewebstore.google.com/detail/${id}`, sha256: downloaded.sha256 })
             } catch (error) {
                 await rm(destination, { recursive: true, force: true })
                 throw error
             }
-            const metadata = { source: 'chrome-web-store' as const, storeUrl: `https://chromewebstore.google.com/detail/${id}`, sha256: downloaded.sha256 }
-            this.pending.set(id, { destination, manifest, metadata })
-            return {
-                id,
-                name: manifest.name.trim().slice(0, 256),
-                version: manifest.version.trim().slice(0, 64),
-                description: typeof manifest.description === 'string' ? manifest.description.trim().slice(0, 1_024) : '',
-                path: '',
-                enabled: false,
-                permissions: asStringArray(manifest.permissions),
-                hostPermissions: asStringArray(manifest.host_permissions),
-                warnings: extensionWarnings(manifest),
-                ...metadata,
-                pending: true
+        })
+    }
+
+    async approveWebStore(reviewId: string, valid: () => boolean): Promise<BrowserExtensionRecord> {
+        return this.runExclusive(async () => {
+            const match = [...this.pending].find(([, value]) => value.reviewId === reviewId)
+            if (!match) throw new Error('The extension review expired. Try again.')
+            const [id, pending] = match
+            this.pending.delete(id)
+            const { destination, digest, folder } = pending
+            try {
+                const stored = await readStored()
+                if (stored.find(entry => entry.id === id)?.path !== pending.previous ||
+                    (folder && await extensionSnapshot(folder, true) !== digest) || await extensionSnapshot(destination) !== digest) {
+                    throw new Error('The extension changed. Review it again.')
+                }
+                if (!valid()) throw new Error('Extension installation cancelled.')
+                return await this.registerInstalled(destination, pending.manifest, pending.metadata, stored, valid, digest, pending.previous)
+            } catch (error) {
+                await rm(destination, { recursive: true, force: true })
+                throw error
             }
         })
     }
 
-    async approveWebStore(id: string): Promise<BrowserExtensionRecord> {
+    async discardWebStore(reviewId: string): Promise<void> {
         return this.runExclusive(async () => {
-            const pending = this.pending.get(id)
-            if (!pending) throw new Error('The extension review expired. Download it again.')
-            this.pending.delete(id)
-            return this.registerInstalled(pending.destination, pending.manifest, pending.metadata)
+            const match = [...this.pending].find(([, value]) => value.reviewId === reviewId)
+            if (!match) return
+            this.pending.delete(match[0])
+            await rm(match[1].destination, { recursive: true, force: true })
         })
     }
 
-    async discardWebStore(id: string): Promise<void> {
-        return this.runExclusive(async () => {
-            const pending = this.pending.get(id)
-            if (!pending) return
-            this.pending.delete(id)
-            await rm(pending.destination, { recursive: true, force: true })
-        })
-    }
-
-    private async registerInstalled(destination: string, manifest: ExtensionManifest & { name: string; version: string }, metadata: Pick<StoredExtension, 'source' | 'storeUrl' | 'sha256'> = {}): Promise<BrowserExtensionRecord> {
-        const existing = (await readStored()).find(entry => entry.path === destination)
-        if (existing && this.loaded.has(existing.id)) return displayRecord(existing)
+    private async registerInstalled(destination: string, manifest: ExtensionManifest & { name: string; version: string }, metadata: Pick<StoredExtension, 'source' | 'storeUrl' | 'sha256' | 'folder'>,
+        stored: StoredExtension[], valid: () => boolean, digest: string, previousPath?: string): Promise<BrowserExtensionRecord> {
         let extension: Extension
         try { extension = await this.session.extensions.loadExtension(destination, { allowFileAccess: false }) } catch (error) {
-            await rm(destination, { recursive: true, force: true })
             throw new Error(`Electron could not load this extension: ${error instanceof Error ? error.message : 'unknown loading error'}`)
         }
-        const stored = await readStored()
-        const entries = stored.filter(entry => entry.id !== extension.id && entry.path !== destination)
+        const entries = stored.filter(entry => entry.id !== extension.id && entry.path !== previousPath)
         const record: StoredExtension = {
             id: extension.id,
             name: manifest.name.trim().slice(0, 256),
@@ -261,15 +304,30 @@ export class BrowserExtensionManager {
             enabled: true,
             permissions: asStringArray(manifest.permissions),
             hostPermissions: asStringArray(manifest.host_permissions),
-            warnings: extensionWarnings(manifest),
+            ...extensionAccess(manifest),
+            packageDigest: digest,
             ...metadata
         }
         entries.push(record)
-        await writeStored(entries)
+        try {
+            if (!valid()) throw new Error('Extension installation cancelled.')
+            await writeStored(entries, valid)
+        } catch (error) {
+            // Electron may already have replaced the old version while loading. Undo only this registration.
+            this.session.extensions.removeExtension(extension.id)
+            this.loaded.delete(extension.id)
+            const prior = stored.find(entry => entry.id === extension.id && entry.enabled)
+            if (prior) this.loaded.set(prior.id, await this.loadReviewed(prior))
+            throw error
+        }
         this.loaded.set(extension.id, extension)
         // Retire only our old package after the new version is loaded and saved.
         for (const previous of stored) {
-            if (previous.id !== extension.id || previous.path === destination || dirname(resolve(previous.path)) !== resolve(extensionStorageRoot())) continue
+            if (previous.path !== previousPath || previous.path === destination || !managedPackage(previous.path)) continue
+            if (previous.id !== extension.id && this.loaded.has(previous.id)) {
+                this.session.extensions.removeExtension(previous.id)
+                this.loaded.delete(previous.id)
+            }
             await rm(previous.path, { recursive: true, force: true }).catch(error => log.warn('[BrowserExtensions] Could not retire previous package', error))
         }
         return displayRecord(record)
@@ -282,7 +340,7 @@ export class BrowserExtensionManager {
             if (!entry) throw new Error('Extension not found.')
             if (enabled) {
                 if (!existsSync(join(entry.path, 'manifest.json'))) throw new Error('The extension files are missing. Remove and install it again.')
-                if (!this.loaded.has(id)) this.loaded.set(id, await this.session.extensions.loadExtension(entry.path, { allowFileAccess: false }))
+                if (!this.loaded.has(id)) this.loaded.set(id, await this.loadReviewed(entry))
             } else if (this.loaded.has(id)) {
                 this.session.extensions.removeExtension(id)
                 this.loaded.delete(id)
@@ -300,8 +358,8 @@ export class BrowserExtensionManager {
             if (!entry) return
             if (this.loaded.has(id)) this.session.extensions.removeExtension(id)
             this.loaded.delete(id)
-            await rm(entry.path, { recursive: true, force: true })
             await writeStored(entries.filter(candidate => candidate.id !== id))
+            if (managedPackage(entry.path)) await rm(entry.path, { recursive: true, force: true })
         })
     }
 
@@ -314,7 +372,7 @@ export class BrowserExtensionManager {
                 this.session.extensions.removeExtension(id)
                 this.loaded.delete(id)
             }
-            if (entry.enabled) this.loaded.set(id, await this.session.extensions.loadExtension(entry.path, { allowFileAccess: false }))
+            if (entry.enabled) this.loaded.set(id, await this.loadReviewed(entry))
             return displayRecord(entry)
         })
     }

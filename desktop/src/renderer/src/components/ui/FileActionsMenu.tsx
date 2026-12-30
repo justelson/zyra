@@ -42,6 +42,7 @@ interface FileActionsMenuProps {
     preferredDirection?: 'up' | 'down'
     density?: 'default' | 'compact' | 'chat-compact'
     menuWidth?: number
+    menuAlign?: 'start' | 'end'
     matchTriggerWidth?: boolean
     anchorRef?: RefObject<HTMLElement | null>
     menuLabel?: string
@@ -73,6 +74,7 @@ export function FileActionsMenu({
     preferredDirection,
     density = 'default',
     menuWidth,
+    menuAlign = 'end',
     matchTriggerWidth = false,
     anchorRef,
     menuLabel,
@@ -198,7 +200,8 @@ export function FileActionsMenu({
         }
 
         const maxLeft = Math.max(viewportPadding, window.innerWidth - measuredWidth - viewportPadding)
-        const left = Math.max(viewportPadding, Math.min(rect.right - measuredWidth, maxLeft))
+        const anchorLeft = menuAlign === 'start' ? rect.left : rect.right - measuredWidth
+        const left = Math.max(viewportPadding, Math.min(anchorLeft, maxLeft))
         setMenuPosition(direction === 'up'
             ? {
                 direction,
@@ -238,7 +241,7 @@ export function FileActionsMenu({
             window.removeEventListener('resize', handleResize)
             observer?.disconnect()
         }
-    }, [compact, rowHeight, items, menuLabel, open, preferredDirection, effectivePresentation, resolvedMenuWidth, matchTriggerWidth, anchorRef, contextAnchor])
+    }, [compact, rowHeight, items, menuLabel, open, preferredDirection, effectivePresentation, resolvedMenuWidth, menuAlign, matchTriggerWidth, anchorRef, contextAnchor])
 
     useLayoutEffect(() => {
         if (!open || !expandedItemId) return
@@ -546,7 +549,8 @@ export function FileActionsMenu({
                 <div
                     ref={setMenuElement}
                     className={cn(
-                        'absolute right-0 z-[140]',
+                        'absolute z-[140]',
+                        menuAlign === 'start' ? 'left-0' : 'right-0',
                         compact ? 'w-44' : 'min-w-[180px]',
                         inlineDirection === 'up' ? 'bottom-full mb-1.5' : 'top-full mt-1.5',
                         menuClassName

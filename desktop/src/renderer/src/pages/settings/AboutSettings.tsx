@@ -67,11 +67,13 @@ export default function AboutSettings() {
         void checkForUpdates()
     }
     const updateError = actionError || (updateStatus === 'error' ? updateState?.message || 'Update failed' : null)
-    const updateTitle = updateError ? <span role="alert" className="text-[var(--status-danger)]">Update failed</span>
+    const updateTitle = updateState?.installationRecovery ? getUpdateActionLabel(updateState)
+        : updateError ? <span role="alert" className="text-[var(--status-danger)]">Update failed</span>
         : !updatesEnabled ? (import.meta.env.DEV ? 'Development build' : 'Manual updates')
         : updateStatus === 'idle' || (updateStatus === 'up-to-date' && !updateState?.checkedAt) ? `Installed: ${displayVersion}`
         : getUpdateActionLabel(updateState)
-    const updateHint = !updatesEnabled ? (import.meta.env.DEV ? 'Automatic updates are off when running from source.' : 'Download new versions from Releases.')
+    const updateHint = updateState?.installationRecovery ? 'Review the previous installation in Update Center.'
+        : !updatesEnabled ? (import.meta.env.DEV ? 'Automatic updates are off when running from source.' : 'Download new versions from Releases.')
         : updateStatus === 'downloaded' ? 'Review running work before restarting.'
         : updateStatus === 'available' || updateStatus === 'downloading' ? `Installed: ${displayVersion}`
         : checkedAtLabel ? `Last checked ${checkedAtLabel}` : 'Not checked in this session'
@@ -103,7 +105,7 @@ export default function AboutSettings() {
                     description={updateHint}
                     info={updateError || updateState.disabledReason}
                     control={<div className="flex items-center gap-1" tabIndex={-1} data-settings-search-target={createSettingsRowTargetId('Updates', 'Update actions')}>
-                        {primaryUpdateAction.disabled ? <SettingsButton onClick={openModal}>Open Update Center</SettingsButton> : <>
+                        {primaryUpdateAction.disabled || updateState.installationRecovery ? <SettingsButton onClick={openModal}>Open Update Center</SettingsButton> : <>
                             <SettingsButton variant={primaryUpdateAction.id === 'install' ? 'accent' : 'outline'}
                                 onClick={primaryUpdateAction.id === 'download' ? downloadUpdate : primaryUpdateAction.id === 'install' ? installUpdate : checkAgain}>
                                 {primaryUpdateAction.id === 'download' ? <Download size={12} /> : primaryUpdateAction.id === 'install' ? <Rocket size={12} /> : <RefreshCw size={12} />}

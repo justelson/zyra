@@ -536,6 +536,8 @@ export function AssistantInspectorSidebar({
         setTabPreview(null)
     }, [])
 
+    useEffect(() => window.devscope.browserSite?.onChanged?.(dismissTabPreview), [dismissTabPreview])
+
     const requestTabClose = useCallback((tabId: string) => {
         if (closeTimersRef.current.has(tabId)) return
         dismissTabPreview()

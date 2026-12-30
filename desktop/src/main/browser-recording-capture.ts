@@ -1,3 +1,4 @@
+import { assertBrowserAvailable, onSensitiveBrowserChange } from './browser-sensitive-handoff'
 import type { Session, WebContents } from 'electron'
 
 type RecordingController = {
@@ -26,6 +27,13 @@ export function createBrowserRecordingCaptureBroker(platform = process.platform,
     const installed = new WeakSet<Session>()
     const recordings = new Map<number, { owner: WebContents; guest: WebContents; frame: WebContents['mainFrame'] }>()
     const grants = new Map<number, { owner: WebContents; guest: WebContents; frame: WebContents['mainFrame']; audio: BrowserRecordingAudioSource; expiresAt: number }>()
+    const dispose = onSensitiveBrowserChange(guest => {
+        for (const [id, recording] of recordings) {
+            if (recording.guest !== guest) continue
+            recordings.delete(id)
+            grants.delete(id)
+        }
+    })
     const hasGrant = (owner: WebContents | null) => {
         if (!owner) return false
         const grant = grants.get(owner.id)
@@ -35,6 +43,7 @@ export function createBrowserRecordingCaptureBroker(platform = process.platform,
     }
     const arm = (owner: WebContents, guest: WebContents, audio: BrowserRecordingAudioSource) => {
         if (owner.isDestroyed() || guest.isDestroyed()) throw new Error('The Browser tab was closed.')
+        assertBrowserAvailable(guest)
         if (hasGrant(owner)) throw new Error('Another Browser capture is starting. Try again in a moment.')
         if (audio === 'system' && platform !== 'win32') throw new Error('System audio recording is supported on Windows. Choose tab audio on this device.')
         if (!installed.has(owner.session)) {
@@ -55,6 +64,7 @@ export function createBrowserRecordingCaptureBroker(platform = process.platform,
         setTimeout(() => { if (grants.get(owner.id) === grant) grants.delete(owner.id) }, 10_000).unref?.()
     }
     return {
+        dispose,
         hasGrant,
         hasRecording(owner: WebContents | null) {
             if (!owner || owner.isDestroyed()) return false

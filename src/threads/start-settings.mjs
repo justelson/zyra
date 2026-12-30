@@ -18,7 +18,7 @@ function sideChatOptions(connected, defaults) {
       permissionMode: chatPermission(choices.includes(saved) ? saved : mode),
     },
     inheritedScopes: null,
-    scopeRule: 'New chats use this project and the normal chat tools. Writer means Edits only. Use a subagent for narrower file or tool scopes.',
+    scopeRule: 'New chats use the project and normal chat tools. Writer means Edits only. Supervised requires approval for changes. Read-only is available only to supporting workers. Never substitute a higher mode.',
   };
 }
 
@@ -26,6 +26,9 @@ function resolveSideChat(input, sender, connected, defaults) {
   const options = sideChatOptions(connected, defaults);
   const config = { ...connected, ...connected.config };
   const permissionMode = chatPermission(input.permissionMode ?? options.defaults.permissionMode);
+  if (permissionMode === 'read-only') {
+    throw new Error('The read-only mode is unavailable for independent chats. No chat was started. Use a read-only supporting worker for inspection, or ask the user before choosing Supervised.');
+  }
   if (!options.permissionModes.includes(permissionMode)) throw new Error(`Thread permission mode ${permissionMode} is unavailable. Allowed: ${options.permissionModes.join(', ')}.`);
   for (const scope of [input.readScope, input.writeScope]) {
     if (scope != null && (!Array.isArray(scope) || scope.some(dir => !dir || path.relative(sender.project, path.resolve(sender.project, dir))))) {

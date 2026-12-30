@@ -35,11 +35,12 @@ import {
   wrapRegisteredTools
 } from "./extensions/index.js";
 import { emitSessionShutdownEvent } from "./extensions/runner.js";
+import { createCompactionSummaryMessage } from "./messages.js";
 import { ModelRegistry } from "./model-registry.js";
 import { expandPromptTemplate } from "./prompt-templates.js";
 import { exportSessionToJsonl } from "./session-export.js";
 import { BackgroundCompaction } from "./compaction/background.js";
-import { getLatestCompactionEntry } from "./session-manager.js";
+import { getLatestCompactionEntry, sessionEntryToContextMessages } from "./session-manager.js";
 import { createSyntheticSourceInfo } from "./source-info.js";
 import { buildSystemPrompt } from "./system-prompt.js";
 import { createLocalBashOperations } from "./tools/bash.js";
@@ -94,7 +95,13 @@ class AgentSession {
   _contextCompactionInstructions;
   /** One agent-requested attempt per user task, including failures. */
   _contextCompactionAttempted = false;
-  _safePointAutoCompactionAttempted = false;
+  // Only a newly persisted tool result (or a new user message) reopens the safe point.
+  // A summary, failed send or second host check is not new work.
+  _lastToolResultId = null;
+  _compactionAttempt;
+  get _attemptedAtCurrentBoundary() {
+    return this._compactionAttempt?.through === this._lastToolResultId;
+  }
   _background = new BackgroundCompaction();
   setBackgroundCompactionEnabled(enabled) {
     this._background.setEnabled(enabled === true);
@@ -281,7 +288,7 @@ class AgentSession {
       const transformed = previousTransform ? await previousTransform(messages, signal) : messages;
       const bounded = await this._boundInferenceContext(transformed, signal);
       if (bounded !== transformed && previousTransform) {
-        return this._boundInferenceContext(await previousTransform(bounded, signal), signal);
+        return this._boundInferenceContext(await previousTransform(bounded, signal), signal, false);
       }
       return bounded;
     };
@@ -290,7 +297,7 @@ class AgentSession {
     this.agent.shouldStopAfterTurn = async (turn, signal) => signal?.aborted === true || await previousShouldStop?.(turn, signal) === true;
     this.agent.prepareNextTurnWithContext = async (turn, signal) => {
       let compacted = await this._processContextCompactionRequest(signal);
-      if (!compacted && !signal?.aborted && turn.toolResults.length > 0 && !this._contextCompactionAttempted && !this._safePointAutoCompactionAttempted) {
+      if (!compacted && !signal?.aborted && turn.toolResults.length > 0 && !this._attemptedAtCurrentBoundary) {
         const previousMessages = this.agent.state.messages;
         await this._checkCompaction(turn.message);
         compacted = this.agent.state.messages !== previousMessages;
@@ -365,7 +372,8 @@ class AgentSession {
     if (event.type === "message_start" && event.message.role === "user") {
       this._overflowRecoveryAttempted = false;
       this._contextCompactionAttempted = false;
-      this._safePointAutoCompactionAttempted = false;
+      this._compactionAttempt = void 0;
+      this._lastToolResultId = null;
       this._contextCompactionRequest = { status: "idle" };
       this._contextCompactionInstructions = void 0;
       const messageText = contentText(event.message.content, "");
@@ -394,7 +402,8 @@ class AgentSession {
           event.message.details
         );
       } else if (event.message.role === "user" || event.message.role === "assistant" || event.message.role === "toolResult") {
-        this.sessionManager.appendMessage(event.message);
+        const id = this.sessionManager.appendMessage(event.message);
+        if (event.message.role === "toolResult") this._lastToolResultId = id;
       }
       if (event.message.role === "assistant") {
         this._lastAssistantMessage = event.message;
@@ -1358,7 +1367,7 @@ ${args}` : skillBlock;
     );
     return Math.max(0, Math.floor(contextWindow - Math.max(0, outputHeadroom)));
   }
-  async _boundInferenceContext(messages, signal) {
+  async _boundInferenceContext(messages, signal, allowRecovery = true) {
     if (!this.getContextCompactionPolicy) return messages;
     const budget = this._contextInputBudget();
     if (budget === null) return messages;
@@ -1369,10 +1378,9 @@ ${args}` : skillBlock;
     }))).length) / 4);
     const fits = (context) => estimateMessagesTokens(context) + overhead <= budget;
     if (fits(messages)) return messages;
-    if (!signal?.aborted && this.autoCompactionEnabled && !this.isCompacting && !this._safePointAutoCompactionAttempted && !this._contextCompactionAttempted) {
-      this._safePointAutoCompactionAttempted = true;
+    if (allowRecovery && !signal?.aborted && this.autoCompactionEnabled && !this.isCompacting && !this._attemptedAtCurrentBoundary) {
       const before = this.agent.state.messages;
-      await this._runAutoCompaction("threshold", false);
+      await this._runAutoCompaction("threshold", false, fits);
       if (this.agent.state.messages !== before && fits(this.agent.state.messages)) {
         return this.agent.state.messages.slice();
       }
@@ -1407,7 +1415,7 @@ ${args}` : skillBlock;
       usage: this.getContextUsage() ?? null,
       policy: policy ?? null,
       compaction: { ...this._contextCompactionRequest },
-      automaticCompactionAttempted: this._safePointAutoCompactionAttempted,
+      automaticCompactionAttempted: this._attemptedAtCurrentBoundary && this._compactionAttempt?.automatic === true,
       canRequestCompaction: this.agent.state.isStreaming && !this._contextCompactionAttempted
     };
   }
@@ -1437,6 +1445,7 @@ ${args}` : skillBlock;
       return false;
     }
     this._contextCompactionRequest = { status: "running" };
+    this._compactionAttempt = { through: this._lastToolResultId, automatic: false };
     const instructions = this._contextCompactionInstructions;
     this._contextCompactionInstructions = void 0;
     const originalMessages = this.agent.state.messages;
@@ -1722,7 +1731,7 @@ ${args}` : skillBlock;
       }
       return await this._runAutoCompaction("overflow", willRetry);
     }
-    if (this._safePointAutoCompactionAttempted || this._contextCompactionAttempted) return false;
+    if (this._attemptedAtCurrentBoundary || this.isCompacting) return false;
     let contextTokens;
     const directContextTokens = assistantMessage.usage ? calculateContextTokens(assistantMessage.usage) : 0;
     if (assistantMessage.stopReason === "error" || directContextTokens === 0) {
@@ -1775,8 +1784,11 @@ ${args}` : skillBlock;
    * @param willRetry Whether to continue the interrupted turn after overflow compaction
    * @returns Whether the post-run loop should call `agent.continue()`
    */
-  async _runAutoCompaction(reason, willRetry) {
+  async _runAutoCompaction(reason, willRetry, fits) {
+    if (this.isCompacting) return false;
     const settings = this.settingsManager.getCompactionSettings();
+    this._compactionAttempt = { through: this._lastToolResultId, automatic: true };
+    this._autoCompactionAbortController = new AbortController();
     const activeSignal = this.agent.signal;
     const cancel = () => this._autoCompactionAbortController?.abort();
     activeSignal?.addEventListener("abort", cancel, { once: true });
@@ -1793,10 +1805,8 @@ ${args}` : skillBlock;
         return false;
       }
       activeSignal?.throwIfAborted();
+      this._autoCompactionAbortController.signal.throwIfAborted();
       this._emit({ type: "compaction_start", reason });
-      this._autoCompactionAbortController = new AbortController();
-      if (activeSignal?.aborted) this._autoCompactionAbortController.abort();
-      if (this.agent.state.isStreaming) this._safePointAutoCompactionAttempted = true;
       started = true;
       let extensionCompaction;
       if (this._extensionRunner.hasHandlers("session_before_compact")) {
@@ -1875,16 +1885,20 @@ ${args}` : skillBlock;
         return false;
       }
       assertValidCompactionSummary(summary);
-      if (!pathEntries.some((entry) => entry.id === firstKeptEntryId)) {
-        throw new Error("Compaction first kept entry is not in this session branch");
+      const cut = pathEntries.findIndex((entry) => entry.id === firstKeptEntryId);
+      if (cut < 0) throw new Error("Compaction first kept entry is not in this session branch");
+      if (fits) {
+        const candidate = createCompactionSummaryMessage(summary, tokensBefore, pathEntries[cut].timestamp);
+        if (!fits([candidate, ...pathEntries.slice(cut).flatMap(sessionEntryToContextMessages)])) {
+          throw new Error("Summary and retained messages still exceed the safe input budget.");
+        }
       }
-      this.sessionManager.appendCompaction(summary, firstKeptEntryId, tokensBefore, details, fromExtension, usage);
-      const newEntries = this.sessionManager.getEntries();
+      const checkpointId = this.sessionManager.appendCompaction(summary, firstKeptEntryId, tokensBefore, details, fromExtension, usage);
       const sessionContext = this.sessionManager.buildSessionContext();
       this.agent.state.messages = sessionContext.messages;
       const estimatedTokensAfter = estimateMessagesTokens(sessionContext.messages);
-      const savedCompactionEntry = newEntries.find((e) => e.type === "compaction" && e.summary === summary);
-      if (this._extensionRunner && savedCompactionEntry) {
+      const savedCompactionEntry = this.sessionManager.getEntry(checkpointId);
+      if (this._extensionRunner && savedCompactionEntry?.type === "compaction") {
         await this._extensionRunner.emit({
           type: "session_compact",
           compactionEntry: savedCompactionEntry,

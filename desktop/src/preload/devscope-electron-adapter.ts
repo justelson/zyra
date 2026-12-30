@@ -13,6 +13,7 @@ import { createAssistantAdapter } from './adapters/assistant-adapter'
 import { createAssistantUtilityAdapter } from './adapters/assistant-utility-adapter'
 import { createBrowserPopupAdapter } from './adapters/browser-popup-adapter'
 import { createBrowserViewAdapter } from './adapters/browser-view-adapter'
+import { createBrowserSiteAdapter } from './adapters/browser-site-adapter'
 import { createAgentControlAdapter } from './adapters/agent-control-adapter'
 import { createDisabledAdapters } from './adapters/disabled-adapters'
 import { createFontsAdapter } from './adapters/fonts-adapter'
@@ -38,6 +39,7 @@ export function createDevScopeElectronAdapter(): DevScopeApi {
         ...createAssistantAdapter(),
         ...createAssistantUtilityAdapter(),
         ...createBrowserViewAdapter(),
+        browserSite: createBrowserSiteAdapter(),
         ...createBrowserRecordingOverlayAdapter(),
         ...createNativeOverlayAdapter(),
         agentControl: createAgentControlAdapter(),

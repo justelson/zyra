@@ -6,7 +6,7 @@ import { AnchoredNativeOverlay } from '@/components/ui/AnchoredNativeOverlay'
 import { AnimatedHeight } from '@/components/ui/AnimatedHeight'
 import { getOverlayActiveElement, isOverlayEventInside, NativeOverlayVisibilityScope } from '@/components/ui/native-overlay-portal'
 import { addOverlayEventListener, addOverlayWindowBlurListener } from '@/components/ui/native-overlay-portal'
-import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
     ArrowLeft,
     ArrowRight,
@@ -62,7 +62,7 @@ import type { ControlStateSnapshot, ControlWorkspaceSnapshot } from '@shared/age
 import type { BrowserSurfaceOpenRequest } from '@shared/agent-control/protocol'
 import { resolveBrowserShortcut, type BrowserShortcutAction, type BrowserShortcutPlatform } from '@shared/browser-shortcuts'
 import type { BrowserPopupSummary } from '@shared/browser-popup'
-import { BROWSER_LOCAL_FILE_SCHEME, type BrowserSessionMode } from '@shared/browser-view'
+import { BROWSER_LOCAL_FILE_SCHEME, type BrowserSessionMode, type BrowserDraftTarget, type BrowserTabDraft } from '@shared/browser-view'
 import type { BrowserDownloadRecord } from '@shared/browser-downloads'
 import type { PreviewOpenOptions } from '@/components/ui/file-preview/types'
 import { IncognitoIcon } from '@/components/ui/IncognitoIcon'
@@ -126,13 +126,9 @@ import {
     type AssistantBrowserWorkspaceState
 } from './assistant-browser-workspace-state'
 import { reorderBrowserTabs } from './assistant-browser-tab-order'
-
-function isChromeWebStoreUrl(value: string): boolean {
-    try {
-        const url = new URL(value)
-        return (url.hostname === 'chromewebstore.google.com' && url.pathname.startsWith('/detail/')) || (url.hostname === 'chrome.google.com' && url.pathname.startsWith('/webstore/detail/'))
-    } catch { return false }
-}
+import { chromeWebStoreIdFromUrl } from '@shared/browser-web-store'
+import { ExtensionReviewHost } from '../../components/ExtensionReviewHost'
+import { BrowserSiteControls } from '../../components/BrowserSiteControls'
 
 function isSpotifyBrowserUrl(value: string): boolean {
     try {
@@ -223,6 +219,7 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
     chatIntegration = true,
     defaultSessionMode = 'normal',
     namedProfile,
+    profileDisplayName,
     tabIdPrefix = 'browser',
     persistState = true
 }: {
@@ -248,11 +245,12 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
     chatIntegration?: boolean
     defaultSessionMode?: BrowserSessionMode
     namedProfile?: string
+    profileDisplayName?: string
     tabIdPrefix?: string
     persistState?: boolean
 }) {
     const { settings } = useSettings()
-    const profileLabel = namedProfile ? `the “${namedProfile}” profile` : 'the shared Local Zyra profile'
+    const profileLabel = profileDisplayName || namedProfile ? `the “${profileDisplayName || namedProfile}” profile` : 'the shared Local Zyra profile'
     const privateWindow = !chatIntegration && defaultSessionMode === 'incognito'
     const browserToolsEnabled = chatIntegration || settings.assistantBrowserStandaloneAiTools !== false
     const captureChatId = chatIntegration ? (captureSessionId ?? workspaceKey) : null
@@ -303,7 +301,36 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
     const [config, setConfig] = useState<DevScopeBrowserPreviewConfig | null>(null)
     const [configLoading, setConfigLoading] = useState(Boolean(normalizedProjectPath))
     const [configError, setConfigError] = useState<string | null>(null)
-    const [addressValue, setAddressValue] = useState('')
+    // Separate from workspace snapshots, which cross persistence and control boundaries.
+    const [drafts, setDrafts] = useState(() => new Map<string, BrowserTabDraft>())
+    const draftsRef = useRef(drafts)
+    draftsRef.current = drafts
+    const draftScope = JSON.stringify([workspaceKey, threadId])
+    const previousDraftScope = useRef(draftScope)
+    useLayoutEffect(() => {
+        if (previousDraftScope.current !== draftScope) {
+            previousDraftScope.current = draftScope
+            setDrafts(new Map())
+        }
+        const owns = (target: BrowserDraftTarget) => target.threadId === threadId && workspaceStateRef.current.tabs
+            .some(tab => tab.id === target.tabId && tab.sessionMode === target.sessionMode)
+        return window.devscope.browserView?.onDraftMove?.(
+            target => owns(target) ? draftsRef.current.get(target.tabId) ?? null : undefined,
+            (target, draft) => {
+                if (owns(target)) setDrafts(previous => new Map(previous).set(target.tabId, draft))
+            }
+        )
+    }, [draftScope, threadId])
+    const editDraft = useCallback((id: string, field?: 'address' | 'search', value?: string) => {
+        setDrafts(previous => {
+            const next = new Map(previous)
+            const draft = { ...previous.get(id) }
+            if (field) draft[field] = value
+            if (field && (draft.address !== undefined || draft.search !== undefined)) next.set(id, draft)
+            else next.delete(id)
+            return next
+        })
+    }, [])
     const [addressError, setAddressError] = useState<string | null>(null)
     const [profileMenuOpen, setProfileMenuOpen] = useState(false)
     const [browserDataOpen, setBrowserDataOpen] = useState(false)
@@ -356,7 +383,6 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
     const pendingSurfaceRequestsRef = useRef(new Map<string, BrowserSurfaceOpenRequest>())
     const onSurfaceRequestHandledRef = useRef(onSurfaceRequestHandled)
     const tabSequenceRef = useRef(tabSequenceSeed(workspaceState))
-    const addressFocusedRef = useRef(false)
     const omniboxMenuRef = useRef<HTMLDivElement | null>(null)
     const addressContainerRef = useRef<HTMLDivElement | null>(null)
     const suppressHistoryUntilRef = useRef(0)
@@ -388,6 +414,13 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
     const projectServers = useMemo(() => localServers.filter((server) => server.attachedToProject), [localServers])
     const otherLocalServers = useMemo(() => localServers.filter((server) => !server.attachedToProject), [localServers])
     // Never send drive paths, UNC names or file URLs to remote suggestions.
+    const draftId = workspaceState.activeTabId
+    const draft = drafts.get(draftId)
+    const addressValue = draft?.address ?? activeAddress
+    const searchDraft = {
+        value: draft?.search ?? '',
+        change: (value: string) => editDraft(draftId, 'search', value || undefined)
+    }
     const localAddress = isLocalAddress(addressValue)
     const [addressMenu, setAddressMenu] = useState<HTMLInputElement | null>(null)
     const historyQuery = addressFocused && !localAddress && addressValue !== activeAddress ? addressValue.trim() : ''
@@ -410,7 +443,6 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
         return addOverlayEventListener('pointerdown', event => {
             if (isOverlayEventInside(event, addressContainerRef.current, omniboxMenuRef.current)) return
             setAddressFocused(false)
-            addressFocusedRef.current = false
             addressContainerRef.current?.querySelector<HTMLInputElement>('input')?.blur()
         }, true)
     }, [addressFocused])
@@ -449,7 +481,6 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
             webviewRefs.current.get(previousTabId)?.blur()
             leaveFullscreen(previousTabId)
         }
-        addressFocusedRef.current = false
         setAddressFocused(false)
         addressContainerRef.current?.querySelector<HTMLInputElement>('input')?.blur()
         mutateWorkspaceState((current) => activateAssistantBrowserTab(current, tabId))
@@ -590,7 +621,6 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
     }, [active, activeTab?.id, controlState?.targets, controlTargetsByTab, onWorkspaceStateChange, viewportRects, workspaceState.tabs])
 
     useEffect(() => {
-        if (!addressFocusedRef.current) setAddressValue(activeAddress)
         setAddressError(null)
         const activeAnnotationTabId = annotationTabIdRef.current
         if (activeAnnotationTabId && activeAnnotationTabId !== activeTab?.id) cancelAnnotation()
@@ -598,7 +628,6 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
 
     useEffect(() => {
         if (active) return
-        addressFocusedRef.current = false
         setAddressFocused(false)
         addressContainerRef.current?.querySelector<HTMLInputElement>('input')?.blur()
         cancelAnnotation()
@@ -917,10 +946,6 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
             || (patch.status === 'loading' && previous?.status !== 'loading')
             || patch.status === 'error'
         )) cancelAnnotation()
-        if (tabId === workspaceStateRef.current.activeTabId && !addressFocusedRef.current && (patch.url !== undefined || patch.displayAddress !== undefined)) {
-            const current = workspaceStateRef.current.tabs.find((tab) => tab.id === tabId)
-            setAddressValue(patch.displayAddress || patch.url || browserTabAddress(current))
-        }
     }, [cancelAnnotation, mutateWorkspaceState, recordHistory])
 
     useBackgroundBrowserState(workspaceState.tabs, mountedBrowserTabIdsRef, handleWebviewStateChange)
@@ -928,6 +953,7 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
     const navigateActiveTab = useCallback(async (rawInput: string) => {
         const active = workspaceStateRef.current.tabs.find((tab) => tab.id === workspaceStateRef.current.activeTabId)
         if (active?.displayAddress && rawInput.trim() === active.displayAddress) {
+            editDraft(active.id, 'address')
             webviewRefs.current.get(active.id)?.reload()
             return
         }
@@ -937,9 +963,11 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
             return
         }
         const tabId = workspaceStateRef.current.activeTabId
+        // A New Tab search or bookmark can navigate while the omnibox still
+        // has an unsubmitted address. Never mask the destination with it.
+        editDraft(tabId, 'address')
         const handle = webviewRefs.current.get(tabId)
         if (annotationTabIdRef.current === tabId) cancelAnnotation()
-        setAddressValue(target.url)
         setAddressError(null)
         if (!handle) {
             mutateWorkspaceState((current) => updateAssistantBrowserTab(current, tabId, {
@@ -961,7 +989,7 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
                 error: error instanceof Error ? error.message : 'The page could not be loaded.'
             }))
         }
-    }, [cancelAnnotation, mutateWorkspaceState])
+    }, [cancelAnnotation, editDraft, mutateWorkspaceState])
 
     const showNewTabInActiveTab = useCallback(async () => {
         const tabId = workspaceStateRef.current.activeTabId
@@ -969,10 +997,8 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
         if (!tab) return
         if (annotationTabIdRef.current === tabId) cancelAnnotation()
         addressContainerRef.current?.querySelector<HTMLInputElement>('input')?.blur()
-        addressFocusedRef.current = false
         setAddressFocused(false)
         setAddressError(null)
-        setAddressValue('')
         setHistoryActiveIndex(-1)
         setProfileMenuOpen(false)
         setDownloadsPanelOpen(false)
@@ -1017,31 +1043,14 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
     }, [cancelAnnotation, onDeveloperToast])
 
     const installActiveWebStoreExtension = useCallback(async () => {
-        const url = workspaceStateRef.current.tabs.find(tab => tab.id === workspaceStateRef.current.activeTabId)?.url || ''
-        if (!isChromeWebStoreUrl(url)) return
-        const review = await window.devscope.inspectBrowserExtensionFromWebStore(url)
-        if (!review.success) {
-            onDeveloperToast({ tone: 'error', message: review.error || 'Could not download this Chrome Web Store extension.' })
-            return
+        const tabId = workspaceStateRef.current.activeTabId
+        if (!tabId || !await window.devscope.requestBrowserExtensionReview(tabId).catch(() => false)) {
+            onDeveloperToast({ tone: 'error', message: 'Open an active extension listing and try again.' })
         }
-        const permissions = [...review.extension.permissions, ...review.extension.hostPermissions]
-        const approved = window.confirm(`Install ${review.extension.name} v${review.extension.version} in Zyra Browser?\n\n${permissions.length > 0 ? `Requested permissions:\n${permissions.join(', ')}` : 'This extension declares no permissions.'}\n\n${review.extension.warnings.length ? review.extension.warnings.join('\n') + '\n\n' : ''}Only approve extensions you trust. Some Chrome APIs may not work in Zyra.`)
-        if (!approved) {
-            await window.devscope.discardBrowserExtensionFromWebStore(review.extension.id).catch(() => undefined)
-            onDeveloperToast({ message: `${review.extension.name} was not kept.` })
-            return
-        }
-        const result = await window.devscope.approveBrowserExtensionFromWebStore(review.extension.id)
-        if (!result.success) {
-            onDeveloperToast({ tone: 'error', message: result.error || 'Could not install the approved extension.' })
-            return
-        }
-        onDeveloperToast({ message: `${result.extension.name} is installed in Zyra Browser.` })
     }, [onDeveloperToast])
 
     const navigateHistorySuggestion = useCallback((url: string) => {
         addressContainerRef.current?.querySelector<HTMLInputElement>('input')?.blur()
-        addressFocusedRef.current = false
         setAddressFocused(false)
         setHistoryActiveIndex(-1)
         void navigateActiveTab(url)
@@ -1061,7 +1070,6 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
         if (activate) onRequestTabSelection(tabId)
         mutateWorkspaceState((current) => addAssistantBrowserTab(current, tabId, url, activate, sessionMode))
         if (activate) {
-            setAddressValue(url)
             setAddressError(null)
         }
         return tabId
@@ -1093,8 +1101,8 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
         const transferred = options?.transferred === true
         const closingTab = workspaceStateRef.current.tabs.find((tab) => tab.id === tabId)
         if (!closingTab) return workspaceStateRef.current
+        editDraft(tabId)
         forgetBrowserViewState(tabId)
-        addressFocusedRef.current = false
         setAddressFocused(false)
         addressContainerRef.current?.querySelector<HTMLInputElement>('input')?.blur()
         if (!transferred && closingTab.url && closingTab.sessionMode === 'normal' && !isBrowserLocalFileUrl(closingTab.url)) {
@@ -1131,10 +1139,8 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
             nextState = closeAssistantBrowserTab(current, tabId, replacementTabId, defaultSessionMode)
             return nextState
         })
-        const nextActiveTab = nextState.tabs.find((tab) => tab.id === nextState.activeTabId)
-        setAddressValue(browserTabAddress(nextActiveTab))
         return nextState
-    }, [cancelAnnotation, defaultSessionMode, leaveFullscreen, mutateWorkspaceState, onDeveloperToast, recordingTabId, tabIdPrefix])
+    }, [cancelAnnotation, defaultSessionMode, editDraft, leaveFullscreen, mutateWorkspaceState, onDeveloperToast, recordingTabId, tabIdPrefix])
 
     const activateTab = transitionToBrowserTab
 
@@ -1174,8 +1180,6 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
                         faviconUrl: previousUrl ? tab.faviconUrl : null
                     }))
                 }
-                const restored = workspaceStateRef.current.tabs.find((candidate) => candidate.id === current.tabId)
-                if (restored) setAddressValue(restored.url)
             }
             setThreatWarning(null)
         } finally {
@@ -1200,7 +1204,6 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
                     error: null,
                     faviconUrl: null
                 }))
-                setAddressValue(current.warning.url)
             }
             setThreatWarning(null)
         } catch (error) {
@@ -1366,7 +1369,6 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
             })
             setThreatActionBusy(false)
             setThreatActionError(null)
-            setAddressValue(warning.url)
             onRequestTabSelection(tabId)
             transitionToBrowserTab(tabId)
         })
@@ -1895,14 +1897,16 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
     return (
         <NativeOverlayVisibilityScope visible={active}>
         <section className={cn('flex min-h-0 flex-1 flex-col overflow-hidden bg-sparkle-bg', browserFullscreen && 'fixed inset-0 z-[1100] bg-black')} aria-label="Browser workspace" data-shortcut-scope="browser" data-browser-fullscreen={browserFullscreen ? 'true' : undefined}>
+            {active && !namedProfile && activeTab && activeTab.sessionMode !== 'incognito' && typeof window.devscope.onBrowserExtensionReview === 'function'
+                ? <ExtensionReviewHost key={activeTab.id} tabId={activeTab.id} /> : null}
             <form
                 className={cn('relative z-30 flex h-10 shrink-0 items-center gap-1 border-b border-[var(--surface-divider)] bg-sparkle-bg px-2', browserFullscreen && 'hidden')}
                 onSubmit={(event) => {
                     event.preventDefault()
                     addressContainerRef.current?.querySelector<HTMLInputElement>('input')?.blur()
-                    addressFocusedRef.current = false
                     setAddressFocused(false)
                     if (localAddress && activeTab) {
+                        editDraft(draftId, 'address')
                         void openLocalFileInTab(activeTab.id, addressValue.trim())
                         return
                     }
@@ -1927,18 +1931,15 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
                     {activeTab?.status === 'loading' ? <Square size={10} fill="currentColor" /> : <RotateCw size={13} />}
                 </button>
                 <button type="button" onClick={() => void showNewTabInActiveTab()} disabled={!activeTab?.url} className={BROWSER_CHROME_BUTTON_CLASS} title="New tab" aria-label="Show New Tab in the current Browser tab"><House size={13} /></button>
+                {active && !browserFullscreen && activeTab?.url && window.devscope.browserSite
+                    ? <BrowserSiteControls key={activeTab.id} tabId={activeTab.id} /> : null}
                 <div
                     ref={addressContainerRef}
                     onBlurCapture={() => {
                         window.setTimeout(() => {
                             const container = addressContainerRef.current
                             if (!container || container.contains(container.ownerDocument.activeElement) || omniboxMenuRef.current?.contains(getOverlayActiveElement())) return
-                            addressFocusedRef.current = false
                             setAddressFocused(false)
-                            if (!addressError) {
-                                const current = workspaceStateRef.current.tabs.find((tab) => tab.id === workspaceStateRef.current.activeTabId)
-                                setAddressValue(browserTabAddress(current))
-                            }
                         }, 0)
                     }}
                     className="relative h-7 min-w-0 flex-1"
@@ -1960,31 +1961,30 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
                                     ? <AssistantBrowserPageIcon faviconUrl={activeTab.faviconUrl} pageUrl={activeTab.url} size={12} />
                                     : <Search size={12} className="shrink-0 text-sparkle-text-muted/45" />}
                             <input
-                                value={addressValue}
+                                autoComplete="off" value={addressValue}
                                 onContextMenu={event => {
                                     event.preventDefault()
                                     setAddressMenu(event.currentTarget)
                                 }}
                                 onChange={(event) => {
-                                    setAddressValue(event.target.value)
+                                    editDraft(draftId, 'address', event.target.value)
                                     setHistoryActiveIndex(-1)
                                     setAddressError(null)
                                 }}
                                 onFocus={() => {
-                                    addressFocusedRef.current = true
                                     setAddressFocused(true)
                                 }}
                                 onPointerDown={() => setHistoryActiveIndex(-1)}
                                 onKeyDown={(event) => {
                                     const historyAction = resolveAssistantBrowserOmniboxKeyboardAction(historyActiveIndex, event.key, omniboxSuggestions)
-                                    if (omniboxOpen && historyAction.handled) {
+                                    if (event.key !== 'Escape' && omniboxOpen && historyAction.handled) {
                                         event.preventDefault()
                                         setHistoryActiveIndex(historyAction.activeIndex)
                                         if (historyAction.navigateValue) navigateHistorySuggestion(historyAction.navigateValue)
                                         return
                                     }
                                     if (event.key === 'Escape') {
-                                        setAddressValue(activeAddress)
+                                        editDraft(draftId, 'address')
                                         setAddressError(null)
                                         setAddressFocused(false)
                                         event.currentTarget.blur()
@@ -2006,6 +2006,7 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
                         {addressMenu && activeTab && <BrowserAddressMenu field={addressMenu} menu={omniboxMenuRef} close={() => setAddressMenu(null)} error={setAddressError}
                             navigate={value => {
                                 addressMenu.blur()
+                                editDraft(draftId, 'address')
                                 if (isLocalAddress(value)) void openLocalFileInTab(activeTab.id,value)
                                 else navigateHistorySuggestion(value)
                             }}/>}
@@ -2144,7 +2145,7 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
                                 <div className="my-1 h-px bg-[var(--surface-divider)]" />
                                 {browserToolsEnabled || recordingTabId ? <button type="button" onClick={() => void toggleActiveRecording()} disabled={recordingState.status === 'starting' || recordingState.status === 'stopping' || Boolean(recordingTabId && recordingTabId !== activeTab.id)} className={cn(BROWSER_MENU_ROW_CLASS, recordingTabId === activeTab.id && 'text-red-300')}><Circle size={11} fill={recordingTabId === activeTab.id ? 'currentColor' : 'none'} /><span>{recordingTabId === activeTab.id ? 'Stop and save recording' : 'Record Browser tab'}</span></button> : null}
                             </> : null}
-                            {!namedProfile && activeTab?.sessionMode !== 'incognito' && isChromeWebStoreUrl(activeTab?.url || '') ? <button type="button" onClick={() => { setProfileMenuOpen(false); void installActiveWebStoreExtension() }} className={BROWSER_MENU_ROW_CLASS}><Puzzle size={12} /><span>Install extension in Zyra</span></button> : null}
+                            {!namedProfile && activeTab?.sessionMode !== 'incognito' && chromeWebStoreIdFromUrl(activeTab?.url || '') ? <button type="button" onClick={() => { setProfileMenuOpen(false); void installActiveWebStoreExtension() }} className={BROWSER_MENU_ROW_CLASS}><Puzzle size={12} /><span>Install extension in Zyra</span></button> : null}
                             <div className="my-1 h-px bg-[var(--surface-divider)]" />
                             {!privateWindow && <><button type="button" onClick={() => {
                                 setProfileMenuOpen(false)
@@ -2260,7 +2261,6 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
                                 onGuestFocus={(tabId) => {
                                     if (workspaceStateRef.current.activeTabId !== tabId) return
                                     addressContainerRef.current?.querySelector<HTMLInputElement>('input')?.blur()
-                                    addressFocusedRef.current = false
                                     setAddressFocused(false)
                                 }}
                             /> : null}
@@ -2292,6 +2292,7 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
                 {!chatIntegration && accessoryNewTabMountedRef.current ? (
                     <div className={cn('absolute inset-0 z-10', !accessoryNewTabVisible && 'invisible pointer-events-none')} aria-hidden={!accessoryNewTabVisible}>
                         <AssistantBrowserNewTab
+                            searchDraft={searchDraft} tabKey={draftId}
                             projectServers={projectServers}
                             otherServers={otherLocalServers}
                             loading={serversLoading}
@@ -2313,6 +2314,7 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
 
                 {chatIntegration && activeTab?.status === 'idle' && !activeTab.url ? (
                     <AssistantBrowserNewTab
+                        searchDraft={searchDraft}
                         key={activeTab.id}
                         projectServers={projectServers}
                         otherServers={otherLocalServers}

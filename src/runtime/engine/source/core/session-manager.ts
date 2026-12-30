@@ -6,7 +6,6 @@ import {
 	appendFileSync,
 	type BigIntStats,
 	closeSync,
-	constants,
 	createReadStream,
 	existsSync,
 	fstatSync,
@@ -30,7 +29,7 @@ import {
 	createCompactionSummaryMessage,
 	createCustomMessage,
 } from "./messages.ts";
-import { InvalidSessionHeaderError, normalizeLegacySession, readSessionRecords } from "./session-compat.ts";
+import { InvalidSessionHeaderError, normalizeLegacySession, openSessionForAppend, readSessionRecords } from "./session-compat.ts";
 
 export const CURRENT_SESSION_VERSION = 3;
 
@@ -836,7 +835,7 @@ export class SessionManager {
 			if (statSync(explicitPath).size > 0) {
 				throw new Error(`Session file is not a valid ${APP_NAME} session: ${explicitPath}`);
 			}
-			const fd = openSync(explicitPath, this.persist ? constants.O_WRONLY | constants.O_APPEND : constants.O_RDONLY);
+			const fd = this.persist ? openSessionForAppend(explicitPath) : openSync(explicitPath, "r");
 			try {
 				if (fstatSync(fd).size !== 0) throw new Error("Session file changed while opening.");
 				this.newSession();
@@ -973,7 +972,7 @@ export class SessionManager {
 		}
 
 		// Open without O_CREAT. An external removal must not leave a headerless file.
-		const fd = openSync(this.sessionFile, constants.O_RDWR | constants.O_APPEND);
+		const fd = openSessionForAppend(this.sessionFile);
 		try {
 			const line = `${JSON.stringify(entry)}\n`;
 			const before = fstatSync(fd, { bigint: true });

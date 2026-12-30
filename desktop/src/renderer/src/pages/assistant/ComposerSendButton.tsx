@@ -1,5 +1,5 @@
 import { memo } from 'react'
-import { Check, Loader2, RotateCw, SendHorizontal, Square } from 'lucide-react'
+import { ArrowUp, Check, Loader2, RotateCw, Square } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 export const ComposerSendButton = memo(({
@@ -79,7 +79,7 @@ export const ComposerSendButton = memo(({
                 ) : canResume ? (
                     <RotateCw size={17} />
                 ) : label === 'Send' ? (
-                    <SendHorizontal size={18} className={isEmptyState ? 'opacity-35' : undefined} />
+                    <ArrowUp size={20} strokeWidth={2.5} className={isEmptyState ? 'opacity-35' : undefined} />
                 ) : (
                     <>
                         <Check size={16} />

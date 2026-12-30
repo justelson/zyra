@@ -1,0 +1,54 @@
+.zyra-site-trigger,
+.zyra-site-panel button,
+.zyra-site-decisions button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 5px;
+    border-radius: 6px;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+}
+.zyra-site-trigger { flex-shrink: 0; font-size: 11px; color: var(--color-text-secondary); }
+.zyra-site-trigger[data-highlight=true] { color: var(--accent-primary); background: color-mix(in srgb, var(--accent-primary) 12%, transparent); }
+:is(.zyra-site-trigger, .zyra-site-panel button, .zyra-site-decisions button):hover:enabled { background: var(--surface-hover); }
+:is(.zyra-site-trigger, .zyra-site-panel button, .zyra-site-decisions button):focus-visible { outline: 2px solid var(--accent-primary); outline-offset: -2px; }
+.zyra-site-panel {
+    position: absolute;
+    top: calc(100% + 7px);
+    box-sizing: border-box;
+    overflow: auto;
+    overscroll-behavior: contain;
+    border: 1px solid var(--surface-divider);
+    border-radius: 12px;
+    padding: 12px;
+    background: var(--color-card);
+    color: var(--color-text);
+    font-size: 13px;
+    line-height: 1.45;
+    box-shadow: 0 12px 32px #0003;
+    overflow-wrap: anywhere;
+    -webkit-app-region: no-drag;
+}
+.zyra-site-panel header, .zyra-site-decisions > div { display: flex; align-items: center; gap: 8px; }
+.zyra-site-panel svg, .zyra-site-decisions svg { flex-shrink: 0; }
+.zyra-site-panel header strong, .zyra-site-decisions > div > div { flex: 1; min-width: 0; }
+.zyra-site-panel p, .zyra-site-decisions p { margin: 7px 0; }
+.zyra-site-actions { display: grid; gap: 4px; margin-top: 12px; }
+.zyra-site-actions button, .zyra-site-panel .zyra-site-handoff {
+    justify-content: flex-start;
+    width: 100%;
+    padding: 9px;
+    text-align: left;
+    background: color-mix(in srgb, var(--color-text) 6%, transparent);
+}
+.zyra-site-actions button:disabled { cursor: default; opacity: .6; }
+.zyra-site-actions button span { margin-left: auto; text-align: right; }
+.zyra-site-actions button span, .zyra-site-decisions span, .zyra-site-decisions p { font-size: 11px; color: var(--color-text-secondary); }
+.zyra-site-decisions { font-size: 12px; overflow-wrap: anywhere; }
+.zyra-site-decisions > div { padding: 8px 0; border-bottom: 1px solid var(--surface-divider); }
+.zyra-site-decisions > div > div > :is(bdi,span) { display: block; }
+.zyra-site-decisions button { flex-shrink: 0; color: var(--accent-primary); }
+.zyra-site-panel .zyra-site-handoff { margin-top: 8px; justify-content: center; }

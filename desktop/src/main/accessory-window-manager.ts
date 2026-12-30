@@ -9,6 +9,7 @@ import {
     type AccessoryBrowserTearOffFinishInput,
     type AccessoryKind,
     type AccessoryNavigationRequest,
+    type ProfileEdit,
     type AccessoryOpenInput,
     type AccessoryResult,
     type AccessoryWindowState
@@ -144,7 +145,7 @@ export class AccessoryWindowManager {
         ipcMain.handle(ACCESSORIES_IPC.listProfiles, event => this.result(async () => ({
             profiles: await this.chooserProfiles(event).list()
         })))
-        ipcMain.handle(ACCESSORIES_IPC.saveProfile, (event, input: { id?: string; name: string }) => this.result(async () => {
+        ipcMain.handle(ACCESSORIES_IPC.saveProfile, (event, input: ProfileEdit) => this.result(async () => {
             const profile = await this.chooserProfiles(event).save(input)
             for (const record of this.recordsById.values()) {
                 if (record.state.profile?.id !== profile.id || record.window.isDestroyed()) continue
@@ -182,13 +183,23 @@ export class AccessoryWindowManager {
             if (input.profileId != null && (kind !== 'browser' || sessionMode !== 'normal')) throw new Error('This window cannot use a Browser profile.')
             const chooseProfile = kind === 'browser' && !url && input.sessionMode == null && input.profileId == null
             const profile = !chooseProfile && kind === 'browser' && sessionMode === 'normal'
-                ? input.profileId == null ? localBrowserProfile : this.options.profiles?.resolve(input.profileId)
+                ? input.profileId == null ? this.options.profiles?.resolve(null) ?? localBrowserProfile : this.options.profiles?.resolve(input.profileId)
                 : undefined
             if (input.profileId != null && !profile) throw new Error('Browser profiles are unavailable.')
             const key = chooseProfile ? 'browser:chooser' : `${kind}:${sessionMode}:${profile?.id ?? ''}`
             let record = this.primaryByKey.get(key)
             if (!record || record.window.isDestroyed()) {
                 record = this.createRecord(kind, sessionMode, { primary: true, chooseProfile, profile })
+            }
+            // Direct links can open Local before the first chooser request.
+            if (profile?.id === 'local' && input.profileId == null && this.options.profiles) {
+                const target = record
+                void this.options.profiles.list().then(([local]) => {
+                    if (target.window.isDestroyed() || target.state.profile !== profile) return
+                    target.state.profile = local
+                    if (this.options.windowTitle) target.window.setTitle(this.options.windowTitle(target.state))
+                    this.publish(target)
+                }).catch(() => { /* Keep the default label if metadata is unavailable. */ })
             }
             if (url) {
                 if (record.state.requests.length >= 64) throw new Error('Too many links are waiting for this Browser window.')

@@ -1,4 +1,4 @@
-import { readStoppedInstallHandoff, renewStoppedInstallHandoff, restoreStoppedInstallHandoff, type InstallGuardPaths, type StoppedInstallHandoff } from '../../../../src/agent-server/install-guard.mjs'
+import { hasInstallHandoff, inspectInstallRecovery, recoverInstallHandoff, type InstallRecoveryProof, readStoppedInstallHandoff, renewStoppedInstallHandoff, restoreStoppedInstallHandoff, type InstallGuardPaths, type StoppedInstallHandoff } from '../../../../src/agent-server/install-guard.mjs'
 import { recoverAttachmentReplay, type ReplayEntry } from './agent-server-attachment-recovery'
 import { selectDesktopControlWorker } from './external-tool-routing'
 import { resolveDesktopAgentServerNamespace, runtimeNamespaceId } from './agent-server-namespace'
@@ -45,8 +45,6 @@ type AgentServerClient = EventEmitter & {
     activateRuntimeUpdate(options?: { expectedInstanceId: string; stopBlockers: boolean; onPrepared?: () => Promise<void> }): Promise<unknown>
     prepareRuntimeInstallation(input: import('../../shared/agent-update').RuntimeInstallInput, options?: { onPrepared?: () => Promise<void> }): Promise<void>
     cancelRuntimeInstallation(): Promise<void>
-    inspectInstallRecovery(): Promise<{ targetVersion: string; leaseId: string } | null>
-    recoverInstallHandoff(): Promise<string>
     attach(params: Record<string, unknown>): Promise<Record<string, unknown>>
     detach(sessionKey: string): Promise<Record<string, unknown>>
     request(method: string, params?: Record<string, unknown>, options?: { timeoutMs?: number; beforeDispatch?: () => void }): Promise<Record<string, unknown>>
@@ -709,13 +707,14 @@ export class DesktopAgentServerConnection {
     }
 
     async inspectInstallRecovery() {
-        const client = await this.createClient(true, false)
-        return client.inspectInstallRecovery()
+        const paths = await this.updatePaths()
+        if (!hasInstallHandoff(paths)) return null
+        const proof = await inspectInstallRecovery(paths, this.root)
+        return hasInstallHandoff(paths) ? { proof } : null
     }
 
-    async recoverInstallHandoff() {
-        const client = await this.createClient(true, false)
-        const version = await client.recoverInstallHandoff()
+    async recoverInstallHandoff(expected: InstallRecoveryProof) {
+        const version = await recoverInstallHandoff(await this.updatePaths(), this.root, expected)
         this.installationPending = false
         await this.refreshRuntimeStatus()
         return version

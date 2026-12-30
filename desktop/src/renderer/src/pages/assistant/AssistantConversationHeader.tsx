@@ -1,5 +1,5 @@
 import { memo, useState } from 'react'
-import { AudioLines, MessageSquareText, Check, Folder, MoreHorizontal, PanelRightClose, PanelRightOpen, Radio, Square } from 'lucide-react'
+import { AudioLines, MessageSquareText, Check, ChevronDown, Folder, PanelRightClose, PanelRightOpen, Radio, Square } from 'lucide-react'
 import { FileActionsMenu } from '@/components/ui/FileActionsMenu'
 import type { AssistantChatDisplayMode } from '@/lib/settings'
 import { cn } from '@/lib/utils'
@@ -131,7 +131,7 @@ export const AssistantConversationHeader = memo(function AssistantConversationHe
 
     return (
         <div
-            className={cn('drag-region flex h-full min-w-0 items-center', minimal ? 'group/chat-header px-4' : 'px-3')}
+            className={cn('drag-region flex h-full min-w-0 items-center', minimal ? 'px-4' : 'px-3')}
             data-zyra-part="chat.header" data-assistant-conversation-header={displayMode}
         >
             <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
@@ -150,24 +150,27 @@ export const AssistantConversationHeader = memo(function AssistantConversationHe
                 ) : <span className="inline-flex shrink-0 items-center gap-1.5 text-[12px] font-medium leading-none text-sparkle-text-muted/65" aria-label="Chat"><Folder size={12} /><span>Chat</span></span>}
                 <span className="shrink-0 px-0.5 text-[12px] text-sparkle-text-muted/35" aria-hidden="true">/</span>
                 <div className="flex min-w-0 items-center gap-0.5 overflow-hidden">
-                    <h2 className={cn('min-w-0 max-w-[min(360px,35vw)] text-[12px] leading-none text-sparkle-text/90', minimal ? 'font-medium' : 'font-semibold')}>
-                        <AssistantSessionTitleText title={selectedSessionTitle} generating={titleGenerating} reveal={false} />
-                    </h2>
-                    <FileActionsMenu
-                        items={availableChatActionMenuItems(headerMenuItems, actionsDisabled || stopPending)}
-                        rootClassName={minimal ? 'assistant-header-actions' : undefined}
-                        title="Chat actions"
-                        density="chat-compact"
-                        showTooltip={false}
-                        menuWidth={164}
-                        triggerIcon={<MoreHorizontal size={14} className="rotate-90" />}
-                        presentation="portal"
-                        buttonClassName={cn(
-                            '!h-5 !w-5 rounded-md border-transparent bg-transparent p-0 text-sparkle-text-muted hover:border-transparent hover:bg-[var(--surface-hover)] hover:text-sparkle-text',
-                            minimal && 'shrink-0'
-                        )}
-                        openButtonClassName="rounded-md border-transparent bg-[var(--surface-hover)] p-0 text-sparkle-text"
-                    />
+                    <div role="heading" aria-level={2} aria-label={selectedSessionTitle} className="min-w-0">
+                        <FileActionsMenu
+                            items={availableChatActionMenuItems(headerMenuItems, actionsDisabled || stopPending)}
+                            rootClassName="flex min-w-0"
+                            title={`${selectedSessionTitle}, Chat actions`}
+                            density="chat-compact"
+                            showTooltip={false}
+                            menuWidth={200}
+                            menuAlign="start"
+                            triggerIcon={<>
+                                <AssistantSessionTitleText title={selectedSessionTitle} generating={titleGenerating} reveal={false} className="max-w-[min(360px,35vw)]" />
+                                <ChevronDown size={13} aria-hidden="true" className="shrink-0 opacity-80" />
+                            </>}
+                            presentation="portal"
+                            buttonClassName={cn(
+                                '!w-auto min-w-0 gap-1.5 !rounded-full px-2 text-xs leading-none !text-sparkle-text hover:!bg-[var(--surface-hover)] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent-primary)]',
+                                minimal ? 'font-medium' : 'font-semibold'
+                            )}
+                            openButtonClassName="bg-[var(--surface-hover)]"
+                        />
+                    </div>
                     <span className="inline-flex shrink-0 items-center" data-assistant-presence-group>
                         <AssistantAgentPresenceIndicator thread={activeThreadIsSubagent ? { source: 'subagent', agentNickname: activeThreadLabel, agentRole: null } : null} />
                         {tuiOpen ? <AssistantTuiPresenceIndicator /> : null}

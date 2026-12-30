@@ -1,5 +1,5 @@
 import { ipcRenderer } from 'electron'
-import { BROWSER_EXTENSIONS_IPC } from '../../shared/browser-extensions'
+import { BROWSER_EXTENSIONS_IPC, type ExtensionPrompt } from '../../shared/browser-extensions'
 import type {
     DevScopeBrowserAdDetection,
     DevScopeBrowserAnnotationInput,
@@ -270,6 +270,12 @@ export function createProjectsAdapter() {
         },
         getBrowserPreviewConfig: () =>
             ipcRenderer.invoke('devscope:browserPreview:getConfig'),
+        requestBrowserExtensionReview: (tabId: string) => ipcRenderer.invoke(BROWSER_EXTENSIONS_IPC.requestReview, tabId),
+        onBrowserExtensionReview: (callback: (event: ExtensionPrompt) => void) => {
+            const listener = (_event: Electron.IpcRendererEvent, value: ExtensionPrompt) => callback(value)
+            ipcRenderer.on(BROWSER_EXTENSIONS_IPC.review, listener)
+            return () => { ipcRenderer.removeListener(BROWSER_EXTENSIONS_IPC.review, listener) }
+        },
         listBrowserExtensions: () => ipcRenderer.invoke(BROWSER_EXTENSIONS_IPC.list),
         installBrowserExtension: () => ipcRenderer.invoke(BROWSER_EXTENSIONS_IPC.install),
         inspectBrowserExtensionFromWebStore: (urlOrId: string) => ipcRenderer.invoke(BROWSER_EXTENSIONS_IPC.inspectWebStore, { urlOrId }),

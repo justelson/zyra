@@ -61,6 +61,12 @@ app.whenReady().then(async () => {
             show: false,
             webPreferences: { preload, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false }
         })
+        if (process.env.ZYRA_ACCESSORY_NATIVE_HIDDEN === '1') {
+            let shown = false
+            window.show = () => { shown = true }
+            window.isVisible = () => shown
+            window.focus = () => {}
+        }
         windows.set(state.id, window)
         window.once('closed', () => windows.delete(state.id))
         registerTrustedIpcSender(window.webContents, (url) => url.startsWith('file:'))
@@ -129,6 +135,9 @@ app.whenReady().then(async () => {
     const mediaTimeBeforeTransfer = await liveGuest.executeJavaScript(`document.querySelector('#synthetic-media').currentTime`)
     await liveGuest.executeJavaScript(`document.querySelector('#form-state').value = 'kept'; globalThis.__tearOffState = { value: 73 }; history.pushState({ token: 91 }, '', '#preserved')`)
     const originalTab = { id: normalTabId, sessionMode: 'normal', url: request.url, title: 'Stateful tab', faviconUrl: null }
+    const draft = { address: '', search: ' unsent text ' }
+    const editedId = JSON.stringify(normalTabId)
+    await normalWindow.webContents.executeJavaScript(`editors.set(${editedId},${JSON.stringify(draft)})`)
     const manyTabs = [originalTab, ...Array.from({ length: 12 }, (_, index) => ({ ...originalTab, id: `${normalTabId}:extra:${index}`, url: '', title: `New tab ${index}` }))]
     const acceptedMany = await normalWindow.webContents.executeJavaScript(`window.accessoryNative.syncBrowserTabs(${JSON.stringify({ workspaceId: opened.state.id, activeTabId: normalTabId, tabs: manyTabs })})`)
     assert.equal(acceptedMany.state.browserTabs.length, 13, 'the main process preserves more than eight Browser tabs without truncating the sync')
@@ -150,9 +159,15 @@ app.whenReady().then(async () => {
     assert.equal(await liveGuest.executeJavaScript(`document.querySelector('#form-state').value + ':' + globalThis.__tearOffState.value`), 'kept:73', 'form DOM and JavaScript state survive reparenting')
     assert.equal(await liveGuest.executeJavaScript(`!document.querySelector('#synthetic-media').paused && document.querySelector('#synthetic-media').currentTime >= ${mediaTimeBeforeTransfer}`), true, 'active media keeps playing through reparenting')
     assert.equal(await liveGuest.executeJavaScript(`location.hash + ':' + history.state.token`), '#preserved:91', 'navigation entry and history state survive reparenting')
+    await waitFor(async () => Boolean(await rollbackWindow.webContents.executeJavaScript(`editors.get(${editedId})`)), 'live transfer did not move unsent edits')
+    assert.deepEqual(await rollbackWindow.webContents.executeJavaScript(`editors.get(${editedId})`), draft)
+    assert.ok(!JSON.stringify(await rollbackWindow.webContents.executeJavaScript('accessoryNative.getState()')).includes('unsent text'))
+    await rollbackWindow.webContents.executeJavaScript(`editors.set(${editedId},{address:'return draft'})`)
     const cancelled = await normalWindow.webContents.executeJavaScript(`window.accessoryNative.cancelBrowserTabTearOff(${JSON.stringify(rollbackSession.sessionId)})`)
     assert.equal(cancelled.success, true)
     await waitFor(() => presentations.get(normalTabId)?.ownerWindow === normalWindow, 'cancelled tear-off did not roll the live view back')
+    await waitFor(async () => await normalWindow.webContents.executeJavaScript(`editors.get(${editedId}).address`) === 'return draft', 'rollback did not return destination edits')
+    console.log('PASS: production Browser draft channel through native tear-off and rollback; no workspace serialization')
     await waitFor(() => windows.size === 1, 'cancelled tear-off left a provisional window behind')
     assert.equal(await liveGuest.executeJavaScript(`document.querySelector('#form-state').value + ':' + globalThis.__tearOffState.value`), 'kept:73', 'rollback keeps live page state')
     assert.equal(await liveGuest.executeJavaScript(`!document.querySelector('#synthetic-media').paused`), true, 'rollback does not pause active media')

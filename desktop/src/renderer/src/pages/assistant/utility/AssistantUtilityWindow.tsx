@@ -233,6 +233,8 @@ export function AssistantUtilityWindow() {
         setTabPreview(null)
     }, [])
 
+    useEffect(() => window.devscope.browserSite?.onChanged?.(dismissTabPreview), [dismissTabPreview])
+
     const handleTabPreviewEnter = useCallback((event: React.PointerEvent<HTMLDivElement>, tab: AssistantInspectorTab) => {
         if (activeDragId || tab.previewDisabled) return
         dismissTabPreview()

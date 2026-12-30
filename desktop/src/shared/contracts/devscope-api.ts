@@ -494,6 +494,7 @@ export type DevScopeUpdateErrorContext = 'check' | 'download' | 'install' | null
 export type DevScopeUpdateState = {
     externalInstaller?: { id: string; version: string; agentServerUpdate: true }
     installRecoveryAvailable?: boolean
+    installationRecovery?: 'waiting' | 'available' | 'repair'
     enabled: boolean
     status: DevScopeUpdateStatus
     currentVersion: string
@@ -1006,8 +1007,10 @@ export interface DevScopeApi {
     listBrowserExtensions: () => Promise<DevScopeResult<{ extensions: BrowserExtensionRecord[] }>>
     installBrowserExtension: () => Promise<DevScopeResult<{ extension: BrowserExtensionRecord }>>
     inspectBrowserExtensionFromWebStore: (urlOrId: string) => Promise<DevScopeResult<{ extension: BrowserExtensionRecord }>>
-    approveBrowserExtensionFromWebStore: (id: string) => Promise<DevScopeResult<{ extension: BrowserExtensionRecord }>>
-    discardBrowserExtensionFromWebStore: (id: string) => Promise<DevScopeResult<{ discarded: boolean }>>
+    approveBrowserExtensionFromWebStore: (request: string) => Promise<{ success: boolean }>
+    discardBrowserExtensionFromWebStore: (request: string) => Promise<{ success: boolean }>
+    onBrowserExtensionReview: (listener: (event: import('../browser-extensions').ExtensionPrompt) => void) => () => void
+    requestBrowserExtensionReview: (tabId: string) => Promise<boolean>
     setBrowserExtensionEnabled: (input: { id: string; enabled: boolean }) => Promise<DevScopeResult<{ extension: BrowserExtensionRecord }>>
     removeBrowserExtension: (id: string) => Promise<DevScopeResult<{ removed: boolean }>>
     openBrowserExtensionPopup: (id: string) => Promise<DevScopeResult>
@@ -1110,6 +1113,7 @@ export interface DevScopeApi {
     onboarding: DevScopeOnboardingApi
     updates: DevScopeUpdatesApi
     window: DevScopeWindowApi
+    browserSite?: import('../browser-site-access').BrowserSiteApi
     browserPopup: DevScopeBrowserPopupApi
     browserView: BrowserViewApi
     accessories: AccessoriesApi

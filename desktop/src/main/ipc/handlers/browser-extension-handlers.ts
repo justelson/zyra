@@ -1,3 +1,4 @@
+import { localExtensionOwner, promptExtension, replyExtension } from '../../browser-extension-prompt'
 import { BrowserWindow, screen, type IpcMainInvokeEvent, type Session } from 'electron'
 import { getBrowserExtensionManager } from '../../browser-extension-manager'
 
@@ -12,32 +13,33 @@ export async function handleListBrowserExtensions(_event: IpcMainInvokeEvent) {
     catch (error) { return { success: false as const, error: error instanceof Error ? error.message : 'Could not list Browser extensions.' } }
 }
 
-export async function handleInstallBrowserExtension(event: IpcMainInvokeEvent) {
-    try { return { success: true as const, extension: await getBrowserExtensionManager().chooseAndInstall(ownerWindow(event)) } }
-    catch (error) { return { success: false as const, error: error instanceof Error ? error.message : 'Could not install the Browser extension.' } }
+async function reviewInstall(event: IpcMainInvokeEvent, input?: { urlOrId?: string }) {
+    const sender = event.sender
+    const frame = event.senderFrame
+    let cancelled = false
+    const cancel = () => { cancelled = true }
+    sender.once('did-start-navigation', cancel).once('render-process-gone', cancel)
+    try {
+        const owner = ownerWindow(event)
+        const valid = () => !cancelled && localExtensionOwner(owner) && frame === sender.mainFrame
+        if (!valid()) throw new Error('Extensions are available only in the Local profile, outside private browsing.')
+        const manager = getBrowserExtensionManager()
+        const review = input ? await manager.inspectWebStore(input.urlOrId || '') : await manager.chooseAndInstall(owner)
+        const token = review.reviewId!
+        try {
+            if (!await promptExtension(owner, { extension: review }, valid)) throw new Error('Extension installation cancelled.')
+            return { success: true as const, extension: await manager.approveWebStore(token, valid) }
+        } finally { await manager.discardWebStore(token) }
+    } catch (error) {
+        return { success: false as const, error: error instanceof Error ? error.message : 'Could not install the Browser extension.' }
+    } finally { sender.off('did-start-navigation', cancel).off('render-process-gone', cancel) }
 }
 
-export async function handleInspectBrowserExtensionFromWebStore(_event: IpcMainInvokeEvent, input: { urlOrId?: string }) {
-    try {
-        if (typeof input?.urlOrId !== 'string') throw new Error('A Chrome Web Store URL or extension ID is required.')
-        return { success: true as const, extension: await getBrowserExtensionManager().inspectWebStore(input.urlOrId) }
-    } catch (error) { return { success: false as const, error: error instanceof Error ? error.message : 'Could not inspect the Chrome Web Store extension.' } }
-}
-
-export async function handleApproveBrowserExtensionFromWebStore(_event: IpcMainInvokeEvent, id: string) {
-    try {
-        if (typeof id !== 'string' || !id) throw new Error('Invalid extension review.')
-        return { success: true as const, extension: await getBrowserExtensionManager().approveWebStore(id) }
-    } catch (error) { return { success: false as const, error: error instanceof Error ? error.message : 'Could not install the approved extension.' } }
-}
-
-export async function handleDiscardBrowserExtensionFromWebStore(_event: IpcMainInvokeEvent, id: string) {
-    try {
-        if (typeof id !== 'string' || !id) throw new Error('Invalid extension review.')
-        await getBrowserExtensionManager().discardWebStore(id)
-        return { success: true as const, discarded: true }
-    } catch (error) { return { success: false as const, error: error instanceof Error ? error.message : 'Could not discard the extension review.' } }
-}
+export const handleInstallBrowserExtension = (event: IpcMainInvokeEvent) => reviewInstall(event)
+export const handleInspectBrowserExtensionFromWebStore = (event: IpcMainInvokeEvent, input: { urlOrId?: string }) =>
+    reviewInstall(event, { urlOrId: typeof input?.urlOrId === 'string' ? input.urlOrId : '' })
+export const handleApproveBrowserExtensionFromWebStore = (event: IpcMainInvokeEvent, request: string) => replyExtension(event, request, true)
+export const handleDiscardBrowserExtensionFromWebStore = (event: IpcMainInvokeEvent, request: string) => replyExtension(event, request, false)
 
 export async function handleSetBrowserExtensionEnabled(_event: IpcMainInvokeEvent, input: { id?: string; enabled?: boolean }) {
     try {
@@ -98,12 +100,17 @@ export async function prepareBrowserExtensionPopup(owner: BrowserWindow, action:
     }
 }
 
-export async function handleOpenBrowserExtensionPopup(event: IpcMainInvokeEvent, id: string) {
+export async function handleOpenBrowserExtensionPopup(event: IpcMainInvokeEvent, id: string, valid: () => boolean) {
     try {
         const owner = ownerWindow(event)
+        if (!valid()) throw new Error('Open a Local Browser tab to use extensions.')
         const action = getBrowserExtensionManager().actionPopup(id)
         if (!action) throw new Error('This extension has no available popup.')
         const popup = await prepareBrowserExtensionPopup(owner, action)
+        if (!valid() || getBrowserExtensionManager().actionPopup(id)?.url.href !== action.url.href) {
+            if (!popup.isDestroyed()) popup.destroy()
+            throw new Error('This extension is no longer available on the active tab.')
+        }
         popup.once('blur', () => { if (!popup.isDestroyed()) popup.close() })
         popup.show()
         return { success: true as const }

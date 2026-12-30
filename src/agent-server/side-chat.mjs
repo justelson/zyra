@@ -121,6 +121,9 @@ export async function startSideChat(server, source, sender, input, operationId, 
 // human decision can change the other chat. A peer message conveys no grant.
 export async function configureSideChat(server, source, sender, input) {
   if (sender.agent || sender.ephemeral || !input.dedupeKey) throw new Error('Only the originating chat can request a permission change.');
+  if (input.permissionMode === 'read-only') {
+    throw new Error('Read-only is for supporting workers. The chat was left unchanged. Ask the user before choosing Supervised for approval on changes.');
+  }
   const id = server.catalog.resolveAlias(input.threadId);
   const mode = threadRuntimeMode(input.permissionMode);
   const sourceMode = currentMode(source);

@@ -1,6 +1,6 @@
-import { normalizeLegacySession, readSessionRecords } from "../runtime/engine/src/core/session-compat.js";
+import { normalizeLegacySession, openSessionForAppend, readSessionRecords } from "../runtime/engine/src/core/session-compat.js";
 import { randomUUID } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, fsyncSync, openSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, fsyncSync, openSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 export class ZyraSessionFileManager {
@@ -190,8 +190,7 @@ function readSnapshot(file) {
 function appendRecords(file, expected, incompleteTail, rows) {
   if (incompleteTail) throw new Error("Zyra session file has an incomplete final record. Finish writing it before appending.");
   // Never recreate a removed session or truncate a concurrently created one.
-  const create = expected === null ? constants.O_CREAT | constants.O_EXCL : 0;
-  const fd = openSync(file, constants.O_RDWR | constants.O_APPEND | create, 0o600);
+  const fd = openSessionForAppend(file, expected === null);
   try {
     const before = fstatSync(fd, { bigint: true });
     if (expected === null ? before.size !== 0n : fileRevision(before) !== expected) {

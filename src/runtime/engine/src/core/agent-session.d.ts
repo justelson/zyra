@@ -17,7 +17,7 @@ import type { ImageContent, Model, TextContent } from "../../../providers/src/co
 import { type BashResult } from "./bash-executor.js";
 import { type CompactionResult } from "./compaction/index.js";
 import { type ContextUsage, type ExtensionCommandContextActions, type ExtensionErrorListener, type ExtensionMode, ExtensionRunner, type ExtensionUIContext, type InputSource, type ReplacedSessionContext, type SessionStartEvent, type ShutdownHandler, type ToolDefinition, type ToolInfo } from "./extensions/index.js";
-import type { CustomMessage } from "./messages.js";
+import { type CustomMessage } from "./messages.js";
 import type { ModelRuntime } from "./model-runtime.js";
 import { type PromptTemplate } from "./prompt-templates.js";
 import type { ResourceLoader } from "./resource-loader.js";
@@ -235,7 +235,9 @@ export declare class AgentSession {
     private _contextCompactionInstructions;
     /** One agent-requested attempt per user task, including failures. */
     private _contextCompactionAttempted;
-    private _safePointAutoCompactionAttempted;
+    private _lastToolResultId;
+    private _compactionAttempt?;
+    private get _attemptedAtCurrentBoundary();
     private readonly _background;
     setBackgroundCompactionEnabled(enabled: boolean): void;
     private _backgroundKey;

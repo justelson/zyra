@@ -1,8 +1,9 @@
 import { app, BrowserWindow } from 'electron'
 import { getAssistantService } from '../assistant'
 import { join } from 'node:path'
-import { mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { createInstallerRequests } from './installer-requests'
+import { createInstallRecovery } from './install-recovery'
 import { installerIsAbsent } from './installer-presence'
 import { createInstallPreflight } from './install-preflight'
 import type { AgentUpdateConfirmation } from '../../shared/agent-update'
@@ -415,6 +416,14 @@ export function initializeUpdater(): Promise<void> {
 export async function checkForAppUpdates(_reason: string = 'manual'): Promise<DevScopeUpdateActionResult> {
     await initializeUpdater()
 
+    if (process.platform === 'win32') {
+        await refreshInstallationRecovery()
+        if (recovery.active() || isInstallingUpdate || updateState.externalInstaller) {
+            return _reason === 'startup' || _reason === 'poll'
+                ? buildActionResult(false, false)
+                : rejectAction('Finish or recover the previous installation before checking for updates.')
+        }
+    }
     if (!updaterConfigured || !autoUpdaterRef || updateCheckInFlight || updateState.status === 'checking') {
         if (!updaterConfigured || !autoUpdaterRef) {
             return rejectAction(getUpdaterUnavailableMessage())
@@ -462,6 +471,10 @@ export async function checkForAppUpdates(_reason: string = 'manual'): Promise<De
 export async function downloadAppUpdate(): Promise<DevScopeUpdateActionResult> {
     await initializeUpdater()
 
+    if (process.platform === 'win32') {
+        await refreshInstallationRecovery()
+        if (recovery.active() || isInstallingUpdate || updateState.externalInstaller) return rejectAction('Finish or recover the previous installation first.')
+    }
     if (!updaterConfigured || !autoUpdaterRef || updateDownloadInFlight || updateState.status !== 'available') {
         if (!updaterConfigured || !autoUpdaterRef) {
             return rejectAction(getUpdaterUnavailableMessage())
@@ -506,10 +519,43 @@ let readyOnQuit: (() => void) | null = null
 let abortUpdateQuit = false
 let installQuitScheduled = false
 const installerFlag = (kind: 'pending' | 'ready', version = installVersion) => join(app.getPath('userData'), 'updates', `installer-${kind}-${version && /^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/.test(version) ? version : 'invalid'}.flag`)
+function clearMatchingFlags(version: string | null, nonce: string) {
+    if (!version || !nonce) return
+    for (const kind of ['ready', 'pending'] as const) {
+        const file = installerFlag(kind, version)
+        try {
+            if (readFileSync(file, 'utf8') === nonce) rmSync(file, { force: true })
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') log.warn('[updater] could not remove handoff flag')
+        }
+    }
+}
+// Persistence may have taken long enough for the installer to go away.
+// At will-quit the renderer and services are already disposed. Refuse a
+// changed request and leave the stopped-agent proof for startup recovery.
+function signalReadyOnQuit(manual: boolean) {
+    try {
+        if (manual) {
+            const request = installerRequests!.assertCurrent()
+            if (request.id !== installOperationId || request.version !== installVersion) throw new Error('Request changed.')
+            installerRequests!.ready()
+        } else {
+            if (!installOperationId || readFileSync(installerFlag('pending'), 'utf8') !== installOperationId) {
+                throw new Error('Request changed.')
+            }
+            writeFileSync(installerFlag('ready'), installOperationId, { mode: 0o600, flag: 'wx' })
+        }
+    } catch {
+        log.warn('[updater] could not confirm the original install request. Keeping the agent stopped for recovery.')
+        if (!manual) clearMatchingFlags(installVersion, installOperationId)
+    }
+}
 async function releaseInstallationResources() {
     if (readyOnQuit) app.removeListener('will-quit', readyOnQuit)
     readyOnQuit = null
-    rmSync(installerFlag('pending'), { force: true }); rmSync(installerFlag('ready'), { force: true })
+    clearMatchingFlags(installVersion, installOperationId)
+    installVersion = null
+    installOperationId = ''
     await installRelease?.(); installRelease = null
 }
 export function isUpdateQuitScheduled() { return isInstallingUpdate && installQuitScheduled }
@@ -523,21 +569,31 @@ export async function cancelPendingAppInstallation(message: string, abortSchedul
     if (updateState.externalInstaller) installerRequests?.later()
     setUpdateState({ ...reduceUpdateStateOnInstallFailure(updateState, message), externalInstaller: undefined })
 }
+const recovery = createInstallRecovery({
+    inspect: () => getAssistantService().inspectInstallRecovery(),
+    absent: () => installerIsAbsent(app.getName()),
+    busy: () => isInstallingUpdate || hasCurrentManualInstallerRequest(),
+    publish(status) {
+        if (status === updateState.installationRecovery) return
+        setUpdateState({ ...updateState, installationRecovery: status, installRecoveryAvailable: status === 'available' })
+    },
+    async recover(proof) {
+        const version = await getAssistantService().recoverInstallHandoff(proof)
+        clearMatchingFlags(version, proof.receiptNonce)
+        return version
+    }
+})
 export async function refreshInstallationRecovery() {
-    try {
-        const pending = await getAssistantService().inspectInstallRecovery()
-        const available = Boolean(pending && await installerIsAbsent(app.getName()))
-        setUpdateState({ ...updateState, installRecoveryAvailable: available })
-    } catch { /* Unknown never grants recovery. */ }
+    if (process.platform === 'win32') await recovery.refresh()
 }
 export async function resumePreviousAgent() {
-    if (isInstallingUpdate || !await installerIsAbsent(app.getName())) return rejectAction('An installer may still be running.')
     try {
-        const version = await getAssistantService().recoverInstallHandoff()
-        rmSync(installerFlag('pending', version), { force: true }); rmSync(installerFlag('ready', version), { force: true })
-        setUpdateState({ ...updateState, installRecoveryAvailable: false, message: null, errorContext: null })
+        await recovery.resume()
+        setUpdateState({ ...updateState, message: null, errorContext: null })
         return buildActionResult(true, true)
-    } catch { return rejectAction('The previous installation could not be verified. Repair it first.') }
+    } catch {
+        return rejectAction('The agent could not resume. Close the installer and try again, or repair the installation.')
+    }
 }
 export function hasCurrentManualInstallerRequest(): boolean {
     const pending = updateState.externalInstaller
@@ -548,12 +604,12 @@ export function hasCurrentManualInstallerRequest(): boolean {
     } catch { return false }
 }
 export function receiveInstallerUpdateRequest(argv: string[]): boolean {
-    if (isInstallingUpdate) return false
+    if (isInstallingUpdate || recovery.recovering()) return false
     installerRequests ||= createInstallerRequests(join(app.getPath('userData'), 'updates', 'installer-requests'))
     if (!installerRequests.accept(argv, app.getVersion())) return false
     const request = installerRequests.current()!
     void installPreflight.defer()
-    setUpdateState({ ...updateState, externalInstaller: { id: request.id, version: request.version, agentServerUpdate: true } })
+    setUpdateState({ ...updateState, installationRecovery: undefined, installRecoveryAvailable: false, externalInstaller: { id: request.id, version: request.version, agentServerUpdate: true } })
     return true
 }
 const installPreflight = createInstallPreflight({
@@ -574,14 +630,16 @@ const installPreflight = createInstallPreflight({
             installerRequests!.assertCurrent()
             // The installer cannot continue until normal Desktop persistence and
             // before-quit cleanup have finished. No PID is killed here.
-            readyOnQuit = () => installerRequests!.ready()
+            readyOnQuit = () => signalReadyOnQuit(true)
             app.once('will-quit', readyOnQuit)
             installQuitScheduled = true
             app.quit()
         } else {
             mkdirSync(join(app.getPath('userData'), 'updates'), { recursive: true })
+            // A previous failed attempt may have left a stale ready marker.
+            rmSync(installerFlag('ready'), { force: true })
             writeFileSync(installerFlag('pending'), installOperationId, { mode: 0o600 })
-            readyOnQuit = () => writeFileSync(installerFlag('ready'), installOperationId, { mode: 0o600 })
+            readyOnQuit = () => signalReadyOnQuit(false)
             app.once('will-quit', readyOnQuit)
             installQuitScheduled = true
             autoUpdaterRef!.quitAndInstall()
@@ -594,7 +652,11 @@ export async function preflightAppUpdate() {
 }
 export async function deferAppUpdate() {
     await installPreflight.defer()
-    if (updateState.externalInstaller) { installerRequests?.later(); setUpdateState({ ...updateState, externalInstaller: undefined }) }
+    if (updateState.externalInstaller) {
+        installerRequests?.later()
+        setUpdateState({ ...updateState, externalInstaller: undefined })
+        void refreshInstallationRecovery()
+    }
 }
 
 export async function installAppUpdate(confirmation?: AgentUpdateConfirmation): Promise<DevScopeUpdateActionResult> {
@@ -602,6 +664,7 @@ export async function installAppUpdate(confirmation?: AgentUpdateConfirmation): 
     // and shutdown handoff must not wait for online release-feed discovery.
     if (!hasCurrentManualInstallerRequest()) await initializeUpdater()
 
+    if (!updateState.externalInstaller && updateState.installationRecovery) return rejectAction('Finish or recover the previous installation first.')
     if (!updateState.externalInstaller && (!updaterConfigured || !autoUpdaterRef || isInstallingUpdate || updateState.status !== 'downloaded')) {
         if (!updaterConfigured || !autoUpdaterRef) {
             return rejectAction(getUpdaterUnavailableMessage())
@@ -639,5 +702,6 @@ export async function installAppUpdate(confirmation?: AgentUpdateConfirmation): 
 }
 
 export function disposeUpdater(): void {
+    recovery.dispose()
     clearUpdateTimers()
 }

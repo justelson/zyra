@@ -2,13 +2,13 @@ import { mayActivateBrowserShell, setBackgroundBrowserPage } from './browser-inp
 import { handleGuestAppShortcut, isRecordingShortcut } from './keybindings'
 import { observeHiddenPage, wakeBrowserPage } from './browser-page-idle'
 import { browserControlOverlayScript } from './browser-control-overlay'
+import { isYouTubeBrowserPageUrl } from './browser-adblock-policy'
 import { captureBrowserTabPreview } from './browser-page-capture'
 import { addNativeWindowView } from './native-view-layers'
 import {
     BaseWindow,
     BrowserWindow,
     WebContentsView,
-    dialog,
     type IpcMainEvent,
     type IpcMainInvokeEvent,
     type Session,
@@ -45,6 +45,12 @@ import { getBrowserExtensionManager } from './browser-extension-manager'
 import { BrowserWebStoreInstall } from './browser-web-store-install'
 import { renderWebStoreInstall } from './browser-web-store-page'
 import { chromeWebStoreIdFromUrl, type WebStoreInstallTheme } from '../shared/browser-web-store'
+import { BROWSER_EXTENSIONS_IPC } from '../shared/browser-extensions'
+import { localExtensionOwner, promptExtension } from './browser-extension-prompt'
+import { browserSiteAccess } from './browser-site-access'
+import { BrowserDraftMove } from './browser-draft-move'
+import { browserDisplayUrl, isAuthenticationBrowserUrl } from '../shared/browser-url-sanitization'
+import { assertBrowserAvailable, onSensitiveBrowserChange, sensitiveBrowserState } from './browser-sensitive-handoff'
 import {
     createIncognitoBrowserSession,
     disposeIncognitoBrowserSession,
@@ -111,6 +117,7 @@ type ReportedSlot = {
 }
 
 type PendingTransfer = {
+    draftMove?: BrowserDraftMove
     tabId: string
     sourceWindow: BrowserWindow
     sourceOwnerId: string
@@ -157,6 +164,7 @@ type BrowserViewManagerOptions = {
     popupManager: Pick<BrowserPopupManager, 'registerGuest' | 'transferGuestOwner'>
     resolveOwnerId: (window: BrowserWindow) => string | null
     canUseBrowser?: () => boolean
+    prepareYouTubeNavigation?: (session: Session) => Promise<void> | undefined
     captureAnalytics?: (properties: {
         action: 'tab_create' | 'new_tab' | 'navigation' | 'threat' | 'permission' | 'transfer'
         outcome: 'started' | 'completed' | 'failed' | 'cancelled' | 'blocked' | 'allowed' | 'denied' | 'unknown'
@@ -236,6 +244,7 @@ export class BrowserViewManager implements BrowserViewTransferHost {
             this.publishPresentation(record)
         }
         if (record.ownerWindow !== ownerWindow || record.threadId !== threadId) throw new Error('The Browser tab belongs to another owner.')
+        const epoch = assertBrowserAvailable(record.view.webContents)
         record.agentOwned = true
         if (!record.view.getVisible()) this.presentView(record, false)
         await wakeBrowserPage(record.view.webContents)
@@ -243,6 +252,7 @@ export class BrowserViewManager implements BrowserViewTransferHost {
         await record.ready
         assertActive()
         const page = record.view.webContents
+        assertBrowserAvailable(page, epoch)
         const target = bindTrustedBrowserTarget(ownerWindow.webContents.id, page.id, record.tabId, threadId, record.sessionMode)
         if (target.kind !== 'zyra-browser' || (request.targetId && target.targetId !== request.targetId)) throw new Error('The Browser target changed.')
         assertActive()
@@ -286,6 +296,9 @@ export class BrowserViewManager implements BrowserViewTransferHost {
 
     private publishPresentation(record: BrowserViewRecord): void {
         const presentation = this.readPresentation(record)
+        this.webStoreInstalls.get(record)?.checkOwner()
+        if (presentation.visible) browserSiteAccess.show(record.view.webContents)
+        else browserSiteAccess.hide(record.view.webContents)
         const bounds = record.view.getBounds()
         const page = record.view.webContents
         if (presentation.visible || record.disposed || record.agentOwned || isManagedBrowserRetainedForAgent(page)) void wakeBrowserPage(page)
@@ -309,6 +322,12 @@ export class BrowserViewManager implements BrowserViewTransferHost {
         return record?.sessionMode === 'normal'
     }
 
+    canOpenExtensionPopup(window: BrowserWindow): boolean {
+        if (!localExtensionOwner(window) || !this.options.resolveOwnerId(window)) return false
+        const pages = [...this.records.values()].filter(record => record.ownerWindow === window && this.readPresentation(record).visible)
+        return pages.length > 0 && pages.every(record => record.sessionMode === 'normal' && !this.pendingTransfers.has(record.tabId))
+    }
+
     isAnalyticsAllowedForOwner(ownerWebContentsId: number): boolean {
         const slots = this.slotsByOwner.get(ownerWebContentsId)
         if (!slots) return false
@@ -320,11 +339,20 @@ export class BrowserViewManager implements BrowserViewTransferHost {
     registerIpc(): void {
         if (this.registered) return
         this.registered = true
+        ipcMain.handle(BROWSER_EXTENSIONS_IPC.requestReview, (event, tabId: string) => {
+            const { window } = this.resolveSender(event)
+            const record = this.records.get(tabId)
+            if (!record || record.ownerWindow !== window || !this.readPresentation(record).visible || !window.isFocused()) return false
+            return this.webStoreInstalls.get(record)?.requestActive() ?? false
+        })
         ipcMain.handle(BROWSER_VIEW_IPC.ensure, (event, input: BrowserViewEnsureInput) => this.result(() => this.ensure(event, input)))
         ipcMain.handle(BROWSER_VIEW_IPC.command, (event, command: BrowserViewCommand) => this.result(() => this.command(event, command)))
         ipcMain.handle(BROWSER_VIEW_IPC.close, (event, tabId: string) => this.result(() => this.closeFromRenderer(event, tabId)))
         ipcMain.on(BROWSER_VIEW_IPC.release, (event, tabId: string) => this.releaseFromRenderer(event, tabId))
         ipcMain.on(BROWSER_VIEW_IPC.reportSlot, (event, input: BrowserViewSlotInput) => this.reportSlot(event, input))
+        ipcMain.on(BROWSER_VIEW_IPC.replyDraft, (event, tabId, token, draft) => {
+            this.pendingTransfers.get(tabId)?.draftMove?.reply(event, token, draft)
+        })
         ipcMain.on(BROWSER_VIEW_IPC.refreshTheme, event => {
             try {
                 const { window } = this.resolveSender(event)
@@ -391,6 +419,8 @@ export class BrowserViewManager implements BrowserViewTransferHost {
             }, TRANSFER_TIMEOUT_MS)
         }
         this.pendingTransfers.set(tabId, pending)
+        this.webStoreInstalls.get(record)?.checkOwner()
+        browserSiteAccess.hide(record.view.webContents)
         this.attemptTransfer(pending)
         return promise.then((result) => {
             if (analyticsAllowed) this.options.captureAnalytics?.({
@@ -471,8 +501,9 @@ export class BrowserViewManager implements BrowserViewTransferHost {
             destination: initialUrl ? classifyBrowserDestination(initialUrl) : 'blank'
         })
         if (initialUrl) setImmediate(() => {
+            if (record.disposed || record.view.webContents.isDestroyed()) return
             const currentUrl = record.view.webContents.getURL()
-            if (record.disposed || (currentUrl && currentUrl !== 'about:blank')) return
+            if (currentUrl && currentUrl !== 'about:blank') return
             void this.navigate(record, initialUrl).catch((error) => {
                 if (record.disposed) return
                 record.status = 'error'
@@ -551,14 +582,19 @@ export class BrowserViewManager implements BrowserViewTransferHost {
                 record.agentOwned = true
                 if (!view.getVisible()) this.presentView(record, false)
             })
-            registerBrowserPermissionTarget(page, record.ownerWindow.webContents)
+            registerBrowserPermissionTarget(page, record.ownerWindow.webContents, {
+                tabId: record.tabId,
+                visible: () => !record.fullscreen && this.readPresentation(record).visible && view.getVisible()
+                    && record.ownerWindow.contentView.children.includes(view) && !this.pendingTransfers.has(record.tabId)
+            })
             this.options.popupManager.registerGuest(record.ownerWindow, page, page.id)
             this.installPageLifecycle(record)
             this.applyCurrentSlot(record)
             // A new WebContentsView has no document yet. Start its blank document
             // before exposing it for control, and serialize the first navigation
             // behind initialization so it cannot race this internal load.
-            record.ready = page.loadURL('about:blank').catch(error => {
+            const extensions = !profileId && record.sessionMode === 'normal' ? getBrowserExtensionManager().loadEnabled() : undefined
+            record.ready = Promise.all([page.loadURL('about:blank'), extensions]).then(() => undefined).catch(error => {
                 if (!record.disposed) this.closeRecord(record)
                 throw error
             })
@@ -592,8 +628,16 @@ export class BrowserViewManager implements BrowserViewTransferHost {
 
     private installPageLifecycle(record: BrowserViewRecord): void {
         const page = record.view.webContents
+        const unsubscribe = onSensitiveBrowserChange(guest => {
+            if (guest !== page || page.isDestroyed()) return
+            this.publishEvent(record, { type: 'link-hover', tabId: record.tabId, url: '' })
+            this.publishState(record, 'metadata')
+        })
+        page.once('destroyed', unsubscribe)
         page.on('update-target-url', (_event, url) => {
-            this.publishEvent(record, { type: 'link-hover', tabId: record.tabId, url: /^https?:\/\//i.test(url) || /^(mailto:|tel:|file:)/i.test(url) || url.startsWith(`${BROWSER_LOCAL_FILE_SCHEME}:`) ? url.slice(0, 8192) : '' })
+            const allowed = /^https?:\/\//i.test(url) || /^(mailto:|tel:|file:)/i.test(url) || url.startsWith(`${BROWSER_LOCAL_FILE_SCHEME}:`)
+            const display = allowed ? browserDisplayUrl(url, sensitiveBrowserState(page).paused) : ''
+            this.publishEvent(record, { type: 'link-hover', tabId: record.tabId, url: display.slice(0, 8192) })
         })
         const pageSession = page.session
         const acceptsShellInput = () => mayActivateBrowserShell(record.ownerWindow, page) && record.view.getVisible()
@@ -620,6 +664,7 @@ export class BrowserViewManager implements BrowserViewTransferHost {
             if (!isMainFrame || url.startsWith('zyra-extension:') || url.startsWith('chrome-error:')) return
             record.url = url === 'about:blank' ? '' : url
             if (!isInPlace) {
+                this.webStoreInstalls.get(record)?.invalidate()
                 record.navigationAttempt += 1
                 record.navigationStartedAt = Date.now()
                 record.mainFrameFailed = false
@@ -636,6 +681,7 @@ export class BrowserViewManager implements BrowserViewTransferHost {
         })
         page.on('did-navigate-in-page', (_event, url, isMainFrame) => {
             if (isMainFrame && !url.startsWith('chrome-error:')) {
+                this.webStoreInstalls.get(record)?.invalidate()
                 record.url = url === 'about:blank' ? '' : url
                 this.publishState(record, 'navigation')
                 void this.injectChromeWebStoreInstallControl(record)
@@ -669,7 +715,7 @@ export class BrowserViewManager implements BrowserViewTransferHost {
             record.mainFrameFailed = true
             record.url = validatedURL === 'about:blank' ? '' : validatedURL || record.url
             record.status = 'error'
-            record.error = `${errorDescription || 'The page could not be loaded.'}${validatedURL ? ` (${validatedURL})` : ''}`.slice(0, 1_024)
+            record.error = (errorDescription || 'The page could not be loaded.').slice(0, 1_024)
             this.publishState(record, 'error')
             if (record.reportedNavigationAttempt !== record.navigationAttempt) {
                 record.reportedNavigationAttempt = record.navigationAttempt
@@ -735,6 +781,7 @@ export class BrowserViewManager implements BrowserViewTransferHost {
         page.once('destroyed', () => {
             void wakeBrowserPage(page)
             const wasDisposed = record.disposed
+            this.webStoreInstalls.get(record)?.invalidate()
             record.disposed = true
             if (this.records.get(record.tabId) === record) this.records.delete(record.tabId)
             const pending = this.pendingTransfers.get(record.tabId)
@@ -773,7 +820,7 @@ export class BrowserViewManager implements BrowserViewTransferHost {
             previousUrl: record.view.webContents.getURL(),
             url,
             proceed: () => {
-                if (!record.disposed) void record.view.webContents.loadURL(url).catch((error) => log.debug('[BrowserView] Allowed navigation failed.', error))
+                if (!record.disposed) void record.view.webContents.loadURL(url).catch(() => log.debug('[BrowserView] Allowed navigation failed.'))
             }
         })
         if (warning) {
@@ -826,7 +873,7 @@ export class BrowserViewManager implements BrowserViewTransferHost {
         } else if (command.type === 'reload') {
             record.navigationGeneration += 1
             if (record.status === 'error' && record.url) {
-                void page.loadURL(record.url).catch(error => log.debug('[BrowserView] Failed page retry did not load.', error))
+                void page.loadURL(record.url).catch(() => log.debug('[BrowserView] Failed page retry did not load.'))
             } else page.reload()
         } else if (command.type === 'new-tab') {
             const generation = ++record.navigationGeneration
@@ -885,7 +932,11 @@ export class BrowserViewManager implements BrowserViewTransferHost {
                 current: () => ({
                     url: page.isDestroyed() ? '' : page.getURL(),
                     document: record.navigationAttempt,
-                    available: !record.disposed && !page.isDestroyed() && !record.ownerWindow.isDestroyed() && record.sessionMode === 'normal'
+                    owner: record.ownerWindow,
+                    active: this.readPresentation(record).visible && !record.fullscreen && !this.pendingTransfers.has(record.tabId)
+                        && localExtensionOwner(record.ownerWindow),
+                    available: !record.disposed && !page.isDestroyed() && !record.ownerWindow.isDestroyed()
+                        && record.sessionMode === 'normal' && !browserProfileId(record.ownerWindow.webContents.id)
                 }),
                 installer: getBrowserExtensionManager(),
                 present: async value => {
@@ -903,20 +954,8 @@ export class BrowserViewManager implements BrowserViewTransferHost {
                     const code = `(${renderWebStoreInstall.toString()})(${JSON.stringify(value)}, (${chromeWebStoreIdFromUrl.toString()}), ${JSON.stringify(theme)})`
                     await page.executeJavaScriptInIsolatedWorld(998, [{ code }], false).catch(error => log.debug('[BrowserView] Could not update the Web Store button.', error))
                 },
-                confirm: async review => {
-                    const permissions = [...review.permissions, ...review.hostPermissions]
-                    const result = await dialog.showMessageBox(record.ownerWindow, {
-                        type: 'question', title: 'Add extension to Zyra?', message: `${review.name} v${review.version}`,
-                        detail: [permissions.length ? `Requested permissions:\n${permissions.join('\n')}` : 'No declared permissions.', ...review.warnings, 'Only install extensions you trust. Some Chrome APIs may not work in Zyra.'].join('\n\n'),
-                        buttons: ['Add to Zyra', 'Cancel'], defaultId: 1, cancelId: 1, noLink: true
-                    })
-                    return result.response === 0
-                },
-                reportError: async message => {
-                    if (!record.ownerWindow.isDestroyed()) await dialog.showMessageBox(record.ownerWindow, {
-                        type: 'error', title: 'Extension not installed', message: 'Could not add this extension to Zyra.', detail: message.slice(0, 2000), buttons: ['OK']
-                    })
-                }
+                confirm: (extension, valid) => promptExtension(record.ownerWindow, { tabId: record.tabId, extension }, valid),
+                reportError: async (error, valid) => { await promptExtension(record.ownerWindow, { tabId: record.tabId, error }, valid) }
             })
             this.webStoreInstalls.set(record, install)
         }
@@ -949,7 +988,7 @@ export class BrowserViewManager implements BrowserViewTransferHost {
                     previousUrl: page.getURL(),
                     url,
                     proceed: () => {
-                        if (!record.disposed) void page.loadURL(url).catch((error) => log.debug('[BrowserView] Allowed navigation failed.', error))
+                        if (!record.disposed) void page.loadURL(url).catch(() => log.debug('[BrowserView] Allowed navigation failed.'))
                     }
                 })
                 if (warning) return false
@@ -964,11 +1003,16 @@ export class BrowserViewManager implements BrowserViewTransferHost {
         const page = record.view.webContents
         const generation = ++record.navigationGeneration
         try {
+            if (isYouTubeBrowserPageUrl(url)) {
+                await this.options.prepareYouTubeNavigation?.(page.session)
+                if (record.disposed || generation !== record.navigationGeneration || generation <= record.stoppedNavigationGeneration) return true
+            }
             await page.loadURL(url)
         } catch (error) {
             if (record.disposed || generation !== record.navigationGeneration || generation <= record.stoppedNavigationGeneration) return true
             const message = errorMessage(error, 'The page could not be opened.')
             if (/ERR_ABORTED|aborted/i.test(message)) return true
+            if (sensitiveBrowserState(page).paused || isAuthenticationBrowserUrl(url)) throw new Error('The sign-in page could not be loaded.')
             throw error
         }
         return true
@@ -1017,8 +1061,17 @@ export class BrowserViewManager implements BrowserViewTransferHost {
             return
         }
         try {
+            const { tabId, sessionMode } = record
+            if (!pending.draftMove) {
+                pending.draftMove = new BrowserDraftMove(pending.sourceWindow.webContents.mainFrame,
+                    pending.destinationWindow.webContents.mainFrame, () => this.attemptTransfer(pending))
+                return pending.draftMove.collect({ tabId, sessionMode, threadId: pending.sourceThreadId })
+            }
+            if (pending.draftMove.waiting) return
+            assertBrowserScope(pending.destinationWindow.webContents.id, sessionMode, pending.sourceWindow.webContents.id)
             this.performTransfer(record, pending.destinationWindow, pending.destinationOwnerId, pending.destinationThreadId, slot)
             this.pendingTransfers.delete(pending.tabId)
+            pending.draftMove.deliver(record.ownerWindow.webContents.mainFrame, { tabId, sessionMode, threadId: record.threadId })
             clearTimeout(pending.timer)
             pending.resolve({
                 tabId: record.tabId,
@@ -1062,6 +1115,7 @@ export class BrowserViewManager implements BrowserViewTransferHost {
             }
             addNativeWindowView(destinationWindow, record.view, 'browser')
             viewAddedToDestination = true
+            this.webStoreInstalls.get(record)?.invalidate()
             record.ownerWindow = destinationWindow
             record.ownerId = destinationOwnerId
             record.threadId = destinationThreadId
@@ -1212,6 +1266,7 @@ export class BrowserViewManager implements BrowserViewTransferHost {
         this.cancelRelease(record.tabId)
         if (record.fullscreen) this.exitPlayer(record, 'page')
         if (revokeLocalFiles) revokeBrowserLocalFilesForTab(record.view.webContents.session, record.tabId)
+        this.webStoreInstalls.get(record)?.invalidate()
         record.disposed = true
         this.publishPresentation(record)
         this.records.delete(record.tabId)
@@ -1227,6 +1282,9 @@ export class BrowserViewManager implements BrowserViewTransferHost {
     private rejectTransfer(pending: PendingTransfer, error: Error): void {
         if (this.pendingTransfers.get(pending.tabId) === pending) this.pendingTransfers.delete(pending.tabId)
         clearTimeout(pending.timer)
+        pending.draftMove?.dispose()
+        const record = this.records.get(pending.tabId)
+        if (record && this.readPresentation(record).visible) browserSiteAccess.show(record.view.webContents)
         pending.reject(error)
     }
 
@@ -1236,7 +1294,8 @@ export class BrowserViewManager implements BrowserViewTransferHost {
         const rawUrl = (record.status === 'loading' || record.status === 'error') && record.url ? record.url : pageUrl || record.url
         const blank = !rawUrl || rawUrl === 'about:blank'
         const localFile = blank ? null : getBrowserLocalFilePresentation(page.session, record.tabId, rawUrl)
-        let title = blank ? 'New tab' : page.getTitle().trim().slice(0, 512)
+        const privateStep = !localFile && (sensitiveBrowserState(page).paused || isAuthenticationBrowserUrl(rawUrl))
+        let title = blank ? 'New tab' : privateStep ? '' : page.getTitle().trim().slice(0, 512)
         if (!title) {
             if (localFile) title = localFile.fileName
             else try { title = new URL(rawUrl).hostname || 'Browser' } catch { title = 'Browser' }
@@ -1247,14 +1306,14 @@ export class BrowserViewManager implements BrowserViewTransferHost {
             tabId: record.tabId,
             sessionMode: record.sessionMode,
             guestWebContentsId: page.id,
-            url: blank ? '' : rawUrl,
+            url: blank ? '' : browserDisplayUrl(rawUrl, privateStep),
             displayAddress: localFile?.displayAddress || null,
             title,
             status: blank && record.status !== 'error' ? 'idle' : record.status,
             error: record.error,
             canGoBack: !page.isDestroyed() && page.navigationHistory.canGoBack(),
             canGoForward: !page.isDestroyed() && page.navigationHistory.canGoForward(),
-            faviconUrl: record.faviconUrl,
+            faviconUrl: privateStep ? null : record.faviconUrl,
             audible: !page.isDestroyed() && page.isCurrentlyAudible(),
             muted: !page.isDestroyed() && page.isAudioMuted(),
             fullscreen: record.fullscreen
@@ -1365,6 +1424,14 @@ export class BrowserViewManager implements BrowserViewTransferHost {
                 this.scheduleRelease(record, window)
             }
         })
+        const invalidateInactiveReview = () => {
+            for (const record of this.records.values()) {
+                if (record.ownerWindow === window) this.webStoreInstalls.get(record)?.checkOwner()
+            }
+        }
+        window.on('blur', invalidateInactiveReview)
+        window.on('hide', invalidateInactiveReview)
+        window.on('minimize', invalidateInactiveReview)
         window.on('leave-full-screen', () => {
             const before = this.windowedSlots.get(window)
             this.windowedSlots.delete(window)

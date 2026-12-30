@@ -1,4 +1,6 @@
 export const BROWSER_EXTENSIONS_IPC = {
+    review: 'devscope:browserExtensions:review',
+    requestReview: 'devscope:browserExtensions:requestReview',
     openPopup: 'devscope:browserExtensions:openPopup',
     list: 'devscope:browserExtensions:list',
     install: 'devscope:browserExtensions:install',
@@ -25,5 +27,20 @@ export type BrowserExtensionRecord = {
     sha256?: string
     iconDataUrl?: string
     hasPopup?: boolean
+    loadError?: string
     pending?: boolean
+    reviewId?: string
+    requiredAccess?: string[]
+    optionalAccess?: string[]
+    previousVersion?: string
+    newAccess?: string[]
+    folder?: string
+}
+
+export type ExtensionPrompt = {
+    request: string
+    tabId?: string
+    extension?: BrowserExtensionRecord
+    error?: string
+    closed?: boolean
 }

@@ -11,7 +11,7 @@ import { createInstallerRequests } from '../src/main/update/installer-requests'
 // Production manager + actual before-quit coordinator, with only the Electron
 // event loop and service boundaries replaced. Never launch an app or installer.
 const manager = ts.createSourceFile('manager.ts', readFileSync(resolve(import.meta.dir, '../src/main/update/manager.ts'), 'utf8'), ts.ScriptTarget.Latest, true)
-const names = new Set(['installerFlag', 'releaseInstallationResources', 'isUpdateQuitScheduled', 'shouldAbortUpdateQuit', 'cancelPendingAppInstallation', 'hasCurrentManualInstallerRequest', 'receiveInstallerUpdateRequest', 'preflightAppUpdate', 'installAppUpdate', 'installPreflight'])
+const names = new Set(['signalReadyOnQuit', 'installerFlag', 'clearMatchingFlags', 'releaseInstallationResources', 'isUpdateQuitScheduled', 'shouldAbortUpdateQuit', 'cancelPendingAppInstallation', 'hasCurrentManualInstallerRequest', 'receiveInstallerUpdateRequest', 'preflightAppUpdate', 'installAppUpdate', 'installPreflight'])
 const selected = manager.statements.filter(node => ts.isFunctionDeclaration(node) ? names.has(node.name?.text || '') : ts.isVariableStatement(node) && node.declarationList.declarations.some(declaration => names.has(declaration.name.getText(manager))))
 assert.equal(selected.length, names.size)
 const output = ts.transpileModule(selected.map(node => node.getText(manager)).join('\n'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText
@@ -42,7 +42,8 @@ try {
     let visible = true
     const stages: string[] = []
     const context: Record<string, any> = {
-        exports: {}, app, createInstallPreflight, createInstallerRequests, join, mkdirSync, writeFileSync, rmSync,
+        exports: {}, app, createInstallPreflight, createInstallerRequests, join, mkdirSync, readFileSync, writeFileSync, rmSync,
+        recovery: { recovering: () => false },
         installerRequests: null, installRelease: null, installVersion: null, installOperationId: '', readyOnQuit: null,
         abortUpdateQuit: false, installQuitScheduled: false, isInstallingUpdate: false,
         updateState: { enabled: false, status: 'idle' }, updaterConfigured: false, autoUpdaterRef: null,
@@ -97,6 +98,27 @@ try {
     assert.equal(readFileSync(join(requests, `${second}.ready`), 'utf8'), '0.7.2')
     assert.equal(existsSync(join(requests, `${first}.ready`)), false, 'Only the current native nonce receives readiness')
     console.log('PASS production manager failure/retry reaches actual before-quit persistence and exact-nonce will-quit readiness')
+
+    const callback = runInNewContext('signalReadyOnQuit', context)
+    const third = '33333333-3333-3333-3333-333333333333'
+    const thirdRequest = join(requests, third + '.request')
+    writeFileSync(thirdRequest, '0.7.2')
+    context.installerRequests = createInstallerRequests(requests)
+    assert(context.installerRequests.accept(['--zyra-prepare-update=' + third], '0.7.1'))
+    context.installOperationId = third
+    writeFileSync(thirdRequest, '0.7.3')
+    assert.doesNotThrow(() => callback(true))
+    assert(!existsSync(join(requests, third + '.ready')), 'A changed request during persistence is never acknowledged')
+    const pending = join(directory, 'updates', 'installer-pending-0.7.2.flag')
+    const ready = join(directory, 'updates', 'installer-ready-0.7.2.flag')
+    writeFileSync(pending, second)
+    callback(false)
+    assert.equal(readFileSync(pending, 'utf8'), second)
+    assert(!existsSync(ready), 'Do not authorize another attempt at the same version')
+    writeFileSync(pending, third)
+    callback(false)
+    assert.equal(readFileSync(ready, 'utf8'), third)
+    console.log('PASS changed manual and automatic requests fail closed during shutdown')
 
     const rollbackMethod = (file: string, className: string) => {
         const source = ts.createSourceFile(file, readFileSync(resolve(import.meta.dir, file), 'utf8'), ts.ScriptTarget.Latest, true)

@@ -13,10 +13,14 @@ type SidebarUpdatePresentation = {
 
 export function installableUpdateVersion(state: DevScopeUpdateState | null): string | null {
     return state?.externalInstaller?.agentServerUpdate === true ? state.externalInstaller.version
-        : state?.enabled && state.status === 'downloaded' ? state.downloadedVersion || null : null
+        : state?.enabled && !state.installationRecovery && state.status === 'downloaded' ? state.downloadedVersion || null : null
 }
 
 export function sidebarUpdatePresentation(state: DevScopeUpdateState | null, pending: UpdatePendingAction, error: string | null = null): SidebarUpdatePresentation {
+    if (state?.installationRecovery && !state.externalInstaller && pending !== 'install') {
+        const waiting = state.installationRecovery === 'waiting'
+        return { status: waiting ? 'checking' : 'error', label: waiting ? 'Verifying' : 'Recovery', action: 'details', busy: waiting, disabled: false, percent: null }
+    }
     const status: SidebarUpdatePresentation['status'] = pending === 'install' ? 'installing'
         : pending === 'download' ? 'downloading'
         : pending === 'check' ? 'checking'

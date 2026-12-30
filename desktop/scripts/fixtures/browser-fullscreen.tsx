@@ -8,6 +8,7 @@ const noop = () => {}
 const fallback = (_: unknown, key: PropertyKey) => String(key).startsWith('on') ? () => noop : async () => ({ success: false })
 const api = {
     ...fixture.fullscreenTest,
+    browserSite: { current: async () => null, onChanged: () => noop },
     agentControl: new Proxy({}, {get:fallback}),
     browserPopup: new Proxy({}, {get:fallback}),
     prepareNativeOverlay: undefined, setNativeOverlayVisible: undefined,

@@ -313,6 +313,7 @@ function fetchFilters(url: string) {
 
 export class BrowserAdBlockService {
     private browserSession: Session | null = null
+    private initializedSession: Session | null = null
     private readonly networkOnlySessions = new Set<Session>()
     private blocker: ElectronBlocker | null = null
     private blockerPromise: Promise<ElectronBlocker> | null = null
@@ -338,6 +339,15 @@ export class BrowserAdBlockService {
         if (this.browserSession === browserSession) return
         this.browserSession = browserSession
         void this.synchronizeSession().catch(() => undefined)
+    }
+
+    /** Give the full preload a chance to register before the first watch document. Never hold playback on a filter download. */
+    async prepareYouTubeNavigation(browserSession: Session): Promise<void> {
+        if (this.browserSession !== browserSession || this.initializedSession === browserSession) return
+        let timeout: NodeJS.Timeout | undefined
+        try {
+            await Promise.race([this.operationQueue, new Promise<void>(resolve => { timeout = setTimeout(resolve, 1_500) })])
+        } finally { clearTimeout(timeout) }
     }
 
     attachNetworkOnlySession(browserSession: Session): void {
@@ -436,7 +446,9 @@ export class BrowserAdBlockService {
                 if (transition === 'enable-blocking') {
                     browserSession.webRequest.onBeforeRequest(null)
                     blocker.enableBlockingInSession(browserSession)
-                    reloadCurrentYouTubeDocuments(browserSession)
+                    // Cold registration can finish after a video starts. Only a change of an applied setting
+                    // should replace the user's document; a late startup must not restart playback.
+                    if (this.initializedSession === browserSession) reloadCurrentYouTubeDocuments(browserSession)
                 } else if (transition === 'disable-to-passive') {
                     blocker.disableBlockingInSession(browserSession)
                     this.installPassiveDetector(browserSession, blocker)
@@ -445,6 +457,7 @@ export class BrowserAdBlockService {
                     browserSession.webRequest.onBeforeRequest(null)
                     this.installPassiveDetector(browserSession, blocker)
                 }
+                this.initializedSession = browserSession
             }
             for (const temporarySession of this.networkOnlySessions) {
                 this.applyNetworkOnlySessionState(temporarySession, blocker)

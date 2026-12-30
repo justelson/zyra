@@ -54,7 +54,7 @@ app.whenReady().then(async () => {
     const evidence = process.env.ZYRA_SURFACE_EVIDENCE
     if (evidence) await fs.mkdir(evidence, {recursive:true})
     for (const [width,height,screens] of [
-        [610,450,['profiles','create']], [370,350,['profiles','create']],
+        [610,450,['profiles','profile-avatar','profile-avatar-light','profile-edit','create']], [370,350,['profiles','profile-avatar','profile-avatar-light','profile-edit','create']],
         ...[1080,390].map(width => [width,780,['portfolio','cards','menu','empty','layout','interface','arrange','wallpaper','image']])
     ]) {
         win.setContentSize(width,height)

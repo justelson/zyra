@@ -39,10 +39,24 @@ try {
     release(); await installation; await stopped;
     assert.equal(stops, 1); assert.equal(session.latestTurn.state, 'interrupted'); assert.equal(localCancellations, 1, 'local cancellation runs only under the exact prepared lease');
     await assert.rejects(assertRuntimeStartAllowed(server.paths, root), { code: 'AGENT_SERVER_INSTALL_PENDING' });
+    const handoffFile = path.join(server.paths.stateDirectory, 'install-handoff-test.json');
+    const active = JSON.parse(readFileSync(handoffFile, 'utf8'));
+    assert.equal(await inspectInstallRecovery(server.paths, root), null, 'an active PID blocks recovery');
+    // The test server is in-process. Simulate its OS exit only after retirement.
+    const retired = { ...active, pid: 2147483646 };
+    writeFileSync(handoffFile, JSON.stringify(retired));
     const recovery = await inspectInstallRecovery(server.paths, root);
     assert.equal(recovery.targetVersion, '0.8.0');
     assert.equal(await inspectInstallRecovery({ ...server.paths, namespaceId: 'other-namespace' }, root), null);
-    await recoverInstallHandoff(server.paths, root);
+    await assert.rejects(recoverInstallHandoff(server.paths, root, { ...recovery, receiptNonce: 'different-attempt' }), /cannot be verified/);
+    await writeFile(path.join(root, 'src', 'partial.mjs'), '// incomplete swap');
+    assert.equal(await inspectInstallRecovery(server.paths, root), null);
+    await assert.rejects(recoverInstallHandoff(server.paths, root, recovery), /cannot be verified/);
+    await rm(path.join(root, 'src', 'partial.mjs'));
+    writeFileSync(handoffFile, JSON.stringify({ ...retired, receiptNonce: '22222222-2222-2222-2222-222222222222' }));
+    await assert.rejects(recoverInstallHandoff(server.paths, root, recovery), /cannot be verified/);
+    writeFileSync(handoffFile, JSON.stringify(retired));
+    await recoverInstallHandoff(server.paths, root, recovery);
     await assertRuntimeStartAllowed(server.paths, root);
     recordInstallHandoff(server.paths, root, { ...recovery, instanceId: server.instanceId }, '0.8.0', server.runtimeRevision);
     await writeFile(path.join(root, 'package.json'), '{"version":"0.8.0"}');
@@ -56,6 +70,8 @@ try {
     assert.equal(readStoppedInstallHandoff(server.paths, root, () => false).receiptNonce, prior.receiptNonce, 'failed repair restores its previous guard, not mixed-code admission');
     renewStoppedInstallHandoff(server.paths, root, repairInput, () => false);
     if (process.platform === 'win32') {
+        await assert.rejects(assertRuntimeStartAllowed(server.paths, root), { code: 'AGENT_SERVER_INSTALL_PENDING' });
+        writeFileSync(installSuccessFile(server.paths, '0.8.0'), 'bootstrap-complete');
         await assert.rejects(assertRuntimeStartAllowed(server.paths, root), { code: 'AGENT_SERVER_INSTALL_PENDING' });
         const handoff = JSON.parse(readFileSync(path.join(server.paths.stateDirectory, `install-handoff-${server.paths.channel}.json`), 'utf8'));
         writeFileSync(installSuccessFile(server.paths, '0.8.0'), handoff.receiptNonce);

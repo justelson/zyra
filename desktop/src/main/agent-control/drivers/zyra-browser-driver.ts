@@ -1,3 +1,5 @@
+import { assertBrowserAvailable, checkBrowserPrivacy, onSensitiveBrowserChange, pauseSensitiveBrowser } from '../../browser-sensitive-handoff'
+import { browserDisplayUrl, isAuthenticationBrowserUrl } from '../../../shared/browser-url-sanitization'
 import { dispatchPageInput } from '../../browser-input-ownership'
 import { randomUUID } from 'crypto'
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'fs'
@@ -44,6 +46,7 @@ type AxNode = {
 type RevisionElements = { revision: number; refs: Map<string, { backendNodeId: number; role: string }> }
 
 export class ZyraBrowserDriver implements AgentControlDriver {
+    private readonly actionEpoch = new WeakMap<DriverActionContext, number>()
     readonly kind = 'zyra-browser' as const
     private readonly revisions = new Map<string, RevisionElements>()
     private readonly pointerByTarget = new Map<string, { x: number; y: number }>()
@@ -53,25 +56,33 @@ export class ZyraBrowserDriver implements AgentControlDriver {
     private readonly controlPresentations = new Map<number, string>()
     private readonly presentationTasks = new Map<number, Promise<void>>()
     private readonly presentationSubscriptions = new Map<number, () => void>()
-    private readonly artifacts = new Map<string, string>()
+    private readonly artifacts = new Map<string, { file: string; unsubscribe: () => void }>()
     private lastDisconnectReason: string | undefined
 
     constructor(private readonly artifactDirectory: string) {}
 
     async observe(target: RegisteredControlTarget, options: DriverObservationOptions): Promise<ControlObservation> {
         const guest = this.getGuest(target)
+        const epoch = assertBrowserAvailable(guest)
         await this.ensureAttached(guest)
+        await checkBrowserPrivacy(guest, epoch)
         const mode = options.mode || 'both'
         const [response, metrics] = await Promise.all([
-            mode === 'visual'
-                ? Promise.resolve({ nodes: [] as AxNode[] })
-                : this.command(guest, 'Accessibility.getFullAXTree', { depth: 12 }) as Promise<{ nodes?: AxNode[] }>,
+            this.command(guest, 'Accessibility.getFullAXTree') as Promise<{ nodes?: AxNode[] }>,
             this.command(guest, 'Page.getLayoutMetrics') as Promise<{
                 cssVisualViewport?: { clientWidth?: number; clientHeight?: number; scale?: number }
                 cssLayoutViewport?: { clientWidth?: number; clientHeight?: number }
             }>
         ])
-        const nodes = Array.isArray(response.nodes) ? response.nodes : []
+        assertBrowserAvailable(guest, epoch)
+        const inspected = Array.isArray(response.nodes) ? response.nodes : []
+        if (inspected.some(node => /password/i.test(stringAx(node.role?.value)) ||
+            (/textbox|button|combobox|listbox|option|spinbutton/i.test(stringAx(node.role?.value)) &&
+            /pass(word|code|key)|credential|one[\s_-]?time|\botp\b|verification code|authorize|consent|allow access|choose an account/i.test(`${stringAx(node.name?.value)} ${stringAx(node.description?.value)}`)))) {
+            pauseSensitiveBrowser(guest)
+            assertBrowserAvailable(guest, epoch)
+        }
+        const nodes = mode === 'visual' ? [] : inspected
         const viewport = {
             width: Math.max(1, Math.round(Number(metrics.cssVisualViewport?.clientWidth || metrics.cssLayoutViewport?.clientWidth || 1))),
             height: Math.max(1, Math.round(Number(metrics.cssVisualViewport?.clientHeight || metrics.cssLayoutViewport?.clientHeight || 1))),
@@ -111,7 +122,9 @@ export class ZyraBrowserDriver implements AgentControlDriver {
         let screenshotRef: string | undefined
         const redactions: string[] = []
         if (options.includeScreenshot) {
-            const sourceImage = await this.captureRenderedPage(guest)
+            const sourceImage = await this.captureRenderedPage(guest, epoch)
+            await checkBrowserPrivacy(guest, epoch)
+            assertBrowserAvailable(guest, epoch)
             const visualImage = sourceImage.resize({ width: viewport.width, height: viewport.height, quality: 'good' })
             let bytes: Buffer<ArrayBufferLike> = Buffer.alloc(0)
             for (const quality of [65, 50, 35]) {
@@ -125,19 +138,21 @@ export class ZyraBrowserDriver implements AgentControlDriver {
                 screenshotRef = `control-artifact:${randomUUID()}`
                 const filePath = join(this.artifactDirectory, `${screenshotRef.slice('control-artifact:'.length)}.jpg`)
                 writeFileSync(filePath, bytes, { mode: 0o600 })
-                this.artifacts.set(screenshotRef, filePath)
+                const ref = screenshotRef
+                const unsubscribe = onSensitiveBrowserChange(changed => {
+                    if (changed === guest) this.retireScreenshot(ref)
+                })
+                this.artifacts.set(ref, { file: filePath, unsubscribe })
                 while (this.artifacts.size > 20) {
                     const oldest = this.artifacts.keys().next().value
                     if (!oldest) break
-                    const oldFile = this.artifacts.get(oldest)
-                    this.artifacts.delete(oldest)
-                    if (oldFile) { try { unlinkSync(oldFile) } catch {} }
+                    this.retireScreenshot(oldest)
                 }
             }
         }
 
         const rawUrl = guest.getURL()
-        const url = rawUrl === 'about:blank' ? undefined : rawUrl
+        const url = rawUrl === 'about:blank' ? undefined : browserDisplayUrl(rawUrl, false)
         const origin = url ? normalizedOrigin(url) || undefined : undefined
         if (target.target.kind === 'zyra-browser') target.target.origin = origin || null
         return {
@@ -148,7 +163,7 @@ export class ZyraBrowserDriver implements AgentControlDriver {
             capturedAt: new Date().toISOString(),
             targetState: guest.isLoadingMainFrame() ? 'navigating' : 'ready',
             url,
-            title: guest.getTitle().slice(0, 512) || undefined,
+            title: isAuthenticationBrowserUrl(rawUrl) ? undefined : guest.getTitle().slice(0, 512) || undefined,
             origin,
             viewport,
             elements,
@@ -161,7 +176,11 @@ export class ZyraBrowserDriver implements AgentControlDriver {
     async act(target: RegisteredControlTarget, action: ControlAction, context: DriverActionContext): Promise<{ changed: boolean }> {
         const guest = this.getGuest(target)
         const targetId = target.target.targetId
+        const epoch = assertBrowserAvailable(guest)
         await this.ensureAttached(guest)
+        await checkBrowserPrivacy(guest, epoch)
+        assertBrowserAvailable(guest, epoch)
+        this.actionEpoch.set(context, epoch)
         if (context.signal?.aborted) throw new AgentControlError('CONTROL_CANCELLED', 'Browser action was cancelled.')
         switch (action.type) {
             case 'navigate':
@@ -293,8 +312,16 @@ export class ZyraBrowserDriver implements AgentControlDriver {
         }
     }
 
+    private retireScreenshot(ref: string) {
+        const artifact = this.artifacts.get(ref)
+        if (!artifact) return
+        this.artifacts.delete(ref)
+        artifact.unsubscribe()
+        try { unlinkSync(artifact.file) } catch { /* Already retired or temporarily locked. */ }
+    }
+
     readScreenshot(screenshotRef: string) {
-        const file = this.artifacts.get(screenshotRef)
+        const file = this.artifacts.get(screenshotRef)?.file
         if (!file) return undefined
         try {
             const bytes = readFileSync(file)
@@ -342,8 +369,7 @@ export class ZyraBrowserDriver implements AgentControlDriver {
         this.attached.clear()
         this.attachedGuests.clear()
         this.controlPresentations.clear()
-        for (const file of this.artifacts.values()) { try { unlinkSync(file) } catch {} }
-        this.artifacts.clear()
+        for (const ref of this.artifacts.keys()) this.retireScreenshot(ref)
         this.pointerByTarget.clear()
         this.inputFocusByTarget.clear()
         for (const targetId of this.revisions.keys()) this.revisions.delete(targetId)
@@ -399,7 +425,7 @@ export class ZyraBrowserDriver implements AgentControlDriver {
             this.controlPresentations.delete(guest.id)
             this.presentationSubscriptions.get(guest.id)?.()
             this.presentationSubscriptions.delete(guest.id)
-            throw new AgentControlError('CONTROL_DRIVER_UNAVAILABLE', `Browser control could not attach: ${error instanceof Error ? error.message : String(error)}`, { retryable: true })
+            throw new AgentControlError('CONTROL_DRIVER_UNAVAILABLE', 'Browser control could not attach.', { retryable: true })
         }
     }
 
@@ -441,18 +467,20 @@ export class ZyraBrowserDriver implements AgentControlDriver {
             guest.debugger.sendCommand(method, params),
             timeoutMs,
             `Browser command ${method} timed out.`
-        )
+        ).catch(() => { throw new AgentControlError('CONTROL_DRIVER_UNAVAILABLE', 'Browser command failed.') })
     }
 
-    private async captureRenderedPage(guest: WebContents): Promise<NativeImage> {
+    private async captureRenderedPage(guest: WebContents, epoch: number): Promise<NativeImage> {
         const viewport = getManagedBrowserControlViewport(guest)
         if (viewport && !viewport.visible) {
             // CDP can return the occluded parent's blank surface. Electron's
             // owned-page capture wakes this widget without revealing its view.
+            assertBrowserAvailable(guest, epoch)
             await withTimeout(guest.capturePage(undefined, { stayHidden: false, stayAwake: true }), 4_000, 'Hidden Browser wake timed out.')
             // The wake can return the preceding surface. Two animation frames
             // let the pending DOM/canvas paint commit before the owned readback.
             await withTimeout(guest.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))'), 4_000, 'Hidden Browser paint timed out.')
+            assertBrowserAvailable(guest, epoch)
             const image = await withTimeout(guest.capturePage(undefined, { stayHidden: false, stayAwake: true }), 4_000, 'Hidden Browser capturePage timed out.')
             if (!image.isEmpty()) return image
             throw new AgentControlError('CONTROL_TIMEOUT', 'The hidden Browser page did not produce a painted frame.', { retryable: true })
@@ -460,6 +488,7 @@ export class ZyraBrowserDriver implements AgentControlDriver {
         const errors: string[] = []
         for (const fromSurface of [true, false]) {
             try {
+                assertBrowserAvailable(guest, epoch)
                 const screenshot = await this.command(guest, 'Page.captureScreenshot', {
                     format: 'jpeg', quality: 70, fromSurface, captureBeyondViewport: false
                 }, 4_000) as { data?: string }
@@ -468,18 +497,19 @@ export class ZyraBrowserDriver implements AgentControlDriver {
                 if (!image.isEmpty()) return image
                 errors.push(`CDP fromSurface=${fromSurface} returned an empty frame`)
             } catch (error) {
-                errors.push(error instanceof Error ? error.message : String(error))
+                errors.push('Browser capture failed.')
             }
         }
 
         try {
             guest.invalidate()
             await delay(50)
+            assertBrowserAvailable(guest, epoch)
             const image = await withTimeout(guest.capturePage(), 4_000, 'Browser capturePage timed out.')
             if (!image.isEmpty()) return image
             errors.push('Electron capturePage returned an empty frame')
         } catch (error) {
-            errors.push(error instanceof Error ? error.message : String(error))
+            errors.push('Browser capture failed.')
         }
 
         throw new AgentControlError(
@@ -576,7 +606,11 @@ export class ZyraBrowserDriver implements AgentControlDriver {
         context: DriverActionContext,
         cleanup = false
     ): Promise<unknown> {
-        const operation = () => {
+        const operation = async () => {
+            const epoch = this.actionEpoch.get(context)
+            assertBrowserAvailable(guest, epoch)
+            if (params.type !== 'mouseMoved') await checkBrowserPrivacy(guest, epoch)
+            assertBrowserAvailable(guest, epoch)
             if (!cleanup && context.signal?.aborted) throw new AgentControlError('CONTROL_CANCELLED', 'Browser action was cancelled.')
             return dispatchPageInput(guest, () => this.command(guest, method, params))
         }

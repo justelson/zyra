@@ -53,6 +53,7 @@ import {
     type DevScopeBrowserOpenTabRequest
 } from '../shared/contracts/devscope-api'
 import { BrowserPopupManager } from './browser-popup-manager'
+import { getBrowserAdBlockService } from './browser-adblock-service'
 import { BrowserViewManager } from './browser-view-manager'
 import { AccessoryWindowManager } from './accessory-window-manager'
 import { BrowserProfileStore } from './browser-profile-store'
@@ -561,6 +562,7 @@ const browserViewManager = new BrowserViewManager({
         return accessoryWindowId ? `accessory:${accessoryWindowId}` : null
     },
     canUseBrowser: () => setupServices.onboarding.isAccessAllowed(),
+    prepareYouTubeNavigation: session => getBrowserAdBlockService()?.prepareYouTubeNavigation(session),
     captureAnalytics: (properties) => setupServices.analytics.capture({ event: 'zyra_v1_browser', properties })
 })
 accessoryWindowManager.setBrowserViews(browserViewManager)

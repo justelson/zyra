@@ -15,6 +15,7 @@ import {
     Square,
     X
 } from 'lucide-react'
+import { BrowserSiteControls } from '../../components/BrowserSiteControls'
 import type { BrowserPopupCommand, BrowserPopupState } from '@shared/browser-popup'
 import { resolveBrowserShortcut, type BrowserShortcutPlatform } from '@shared/browser-shortcuts'
 import { cn } from '@/lib/utils'
@@ -158,6 +159,7 @@ export function AssistantBrowserPopupWindow() {
                 <button type="button" onClick={() => command({ type: 'forward' })} disabled={!state.canGoForward} className={toolbarButtonClass} title={`Forward${shortcut('browser.forward') ? ` (${shortcut('browser.forward')})` : ''}`} aria-label="Forward"><ArrowRight size={14} /></button>
                 <button type="button" onClick={() => command({ type: state.loading ? 'stop' : 'reload' })} className={toolbarButtonClass} title={state.loading ? 'Stop' : `Reload${shortcut('browser.reload') ? ` (${shortcut('browser.reload')})` : ''}`} aria-label={state.loading ? 'Stop' : 'Reload'}>{state.loading ? <X size={13} /> : <RefreshCw size={13} />}</button>
 
+                {window.devscope.browserSite && <BrowserSiteControls tabId="popup" />}
                 <div className={cn(
                     'flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-[13px] border px-2 transition-colors',
                     addressError

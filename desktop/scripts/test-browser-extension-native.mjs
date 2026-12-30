@@ -10,6 +10,8 @@ const desktop = resolve(dirname(fileURLToPath(import.meta.url)), '..'), director
 try {
     const main = join(directory, 'main.cjs');
     await build({ entryPoints: [join(desktop, 'scripts/fixtures/browser-extension-native.ts')], outfile: main, bundle: true, platform: 'node', format: 'cjs', external: ['electron'], plugins: [{ name: 'isolated-browser-session', setup(b) { b.onResolve({ filter: /browser-preview-handlers$/ }, () => ({ path: 'browser-session', namespace: 'fixture' })); b.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ contents: 'export function getGlobalBrowserSession(){throw Error("Fixture must inject its private persistent session")}', loader: 'js' })); } }] });
+    await build({entryPoints: [join(desktop, 'scripts/fixtures/browser-extension-review.tsx')], outfile: join(directory, 'review.js'), bundle: true, platform: 'browser', jsx: 'automatic', define: { 'import.meta.hot': 'undefined' }, alias: { '@': join(desktop, 'src/renderer/src'), '@shared': join(desktop, 'src/shared') }})
+    await build({ entryPoints: [join(desktop, 'scripts/fixtures/browser-extension-review-preload.ts')], outfile: join(directory, 'preload.cjs'), bundle: true, platform: 'node', external: ['electron'] })
     for (const restart of ['0', '1']) {
         const env = { ...process.env, ZYRA_EXTENSION_TEST_PROFILE: join(directory, 'profile'), ZYRA_EXTENSION_TEST_RESTART: restart };
         delete env.ELECTRON_RUN_AS_NODE;

@@ -41,13 +41,15 @@ let stopFails = false
     preferences: { onChanged: () => () => {}, get: async () => ({ success: true, snapshot: { revision: 0, settings: { assistantMemoryEnabled: false }, desktopLegacyMigrationComplete: true } }) },
     secrets: { migrateLegacyHostedAiKeys: async () => ({ success: true, status: { groqConfigured: false, geminiConfigured: false, legacyMigrationComplete: true } }) }
 }
+let headerMode: 'minimal' | 'detailed' = 'detailed'
+let headerTitle = ''
 function Header() {
     const target = sessions[0]
     const pins = usePinnedSessionIds()
     const [overrides] = useAssistantSettlementOverrides()
     const state = resolveChatMenuSettlement(target, overrides, pins.has(target.id), target.activeThreadId!)
     return <div className="h-9" data-menu-header><AssistantConversationHeader
-        rightPanelOpen={false} rightPanelMode="none" selectedSessionTitle={target.title} canonicalThreadId="selected-canonical"
+        displayMode={headerMode} rightPanelOpen={false} rightPanelMode="none" selectedSessionTitle={headerTitle || target.title} canonicalThreadId="selected-canonical"
         activeThreadIsSubagent={false} activeThreadLabel={null} latestProjectLabel="Chat" selectedProjectTooltip="" selectedProjectPath={null}
         projectDirectoryLocked={false} pinned={pins.has(target.id)} settled={state.settled} settlementDisabled={state.priority}
         actionsDisabled={recoveryCommandsPending} onShowToast={message => stopToasts.push(message)}
@@ -107,7 +109,10 @@ async function move(x: number, y: number) {
     check(request.done, 'Electron delivered pointer movement'); await sleep()
 }
 async function clickMenu(label: string) {
-    const rect = button(label).getBoundingClientRect()
+    await clickTarget(button(label))
+}
+async function clickTarget(target: Element) {
+    const rect = target.getBoundingClientRect()
     for (const type of ['mouseDown', 'mouseUp']) {
         const request = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, type, done: false }
         ;(window as any).sidebarPointerRequest = request
@@ -134,14 +139,44 @@ async function sidebar(id = 'other') {
     row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: rect.left + 45, clientY: rect.top + rect.height / 2 }))
     await sleep(100)
 }
+const titleButton = () => document.querySelector<HTMLButtonElement>('[data-menu-header] button[aria-haspopup="menu"]')!
 async function header() {
-    document.querySelector<HTMLButtonElement>('[data-menu-header] [aria-label="Chat actions"]')!.click(); await sleep(100)
+    const trigger = titleButton()
+    check(trigger.textContent === (headerTitle || sessions[0].title), 'The chat title itself opens chat actions')
+    trigger.click(); await sleep(100)
+}
+async function checkTitleTrigger() {
+    await move(innerWidth - 30, innerHeight - 30)
+    const host = document.querySelector<HTMLElement>('[data-menu-header]')!
+    for (const mode of ['minimal', 'detailed'] as const) {
+        headerMode = mode
+        headerTitle = 'Review browser permissions and profile settings on a narrow screen'
+        host.style.width = '255px'
+        renderMenus(); await sleep(100)
+        const trigger = titleButton()
+        check(trigger.textContent === headerTitle, 'The chat title itself opens chat actions')
+        const chevron = trigger.querySelector('svg.lucide-chevron-down')!
+        check(chevron?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }), 'Down chevron is visible before hover')
+        check(chevron.getBoundingClientRect().right <= host.getBoundingClientRect().right, 'The title truncates before the chevron')
+        await clickTarget(trigger.querySelector('span')!)
+        check(trigger.getAttribute('aria-expanded') === 'true' && button('Rename chat'), 'Clicking the title text opens the menu')
+        const menu = button('Rename chat').closest('[role="menu"]')!.getBoundingClientRect()
+        check(Math.abs(menu.left - trigger.getBoundingClientRect().left) < 1, 'Menu aligns to the start of the title')
+        await clickTarget(chevron)
+        check(trigger.getAttribute('aria-expanded') === 'false', 'Chevron toggles the same menu')
+    }
+    host.style.width = ''
+    headerTitle = ''
+    renderMenus(); await sleep(100)
 }
 ;(window as any).chatMenuReview = async (surface: string) => {
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     await sleep(100)
-    if (surface === 'header') await header()
-    else { await sidebar(); await hover('Thread') }
+    if (surface === 'header') {
+        headerTitle = 'Review browser permissions'
+        renderMenus(); await sleep(100)
+        await header()
+    } else { await sidebar(); await hover('Thread') }
     await sleep(250)
 }
 async function run() {
@@ -171,6 +206,7 @@ async function run() {
     const threadActions = createSessionActionMenuItems({ session: unattached, onOpenRename: noop, onArchiveSession: noop, onDeleteRequest: noop, onCopyThreadId: noop }).find(item => item.id === 'thread-actions')
     check(threadActions?.choices?.find(item => item.id === 'copy-thread-id')?.disabled, 'An unattached sidebar chat cannot copy its local thread ID')
     await sleep(150)
+    await checkTitleTrigger()
     await header()
     for (const label of ['Settle chat', 'Pin chat', 'Rename chat', 'Regenerate chat title', 'Thread', 'Project', 'Archive chat', 'Delete chat']) check(button(label), `Header contains ${label}`)
     check(button('Thread').getBoundingClientRect().height <= 29, 'header menu rows are compact')

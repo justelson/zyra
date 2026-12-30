@@ -1761,7 +1761,7 @@ export class ZyraRuntime extends EventEmitter {
     private preparedInstallConnection: DesktopAgentServerConnection | null = null
 
     async inspectInstallRecovery() { return this.getAgentServerConnection(resolveZyraRoot()).inspectInstallRecovery() }
-    async recoverInstallHandoff() { return this.getAgentServerConnection(resolveZyraRoot()).recoverInstallHandoff() }
+    async recoverInstallHandoff(expected: import('../../../../src/agent-server/install-guard.mjs').InstallRecoveryProof) { return this.getAgentServerConnection(resolveZyraRoot()).recoverInstallHandoff(expected) }
 
     async prepareRuntimeInstallation(input: import('../../shared/agent-update').RuntimeInstallInput, onPrepared?: () => Promise<void>): Promise<void> {
         this.assertPrivateVoiceAdmission()

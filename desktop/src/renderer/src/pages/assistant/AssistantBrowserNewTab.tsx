@@ -69,6 +69,8 @@ export function AssistantBrowserNewTab({
     onNavigate,
     onOpenInNewTab,
     onOpenHistory,
+    searchDraft,
+    tabKey,
     searchSuggestionsEnabled = true,
     getSearchSuggestions
 }: {
@@ -80,11 +82,15 @@ export function AssistantBrowserNewTab({
     onNavigate: (url: string) => void
     onOpenInNewTab: (url: string) => void
     onOpenHistory: () => void
+    searchDraft?: { value: string; change: (value: string) => void }
+    tabKey?: string
     searchSuggestionsEnabled?: boolean
     getSearchSuggestions: (query: string) => Promise<string[]>
 }) {
     const [now, setNow] = useState(() => new Date())
-    const [query, setQuery] = useState('')
+    const [localQuery, setLocalQuery] = useState('')
+    const query = searchDraft?.value ?? localQuery
+    const setQuery = searchDraft?.change ?? setLocalQuery
     const [focused, setFocused] = useState(false)
     const [suggestionValues, setSuggestionValues] = useState<string[]>([])
     const [suggestionsLoading, setSuggestionsLoading] = useState(false)
@@ -95,6 +101,11 @@ export function AssistantBrowserNewTab({
     const backgroundImageRef = useRef<HTMLImageElement>(null)
     const surfaceRef = useRef<HTMLDivElement>(null)
     const background = useAssistantBrowserNewTabBackground()
+    useEffect(() => {
+        setFocused(false)
+        setSuggestionValues([])
+        setActiveSuggestionIndex(-1)
+    }, [tabKey])
     const normalizedQuery = query.trim()
     const suggestions = searchSuggestionsEnabled && normalizedQuery.length >= 2 ? suggestionValues : []
     const suggestionsOpen = searchSuggestionsEnabled && focused && normalizedQuery.length >= 2
@@ -162,6 +173,7 @@ export function AssistantBrowserNewTab({
         setSuggestionValues([])
         setSuggestionsLoading(false)
         setActiveSuggestionIndex(-1)
+        setQuery('')
         onNavigate(normalized)
     }
 
@@ -215,7 +227,7 @@ export function AssistantBrowserNewTab({
                         <div className="relative">
                             <label className="flex items-center" style={{ height: 44 }}>
                                 <Search size={15} className="shrink-0 text-sparkle-text-muted" style={{ marginLeft: 14 }} />
-                                <input value={query} onChange={(event) => {
+                                <input key={tabKey} autoComplete="off" value={query} onChange={(event) => {
                                     setQuery(event.target.value)
                                     setActiveSuggestionIndex(-1)
                                 }} onFocus={() => setFocused(true)} onBlur={() => window.setTimeout(() => setFocused(false), 0)} onKeyDown={(event) => {
@@ -226,6 +238,7 @@ export function AssistantBrowserNewTab({
                                         event.preventDefault()
                                         setActiveSuggestionIndex((current) => current <= 0 ? suggestions.length - 1 : current - 1)
                                     } else if (event.key === 'Escape') {
+                                        setQuery('')
                                         event.currentTarget.blur()
                                         setFocused(false)
                                         setSuggestionValues([])

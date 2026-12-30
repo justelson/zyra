@@ -5,6 +5,7 @@ import type { DevScopeBrowserBackgroundCategory, DevScopeBrowserHistoryRecordInp
 import type { ExternalBrowserHistoryImportInput } from '../../../shared/external-browser-history-contracts'
 import { fetchBrowserLinkPreview } from './browser-link-preview'
 import { BrowserProfileData } from '../../browser-profile-data'
+import { browserSiteAccess, type SitePresentation } from '../../browser-site-access'
 import { namedBrowserId } from '../../browser-profile-store'
 import { ownerBrowserScope } from '../../browser-profile-scope'
 import { fetchGoogleBrowserSearchSuggestions } from '../../browser-new-tab-service'
@@ -86,8 +87,9 @@ export function isZyraBrowserPartition(partition: string): boolean {
     return partition === ZYRA_BROWSER_GLOBAL_PARTITION
 }
 
-export function registerBrowserPermissionTarget(webContents: Electron.WebContents, ownerWebContents: Electron.WebContents | null = webContents.hostWebContents): void {
+export function registerBrowserPermissionTarget(webContents: Electron.WebContents, ownerWebContents: Electron.WebContents | null = webContents.hostWebContents, presentation?: SitePresentation): void {
     authorizedBrowserPermissionTargets.add(webContents.id)
+    if (ownerWebContents && presentation) browserSiteAccess.register(webContents, ownerWebContents, presentation)
     getBrowserDownloadService().registerTarget(webContents, ownerWebContents)
     webContents.once('destroyed', () => authorizedBrowserPermissionTargets.delete(webContents.id))
 }
@@ -170,6 +172,7 @@ export function createIncognitoBrowserSession(): Session {
 
 export async function disposeIncognitoBrowserSession(browserSession: Session): Promise<void> {
     if (!activeIncognitoSessions.delete(browserSession)) return
+    browserSiteAccess.dispose(browserSession)
     getBrowserAdBlockService()?.detachNetworkOnlySession(browserSession)
     const partition = incognitoPartitionBySession.get(browserSession)
     if (partition) configuredPartitions.delete(partition)
@@ -183,6 +186,7 @@ export async function disposeIncognitoBrowserSession(browserSession: Session): P
 export function transferBrowserPermissionTargetOwner(webContents: Electron.WebContents, ownerWebContents: Electron.WebContents): void {
     if (!isAuthorizedBrowserPermissionTarget(webContents) || ownerWebContents.isDestroyed()) return
     getBrowserDownloadService().transferTargetOwner(webContents, ownerWebContents)
+    browserSiteAccess.transfer(webContents, ownerWebContents)
 }
 
 export async function flushGlobalBrowserProfileStorage(): Promise<void> {
@@ -244,8 +248,10 @@ function configureBrowserSession(browserSession: Session, partition: string): vo
     const userAgent = browserSession.getUserAgent().replace(/Electron\/[\d.]+\s*/g, '')
     const analyticsAllowed = browserSession.isPersistent()
     browserSession.setUserAgent(userAgent)
+    browserSiteAccess.attach(browserSession)
     browserSession.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
-        if (!isAuthorizedBrowserPermissionTarget(webContents) || !AUTOMATIC_BROWSER_PERMISSIONS.has(permission)) return false
+        if (!isAuthorizedBrowserPermissionTarget(webContents) || webContents.session !== browserSession) return false
+        if (!AUTOMATIC_BROWSER_PERMISSIONS.has(permission)) return browserSiteAccess.check(browserSession, webContents, permission, requestingOrigin, details)
         const requestingUrl = details.requestingUrl || requestingOrigin
         if (permission === 'mediaKeySystem') return isSecureBrowserPermissionUrl(requestingUrl, true)
         if (permission === 'clipboard-sanitized-write') {
@@ -254,10 +260,16 @@ function configureBrowserSession(browserSession: Session, partition: string): vo
         return webContents.isFocused() && isSecureBrowserPermissionUrl(requestingUrl, false)
     })
     browserSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
-        if (!isAuthorizedBrowserPermissionTarget(webContents) || !AUTOMATIC_BROWSER_PERMISSIONS.has(permission)) {
+        if (!isAuthorizedBrowserPermissionTarget(webContents) || webContents.session !== browserSession) {
             callback(false)
             if (analyticsAllowed) captureBrowserPermissionAnalytics?.('denied')
             return
+        }
+        if (!AUTOMATIC_BROWSER_PERMISSIONS.has(permission)) {
+            return browserSiteAccess.request(browserSession, webContents, permission, details, allowed => {
+                callback(allowed)
+                if (analyticsAllowed) captureBrowserPermissionAnalytics?.(allowed ? 'allowed' : 'denied')
+            })
         }
         const requestingUrl = details.requestingUrl || webContents.getURL()
         const allowed = permission === 'mediaKeySystem'
@@ -599,6 +611,7 @@ export async function handleClearBrowserPreviewData(_event: IpcMainInvokeEvent) 
         const historyStore = profiles.get(persistentProfile(_event)).history
         historyStore.suppressRecordingFor(30_000)
         const browserSession = profileSession(_event)
+        browserSiteAccess.clear(browserSession)
         await browserSession.clearStorageData()
         await browserSession.clearCache()
         await browserSession.clearAuthCache()

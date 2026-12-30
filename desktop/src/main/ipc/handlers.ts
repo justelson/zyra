@@ -13,6 +13,8 @@ import log from 'electron-log'
 import { BROWSER_DOWNLOADS_ACTION_CHANNEL, BROWSER_DOWNLOADS_FOLDER_ACTION_CHANNEL, BROWSER_DOWNLOADS_FOLDER_LIST_CHANNEL, BROWSER_DOWNLOADS_LIST_CHANNEL, BROWSER_DOWNLOADS_PREVIEW_CHANNEL } from '../../shared/browser-downloads'
 import { BROWSER_PAGE_ICON_CHANNEL } from '../../shared/browser-favicon'
 import { BROWSER_EXTENSIONS_IPC } from '../../shared/browser-extensions'
+import { BROWSER_SITE_IPC } from '../../shared/browser-site-access'
+import { browserSiteAccess } from '../browser-site-access'
 import { getTerminalCommandStatus, installTerminalCommand, removeTerminalCommand } from '../terminal-command-service'
 import {
     handleGetFileSystemRoots,
@@ -193,6 +195,7 @@ import {
     handleCheckBrowserThreatNavigation,
     handleClearBrowserHistory,
     handleClearBrowserPreviewData,
+    profileSession,
     handleGetBrowserAdBlockStatus,
     handleGetBrowserDownloadPreviewTarget,
     handleGetBrowserPageIcon,
@@ -353,7 +356,7 @@ const ipcMain = createOnboardingGatedIpcMain(trustedIpcMain, {
     blockedResult: onboardingRequiredError
 })
 
-export function registerIpcHandlers(mainWindow: BrowserWindow, setupServices: DesktopSetupServices, getMainWindow: () => BrowserWindow | null = () => mainWindow, browserViews?: Pick<BrowserViewManager, 'executeHiddenControlRequest'>): void {
+export function registerIpcHandlers(mainWindow: BrowserWindow, setupServices: DesktopSetupServices, getMainWindow: () => BrowserWindow | null = () => mainWindow, browserViews?: Pick<BrowserViewManager, 'executeHiddenControlRequest' | 'canOpenExtensionPopup'>): void {
     log.info('Registering IPC handlers...')
     const mobileAccess = new MobileAccessManager(app.getPath('userData'), getAssistantService, async () => {
         const value = (await setupServices.preferences.get({ surface: 'desktop' })).settings.projectIconOverrides
@@ -594,15 +597,32 @@ export function registerIpcHandlers(mainWindow: BrowserWindow, setupServices: De
     ipcMain.handle('devscope:previewTerminal:clear', handleClearPreviewTerminal)
     ipcMain.handle('devscope:previewTerminal:close', handleClosePreviewTerminal)
     ipcMain.handle('devscope:browserPreview:getConfig', handleGetBrowserPreviewConfig)
-    ipcMain.handle(BROWSER_EXTENSIONS_IPC.list, handleListBrowserExtensions)
-    ipcMain.handle(BROWSER_EXTENSIONS_IPC.install, handleInstallBrowserExtension)
-    ipcMain.handle(BROWSER_EXTENSIONS_IPC.inspectWebStore, handleInspectBrowserExtensionFromWebStore)
+    ipcMain.handle(BROWSER_SITE_IPC.current, (event, tabId) => browserSiteAccess.current(event.sender, tabId))
+    ipcMain.handle(BROWSER_SITE_IPC.respond, (event, reply) => browserSiteAccess.respond(event.sender, reply))
+    ipcMain.handle(BROWSER_SITE_IPC.reset, (event, tabId, rule) => browserSiteAccess.reset(event.sender, tabId, rule))
+    ipcMain.handle(BROWSER_SITE_IPC.handoff, (event, tabId, epoch, pause) => browserSiteAccess.handoff(event.sender, tabId, epoch, pause))
+    ipcMain.handle(BROWSER_SITE_IPC.settings, (event, reset) => {
+        if (event.sender !== getMainWindow()?.webContents) return []
+        return browserSiteAccess.settings(profileSession(event), reset)
+    })
+    // Only Settings in the main shell manages Local installations. Browser listings have their own tab-bound path.
+    const extensionSettings = <Args extends unknown[], Result>(handle: (event: Electron.IpcMainInvokeEvent, ...args: Args) => Result) =>
+        (event: Electron.IpcMainInvokeEvent, ...args: Args) => event.sender === getMainWindow()?.webContents
+            ? handle(event, ...args) : { success: false, error: 'Open Extensions in Zyra Settings.' }
+    const localPopupOwner = (event: Electron.IpcMainInvokeEvent) => {
+        const owner = BrowserWindow.fromWebContents(event.sender)
+        return !!owner && owner.webContents === event.sender && !!browserViews?.canOpenExtensionPopup(owner)
+    }
+    ipcMain.handle(BROWSER_EXTENSIONS_IPC.list, event => event.sender === getMainWindow()?.webContents || localPopupOwner(event)
+        ? handleListBrowserExtensions(event) : { success: false, error: 'Extensions are available only in the Local profile.' })
+    ipcMain.handle(BROWSER_EXTENSIONS_IPC.install, extensionSettings(handleInstallBrowserExtension))
+    ipcMain.handle(BROWSER_EXTENSIONS_IPC.inspectWebStore, extensionSettings(handleInspectBrowserExtensionFromWebStore))
     ipcMain.handle(BROWSER_EXTENSIONS_IPC.approveWebStore, handleApproveBrowserExtensionFromWebStore)
     ipcMain.handle(BROWSER_EXTENSIONS_IPC.discardWebStore, handleDiscardBrowserExtensionFromWebStore)
-    ipcMain.handle(BROWSER_EXTENSIONS_IPC.setEnabled, handleSetBrowserExtensionEnabled)
-    ipcMain.handle(BROWSER_EXTENSIONS_IPC.remove, handleRemoveBrowserExtension)
-    ipcMain.handle(BROWSER_EXTENSIONS_IPC.openPopup, handleOpenBrowserExtensionPopup)
-    ipcMain.handle(BROWSER_EXTENSIONS_IPC.reload, handleReloadBrowserExtension)
+    ipcMain.handle(BROWSER_EXTENSIONS_IPC.setEnabled, extensionSettings(handleSetBrowserExtensionEnabled))
+    ipcMain.handle(BROWSER_EXTENSIONS_IPC.remove, extensionSettings(handleRemoveBrowserExtension))
+    ipcMain.handle(BROWSER_EXTENSIONS_IPC.openPopup, (event, id) => handleOpenBrowserExtensionPopup(event, id, () => localPopupOwner(event)))
+    ipcMain.handle(BROWSER_EXTENSIONS_IPC.reload, extensionSettings(handleReloadBrowserExtension))
     void getBrowserExtensionManager().loadEnabled().catch(error => log.warn('[BrowserExtensions] Startup load failed', error))
     ipcMain.handle('devscope:browserPreview:checkThreatNavigation', handleCheckBrowserThreatNavigation)
     ipcMain.handle('devscope:browserPreview:proceedThreatWarning', handleProceedBrowserThreatWarning)

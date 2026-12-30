@@ -1,3 +1,5 @@
+import type { WebContents } from 'electron'
+import { assertBrowserAvailable, onSensitiveBrowserChange, sensitiveBrowserState } from '../browser-sensitive-handoff'
 import { pointerPathIntersectsBounds } from './pointer-path-geometry'
 import { backgroundBrowserOperation, isRootOnlyWindowsOperation, isWindowsControlOperation } from './background-browser-policy'
 import { resolveWindowsControlBounds } from './windows-control-geometry'
@@ -45,7 +47,8 @@ import { AgentControlError, toAgentControlError } from './control-errors'
 import { GrantStore } from './grant-store'
 import { ObservationStore } from './observation-store'
 import { TargetInteractionArbiter } from './interaction-arbiter'
-import { redactObservation } from './redaction'
+import { redactControlUrl, redactObservation } from './redaction'
+import { isAuthenticationBrowserUrl } from '../../shared/browser-url-sanitization'
 import { TargetRegistry } from './target-registry'
 import type { AgentControlDriver } from './drivers/driver'
 import type { AssistantRuntimeMode } from '../../shared/assistant/contracts/runtime'
@@ -127,6 +130,45 @@ export class AgentControlBroker extends EventEmitter {
     }>()
     private readonly grantExpiryTimer: NodeJS.Timeout
 
+    private readonly unsubscribePrivacy = onSensitiveBrowserChange((guest, state) => {
+        for (const entry of this.targets.list()) {
+            const target = entry.target
+            if (target.kind !== 'zyra-browser' || entry.trustedIdentity !== guest) continue
+            const { targetId } = target
+            target.origin = state.origin
+            target.url = state.origin
+            target.title = null
+            // A renderer may still be holding or publishing the previous document's title and URL.
+            for (const [id, snapshot] of this.workspacesByOwner) {
+                if (snapshot.threadId !== target.ownerThreadId) continue
+                const tabs = snapshot.browser.tabs.map(tab => tab.tabId === target.tabId
+                    ? { ...tab, title: null, url: state.origin, origin: state.origin } : tab)
+                const next = { ...snapshot, browser: { ...snapshot.browser, tabs } }
+                this.workspacesByOwner.set(id, next)
+                if (this.workspace === snapshot) this.workspace = next
+            }
+            this.observations.invalidate(targetId)
+            for (const [id, intent] of this.userAuthorizedBrowserIntents) {
+                if (intent.targetId === targetId) this.userAuthorizedBrowserIntents.delete(id)
+            }
+            for (const grant of this.grants.list()) {
+                if (grant.targetId === targetId && grant.state === 'active') this.revokeGrant(grant.grantId)
+            }
+            for (const pending of this.grants.listPending()) {
+                if (pending.targetId === targetId) this.rejectPendingGrant(pending.requestId)
+            }
+            this.changed()
+        }
+    })
+
+    private assertGrantAvailable(target: ControlTarget) {
+        if (target.kind !== 'zyra-browser') return
+        const guest = this.targets.get(target.targetId).trustedIdentity as WebContents
+        if (assertBrowserAvailable(guest) && (!target.origin || target.origin !== sensitiveBrowserState(guest).origin)) {
+            throw new AgentControlError('CONTROL_SCOPE_DENIED', 'A current Browser origin is required after handback.')
+        }
+    }
+
     constructor(
         private readonly options: {
             userDataPath?: string
@@ -204,9 +246,11 @@ export class AgentControlBroker extends EventEmitter {
             let target: Extract<ControlTarget, { kind: 'zyra-browser' }> | null = null
             if (candidate && (!raw.targetId || raw.targetId === candidate.targetId)) target = candidate
             const rendererUrl = typeof raw.url === 'string' && /^https?:\/\//.test(raw.url)
-                ? raw.url.slice(0, CONTROL_BOUNDS.maxUrlLength)
+                ? redactControlUrl(raw.url)?.slice(0, CONTROL_BOUNDS.maxUrlLength) || null
                 : null
-            const url = target?.url || rendererUrl
+            const privacy = candidate && sensitiveBrowserState(this.targets.get(candidate.targetId).trustedIdentity as WebContents)
+            const url = privacy?.paused ? privacy.origin : target?.url || rendererUrl
+            const hideTitle = privacy?.paused || (raw.url && isAuthenticationBrowserUrl(raw.url)) || (url && isAuthenticationBrowserUrl(url))
             const status = ['idle', 'loading', 'ready', 'error'].includes(raw.status) ? raw.status : 'idle'
             const viewportInput = raw.viewportRect && typeof raw.viewportRect === 'object' ? raw.viewportRect : null
             const viewportNumbers = viewportInput
@@ -228,7 +272,7 @@ export class AgentControlBroker extends EventEmitter {
                 targetId: target?.targetId || null,
                 trusted: Boolean(target),
                 url,
-                title: target?.title || (typeof raw.title === 'string' ? raw.title.slice(0, 512) || null : null),
+                title: hideTitle ? null : target ? target.title ?? null : (typeof raw.title === 'string' ? raw.title.slice(0, 512) || null : null),
                 origin: target?.origin || null,
                 status: status as ControlWorkspaceSnapshot['browser']['tabs'][number]['status'],
                 position: null,
@@ -308,7 +352,7 @@ export class AgentControlBroker extends EventEmitter {
             registered.target.origin = origin
         }
         if (registered.target.kind === 'zyra-browser') {
-            registered.target.url = /^https?:\/\//.test(url) ? url.slice(0, CONTROL_BOUNDS.maxUrlLength) : null
+            registered.target.url = sensitiveBrowserState(registered.trustedIdentity as WebContents).paused ? origin : /^https?:\/\//.test(url) ? redactControlUrl(url)?.slice(0, CONTROL_BOUNDS.maxUrlLength) || null : null
         }
         this.observations.invalidate(targetId)
         registered.driver.releaseInputFocus?.(registered)
@@ -357,7 +401,8 @@ export class AgentControlBroker extends EventEmitter {
     handleTargetTitle(targetId: string, title: string): void {
         const registered = this.targets.get(targetId)
         if (registered.target.kind !== 'zyra-browser') return
-        registered.target.title = String(title || '').slice(0, 512) || null
+        registered.target.title = sensitiveBrowserState(registered.trustedIdentity as WebContents).paused || isAuthenticationBrowserUrl(registered.target.url || '')
+            ? null : String(title || '').slice(0, 512) || null
         this.changed()
     }
 
@@ -448,6 +493,7 @@ export class AgentControlBroker extends EventEmitter {
             'keyboard.type', 'keyboard.key', 'scroll', 'form.select',
             ...(origin ? ['navigate' as const, 'tab.manage' as const] : [])
         ]
+        this.assertGrantAvailable(target)
         const grant = this.grants.issue({
             principal,
             targetId: target.targetId,
@@ -478,6 +524,7 @@ export class AgentControlBroker extends EventEmitter {
         this.assertAlive()
         const principal = assertControlPrincipal(input.principal)
         const target = this.targets.get(assertControlIdentifier(input.targetId, 'targetId')).target
+        this.assertGrantAvailable(target)
         const capabilities = assertControlCapabilities(input.capabilities)
         assertCapabilitiesSupportedByTarget(capabilities, target)
         const { durationMs, maxActions } = normalizeGrantLimits(input.durationMs, input.maxActions)
@@ -529,6 +576,7 @@ export class AgentControlBroker extends EventEmitter {
         const target = this.targets.get(pending.targetId).target
         this.releaseInputFocus(pending.targetId)
         this.clearCursor(pending.targetId)
+        this.assertGrantAvailable(target)
         const grant = this.grants.issue({
             principal: pending.principal,
             targetId: pending.targetId,
@@ -637,6 +685,7 @@ export class AgentControlBroker extends EventEmitter {
         try {
             const revision = this.observations.nextRevision(targetId)
             const observation = boundObservation(redactObservation(await registered.driver.observe(registered, { revision, includeScreenshot, mode, signal })))
+            assertGrantSupportsTarget(this.grants.requireActive(grantId, principal), registered.target)
             this.commitObservation(observation)
             const consumedGrant = this.grants.consume(grantId)
             if (consumedGrant.state === 'consumed') {
@@ -702,6 +751,7 @@ export class AgentControlBroker extends EventEmitter {
                     mode: 'structure',
                     signal
                 })))
+                assertGrantSupportsTarget(this.grants.requireActive(request.grantId, principal), registered.target)
                 this.commitObservation(observation)
                 const consumedGrant = this.grants.consume(request.grantId)
                 if (consumedGrant.state === 'consumed') {
@@ -886,6 +936,7 @@ export class AgentControlBroker extends EventEmitter {
                     mode: request.observationMode,
                     signal
                 })))
+                assertGrantSupportsTarget(this.grants.requireActive(request.grantId, principal), registered.target)
                 this.commitObservation(observation)
                 const consumed = this.grants.consume(request.grantId)
                 if (consumed.state === 'consumed') {
@@ -1943,6 +1994,7 @@ export class AgentControlBroker extends EventEmitter {
 
     async dispose(): Promise<void> {
         if (this.disposed) return
+        this.unsubscribePrivacy()
         clearInterval(this.grantExpiryTimer)
         this.expireControlAuthority(false)
         await this.emergencyStop('Application shutdown.')

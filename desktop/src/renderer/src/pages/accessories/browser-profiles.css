@@ -41,23 +41,22 @@
 .browser-profiles :is(button:focus-visible, input:focus) { outline: 2px solid var(--accent-primary); outline-offset: -2px; }
 .browser-profiles button:disabled { opacity: .5; cursor: default; }
 .browser-profiles button:hover:enabled { background: var(--surface-hover); }
-.browser-profile-row { display: flex; align-items: center; gap: 4px; min-width: 0; }
-.browser-profile-row > button:first-child { flex: 1 1 auto; height: 52px; min-width: 0; gap: 12px; }
-.browser-profile-row > button:not(:first-child) { opacity: .6; }
-.browser-profile-row > button:not(:first-child):hover { opacity: 1; }
-.browser-profile-row + .browser-profile-row { margin-top: 2px; }
+.browser-profile-row { position: relative; display: flex; align-items: center; gap: 6px; min-height: 54px; padding: 4px; }
+.browser-profile-row:has(.profile-open:hover) { background: var(--surface-hover); border-radius: 8px; }
+.browser-profile-row .profile-open { min-width: 0; max-width: calc(100% - 102px); padding: 0 2px; }
+.profile-open::after { content: ''; position: absolute; inset: 0 0 0 48px; }
+.profile-open svg { position: absolute; right: 8px; }
+.profile-pencil { position: relative; color: var(--color-text-secondary); }
 .browser-profile-row .browser-profile-avatar {
-    display: grid;
-    place-items: center;
-    flex-shrink: 0;
-    width: 32px;
-    height: 32px;
+    position: relative; flex: none; width: 36px; height: 36px; padding: 0; margin-right: 6px;
     background: color-mix(in srgb, var(--accent-primary) 14%, transparent);
-    color: var(--accent-primary);
-    border-radius: 50%;
-    font-size: 15px;
-    font-weight: 600;
+    color: var(--accent-primary); border-radius: 50%; font-size: 15px; font-weight: 600;
 }
+.browser-profile-avatar svg:last-child { position: absolute; bottom: -3px; right: -4px; background: var(--color-bg); color: var(--color-text); padding: 2px; border-radius: 50%; width: 18px; height: 18px; }
+.profile-options { display: flex; flex-wrap: wrap; gap: 3px; padding: 4px 4px 10px; }
+.profile-options [aria-pressed=true] { background: var(--surface-hover); color: var(--accent-primary); }
+.browser-profiles .browser-profile-row form { display: flex; min-width: 0; flex: 1; margin: 0; }
+.browser-profile-row input { min-width: 0; }
 .browser-profiles form { display: grid; gap: 6px; margin-top: 20px; }
 .browser-profiles form label { font-size: 12px; font-weight: 500; }
 .browser-profiles form input { width: 100%; padding: 9px 10px; background: var(--surface-hover); border-radius: 8px; }

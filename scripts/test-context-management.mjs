@@ -6,12 +6,13 @@ import { Type } from 'typebox';
 import { installZyraNextTurnCheckpoint } from '../src/zyra-next-turn-checkpoint.mjs';
 import { createContextManagementTool } from '../src/context-management.mjs';
 import { createAgentSession } from '../src/runtime/engine/source/core/sdk.ts';
+import { testRepeatedCompaction } from './fixtures/repeated-compaction.mjs';
 import { DefaultResourceLoader } from '../src/runtime/engine/source/core/resource-loader.ts';
 import { SettingsManager } from '../src/runtime/engine/source/core/settings-manager.ts';
 import { SessionManager } from '../src/runtime/engine/source/core/session-manager.ts';
 import { AssistantMessageEventStream } from '../src/runtime/providers/source/utils/event-stream.ts';
 
-// bun scripts/test-context-management.mjs. Synthetic completions, isolated in-memory histories.
+// bun scripts/test-context-management.mjs. Synthetic completions and disposable histories.
 const directory = await mkdtemp(path.join(tmpdir(), 'zyra-context-test-'));
 const model = { id: 'fixture', provider: 'fixture', api: 'fixture', name: 'Fixture', baseUrl: 'https://fixture.invalid', reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, maxTokens: 1024, contextWindow: 8192 };
 const usage = { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
@@ -27,7 +28,7 @@ function streamAnswer(message) {
 }
 const hidden = text => ({ role: 'custom', customType: 'synthetic_hidden_context', content: text, display: false, timestamp: Date.now() });
 const sessions = [];
-async function fixture({ mode = 'success', keepRecentTokens = 256, seed = true, infer } = {}) {
+async function fixture({ mode = 'success', keepRecentTokens = 256, seed = true, infer, summarize, execute, persist = false } = {}) {
   let session;
   let modelCalls = 0;
   let summaryCalls = 0;
@@ -35,7 +36,7 @@ async function fixture({ mode = 'success', keepRecentTokens = 256, seed = true, 
   let previousHookCalls = 0;
   let auth = true;
   const observedContexts = [];
-  const manager = SessionManager.inMemory(directory);
+  const manager = persist ? SessionManager.create(directory, directory) : SessionManager.inMemory(directory);
   if (seed) {
     manager.appendMessage({ role: 'user', content: `prior synthetic history ${'h'.repeat(1200)}`, timestamp: 1 });
     manager.appendMessage(answer(`prior completed work ${'d'.repeat(800)}`));
@@ -54,11 +55,11 @@ async function fixture({ mode = 'success', keepRecentTokens = 256, seed = true, 
     assert.equal(session.requestContextCompaction().status, 'pending', 'Same-batch requests coalesce');
     return result;
   };
-  const evidence = { name: 'evidence', label: 'Evidence', description: 'Synthetic batch evidence', parameters: Type.Object({}), execute: async () => {
+  const evidence = { name: 'evidence', label: 'Evidence', description: 'Synthetic batch evidence', parameters: Type.Object({}), execute: execute ?? (async () => {
     await Promise.resolve();
     assert.equal(summaryCalls, 0, 'Maintenance must wait for the entire batch');
     return { content: [{ type: 'text', text: `BATCH_EVIDENCE ${'e'.repeat(500)}` }], details: {} };
-  } };
+  }) };
   const modelRuntime = { hasConfiguredAuth: () => auth, checkAuth: async () => undefined, isUsingOAuth: () => false, getAuth: async () => undefined };
   ({ session } = await createAgentSession({ cwd: directory, agentDir: directory, model, modelRuntime, settingsManager, resourceLoader, sessionManager: manager, tools: ['context', 'evidence'], customTools: [tool, evidence] }));
   sessions.push(session);
@@ -72,6 +73,7 @@ async function fixture({ mode = 'success', keepRecentTokens = 256, seed = true, 
   session.agent.streamFunction = (_model, context, options) => {
     if (options?.toolChoice === 'none') {
       summaryCalls++;
+      if (summarize) return streamAnswer(answer(summarize({ modelCalls, session })));
       if (mode === 'background') return streamAnswer(answer('Prepared summary of the earlier synthetic history.'));
       const saved = manager.getEntries().filter(entry => entry.type === 'message').map(entry => entry.message);
       assert.equal(saved.filter(message => message.role === 'toolResult').length, 2, 'Both results are persisted before summary generation');
@@ -91,6 +93,7 @@ async function fixture({ mode = 'success', keepRecentTokens = 256, seed = true, 
   return { session, manager, tool, observedContexts, setAuth: value => { auth = value; }, counts: () => ({ modelCalls, summaryCalls, requestCalls, previousHookCalls }) };
 }
 try {
+  await testRepeatedCompaction(fixture);
   const background = await fixture({ mode: 'background', keepRecentTokens: 64 });
   background.session.getContextCompactionPolicy = () => ({ thresholdTokens: 1200, contextWindow: 8192 });
   background.session.setBackgroundCompactionEnabled(true);

@@ -4,7 +4,6 @@ import { randomUUID } from "crypto";
 import {
   appendFileSync,
   closeSync,
-  constants,
   createReadStream,
   existsSync,
   fstatSync,
@@ -26,7 +25,7 @@ import {
   createCompactionSummaryMessage,
   createCustomMessage
 } from "./messages.js";
-import { InvalidSessionHeaderError, normalizeLegacySession, readSessionRecords } from "./session-compat.js";
+import { InvalidSessionHeaderError, normalizeLegacySession, openSessionForAppend, readSessionRecords } from "./session-compat.js";
 const CURRENT_SESSION_VERSION = 3;
 function createSessionId() {
   return uuidv7();
@@ -473,7 +472,7 @@ class SessionManager {
       if (statSync(explicitPath).size > 0) {
         throw new Error(`Session file is not a valid ${APP_NAME} session: ${explicitPath}`);
       }
-      const fd = openSync(explicitPath, this.persist ? constants.O_WRONLY | constants.O_APPEND : constants.O_RDONLY);
+      const fd = this.persist ? openSessionForAppend(explicitPath) : openSync(explicitPath, "r");
       try {
         if (fstatSync(fd).size !== 0) throw new Error("Session file changed while opening.");
         this.newSession();
@@ -596,7 +595,7 @@ class SessionManager {
       }
       return;
     }
-    const fd = openSync(this.sessionFile, constants.O_RDWR | constants.O_APPEND);
+    const fd = openSessionForAppend(this.sessionFile);
     try {
       const line = `${JSON.stringify(entry)}
 `;

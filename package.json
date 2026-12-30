@@ -1,6 +1,6 @@
 {
   "name": "zyra",
-  "version": "0.8.6",
+  "version": "0.8.7",
   "private": true,
   "description": "Local Zyra coding assistant CLI.",
   "type": "module",
@@ -153,7 +153,7 @@
     "test:runtime-ownership": "node scripts/test-zyra-runtime-ownership.mjs",
     "runtime:build": "node scripts/build-owned-runtime.mjs",
     "runtime:check": "node scripts/build-owned-runtime.mjs --check",
-    "test:owned-runtime-session": "node scripts/test-owned-runtime-session.mjs",
+    "test:owned-runtime-session": "node scripts/test-owned-runtime-session.mjs && node scripts/test-session-append.mjs",
     "test:owned-runtime-clipboard": "node scripts/test-owned-runtime-clipboard.mjs",
     "test:owned-codex-transport": "node scripts/test-owned-codex-transport.mjs",
     "runtime:typecheck": "tsc --noEmit -p src/runtime/tsconfig.json",
@@ -161,7 +161,7 @@
     "test:work-context": "node scripts/test-work-context.mjs && npm --prefix desktop run test:assistant-work-context",
     "test:agent-update": "node scripts/test-agent-update-maintenance.mjs && node scripts/test-agent-update-worker.mjs && node scripts/test-agent-update-install.mjs",
     "test:tool-log-benchmark": "node scripts/test-tool-log-improvements.mjs && node scripts/test-chat-tool-benchmark.mjs",
-    "test:context-cache": "bun scripts/test-compaction-safety.mjs && bun scripts/test-context-management.mjs && node scripts/test-model-compaction-policy.mjs && node scripts/test-openai-model-catalog.mjs && node scripts/test-usage-aggregation.mjs && node scripts/test-agent-usage-reconciliation.mjs && node scripts/test-task-usage.mjs && bun scripts/test-cache-transport.mjs && node scripts/test-cache-prefix-stability.mjs && node scripts/test-chatgpt-account-pool.mjs && node scripts/test-cache-retention-check.mjs && node scripts/test-zyra-streaming-usage.mjs && node scripts/test-zyra-post-turn-compaction.mjs && bun --cwd desktop scripts/test-model-compaction-settings.tsx && bun --cwd desktop scripts/test-app-tool-icons.tsx && bun --cwd desktop scripts/test-context-usage-summary.tsx",
+    "test:context-cache": "bun scripts/test-session-append.mjs && bun scripts/test-compaction-safety.mjs && bun scripts/test-context-management.mjs && node scripts/test-model-compaction-policy.mjs && node scripts/test-openai-model-catalog.mjs && node scripts/test-usage-aggregation.mjs && node scripts/test-agent-usage-reconciliation.mjs && node scripts/test-task-usage.mjs && bun scripts/test-cache-transport.mjs && node scripts/test-cache-prefix-stability.mjs && node scripts/test-chatgpt-account-pool.mjs && node scripts/test-cache-retention-check.mjs && node scripts/test-zyra-streaming-usage.mjs && node scripts/test-zyra-post-turn-compaction.mjs && bun --cwd desktop scripts/test-model-compaction-settings.tsx && bun --cwd desktop scripts/test-app-tool-icons.tsx && bun --cwd desktop scripts/test-context-usage-summary.tsx",
     "test:model-ping": "bun scripts/test-model-ping-core.mjs && bun scripts/test-model-ping-session.mjs && node scripts/test-zyra-agent-server.mjs && npm --prefix desktop run test:model-ping"
   },
   "bin": {

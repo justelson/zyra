@@ -29,6 +29,16 @@ No mode widens a grant or removes broker checks. Purchases, external sending or 
 
 Browser chrome and Thread Details show pending or active status only. Chrome pairing, browser-owned optional permission requests, and exact-tab activation remain explicit setup gestures because their platform owners require them. For Windows, a root Chat may search ordinary applications by the app name supplied in the user's request and include one opaque matching candidate in its exact grant request. Supervised, Auto review, and Edits only show that exact window in Chat before access begins; Full access pre-authorizes routine exact-window grants. Child agents cannot select Windows targets.
 
+## Integrated Browser handoff
+
+A control grant, a site's access to a device, a passkey choice and an extension approval are independent. No agent mode answers the latter three. The integrated Browser keeps callbacks in main. A trusted shell presents an opaque, single-use choice for its visible guest. Websites, extension pages and the remote Browser client do not get this API.
+
+- A site decision belongs to an Electron session, requesting origin, embedding origin and capability. Temporary grants also belong to a live frame/document. Insecure, ambiguous and unregistered requests fail closed. Incognito never reads or writes durable decisions. A microphone grant cannot authorize camera, display capture or hardware selection. Resetting granted access can reload affected documents to end capture.
+- A recognized sign-in step, passkey chooser, server challenge, sensitive control detected during operation, or manual pause invalidates observations, cached agent screenshots, pending approvals and control grants for that guest. Recording is stopped and discarded. Explicit handback checks the current origin and pause generation. It does not revive a grant or an earlier action sequence. Control needs fresh authorization and a fresh observation. Previously delivered chat content cannot be recalled. Detection is conservative, not a guarantee for arbitrary embedded or custom forms. Pause manually before entering secrets.
+- Chromium and the platform own WebAuthn verification. The shell receives display labels and temporary choices, not credential IDs. The separate server sign-in view has no app preload. It handles only a matching pending top-level HTTPS or loopback Basic/Digest challenge and rejects proxy authentication. It is not a password vault. Opening an external browser does not transfer a session.
+- Extension approval is Local only. A listing can start a review, never accept one. The reviewed package is checked again before registration. Named and private sessions must not inherit that registration. A working popup does not demonstrate proxy routing, credential integration or Chrome API parity.
+- Unsubmitted address and search edits remain outside workspace snapshots, agent observations and history. A live tab move can convey them once between its bound shell frames. A replacement document must not receive the old draft.
+
 ## Threat model
 
 | Threat | Boundary |

@@ -33,6 +33,7 @@ type ActiveRecording = {
     microphoneStream: MediaStream | null
     microphoneSource: MediaStreamAudioSourceNode | null
     microphoneRequest: number
+    discarded?: boolean
     chunks: Blob[]
     bytes: number
     mimeType: string
@@ -264,7 +265,18 @@ export async function startAssistantBrowserRecording(target: DevScopeBrowserGues
         }
         recording = current; active = current
         current.unsubscribe = window.devscope.onBrowserPreviewRecordingFrame(frame => {
-            if (frame.ended && frame.tabId === target.tabId && active === current) void stopAssistantBrowserRecording(target).catch(() => {})
+            if (!frame.ended || frame.tabId !== target.tabId || active !== current) return
+            if (frame.data === 'discard-sensitive') {
+                current.discarded = true
+                current.chunks.length = 0
+                unsavedVideo = null
+                void stopMediaRecorder(current.recorder).catch(() => {})
+                clearRecording(current)
+                publish({ status: 'error', microphone: 'off', audioSource: 'off', microphonePending: false,
+                    audioPending: false, unsaved: false, error: 'Recording discarded to protect a private Browser step.' })
+                return
+            }
+            void stopAssistantBrowserRecording(target).catch(() => {})
         })
         await bounded(audio.resume(), 'Could not initialize recording audio.')
         let startedAt = current.startedAt
@@ -301,7 +313,7 @@ export async function startAssistantBrowserRecording(target: DevScopeBrowserGues
         const recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 6_000_000 })
         current.recorder = recorder
         recorder.addEventListener('dataavailable', event => {
-            if (!event.data.size) return
+            if (current.discarded || !event.data.size) return
             current.chunks.push(event.data); current.bytes += event.data.size
             if (current.bytes >= 112 * 1024 * 1024 && !current.stopping) void stopAssistantBrowserRecording(target).catch(() => {})
         })
@@ -345,10 +357,12 @@ export function stopAssistantBrowserRecording(target: DevScopeBrowserGuestTarget
             await stopMediaRecorder(recording.recorder)
             releaseRecordingMedia(recording)
             await stopped
+            if (recording.discarded) throw new Error('Private recording discarded.')
             const blob = new Blob(recording.chunks, { type: recording.mimeType })
             if (!blob.size) throw new Error('No video frames were recorded.')
             unsavedVideo = blob
             const original = new Uint8Array(await blob.arrayBuffer())
+            if (recording.discarded) throw new Error('Private recording discarded.')
             const data = recording.mimeType.startsWith('video/webm') ? finalizeBrowserRecordingWebm(original, recording.elapsedMs) : original
             if (data !== original) unsavedVideo = new Blob([data as Uint8Array<ArrayBuffer>], { type: recording.mimeType })
             const result = await bounded(window.devscope.saveBrowserPreviewRecording({ ...target, mimeType:recording.mimeType, data }), 'Saving the recording timed out.', 30_000)

@@ -12,7 +12,7 @@ export function BrowserExtensionRow({ extension, busy, onToggle, onReload, onRem
     onRemove: () => Promise<void>
 }) {
     const [permissionsOpen, setPermissionsOpen] = useState(false)
-    const permissions = [...extension.permissions, ...extension.hostPermissions]
+    const permissions = extension.requiredAccess ?? [...extension.permissions, ...extension.hostPermissions]
     return <div className="border-t border-[var(--settings-border)] px-4 py-2.5">
         <div className="flex min-w-0 items-center gap-3">
             {extension.iconDataUrl
@@ -20,7 +20,8 @@ export function BrowserExtensionRow({ extension, busy, onToggle, onReload, onRem
                 : <Puzzle size={24} aria-hidden className="mx-0.5 shrink-0 text-[var(--settings-text-faint)]" />}
             <div className="min-w-0 flex-1">
                 <div className="truncate text-[13px] font-medium" title={extension.name}>{extension.name}</div>
-                {extension.description && <p className="truncate text-xs text-[var(--settings-text-secondary)]" title={extension.description}>{extension.description}</p>}
+                {extension.loadError ? <p role="status" className="text-xs text-amber-500">{extension.loadError}</p>
+                    : extension.description && <p className="truncate text-xs text-[var(--settings-text-secondary)]" title={extension.description}>{extension.description}</p>}
             </div>
             <div className="flex shrink-0 items-center gap-2">
                 <SettingsSwitch checked={extension.enabled} disabled={busy} onCheckedChange={onToggle} label={`${extension.enabled ? 'Disable' : 'Enable'} ${extension.name}`} />
@@ -36,7 +37,8 @@ export function BrowserExtensionRow({ extension, busy, onToggle, onReload, onRem
             <div className="flex items-center justify-between"><strong>Permissions</strong><button type="button" autoFocus aria-label="Close permissions" onClick={() => setPermissionsOpen(false)}><X size={14} /></button></div>
             <p className="my-1 text-[var(--settings-text-faint)]">Version {extension.version}</p>
             {extension.warnings.map(warning => <p key={warning} className="my-1 text-amber-500">{warning}</p>)}
-            <p className="break-words text-[var(--settings-text-secondary)]">{permissions.join(', ') || 'No declared permissions.'}</p>
+            {permissions.length ? permissions.map((text, index) => <p key={index} className="my-1 break-words text-[var(--settings-text-secondary)]">{text}</p>) : <p>No required permissions.</p>}
+            {!!extension.optionalAccess?.length && <><strong>Optional access</strong>{extension.optionalAccess.map((text, index) => <p key={index} className="my-1 break-words text-[var(--settings-text-secondary)]">{text}</p>)}</>}
         </section>}
     </div>
 }

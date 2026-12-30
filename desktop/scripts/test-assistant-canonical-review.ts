@@ -234,6 +234,24 @@ const resumedLargeTurn = projectCanonicalTimeline([
 ], 'long-chat', 'long-chat', canonicalCreatedAt, 5400, undefined, null, { sourceId: 'original-prompt', entryIndex: 3 })
 assert.equal(resumedLargeTurn.messages[0]?.turnId, 'shared-turn:long-chat:original-prompt')
 assert.equal(resumedLargeTurn.messages[1]?.turnId, 'shared-turn:long-chat:next-user')
+// New side chats retain who opened them. That is not the author of later
+// user input, even if a peer sends exactly the same words in the same second.
+const { legacyAgentSender } = await import('../src/main/assistant/service-canonical-agent-origin')
+const sender = legacyAgentSender({ agentCreatedBy: 'parent', agentConversationKind: 'thread' }, 'parent')
+assert.equal(sender, null)
+const sameText = 'Please run that again.'
+const direct = (id: string) => ({ type: 'message', id, timestamp: canonicalCreatedAt, message: { role: 'user', content: sameText } })
+const peer = { type: 'custom_message', id: 'peer', customType: 'zyra_thread_message', timestamp: canonicalCreatedAt,
+    details: { messageId: 'peer', senderThreadId: 'parent', recipientThreadId: 'child', senderLabel: 'Xara', text: sameText, origin: 'peer' } }
+for (const records of [[direct('first')], [direct('first'), peer, direct('second')]]) {
+    const open = (entries: typeof records) => projectCanonicalTimeline(entries, 'child', 'child', canonicalCreatedAt, 0, 'C:/fixture', sender)
+    const snapshot = open(records)
+    assert.deepEqual(snapshot.messages.map(row => [row.role, row.text]), records.filter(row => row.type === 'message').map(() => ['user', sameText]))
+    assert.equal(new Set(snapshot.messages.map(row => row.id)).size, snapshot.messages.length)
+    assert.deepEqual(snapshot.activities.filter(row => row.kind === 'thread-message').map(row => row.payload?.senderLabel),
+        records.length === 1 ? [] : ['Xara'])
+    assert.deepEqual(open(structuredClone(records)), snapshot, 'Reopening the same history preserves the user and sender identities')
+}
 const newDelegation = projectCanonicalTimeline([{ type: 'custom_message', id: 'task', customType: 'zyra_thread_message', timestamp: canonicalCreatedAt,
     details: { messageId: 'task', senderThreadId: 'parent', recipientThreadId: 'child', senderLabel: 'Xara', text: 'Inspect the sidebar.', origin: 'delegation' } }], 'child', 'child', canonicalCreatedAt, 0)
 assert.equal(newDelegation.messages.length, 0)

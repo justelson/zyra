@@ -80,6 +80,8 @@ app.whenReady().then(async()=>{
  win.webContents.setFrameRate(60);
  win.webContents.on('paint',()=>{});
  win.webContents.on('console-message',(_event,_level,message)=>{
+   // This suite animates several independent rail layouts. Bound inactivity, not the sum of all their paint times.
+   if(message.startsWith('rail-capture:')) deadline.refresh();
    if(message.startsWith('rail-capture:') && process.env.ZYRA_RAIL_CAPTURE) {
      const name=message.split(':')[1];
      const sites=['horizontal-sites','expanded-sites','collapsed-sites','overflow-sites','pins-only','pins-wide'].includes(name);

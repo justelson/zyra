@@ -23,6 +23,7 @@ function fixture() {
     }) as NativeImage
     const guest = {
         isDestroyed: () => destroyed,
+        executeJavaScriptInIsolatedWorld: async () => false,
         beginFrameSubscription: (_onlyDirty: boolean, callback: (image: NativeImage) => void) => { present = callback },
         endFrameSubscription: () => { present = undefined },
         executeJavaScript: (source: string) => {
@@ -46,6 +47,7 @@ async function flush() {
 }
 
 async function wakeAndPaint(page: ReturnType<typeof fixture>) {
+    await flush()
     page.capture('stale')
     await flush()
     assert.equal(page.calls.paintBarriers, 1)
@@ -66,16 +68,19 @@ assert.equal(await pending, `data:image/jpeg;base64,${Buffer.from('fresh').toStr
 assert.deepEqual(first.calls, { captures: 2, paintBarriers: 1, resizes: [{ width: 768, height: 480, quality: 'best' }] })
 
 const second = captureBrowserTabPreview(first.guest)
+await flush()
 assert.notEqual(second, pending, 'settled requests leave the per-tab deduplication map')
 first.capture('stale-again'); await flush(); first.paint(); await flush(); first.capture('next')
 assert.equal(await second, `data:image/jpeg;base64,${Buffer.from('next').toString('base64')}`)
 
 const failed = fixture()
 const failedRequest = captureBrowserTabPreview(failed.guest)
+await flush()
 const rejection = assert.rejects(failedRequest, /capture failed/)
 failed.fail(new Error('capture failed'))
 await rejection
 const retry = captureBrowserTabPreview(failed.guest)
+await flush()
 assert.notEqual(retry, failedRequest, 'a failed capture can be retried')
 failed.capture('stale'); await flush(); failed.paint(); await flush(); failed.capture('retry')
 await retry
@@ -93,6 +98,7 @@ assert.equal(closed.calls.captures, 0)
 
 const lost = fixture()
 const lostRequest = captureBrowserTabPreview(lost.guest)
+await flush()
 const lostRejection = assert.rejects(lostRequest, /tab was closed/)
 lost.destroy(); lost.capture('late')
 await lostRejection

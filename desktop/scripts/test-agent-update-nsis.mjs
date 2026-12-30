@@ -24,8 +24,9 @@ else {
   if (!existsSync(executable)) throw new Error('NSIS compiler unavailable. Installer syntax gate remains pending.');
   const directory = await mkdtemp(path.join(tmpdir(), 'zyra-nsis-syntax-'));
   try {
+    // Preview includes the product script before the standard NSIS headers.
+    // Preloading LogicLib here would hide missing imports in top-level functions.
     await writeFile(path.join(directory, 'fixture.nsi'), `Unicode true
-!include "LogicLib.nsh"
 !define PROJECT_DIR "${root}"
 !addplugindir /x86-unicode "${plugins}"
 !define APP_ID "com.zyra.test.syntax"
@@ -34,6 +35,7 @@ else {
 !define APP_EXECUTABLE_FILENAME "NonexistentFixture.exe"
 !define VERSION "0.8.0-dev.1"
 !include "\${PROJECT_DIR}\\build\\preview-installer.nsh"
+!include "LogicLib.nsh"
 Var appExe
 Name "Syntax check only"
 OutFile "${path.join(directory, 'fixture.exe')}"
@@ -53,7 +55,6 @@ SectionEnd
     await writeFile(path.join(directory, 'uninstaller.nsi'), `Unicode true
 !define BUILD_UNINSTALLER
 !define isUpdated "0 = 1"
-!include "LogicLib.nsh"
 !define PROJECT_DIR "${root}"
 !addplugindir /x86-unicode "${plugins}"
 !define APP_ID "com.zyra.test.syntax"
@@ -62,6 +63,7 @@ SectionEnd
 !define APP_EXECUTABLE_FILENAME "NonexistentFixture.exe"
 !define VERSION "0.8.0-dev.1"
 !include "\${PROJECT_DIR}\\build\\preview-installer.nsh"
+!include "LogicLib.nsh"
 Name "Uninstaller syntax check only"
 OutFile "${path.join(directory, 'uninstaller-fixture.exe')}"
 InstallDir "$TEMP/Zyra Syntax Fixture"

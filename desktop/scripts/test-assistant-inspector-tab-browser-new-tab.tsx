@@ -315,7 +315,11 @@ assert.match(browserOmniboxSource, /setLoading\(true\)/, 'the suggestions owner 
 assert.match(browserWorkspaceSource, /loading: omniboxLoading[\s\S]*useAssistantBrowserOmniboxSuggestions\([\s\S]{0,100}historyQuery, browserHistory/, 'the workspace consumes loading and retained suggestions from their owning hook')
 assert.match(browserWorkspaceSource, /omniboxOpen \?[\s\S]*Finding suggestions/, 'the omnibox shell stays mounted while local and remote result contents change')
 assert.match(browserWorkspaceSource, /querySelector<HTMLInputElement>\('input'\)\?\.blur\(\)[\s\S]*setAddressFocused\(false\)/, 'omnibox submission keeps logical and DOM focus synchronized')
-assert.match(browserWorkspaceSource, /shouldFocusAssistantBrowserOmnibox[\s\S]*requestAnimationFrame[\s\S]*querySelector<HTMLInputElement>\('input'\)\?\.focus\(\)/, 'each newly active blank Browser tab focuses the omnibox after it mounts')
+const blankTabFocus = browserWorkspaceSource.match(/useLayoutEffect\(\(\) => \{\s*if \(!shouldFocusAssistantBrowserOmnibox\([\s\S]*?\n    \}, \[/)?.[0]
+assert.ok(blankTabFocus, 'the newly active blank tab handles focus at layout time')
+assert.match(blankTabFocus, /browserFocusBlocked\(\)\) return[\s\S]*getOverlayActiveElement\(\)[\s\S]*editing\?\.matches\(.*\)\) return/, 'leave modal and editor focus alone')
+assert.match(blankTabFocus, /querySelector<HTMLInputElement>\('input'\)\?\.focus\(\{ preventScroll: true \}\)/, 'focus the omnibox without scrolling')
+assert.doesNotMatch(blankTabFocus, /requestAnimationFrame|setTimeout/, 'no deferred focus may steal a later page click')
 assert.match(browserWorkspaceSource, /if \(active\) return\s+setAddressFocused\(false\)\s+addressContainerRef\.current\?\.querySelector<HTMLInputElement>\('input'\)\?\.blur\(\)/, 'hiding the Browser workspace releases an already-focused omnibox')
 assert.match(browserWorkspaceSource, /ensureAssistantBrowserSurfaceTabs\([\s\S]*surfaceRequest\.tabId[\s\S]*surfaceRequest\.secondaryTabId/, 'background surface requests share the same pristine-tab reconciliation as revealed tabs')
 assert.match(browserWorkspaceSource, /const draftId = workspaceState\.activeTabId\s+const draft = drafts\.get\(draftId\)\s+const addressValue = draft\?\.address \?\? activeAddress/, 'switching tabs reads the active draft or its address without a delayed blur resetting another tab')

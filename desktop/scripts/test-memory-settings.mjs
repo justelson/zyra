@@ -2,7 +2,7 @@
 // Only the memory Settings routes, in a disposable profile. No Zyra startup or SDK.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -15,7 +15,9 @@ import config from '../tailwind.config.js'
 const desktop = resolve(import.meta.dirname, '..')
 const renderer = join(desktop, 'src/renderer/src')
 const entry = join(import.meta.dirname, 'fixtures/memory-settings.tsx')
-const dir = await mkdtemp(join(tmpdir(), 'zyra-memory-settings-'))
+// Chromium expands a Windows 8.3 TEMP alias when it navigates. Use the same
+// canonical path for the bundle and the exact trusted file URL, never a prefix.
+const dir = await mkdtemp(join(await realpath(tmpdir()), 'zyra-memory-settings-'))
 const captures = process.argv.includes('--screenshots') ? await mkdtemp(join(tmpdir(), 'zyra-memory-captures-')) : ''
 try {
     if (captures) console.log('Synthetic captures:', captures)

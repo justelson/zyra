@@ -105,7 +105,7 @@ export function claudeEnvironment(directories, profile) {
   return env;
 }
 
-async function privateWindowsDirectory(directory, signal) {
+async function privateWindowsDirectory(directory, signal, created) {
   // mkdir/chmod mode bits do not limit Windows access. Use system binaries
   // directly, with the process user's SID (not an environment-supplied name).
   const SystemRoot = process.env.SystemRoot;
@@ -119,7 +119,12 @@ async function privateWindowsDirectory(directory, signal) {
   const sid = identity.match(/"(S-1-[0-9-]+)"\s*$/)?.[1];
   if (!sid) throw new Error();
   await run("icacls.exe", [directory, "/inheritance:r", "/grant:r", `*${sid}:(OI)(CI)F`, "/L"]);
-  // /grant:r retains other explicit grants on a pre-existing directory.
+  // Some Windows versions materialize inherited SYSTEM and Administrators
+  // grants while applying /grant:r. Restrict only the empty directory we just
+  // created. Never remove another explicit grant on an existing profile.
+  if (created) {
+    await run("icacls.exe", [directory, "/remove:g", "*S-1-5-18", "*S-1-5-32-544", "/L"]);
+  }
   const acl = await run("icacls.exe", [directory, "/L"]);
   const entries = acl.match(/:(?:\([^)\r\n]+\))+[ \t]*$/gm);
   if (entries?.length !== 1 || entries[0].trim() !== ":(OI)(CI)(F)") throw new Error();
@@ -141,13 +146,15 @@ export function claudeStateDirectory(dataRoot) {
 export async function prepareClaudeProfile(dataRoot, signal) {
   const parent = claudeStateDirectory(dataRoot);
   const profile = path.join(parent, "claude-code");
+  let created = false;
   for (const directory of [parent, profile]) {
-    await mkdir(directory, { recursive: true, mode: 0o700 });
+    const firstCreated = await mkdir(directory, { recursive: true, mode: 0o700 });
+    if (directory === profile) created = firstCreated === profile;
     const info = await lstat(directory);
     if (!info.isDirectory() || info.isSymbolicLink()) throw new Error();
     if (!windows && (info.uid !== process.getuid() || (directory === parent && (info.mode & 0o022)))) throw new Error();
   }
-  if (windows) await privateWindowsDirectory(profile, signal);
+  if (windows) await privateWindowsDirectory(profile, signal, created);
   else await chmod(profile, 0o700);
   return profile;
 }

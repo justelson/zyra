@@ -54,6 +54,12 @@ async function run() {
             response.end('Signed in to fixture')
             return
         }
+        // The two identical frames test ambiguous attribution of a single video
+        // request. Do not race it with the generic iframe's automatic mic request.
+        if (request.url === '/twins') {
+            response.end('<!doctype html><title>Identical frame</title>')
+            return
+        }
         if (request.url === '/disabled') response.setHeader('Permissions-Policy', 'microphone=()')
         response.end(`<button id="mic">Use microphone</button><script>
             window.ask = constraints => navigator.mediaDevices.getUserMedia(constraints)
@@ -330,7 +336,8 @@ async function run() {
     }
     const twin = await open(local)
     await twin.executeJavaScript(`Promise.all([0,1].map(()=>new Promise(resolve=>{const f=document.createElement('iframe'); f.onload=()=>resolve(true); f.src='${other}/twins';document.body.append(f)})))`)
-    assert.equal(twin.mainFrame.frames.length, 2)
+    assert.deepEqual(twin.mainFrame.frames.map(frame => frame.url), [other+'/twins', other+'/twins'])
+    assert.ok(!prompt(), 'no unrelated request from the duplicate frames')
     site.request(local,twin,'media',{requestingUrl:other+'/twins',securityOrigin:other,isMainFrame:false,mediaTypes:['video']}, ok => replies.push(ok))
     assert.deepEqual(replies,[false,true,true,false],'identical child URLs give no trusted identity')
     assert.ok(!prompt())

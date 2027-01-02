@@ -149,7 +149,11 @@ export async function prepareClaudeProfile(dataRoot, signal) {
   let created = false;
   for (const directory of [parent, profile]) {
     const firstCreated = await mkdir(directory, { recursive: true, mode: 0o700 });
-    if (directory === profile) created = firstCreated === profile;
+    // Node may return a namespaced Windows path. An existing directory returns
+    // undefined; compare the normalized names so only our new leaf qualifies.
+    if (directory === profile && firstCreated !== undefined) {
+      created = path.toNamespacedPath(firstCreated) === path.toNamespacedPath(profile);
+    }
     const info = await lstat(directory);
     if (!info.isDirectory() || info.isSymbolicLink()) throw new Error();
     if (!windows && (info.uid !== process.getuid() || (directory === parent && (info.mode & 0o022)))) throw new Error();

@@ -20,16 +20,7 @@ import type { AssistantComposerPreferenceEffort } from './assistant-composer-pre
 import type { ComposerContextFile } from './assistant-composer-types'
 import { appendContextDraft, subscribeCodeContext } from './assistant-code-context'
 import type { InlineMentionTag } from './assistant-composer-inline-mentions'
-
-function isLegacyFallbackModel(model: string | null | undefined): boolean {
-    const normalized = String(model || '').trim().toLowerCase()
-    return /(?:^|[/\s])gpt-5\.[23](?:$|[\s-])/.test(normalized)
-}
-
-function normalizeComposerDefaultModel(model: string | null | undefined): string {
-    const normalized = String(model || '').trim()
-    return normalized && !isLegacyFallbackModel(normalized) ? normalized : ''
-}
+import { resolveRetainedAssistantComposerModel } from './assistant-composer-controller-derived'
 
 export function useAssistantComposerControllerEffects(input: {
     creatingChat?: boolean
@@ -182,7 +173,7 @@ export function useAssistantComposerControllerEffects(input: {
         setShowMentionMenu(false)
         setPreviewAttachment(null)
         setRemovingAttachmentIds([])
-        setSelectedModel(normalizeComposerDefaultModel(nextState.model || resolvedModel))
+        setSelectedModel(resolveRetainedAssistantComposerModel(nextState.model || '', resolvedModel))
         setSelectedRuntimeMode(nextState.runtimeMode || baseRuntimeMode)
         setSelectedInteractionMode(nextState.interactionMode || baseInteractionMode)
         setSelectedEffort(nextState.effort || fallbackComposerState.effort || 'medium')
@@ -219,7 +210,7 @@ export function useAssistantComposerControllerEffects(input: {
 
     useEffect(() => { setSelectedRuntimeMode((current) => current || baseRuntimeMode) }, [baseRuntimeMode, setSelectedRuntimeMode])
     useEffect(() => { setSelectedInteractionMode((current) => current || baseInteractionMode) }, [baseInteractionMode, setSelectedInteractionMode])
-    useEffect(() => { setSelectedModel((current) => current || normalizeComposerDefaultModel(resolvedModel)) }, [resolvedModel, setSelectedModel])
+    useEffect(() => { setSelectedModel(current => resolveRetainedAssistantComposerModel(current, resolvedModel)) }, [resolvedModel, setSelectedModel])
     useEffect(() => {
         if (!firstAvailableModelId || availableModelOptionsLength <= 0) return
         setSelectedModel((current) => current || firstAvailableModelId)

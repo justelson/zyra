@@ -1640,7 +1640,7 @@ const timelineRowsSource = readFileSync(new URL('../src/renderer/src/pages/assis
 assert.equal(timelineRowsSource.includes('Loading chat...'), true)
 assert.equal(timelineRowsSource.includes('h-full min-h-0'), true, 'chat loading state fills the conversation viewport before centering')
 assert.equal(timelineRowsSource.includes("'mt-2 flex items-center justify-between gap-3 px-1 transition-opacity'"), true, 'user message metadata keeps a stable action row')
-assert.equal(timelineRowsSource.includes("minimal ? 'opacity-0 focus-within:opacity-100 group-hover/user-message:opacity-100' : 'opacity-100'"), true, 'Detailed keeps metadata visible while Minimal reveals it on hover or keyboard focus')
+assert.match(timelineRowsSource, /data-hover-actions="chat\.userMessage"[^>]+?'focus-within:opacity-100 group-hover\/user-message:opacity-100',\s+minimal \? 'opacity-0' : 'opacity-100'/, 'User metadata defaults to visible in Detailed and hidden in Minimal; both modes reveal actions on hover or keyboard focus')
 const workingIndicatorSource = readFileSync(new URL('../src/renderer/src/pages/assistant/AssistantTimelineWorkingIndicator.tsx', import.meta.url), 'utf8')
 assert.equal(workingIndicatorSource.includes('statusTextRef.current.textContent = formatWorkingIndicatorStatus'), true, 'the standalone working timer updates without a once-per-second React commit')
 assert.equal(timelineRowsSource.includes("export { TimelineWorkingIndicator } from './AssistantTimelineWorkingIndicator'"), true, 'existing callers retain the same startup indicator export')

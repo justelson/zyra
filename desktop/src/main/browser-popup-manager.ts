@@ -17,6 +17,7 @@ import { ipcMain } from './ipc/trusted-ipc'
 import log from 'electron-log'
 import { resolveBrowserWindowOpenIntent } from './browser-window-open-policy'
 import { registerBrowserGuestContextMenu } from './browser-guest-context-menu'
+import { bindBrowserVideoPip } from './browser-video-pip'
 import {
     getGlobalBrowserSession,
     isSafeBrowserNavigationUrl,
@@ -189,7 +190,7 @@ export class BrowserPopupManager {
 
     registerGuest(ownerWindow: BrowserWindow, sourceContents: WebContents, sourceGuestWebContentsId: number): void {
         this.registerWindowOpenHandler(ownerWindow, sourceContents, sourceGuestWebContentsId)
-        registerBrowserGuestContextMenu(sourceContents, () => this.resolveGuestOwner(sourceGuestWebContentsId, ownerWindow), this.options.requestTab)
+        this.registerContextMenu(ownerWindow, sourceContents, sourceGuestWebContentsId)
     }
 
     transferGuestOwner(sourceGuestWebContentsId: number, previousOwner: BrowserWindow, owner: BrowserWindow): void {
@@ -550,6 +551,9 @@ export class BrowserPopupManager {
 
     private configurePopupLifecycle(popup: ManagedBrowserPopup, sourceContents: WebContents): void {
         const { shellWindow, pageContents } = popup
+        const syncVideoPip = bindBrowserVideoPip(pageContents, () => !popup.disposed && !shellWindow.isDestroyed()
+            && shellWindow.isVisible() && !shellWindow.isMinimized() && !isBackgroundBrowserInput(pageContents))
+        shellWindow.on('show', syncVideoPip).on('hide', syncVideoPip).on('minimize', syncVideoPip).on('restore', syncVideoPip)
         const publish = () => this.publishState(popup)
         const stop = onSensitiveBrowserChange(guest => { if (guest === pageContents) publish() })
         pageContents.once('destroyed', stop)
@@ -774,28 +778,18 @@ export class BrowserPopupManager {
         ]).popup({ window: popup.shellWindow })
     }
 
-    private registerContextMenu(ownerWindow: BrowserWindow, pageContents: WebContents, sourceGuestWebContentsId: number, menuWindow: BrowserWindow): void {
-        pageContents.on('context-menu', (_event, params) => {
-            const template: Electron.MenuItemConstructorOptions[] = []
-            const activeOwnerWindow = this.resolveGuestOwner(sourceGuestWebContentsId, ownerWindow)
-            if (params.linkURL && isSafeBrowserNavigationUrl(params.linkURL)) {
-                template.push(
-                    { label: 'Open link in new tab', click: () => this.options.requestTab(activeOwnerWindow, sourceGuestWebContentsId, params.linkURL, true) },
-                    { label: 'Open link in background tab', click: () => this.options.requestTab(activeOwnerWindow, sourceGuestWebContentsId, params.linkURL, false) },
-                    { label: 'Copy link address', click: () => clipboard.writeText(params.linkURL) },
-                    { type: 'separator' }
-                )
-            } else if (params.selectionText) {
-                template.push({ role: 'copy' }, { type: 'separator' })
-            }
-            template.push(
-                { label: 'Back', enabled: pageContents.navigationHistory.canGoBack(), click: () => pageContents.navigationHistory.goBack() },
-                { label: 'Forward', enabled: pageContents.navigationHistory.canGoForward(), click: () => pageContents.navigationHistory.goForward() },
-                { label: 'Reload', click: () => pageContents.reload() }
-            )
-            const activeMenuWindow = pageContents.id === sourceGuestWebContentsId ? activeOwnerWindow : menuWindow
-            Menu.buildFromTemplate(template).popup({ window: activeMenuWindow })
-        })
+    private registerContextMenu(ownerWindow: BrowserWindow, pageContents: WebContents, sourceGuestWebContentsId: number, menuWindow?: BrowserWindow): void {
+        registerBrowserGuestContextMenu(pageContents, () => {
+            const source = trustedBrowserGuests.findByGuestId(sourceGuestWebContentsId)
+            if (!source || source.guest.session !== pageContents.session) return null
+            const owner = this.resolveGuestOwner(sourceGuestWebContentsId, ownerWindow)
+            if (owner.isDestroyed() || owner.webContents.isDestroyed() || owner.webContents.id !== source.ownerWebContentsId) return null
+            const shell = menuWindow || owner
+            if (shell.isDestroyed() || !shell.contentView.children.some(view =>
+                view instanceof WebContentsView && view.webContents === pageContents && view.getVisible()
+            )) return null
+            return owner
+        }, this.options.requestTab, sourceGuestWebContentsId, menuWindow)
     }
 
     private revealOwnerWindow(ownerWindow: BrowserWindow): void {

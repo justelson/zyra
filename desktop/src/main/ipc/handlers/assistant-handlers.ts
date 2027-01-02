@@ -45,6 +45,7 @@ import type {
     AssistantReadPluginAppViewInput,
     AssistantCallPluginAppViewToolInput,
     AssistantSetSessionProjectInput,
+    AssistantUpdateChatMemoryInput,
     AssistantUpdateSessionConfigurationInput,
     AssistantTranscribeVoiceInput,
     AssistantSaveVoiceHistoryInput,
@@ -159,7 +160,7 @@ export function handleAssistantGetUsageSummary(_event: Electron.IpcMainInvokeEve
 
 export function handleAssistantGetSessionTurnUsage(_event: Electron.IpcMainInvokeEvent, input?: AssistantGetSessionTurnUsageInput) {
     log.info('IPC: assistant:getSessionTurnUsage', { sessionId: input?.sessionId })
-    return withAssistantResult(() => getAssistantService().getSessionTurnUsage(input))
+    return withAssistantResult(() => getAssistantService().getSessionTurnUsage(input, { includeMemorySources: true }))
 }
 
 export function handleAssistantListModels(_event: Electron.IpcMainInvokeEvent, forceRefresh?: boolean) {
@@ -438,6 +439,10 @@ export function handleAssistantDeleteMessage(_event: Electron.IpcMainInvokeEvent
 export function handleAssistantClearLogs(_event: Electron.IpcMainInvokeEvent, input?: AssistantClearLogsInput) {
     log.info('IPC: assistant:clearLogs', { sessionId: input?.sessionId })
     return withAssistantResult(() => getAssistantService().clearLogs(input))
+}
+
+export function handleAssistantUpdateChatMemory(_event: Electron.IpcMainInvokeEvent, input: AssistantUpdateChatMemoryInput) {
+    return withAssistantResult(() => getAssistantService().updateChatMemory(input))
 }
 
 export function handleAssistantUpdateSessionConfiguration(_event: Electron.IpcMainInvokeEvent, input: AssistantUpdateSessionConfigurationInput) {

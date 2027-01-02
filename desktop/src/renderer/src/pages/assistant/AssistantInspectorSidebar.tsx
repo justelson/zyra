@@ -149,6 +149,7 @@ export function SortableInspectorTab({
     return (
         <div
             ref={setNodeRef}
+            data-zyra-part="workspace.inspectorTab"
             data-inspector-tab-id={tab.id}
             data-inspector-tab-dragging={isDragging ? 'true' : undefined}
             role="tab"
@@ -199,6 +200,7 @@ export function SortableInspectorTab({
                 <button
                     type="button"
                     onClick={onClose}
+                    data-hover-actions="workspace.inspectorTab"
                     data-shortcut-command={active ? 'app.closeWorkspaceTab' : undefined}
                     className="mr-1 inline-flex size-4 shrink-0 items-center justify-center rounded text-sparkle-text-muted/50 opacity-0 transition-opacity hover:bg-[var(--surface-hover)] hover:text-sparkle-text focus:opacity-100 group-hover/tab:opacity-100"
                     aria-label={`Close ${tab.label}`}

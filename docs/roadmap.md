@@ -1,5 +1,22 @@
 # Zyra roadmap
 
+## Providers, memory and Desktop · 0.9.0 candidate
+
+- The agent server can reuse unchanged parts of the chat index, send incremental text during a reply and avoid warming extra workers under memory pressure. See `scripts/test-index-incremental.mjs`, `scripts/test-bridge-stream-efficiency.mjs` and `scripts/test-session-resource-coordinator.mjs`.
+
+- ChatGPT model switches keep the account's advertised reasoning options, including Persistent when available. Loading a draft no longer clears its effort before the model list arrives. The root `test:model-reasoning` and Desktop `test:reasoning-options` suites cover the worker and picker. Packaged verification of the fix is pending.
+
+- Providers → Connections now separates Claude subscription from Claude API. The [local integration](development/provider-and-memory-flows.md#provider-connections) uses Claude Code and the Agent SDK with explicit risk acknowledgement, native approvals and separate billing routes. New chats remember the last model selected in the composer. The root and Desktop `test:claude-code` checks cover offline behavior. Anthropic approval, eligible-account verification and packaged acceptance are pending. Public distribution of this integration remains gated.
+
+- Providers groups ten connection methods behind seven shortcuts. New accounts share one add flow. Setup can explicitly defer connecting; review and restart preserve that choice. Grok Build and Google Antigravity use local ACP agents; Meta Muse Code uses MSP. See [connection requirements](development/provider-and-memory-flows.md#provider-connections), `test:local-agents` and Desktop `test:onboarding`. Installed CLI and live-account verification remain pending.
+
+- [Memory](development/provider-and-memory-flows.md#memory-ownership) now ranks evidence by relevance and project, prioritizes corrections, supports optional human-only extraction from tool-assisted chats, and separates reading from learning. Direct notes, source disclosures, low-quota pauses, separate consolidation routing and confirmed deletion are locally verified. Run `test:memory-quality`, `test:memory-quota`, `test:memory-roundtrip` and Desktop `test:memory-overview` / `test:memory-chat`. Hosted extraction quality remains unverified.
+- Explorer prioritizes visible thumbnails, defers work during fast scrolling and bounds native requests. A failing preview no longer streams the original into its card. Desktop `test:explorer-thumbnail-scroll` exercises large synthetic directories, slow movement, reversals and viewport coverage. Installed-app and non-Windows profiling are pending.
+
+- [Browser site controls](architecture/assistant-browser.md#site-choices-and-page-actions) add device and display choices, input locks, storage and activity prompts. Video hover controls avoid existing player buttons. Image and selected-text actions share one native menu in tabs and popups. Desktop `test:browser-site-permissions` and `test:browser-media-actions` cover isolated Electron guests; hardware, live capture and visible OS dialogs and PiP still need acceptance.
+
+- Appearance → Layout → Interface details previews when actions appear on chat and project rows, messages, attachments, tabs, terminal sessions, files and visualization versions. The Two lines sidebar layout keeps a shortened model name beside the actions by default. Check `test:agent-ui-edits` and `test:assistant-row-hover-actions`.
+
 ## Updates and chat reliability · 0.8.7
 
 - [#131](https://github.com/justelson/zyra/issues/131) ties Windows update approval and completion to the initiating user and the reviewed installation. Update Center offers to resume a stopped agent after the installer closes and the original runtime is verified.
@@ -9,6 +26,12 @@
 ## Long tasks · 0.8.7
 
 - Automatic compaction can run again after fresh tool results in one uninterrupted task. A synthetic provider verified two checkpoints, one completion and reopening from the latest checkpoint with background preparation both on and off. An unchanged oversized request stops after one recovery. See the [focused checks](development/fast-validation.md).
+
+## Shared chats and Browser input · 0.9.0 candidate
+
+- Dev, Preview and Stable can now agree on the title, Settled/Active choice, archive and work label of the same project transcript. Two isolated servers and a cold Desktop cache verified existing conflicts, live changes and restart. Each installation still owns its accounts, permissions and workers. See `test:shared-chat-display` and [the display-state boundary](architecture/canonical-chat-integrity.md#display-state-across-desktop-installations).
+- Automatic Browser notices no longer take keyboard focus or cover the whole page with an input target. Hidden Electron tests covered ongoing text entry, wheel delivery, shortcut and tab handoffs and delayed loads. Physical foreground input still needs installed acceptance.
+- Renaming the built-in Browser profile keeps extension access on New Tab and displays the saved name in extension review and Settings. A signed test extension ran on first navigation after restart; named and private profiles stayed separate. See [focused tests](development/fast-validation.md).
 
 ## Integrated Browser follow-up · 0.8.7
 

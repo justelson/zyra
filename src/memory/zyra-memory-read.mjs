@@ -1,7 +1,8 @@
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { renderMemoryContextPrompt } from "./zyra-memory-prompts.mjs";
 import { beginMemoryInputs } from "./zyra-memory-inputs.mjs";
+import { filterMemoryLines, memoryTerms, rankMemory } from "./zyra-memory-ranking.mjs";
 
 export function createMemoryReadPath(deps) {
   return {
@@ -16,22 +17,27 @@ export function createMemoryReadPath(deps) {
       const verifiedInputs = inputs.verified;
       const paths = deps.getMemoryPaths(root);
       const query = String(options.query ?? "").trim();
-      const summaryText = readText(paths.summary);
-      verifiedInputs.set(paths.summary, summaryText);
-      const summary = summaryText.trim();
-      const summaryExcerpt = summary.slice(0, options.summaryMaxChars ?? 5000);
-      const results = this.searchMemory(root, {
-        queries: query ? tokenQueries(query) : ["reuse_rule", "Current State"],
+      const live = rolloutPaths(paths, verifiedInputs);
+      const summary = filterMemoryLines(readText(paths.summary, inputs.read).slice(0, 64000), live, options.project);
+      verifiedInputs.set(paths.summary, summary);
+      const summaryExcerpt = summary.slice(0, Math.max(0, options.summaryMaxChars ?? 5000)).trimEnd();
+      const { matches } = this.searchMemory(root, {
+        queries: query ? [query] : ["reuse_rule", "Current State"], project: options.project,
         maxResults: query ? 5 : 3, contextLines: 1, matchMode: "any",
-      }, verifiedInputs).matches;
-
+      }, { ...inputs, live });
+      const results = [];
+      const snippets = [];
+      for (const match of matches) {
+        // Never cite or charge for evidence that didn't fit in the prompt.
+        if (match.source !== "summary" || !summaryExcerpt.includes(match.content)) {
+          const snippet = `Source: ${sourceLabel(match)}\n${match.content.trim()}`;
+          if ([...snippets, snippet].join("\n\n---\n\n").length > 8000) continue;
+          snippets.push(snippet);
+        }
+        results.push(match);
+      }
       const used = results.map(match => match.threadId).filter(Boolean);
       if (used.length) this.recordMemoryUsage(root, used, { fromVerifiedInputs: true });
-
-      const snippets = results.map((match) => {
-        const source = `${match.path}:${match.contentStartLineNumber}`;
-        return [`Source: ${source}`, match.content.trim()].join("\n");
-      });
 
       const entries = [];
       const summaryLineCount = summaryExcerpt ? summaryExcerpt.split(/\r?\n/).length : 0;
@@ -48,7 +54,7 @@ export function createMemoryReadPath(deps) {
           path: match.path,
           lineStart: match.contentStartLineNumber,
           lineEnd: match.contentEndLineNumber,
-          note: `retrieved for ${query || "startup context"}`,
+          note: `retrieved ${match.source}${match.threadId ? ` from ${match.threadId}` : ""} for ${query.slice(0, 160) || "startup context"}`,
         });
       }
 
@@ -70,12 +76,13 @@ export function createMemoryReadPath(deps) {
     },
 
     buildMemoryOverview(root, options = {}) {
-      deps.ensureMemoryWorkspace(root);
+      const inputs = beginMemoryInputs();
+      const state = deps.ensureMemoryWorkspace(root, inputs);
       const paths = deps.getMemoryPaths(root);
-      const state = deps.readMemoryState(root);
       const outputs = deps.listStage1Outputs(root);
       const enabled = deps.listStage1Outputs(root, { enabledOnly: true });
-      const summaryBullets = extractBullets(readText(paths.summary)).slice(0, 6);
+      const summary = filterMemoryLines(readText(paths.summary), rolloutPaths(paths, inputs.verified));
+      const summaryBullets = extractBullets(summary).slice(0, 6);
       const skillNames = listMemorySkillNames(paths.skills);
       const currentThreadId = sanitizeId(options.threadId);
       const lines = ["Zyra memory"];
@@ -102,51 +109,12 @@ export function createMemoryReadPath(deps) {
       return lines;
     },
 
-    searchMemory(root, request = {}, verifiedInputs) {
-      if (!verifiedInputs) deps.ensureBareMemoryWorkspace(root);
+    searchMemory(root, request = {}, inputs = {}) {
+      const queries = memoryTerms(request);
+      if (!queries.length) return { queries, matches: [], truncated: false };
       const paths = deps.getMemoryPaths(root);
-      const queries = (request.queries ?? [])
-        .flatMap((query) => String(query).split(/\s+/))
-        .map((query) => query.trim())
-        .filter(Boolean)
-        .slice(0, 8);
-      if (!queries.length) {
-        return { queries, matches: [], truncated: false };
-      }
-
-      const maxResults = clamp(request.maxResults ?? 8, 1, 40);
-      const contextLines = clamp(request.contextLines ?? 1, 0, 5);
-      const matchMode = request.matchMode ?? "any";
-      const needles = queries.map(query => normalizeForSearch(query, request.normalized));
-      const files = memorySearchFiles(paths);
-      const matches = [];
-      for (const file of files) {
-        const text = verifiedInputs?.get(file) ?? readText(file);
-        const lines = text.split(/\r?\n/);
-        const relative = path.relative(paths.root, file).replaceAll("\\", "/");
-        const threadId = threadIdFromMemoryPath(relative, text);
-        for (let idx = 0; idx < lines.length; idx += 1) {
-          const haystack = normalizeForSearch(lines[idx], request.normalized);
-          const flags = needles.map(needle => haystack.includes(needle));
-          const matched = matchMode === "all" ? flags.every(Boolean) : flags.some(Boolean);
-          if (!matched) continue;
-          const start = Math.max(0, idx - contextLines);
-          const end = Math.min(lines.length, idx + contextLines + 1);
-          matches.push({
-            path: relative,
-            threadId,
-            matchLineNumber: idx + 1,
-            contentStartLineNumber: start + 1,
-            contentEndLineNumber: end,
-            content: lines.slice(start, end).join("\n"),
-            matchedQueries: queries.filter((_, queryIdx) => flags[queryIdx]),
-          });
-          if (matches.length >= maxResults) {
-            return { queries, matches, truncated: true };
-          }
-        }
-      }
-      return { queries, matches, truncated: false };
+      const files = memorySearchFiles(paths, request, inputs);
+      return rankMemory(files, queries, request);
     },
 
     recordMemoryUsage(root, threadIds = [], options = {}) {
@@ -194,13 +162,14 @@ export function createMemoryReadPath(deps) {
   };
 }
 
-export function renderSkillsForPrompt(skillsRoot) {
+export function renderSkillsForPrompt(skillsRoot, live) {
   const files = listMemorySkillFiles(skillsRoot);
   if (!files.length) return "No memory skills yet.";
   return files
     .map((file) => {
       const relative = path.relative(skillsRoot, file).replaceAll("\\", "/");
-      return [`## skills/${relative}`, readText(file).trim()].join("\n");
+      const text = readText(file).trim();
+      return [`## skills/${relative}`, live ? filterMemoryLines(text, live) : text].join("\n");
     })
     .join("\n\n---\n\n");
 }
@@ -212,7 +181,7 @@ export function formatSearchResults(result) {
     return lines;
   }
   for (const match of result.matches) {
-    lines.push("", `${match.path}:${match.contentStartLineNumber}`);
+    lines.push("", sourceLabel(match));
     for (const line of match.content.split(/\r?\n/)) {
       lines.push(`  ${line}`);
     }
@@ -237,26 +206,55 @@ export function formatMemorySources(sources) {
   return lines;
 }
 
-function* memorySearchFiles(paths) {
-  yield paths.summary;
-  yield paths.handbook;
-  yield paths.rawMemories;
-  for (const file of safeReadDir(paths.rolloutSummaries)) {
-    if (file.endsWith(".md")) yield path.join(paths.rolloutSummaries, file);
-  }
-  yield* listMemorySkillFiles(paths.skills);
+function sourceLabel(match) {
+  return [`${match.path}:${match.matchLineNumber ?? match.contentStartLineNumber}`,
+    match.threadId && `thread: ${match.threadId}`, match.cwd && `cwd: ${match.cwd}`,
+    match.sourceUpdatedAt && `updated: ${match.sourceUpdatedAt}`].filter(Boolean).join(" | ");
 }
 
-function listMemorySkillFiles(skillsRoot) {
-  const files = [];
-  for (const skillName of safeReadDir(skillsRoot)) {
-    const skillDir = path.join(skillsRoot, skillName);
-    if (!existsSync(skillDir) || !statSync(skillDir).isDirectory()) continue;
-    collectSkillFiles(skillDir, files);
+function rolloutPaths(paths, verified) {
+  const files = verified ? [...verified.keys()].filter(file => path.dirname(file) === paths.rolloutSummaries).map(file => path.basename(file))
+    : safeReadDir(paths.rolloutSummaries).filter(name => name.endsWith(".md"));
+  return new Set(files.map(name => `rollout_summaries/${name}`));
+}
+
+function* memorySearchFiles(paths, request, inputs) {
+  // Filters select from a fixed inventory. Never resolve caller-supplied paths.
+  const live = inputs.live ?? rolloutPaths(paths);
+  const wanted = source => !request.sources || (Array.isArray(request.sources)
+    ? request.sources.includes(source) : request.sources === source);
+  function* select(source, file) {
+    if (!wanted(source)) return;
+    const relative = path.relative(paths.root, file).replaceAll("\\", "/");
+    if (request.path && relative !== request.path) return;
+    yield {
+      source, path: relative, live,
+      read: () => inputs.verified?.get(file) ?? readText(file, inputs.read),
+    };
   }
-  return files
-    .filter((file) => /\.(md|txt|json|ya?ml|py|js|mjs|sh|ps1)$/i.test(file))
-    .sort();
+  yield* select("summary", paths.summary);
+  yield* select("handbook", paths.handbook);
+  yield* select("raw", paths.rawMemories);
+  if (wanted("rollout")) for (const relative of live) yield* select("rollout", path.join(paths.root, relative));
+  if (wanted("skill") && (!request.path || request.path.startsWith("skills/"))) {
+    for (const file of listMemorySkillFiles(paths.skills, 128)) yield* select("skill", file);
+  }
+}
+
+function listMemorySkillFiles(skillsRoot, limit = Infinity) {
+  const files = [];
+  function visit(dir, depth) {
+    let entries;
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      if (files.length >= limit) return;
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory() && depth < 8) visit(file, depth + 1);
+      else if (depth && entry.isFile() && /\.(md|txt|json|ya?ml|py|js|mjs|sh|ps1)$/i.test(file)) files.push(file);
+    }
+  }
+  visit(skillsRoot, 0);
+  return files.sort();
 }
 
 function listMemorySkillNames(skillsRoot) {
@@ -268,52 +266,12 @@ function listMemorySkillNames(skillsRoot) {
     .sort();
 }
 
-function collectSkillFiles(dir, files) {
-  for (const entry of safeReadDir(dir)) {
-    const fullPath = path.join(dir, entry);
-    const stat = existsSync(fullPath) ? statSync(fullPath) : undefined;
-    if (!stat) continue;
-    if (stat.isDirectory()) {
-      collectSkillFiles(fullPath, files);
-    } else if (stat.isFile()) {
-      files.push(fullPath);
-    }
-  }
-}
-
-function threadIdFromMemoryPath(relative, text = "") {
-  if (!relative.startsWith("rollout_summaries/")) return undefined;
-  const explicit = String(text).match(/^thread_id:\s*(.+)$/m)?.[1];
-  if (explicit) return sanitizeId(explicit);
-  const file = path.basename(relative, ".md");
-  const parts = file.split("-");
-  return parts.length > 5 ? sanitizeId(parts.slice(5).join("-")) : undefined;
-}
-
 function sanitizeId(value) {
   return String(value ?? "")
     .trim()
     .replace(/[^a-zA-Z0-9_.-]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 120);
-}
-
-function normalizeForSearch(value, normalized) {
-  const text = String(value ?? "").toLowerCase();
-  return normalized ? text.replace(/[\\/_.:-]+/g, " ") : text;
-}
-
-function tokenQueries(query) {
-  const tokens = String(query)
-    .split(/\s+/)
-    .map((item) => item.trim())
-    .filter((item) => item.length >= 3)
-    .slice(0, 5);
-  return tokens.length ? tokens : [String(query).trim()].filter(Boolean);
-}
-
-function clamp(value, min, max) {
-  return Math.max(min, Math.min(max, Number(value) || min));
 }
 
 function safeReadDir(dir) {
@@ -324,9 +282,9 @@ function safeReadDir(dir) {
   }
 }
 
-function readText(file) {
+function readText(file, read = readFileSync) {
   try {
-    return readFileSync(file, "utf8");
+    return read(file, "utf8");
   } catch {
     return "";
   }

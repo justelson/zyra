@@ -292,6 +292,10 @@ function runMemoryWorkerJsonRegression() {
 async function runMemoryWorkerConsolidationRegression() {
   await withTempRootAsync(async (root) => {
     ensureZyraMemory(root);
+    // This canonical log contains a tool result. Only the opt-in path may
+    // process its human messages; projected assistant text is not evidence.
+    const { saveMemoryPolicy } = await import('../src/memory/memory-policy.mjs');
+    await saveMemoryPolicy(root, { allowToolChats: true });
     const sessionFile = path.join(root, ".zyra", "sessions", "current.jsonl");
     mkdirSync(path.dirname(sessionFile), { recursive: true });
     writeFileSync(sessionFile, [
@@ -344,7 +348,8 @@ async function runMemoryWorkerConsolidationRegression() {
         assert.equal(prep.threadId, "current-worker-thread");
         assert.match(prompt, /internal Memory Writing Agent: Phase 1/);
         assert.match(prompt, /consolidation must be internal/);
-        assert.match(prompt, /canonical tool evidence survives attach projection/);
+        assert.doesNotMatch(prompt, /canonical tool evidence survives attach projection|I will run the memory worker internally/);
+        assert.doesNotMatch(readFileSync(prep.inputPath, "utf8"), /canonical tool evidence|### assistant/);
         return [
           "```json",
           JSON.stringify({

@@ -31,7 +31,7 @@ import {
     handleTestGeminiConnection,
     handleTestGroqConnection
 } from './handlers/settings-ai-handlers'
-import { handleMemoryGetOverview, handleMemoryGetJobStatus, handleMemoryGetModelPreference, handleMemorySetModelPreference } from './handlers/memory-handlers'
+import { registerMemoryHandlers } from './handlers/memory-handlers'
 import {
     handleAssistantApprovePendingPlaygroundLabRequest,
     handleAssistantArchiveSession,
@@ -129,6 +129,7 @@ import {
     handleAssistantSendPrompt,
     handleAssistantSetPlaygroundRoot,
     handleAssistantSetSessionProject,
+    handleAssistantUpdateChatMemory,
     handleAssistantUpdateSessionConfiguration,
     handleAssistantSetSessionProjectPath,
     handleAssistantSubscribe,
@@ -220,7 +221,7 @@ import {
     handleTrackBrowserRemoteBackground,
     handleValidateBrowserUnsplashAccessKey
 } from './handlers/browser-preview-handlers'
-import { handleOpenBrowserExtensionPopup, handleApproveBrowserExtensionFromWebStore, handleDiscardBrowserExtensionFromWebStore, handleInstallBrowserExtension, handleInspectBrowserExtensionFromWebStore, handleListBrowserExtensions, handleRemoveBrowserExtension, handleReloadBrowserExtension, handleSetBrowserExtensionEnabled } from './handlers/browser-extension-handlers'
+import { handleOpenBrowserExtensionPopup, handleApproveBrowserExtensionFromWebStore, handleDiscardBrowserExtensionFromWebStore, handleInstallBrowserExtension, handleInspectBrowserExtensionFromWebStore, listBrowserExtensionsForWindow, handleRemoveBrowserExtension, handleReloadBrowserExtension, handleSetBrowserExtensionEnabled } from './handlers/browser-extension-handlers'
 import { getBrowserExtensionManager } from '../browser-extension-manager'
 import {
     handleCancelBrowserPreviewAnnotation,
@@ -395,7 +396,7 @@ export function registerIpcHandlers(mainWindow: BrowserWindow, setupServices: De
             if (owner && !owner.isDestroyed()) owner.send(BROWSER_THREAT_BLOCKED_CHANNEL, warning)
         }
     })
-    registerSetupIpcHandlers(setupServices)
+    registerSetupIpcHandlers(setupServices, getMainWindow)
     const requireCompletedSetup = <T extends (...args: any[]) => any>(handler: T) => (
         (...args: Parameters<T>) => setupServices.onboarding.isAccessAllowed()
             ? handler(...args)
@@ -452,9 +453,7 @@ export function registerIpcHandlers(mainWindow: BrowserWindow, setupServices: De
     ipcMain.handle('devscope:generateCommitMessage', handleGenerateCommitMessage)
     ipcMain.handle('devscope:getAiDebugLogs', handleGetAiDebugLogs)
     ipcMain.handle('devscope:clearAiDebugLogs', handleClearAiDebugLogs)
-    ipcMain.handle('zyra:memory:getOverview', handleMemoryGetOverview)
-    ipcMain.handle('zyra:memory:getModelPreference', handleMemoryGetModelPreference)
-    ipcMain.handle('zyra:memory:setModelPreference', (_event, preference) => handleMemorySetModelPreference(preference))
+    registerMemoryHandlers(ipcMain, app.getPath('userData'))
     ipcMain.handle(RUNTIME_ACTIVATION_GET, () => readRuntimeActivation())
     ipcMain.handle(RUNTIME_ACTIVATION_REFRESH, requireCompletedSetup(async () => {
         const assistant = getAssistantService()
@@ -471,7 +470,6 @@ export function registerIpcHandlers(mainWindow: BrowserWindow, setupServices: De
     subscribeRuntimeActivation(state => {
         for (const window of BrowserWindow.getAllWindows()) if (!window.isDestroyed()) window.webContents.send(RUNTIME_ACTIVATION_CHANGED, state)
     })
-    ipcMain.handle('zyra:memory:getJobStatus', () => handleMemoryGetJobStatus(app.getPath('userData')))
     ipcMain.handle(ASSISTANT_IPC.subscribe, requireCompletedSetup(handleAssistantSubscribe))
     ipcMain.handle(ASSISTANT_IPC.unsubscribe, requireCompletedSetup(handleAssistantUnsubscribe))
     ipcMain.handle(ASSISTANT_IPC.bootstrap, requireCompletedSetup(handleAssistantBootstrap))
@@ -539,6 +537,7 @@ export function registerIpcHandlers(mainWindow: BrowserWindow, setupServices: De
     ipcMain.handle(ASSISTANT_IPC.deleteMessage, requireCompletedSetup(handleAssistantDeleteMessage))
     ipcMain.handle(ASSISTANT_IPC.clearLogs, requireCompletedSetup(handleAssistantClearLogs))
     ipcMain.handle(ASSISTANT_IPC.updateSessionConfiguration, requireCompletedSetup(handleAssistantUpdateSessionConfiguration))
+    ipcMain.handle(ASSISTANT_IPC.updateChatMemory, requireCompletedSetup(handleAssistantUpdateChatMemory))
     ipcMain.handle(ASSISTANT_IPC.setSessionProject, requireCompletedSetup(handleAssistantSetSessionProject))
     ipcMain.handle(ASSISTANT_IPC.setSessionProjectPath, requireCompletedSetup(handleAssistantSetSessionProjectPath))
     ipcMain.handle(ASSISTANT_IPC.setPlaygroundRoot, requireCompletedSetup(handleAssistantSetPlaygroundRoot))
@@ -613,8 +612,8 @@ export function registerIpcHandlers(mainWindow: BrowserWindow, setupServices: De
         const owner = BrowserWindow.fromWebContents(event.sender)
         return !!owner && owner.webContents === event.sender && !!browserViews?.canOpenExtensionPopup(owner)
     }
-    ipcMain.handle(BROWSER_EXTENSIONS_IPC.list, event => event.sender === getMainWindow()?.webContents || localPopupOwner(event)
-        ? handleListBrowserExtensions(event) : { success: false, error: 'Extensions are available only in the Local profile.' })
+    ipcMain.handle(BROWSER_EXTENSIONS_IPC.list, event => listBrowserExtensionsForWindow(event,
+        () => event.sender === getMainWindow()?.webContents || localPopupOwner(event)))
     ipcMain.handle(BROWSER_EXTENSIONS_IPC.install, extensionSettings(handleInstallBrowserExtension))
     ipcMain.handle(BROWSER_EXTENSIONS_IPC.inspectWebStore, extensionSettings(handleInspectBrowserExtensionFromWebStore))
     ipcMain.handle(BROWSER_EXTENSIONS_IPC.approveWebStore, handleApproveBrowserExtensionFromWebStore)

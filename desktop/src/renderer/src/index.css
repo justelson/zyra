@@ -284,6 +284,45 @@ body.zyra-code-zoom .font-mono:not(pre *):not(kbd *):not(samp *) {
   white-space: normal;
   overflow-wrap: anywhere;
 }
+
+[data-interface-sample][data-preview-actions] [data-hover-actions] { opacity: 1; }
+
+/* Keep the activity column still. The name and controls share the end of
+   the model cell, leaving the provider, speed and presence marks outside. */
+[data-model-actions] {
+  --action-width: max(3.25rem, 52px);
+  min-width: calc(var(--action-width) + 3.375rem);
+}
+[data-model-actions]:has([data-voice-presence]) { min-width: calc(var(--action-width) + 6.5rem); }
+[data-model-actions] [data-voice-presence] { order: -1; }
+/* The name reclaims the space immediately on exit. Only animate entry so
+   a departing button never paints over the restored text. */
+[data-model-actions]:not([data-actions-visible]) [data-inbox-actions] { transition-duration: 0ms; }
+[data-zyra-part="sidebar.chatRow"]:is(:hover, :focus-visible, :has(:focus-visible), :has([aria-haspopup="menu"][aria-expanded="true"]), [data-preview-hover]) {
+  & [data-model-actions="hide"] [data-model-name] { opacity: 0; }
+  @media (prefers-reduced-motion: no-preference) {
+    & [data-model-actions] [data-inbox-actions] { transition-duration: 150ms; }
+  }
+}
+[data-zyra-part="sidebar.chatRow"]:is(:hover, :focus-visible, :has(:focus-visible), :has([aria-haspopup="menu"][aria-expanded="true"]), [data-preview-hover]) [data-model-actions],
+[data-model-actions][data-actions-visible] {
+  & [data-zyra-part="sidebar.chatRow.model"] { flex: 1 1 auto; }
+  & [data-model-name] { max-width: calc(100% - var(--action-width)); }
+  &[data-model-actions="fade"] [data-model-name] {
+    text-overflow: clip;
+    mask-image: linear-gradient(to right, black calc(100% - 1em), transparent);
+  }
+}
+/* Combine the badge gutters before truncating short activity labels. */
+[data-shared-actions] { container-type: inline-size; }
+@container (max-width: 15rem) {
+  [data-model-actions] ~ [data-row-item] { margin-left: -4px; }
+  [data-model-actions]:not(:last-child, :has([data-voice-presence])) {
+    min-width: calc(var(--action-width) + 3.0625rem);
+    & [data-zyra-part="sidebar.chatRow.model"] { gap: 2px; }
+  }
+}
+
 .zyra-sidebar-track[data-instant],
 .zyra-sidebar-track[data-instant] > .zyra-sidebar-motion { transition: none; }
 

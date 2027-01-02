@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { ChevronLeft, ChevronRight, Plug } from 'lucide-react'
 import { SettingsProviderIcon } from '../SettingsProviderIcon'
+import { ProviderConnectionRow } from './ProviderConnectionRow'
 import { groupProviderAddChoices, type ProviderAddChoice, type ProviderAddGroupId, type ProviderAddKind } from './provider-add-options'
 
 const rowClassName = 'group flex min-h-[68px] w-full items-center gap-4 px-4 py-3 text-left transition-colors hover:bg-[var(--settings-row-hover)] focus-visible:outline focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-45'
@@ -29,11 +30,32 @@ function LeafRow({ choice, disabled, onSelect }: { choice: ProviderAddChoice; di
     </button>
 }
 
-/** Two-level provider picker. Vendor families drill into a sub-page with a
- * horizontal fade; everything else selects directly. */
-export function ProviderAddPicker({ choices, onSelect, builtInBusy = false, initialGroupId = null }: { choices: readonly ProviderAddChoice[]; onSelect: (id: ProviderAddKind) => void; builtInBusy?: boolean; initialGroupId?: ProviderAddGroupId | null }) {
+type PickerProps = {
+    choices: readonly ProviderAddChoice[]
+    onSelect: (id: ProviderAddKind) => void
+    builtInBusy?: boolean
+    initialGroupId?: ProviderAddGroupId | null
+    inline?: { open: string; disabled: boolean; anotherAccount: boolean; methodSwitch?: ReactNode; renderSetup: (id: ProviderAddKind) => ReactNode }
+}
+
+const methods: Record<ProviderAddKind, string> = {
+    'openai-codex': 'Browser or device code', openai: 'API key', anthropic: 'API key',
+    opencode: 'API key', 'opencode-harness': 'Installed app', custom: 'Local or hosted models'
+}
+
+export function ProviderAddPicker({ choices, onSelect, builtInBusy = false, initialGroupId = null, inline }: PickerProps) {
     const [groupId, setGroupId] = useState<ProviderAddGroupId | null>(initialGroupId)
     const [direction, setDirection] = useState<'forward' | 'back'>('forward')
+    if (inline) {
+        const choice = choices.find(item => item.id === inline.open)
+        if (!choice) return null
+        const { id, label } = choice
+        return <ProviderConnectionRow key={id} provider={id} add open title={label} methodSwitch={inline.methodSwitch}
+            summary={inline.methodSwitch ? (id === 'openai-codex' && inline.anotherAccount ? label : null) : methods[id]}
+            disabled={inline.disabled || isLeafDisabled(id, builtInBusy)} onToggle={() => onSelect(id)}>
+            {inline.renderSetup(id)}
+        </ProviderConnectionRow>
+    }
     const rows = groupProviderAddChoices(choices)
     const activeGroup = groupId ? rows.find((row): row is Extract<typeof row, { kind: 'group' }> => row.kind === 'group' && row.group.id === groupId) : null
     const openGroup = (id: ProviderAddGroupId) => { setDirection('forward'); setGroupId(id) }

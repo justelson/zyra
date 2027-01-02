@@ -15,14 +15,27 @@ try {
         const preview=await agent.preview(request)
         return agent.apply({...request,expectedRevision:preview.revision},false)
     }
-    await apply([{part:'sidebar.chatRow',property:'radius',value:13}])
+    await apply([
+        {part:'sidebar.chatRow',property:'radius',value:13},
+        {part:'sidebar.chatRow',property:'modelHover',value:'fade'},
+        {part:'workspace.fileRow',property:'actionVisibility',value:'dim'}
+    ])
     await apply([{part:'settings.row',property:'background',value:'#183848'},{part:'settings.row',property:'radius',value:12}])
     const before=await owner.get({surface:'desktop'})
     await assert.rejects(apply([{part:'chat.header',property:'radius',value:1},{part:'permission.approval',property:'background',value:'#ffffff'}]))
     assert.equal((await owner.get({surface:'desktop'})).revision,before.revision)
     assert.equal(events,2)
     const config=(await new DevicePreferencesService(file).get({surface:'desktop'})).settings.appearanceUiParts
-    assert.deepEqual(config,{version:1,overrides:{'sidebar.chatRow':{radius:13},'settings.row':{background:'#183848',radius:12}}})
-    await apply([{part:'settings.row',property:'radius',value:'theme'}]);assert.deepEqual((await owner.get({surface:'desktop'})).settings.appearanceUiParts,{version:1,overrides:{'sidebar.chatRow':{radius:13},'settings.row':{background:'#183848'}}})
+    assert.deepEqual(config,{version:1,overrides:{
+        'sidebar.chatRow':{radius:13,modelHover:'fade'}, 'workspace.fileRow':{actionVisibility:'dim'},
+        'settings.row':{background:'#183848',radius:12}
+    }})
+    await apply([
+        {part:'settings.row',property:'radius',value:'theme'},
+        {part:'sidebar.chatRow',property:'modelHover',value:'truncate'},
+        {part:'workspace.fileRow',property:'actionVisibility',value:'hover'}
+    ])
+    const reset=(await new DevicePreferencesService(file).get({surface:'desktop'})).settings.appearanceUiParts
+    assert.deepEqual(reset,{version:1,overrides:{'sidebar.chatRow':{radius:13},'settings.row':{background:'#183848'}}})
     console.log(JSON.stringify(config))
 } finally {await rm(dir,{recursive:true,force:true})}

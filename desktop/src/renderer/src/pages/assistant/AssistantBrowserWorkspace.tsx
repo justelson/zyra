@@ -85,6 +85,7 @@ import { AssistantBrowserThreatWarning } from './AssistantBrowserThreatWarning'
 import { AssistantBrowserViewportFrame } from './AssistantBrowserViewportFrame'
 import { AssistantBrowserWebview, type AssistantBrowserWebviewHandle } from './AssistantBrowserWebview'
 import { useBrowserFullscreen } from './useBrowserFullscreen'
+import { browserFocusBlocked, useBrowserPageFocus } from './useBrowserPageFocus'
 import { browserTabsToMount } from './assistant-browser-lazy-restore'
 import { useBackgroundBrowserState } from './useBackgroundBrowserState'
 import { BrowserPageFind } from './BrowserPageFind'
@@ -190,7 +191,7 @@ function readBrowserAnnotationTheme(): DevScopeBrowserAnnotationTheme {
 export type AssistantBrowserWorkspaceController = {
     createTab: (url?: string, options?: { activate?: boolean; tabId?: string; sessionMode?: BrowserSessionMode }) => string
     closeTab: (tabId: string, options?: { transferred?: boolean }) => AssistantBrowserWorkspaceState
-    activateTab: (tabId: string) => void
+    activateTab: (tabId: string, options?: { focus?: boolean }) => void
     reorderTabs: (tabIds: string[]) => void
     getClosedTabs: () => AssistantBrowserTabState[]
     reopenTab: (id: string) => void
@@ -396,6 +397,7 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
     controlTargetsByTabRef.current = controlTargetsByTab
     onSurfaceRequestHandledRef.current = onSurfaceRequestHandled
     const activeTab = workspaceState.tabs.find((tab) => tab.id === workspaceState.activeTabId)
+    const { request: focusPage, cancel: cancelPageFocus } = useBrowserPageFocus(active, activeTab)
     const accessoryNewTabVisible = !chatIntegration && activeTab?.status === 'idle' && !activeTab.url
     if (accessoryNewTabVisible) accessoryNewTabMountedRef.current = true
     mountedBrowserTabIdsRef.current = browserTabsToMount(mountedBrowserTabIdsRef.current, active, workspaceState.activeTabId, workspaceState.splitTabId)
@@ -448,12 +450,12 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
     }, [addressFocused])
     useEffect(() => { setProfileMenuOpen(false) }, [active, browserOverlayScope])
     useEffect(() => { if (!profileMenuOpen) setBrowserDataOpen(false) }, [profileMenuOpen])
-    useEffect(() => {
-        if (!shouldFocusAssistantBrowserOmnibox(active, browserChromeReady, activeTab)) return
-        const animationFrame = window.requestAnimationFrame(() => {
-            addressContainerRef.current?.querySelector<HTMLInputElement>('input')?.focus()
-        })
-        return () => window.cancelAnimationFrame(animationFrame)
+    useLayoutEffect(() => {
+        if (!shouldFocusAssistantBrowserOmnibox(active, browserChromeReady, activeTab) || browserFocusBlocked()) return
+        // Do not leave an autofocus frame queued behind a newer page/editor click.
+        const editing = getOverlayActiveElement()
+        if (editing?.matches('input,textarea,[contenteditable="true"],[role="textbox"]')) return
+        addressContainerRef.current?.querySelector<HTMLInputElement>('input')?.focus({ preventScroll: true })
     }, [active, activeTab?.id, activeTab?.url, browserChromeReady])
 
     // A fresh New Tab can remain unchanged for its entire lifetime. Save it on
@@ -480,7 +482,7 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
         if (previousTabId !== tabId) {
             webviewRefs.current.get(previousTabId)?.blur()
             leaveFullscreen(previousTabId)
-        }
+        } else return
         setAddressFocused(false)
         addressContainerRef.current?.querySelector<HTMLInputElement>('input')?.blur()
         mutateWorkspaceState((current) => activateAssistantBrowserTab(current, tabId))
@@ -950,10 +952,11 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
 
     useBackgroundBrowserState(workspaceState.tabs, mountedBrowserTabIdsRef, handleWebviewStateChange)
 
-    const navigateActiveTab = useCallback(async (rawInput: string) => {
+    const navigateActiveTab = useCallback(async (rawInput: string, userInitiated = true) => {
         const active = workspaceStateRef.current.tabs.find((tab) => tab.id === workspaceStateRef.current.activeTabId)
         if (active?.displayAddress && rawInput.trim() === active.displayAddress) {
             editDraft(active.id, 'address')
+            if (userInitiated) focusPage(active.id)
             webviewRefs.current.get(active.id)?.reload()
             return
         }
@@ -963,6 +966,7 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
             return
         }
         const tabId = workspaceStateRef.current.activeTabId
+        if (userInitiated) focusPage(tabId, !active?.url || active.status === 'error')
         // A New Tab search or bookmark can navigate while the omnibox still
         // has an unsubmitted address. Never mask the destination with it.
         editDraft(tabId, 'address')
@@ -989,7 +993,7 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
                 error: error instanceof Error ? error.message : 'The page could not be loaded.'
             }))
         }
-    }, [cancelAnnotation, editDraft, mutateWorkspaceState])
+    }, [cancelAnnotation, editDraft, focusPage, mutateWorkspaceState])
 
     const showNewTabInActiveTab = useCallback(async () => {
         const tabId = workspaceStateRef.current.activeTabId
@@ -1092,7 +1096,7 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
             onNavigationRequestHandled(navigationRequest.id)
             return
         }
-        void navigateActiveTab(navigationRequest.url).finally(() => {
+        void navigateActiveTab(navigationRequest.url, false).finally(() => {
             onNavigationRequestHandled(navigationRequest.id)
         })
     }, [config, mutateWorkspaceState, navigateActiveTab, navigationRequest, onNavigationRequestHandled, transitionToBrowserTab])
@@ -1103,8 +1107,11 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
         if (!closingTab) return workspaceStateRef.current
         editDraft(tabId)
         forgetBrowserViewState(tabId)
-        setAddressFocused(false)
-        addressContainerRef.current?.querySelector<HTMLInputElement>('input')?.blur()
+        const closingActive = workspaceStateRef.current.activeTabId === tabId
+        if (closingActive) {
+            setAddressFocused(false)
+            addressContainerRef.current?.querySelector<HTMLInputElement>('input')?.blur()
+        }
         if (!transferred && closingTab.url && closingTab.sessionMode === 'normal' && !isBrowserLocalFileUrl(closingTab.url)) {
             closedTabsRef.current = [...closedTabsRef.current.slice(-9), closingTab]
         }
@@ -1139,10 +1146,19 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
             nextState = closeAssistantBrowserTab(current, tabId, replacementTabId, defaultSessionMode)
             return nextState
         })
+        if (closingActive && !transferred && nextState.tabs.some(tab => tab.id === nextState.activeTabId && tab.url)) {
+            focusPage(nextState.activeTabId, true)
+        }
         return nextState
-    }, [cancelAnnotation, defaultSessionMode, editDraft, leaveFullscreen, mutateWorkspaceState, onDeveloperToast, recordingTabId, tabIdPrefix])
+    }, [cancelAnnotation, defaultSessionMode, editDraft, focusPage, leaveFullscreen, mutateWorkspaceState, onDeveloperToast, recordingTabId, tabIdPrefix])
 
-    const activateTab = transitionToBrowserTab
+    const activateTab = useCallback((tabId: string, options?: { focus?: boolean }) => {
+        const state = workspaceStateRef.current
+        const target = state.tabs.find(tab => tab.id === tabId)
+        if (!target) return
+        transitionToBrowserTab(tabId)
+        if (options?.focus !== false && target.url && target.status !== 'error') focusPage(tabId, state.activeTabId !== tabId)
+    }, [focusPage, transitionToBrowserTab])
 
     const selectBrowserTab = useCallback((tabId: string) => {
         if (!workspaceStateRef.current.tabs.some((tab) => tab.id === tabId)) return
@@ -1229,6 +1245,8 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
         }
         if (action.type === 'new-tab') {
             createTab('', { sessionMode: state.tabs[sourceIndex].sessionMode })
+            // The shell can retain an old DOM selection while a guest owns input.
+            addressContainerRef.current?.querySelector('input')?.focus({ preventScroll: true })
             return
         }
         if (action.type === 'close-tab') {
@@ -1244,12 +1262,11 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
             return
         }
         if (action.type === 'focus-address') {
-            selectBrowserTab(sourceTabId)
-            window.requestAnimationFrame(() => {
-                const input = addressContainerRef.current?.querySelector<HTMLInputElement>('input')
-                input?.focus()
-                input?.select()
-            })
+            if (state.activeTabId !== sourceTabId) return
+            cancelPageFocus()
+            const input = addressContainerRef.current?.querySelector<HTMLInputElement>('input')
+            input?.focus({ preventScroll: true })
+            input?.select()
             return
         }
         if (action.type === 'open-file') {
@@ -1309,7 +1326,7 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
             : Math.min(action.index, state.tabs.length - 1)
         const targetTab = state.tabs[targetIndex]
         if (targetTab) selectBrowserTab(targetTab.id)
-    }, [cancelAnnotation, closeTab, createTab, escapeFullscreen, onDeveloperToast, onRequestTabSelection, openLocalFileInTab, selectBrowserTab, toggleFullscreen])
+    }, [cancelAnnotation, cancelPageFocus, closeTab, createTab, escapeFullscreen, onDeveloperToast, onRequestTabSelection, openLocalFileInTab, selectBrowserTab, toggleFullscreen])
 
     const reorderTabs = useCallback((tabIds: string[]) => {
         mutateWorkspaceState(current => {
@@ -1347,13 +1364,15 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
         })
         const unsubscribeShortcut = window.devscope.onBrowserShortcut((event: DevScopeBrowserShortcutEvent) => {
             const sourceTabId = findTabIdByGuestWebContentsId(event.sourceGuestWebContentsId)
-            if (sourceTabId) executeBrowserShortcut(event.action, sourceTabId)
+            if (active && sourceTabId && sourceTabId === workspaceStateRef.current.activeTabId && !browserFocusBlocked()) {
+                executeBrowserShortcut(event.action, sourceTabId)
+            }
         })
         return () => {
             unsubscribeOpenTab()
             unsubscribeShortcut()
         }
-    }, [createTab, executeBrowserShortcut, findTabIdByGuestWebContentsId])
+    }, [active, createTab, executeBrowserShortcut, findTabIdByGuestWebContentsId])
 
     useEffect(() => {
         if (typeof window.devscope.onBrowserThreatBlocked !== 'function') return
@@ -1387,7 +1406,9 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
     useEffect(() => {
         if (!active) return
         const handleBrowserShortcut = (event: KeyboardEvent) => {
-            if (event.defaultPrevented || isShortcutRecording() || isProtectedShortcutTarget(event) || !isBrowserShortcutContext(event)) return
+            if (event.defaultPrevented || event.isComposing || isShortcutRecording() || isProtectedShortcutTarget(event) || !isBrowserShortcutContext(event)) return
+            if (event.composedPath().some(node => (node as Element)?.matches?.('[role="dialog"], [role="alertdialog"], dialog[open]'))) return
+            if ((event.ctrlKey || event.metaKey || event.altKey || event.key === 'Escape' || /^F\d+$/.test(event.key)) && browserFocusBlocked()) return
             if (resolveShortcut(keyboardInput(event), rendererBrowserShortcutPlatform(), 'app') === 'app.findInChat') {
                 if (!event.composedPath().some(target => (target as HTMLElement)?.dataset?.shortcutScope === 'browser')) return
                 event.preventDefault(); event.stopPropagation()
@@ -1976,6 +1997,7 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
                                 }}
                                 onPointerDown={() => setHistoryActiveIndex(-1)}
                                 onKeyDown={(event) => {
+                                    if (event.nativeEvent.isComposing) return
                                     const historyAction = resolveAssistantBrowserOmniboxKeyboardAction(historyActiveIndex, event.key, omniboxSuggestions)
                                     if (event.key !== 'Escape' && omniboxOpen && historyAction.handled) {
                                         event.preventDefault()
@@ -1984,10 +2006,13 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
                                         return
                                     }
                                     if (event.key === 'Escape') {
+                                        event.preventDefault()
+                                        event.stopPropagation()
                                         editDraft(draftId, 'address')
                                         setAddressError(null)
                                         setAddressFocused(false)
                                         event.currentTarget.blur()
+                                        if (activeTab?.url) focusPage(activeTab.id)
                                     }
                                 }}
                                 className="min-w-0 flex-1 bg-transparent text-[11px] text-[var(--color-text)] outline-none placeholder:text-[color-mix(in_srgb,var(--color-text)_42%,transparent)]"
@@ -2260,6 +2285,7 @@ export const AssistantBrowserWorkspace = memo(function AssistantBrowserWorkspace
                                 onViewportRectChange={handleViewportRectChange}
                                 onGuestFocus={(tabId) => {
                                     if (workspaceStateRef.current.activeTabId !== tabId) return
+                                    cancelPageFocus()
                                     addressContainerRef.current?.querySelector<HTMLInputElement>('input')?.blur()
                                     setAddressFocused(false)
                                 }}

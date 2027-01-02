@@ -925,6 +925,7 @@ export const AssistantChatSessionsRail = memo(function AssistantChatSessionsRail
                                             role="button"
                                             tabIndex={0}
                                             aria-expanded={expanded}
+                                            data-zyra-part="sidebar.projectRow"
                                             onClick={() => toggleProject(group.key, expanded)}
                                             onContextMenu={(event) => openProjectContextMenu(event, group, expanded)}
                                             onKeyDown={(event) => {
@@ -953,7 +954,7 @@ export const AssistantChatSessionsRail = memo(function AssistantChatSessionsRail
                                                     <ChevronDown size={12} className={cn('shrink-0 text-sparkle-text-muted/55 transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] group-hover/project-header:text-sparkle-text-muted/85', !expanded && '-rotate-90')} />
                                                 </span>
                                             </div>
-                                            <div className="ml-1 flex shrink-0 items-center gap-0.5 text-sparkle-text-muted/65 opacity-70 transition-opacity group-hover/project-header:opacity-100 focus-within:opacity-100">
+                                            <div data-hover-actions="sidebar.projectRow" className="ml-1 flex shrink-0 items-center gap-0.5 text-sparkle-text-muted/65 opacity-70 transition-opacity group-hover/project-header:opacity-100 group-focus-visible/project-header:opacity-100 focus-within:opacity-100 has-[[aria-expanded=true]]:opacity-100">
                                                 <FileActionsMenu
                                                     items={getProjectMenuItems(group, expanded)}
                                                     title={`${group.label} actions`}
@@ -1209,13 +1210,13 @@ function ChatRow(props: {
                     <AssistantAgentPresenceIndicator thread={statusThread} compact />
                     {tuiOpen ? <AssistantTuiPresenceIndicator focusable={false} compact /> : null}
                     {mobileDevices.length > 0 ? <AssistantTuiPresenceIndicator focusable={false} compact mobileDevices={mobileDevices} /> : null}
-                    <span className="shrink-0 transition-opacity duration-150 ease-out group-hover:opacity-0 motion-reduce:transition-none">
+                    <span data-row-recency className="shrink-0 transition-opacity duration-150 ease-out group-hover:opacity-0 group-focus-visible:opacity-0 group-has-[:focus-visible]:opacity-0 group-has-[[aria-haspopup=menu][aria-expanded=true]]:opacity-0 motion-reduce:transition-none">
                         <span className="mr-0.5 block whitespace-nowrap text-right text-[11px] leading-none tabular-nums text-sparkle-text-secondary/60">
                             {timeLabel}
                         </span>
                     </span>
                 </span>
-                <div className="pointer-events-none absolute right-2.5 top-1/2 z-[1] -translate-y-1/2 opacity-0 transition-opacity duration-150 ease-out group-hover:pointer-events-auto group-hover:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100 has-[[aria-expanded=true]]:pointer-events-auto has-[[aria-expanded=true]]:opacity-100 motion-reduce:transition-none">
+                <div data-hover-actions="sidebar.chatRow" className="pointer-events-none absolute right-2.5 top-1/2 z-[1] -translate-y-1/2 opacity-0 transition-opacity duration-150 ease-out group-hover:pointer-events-auto group-hover:opacity-100 group-focus-visible:pointer-events-auto group-focus-visible:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100 has-[[aria-expanded=true]]:pointer-events-auto has-[[aria-expanded=true]]:opacity-100 motion-reduce:transition-none">
                     <span
                         className={cn(
                             'pointer-events-none absolute -inset-y-1 -left-4 -right-1 bg-gradient-to-r from-transparent',

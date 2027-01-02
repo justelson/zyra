@@ -1,0 +1,254 @@
+.provider-disclosure, .provider-setup-dialog {
+    container-type: inline-size;
+    --provider-gutter: 18px;
+    --provider-detail: color-mix(in srgb, var(--settings-text) 44%, var(--settings-text-secondary));
+}
+.provider-disclosure {
+    scroll-margin-block: 12px;
+    overflow: clip;
+}
+.provider-disclosure .zyra-settings-expander > div { min-width: 0; overflow: clip; }
+.provider-heading {
+    position: relative;
+    display: grid;
+    align-items: center;
+    grid-template-columns: 22px minmax(0, 1fr) auto 16px;
+    gap: 0 14px;
+    min-height: 55px;
+    padding: 12px var(--provider-gutter);
+    transition: background-color 120ms;
+}
+.provider-heading:has(.provider-toggle:enabled:hover), .provider-heading[data-open=true] { background: var(--settings-row-hover); }
+.provider-heading > :first-child { justify-self: center; }
+.provider-heading > svg:last-child, .provider-heading .provider-toggle + button { color: var(--provider-detail); }
+@media (prefers-reduced-motion: no-preference) {
+    body:not(.zyra-reduce-motion) .provider-heading > svg:last-child { transition: transform 200ms; }
+}
+.provider-heading[data-open=true] > .lucide-plus { transform: rotate(45deg); }
+.provider-heading[data-open=true] > .lucide-chevron-down { transform: rotate(-180deg); }
+.provider-toggle {
+    font-size: 14px;
+    font-weight: 550;
+    letter-spacing: -.012em;
+    text-align: left;
+    overflow-wrap: anywhere;
+}
+/* Stretch the disclosure target across the row. Help stays a sibling button. */
+.provider-toggle::after { content: ''; position: absolute; inset: 0; }
+.provider-method-heading {
+    display: flex; align-items: center; gap: 12px; padding: 10px var(--provider-gutter);
+    background: var(--settings-row-hover);
+}
+.provider-method-heading > :first-child { flex: none; }
+.provider-method-heading .provider-summary { margin-left: auto; display: flex; gap: 5px; align-items: center; }
+.provider-method-close { position: relative; display: grid; flex: none; place-items: center; width: 28px; height: 28px; margin-inline: -6px; color: var(--provider-detail); border-radius: 6px; }
+.provider-method-close:enabled:hover { background: var(--settings-control-hover); color: var(--settings-text); }
+.provider-method-switch {
+    display: inline-flex; min-width: 0; gap: 2px; padding: 3px; border-radius: 8px;
+    background: var(--settings-bg); border: 1px solid var(--settings-border);
+}
+.provider-method-switch > button {
+    padding: 5px 12px; border-radius: 5px; font-size: 12px; line-height: 17px;
+    color: var(--provider-detail); font-weight: 500; transition: background 120ms, color 120ms;
+}
+.provider-method-switch > button:hover:enabled { color: var(--settings-text); }
+.provider-method-switch > button[aria-checked=true] {
+    color: var(--settings-text); background: var(--settings-section); box-shadow: 0 0 0 1px var(--settings-border-strong), 0 1px 3px #0001;
+}
+.provider-method-switch > button:disabled { cursor: wait; opacity: .7; }
+.provider-setup-body .provider-method-switch { display: flex; }
+.provider-setup-body .provider-method-switch > button { flex: 1; }
+@container (max-width: 550px) {
+    .provider-method-heading { padding-inline: 14px; gap: 8px; flex-wrap: wrap; }
+    .provider-method-heading .provider-summary { order: 1; flex-basis: 100%; }
+    .provider-method-heading .provider-summary:empty { display: none; }
+    .provider-method-close { margin-left: auto; }
+    .provider-method-switch > button { padding-inline: 8px; }
+}
+@container (max-width: 320px) {
+    .provider-method-heading > :first-child { display: none; }
+    .provider-method-switch > button { padding-inline: 6px; }
+}
+.provider-toggle:disabled { cursor: wait; }
+.provider-toggle + button { position: relative; width: 28px; height: 28px; margin: -4px; }
+:is(.provider-disclosure, .provider-setup-dialog) :is(button, a, input[type=checkbox]):focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
+.provider-disclosure .provider-toggle:focus-visible { outline: none; }
+.provider-toggle:focus-visible::after { outline: 2px solid var(--accent-primary); outline-offset: -2px; }
+.provider-summary { font-size: 12px; color: var(--provider-detail); }
+.provider-detail { font-size: 12px; color: var(--provider-detail); }
+:is(.provider-panel, .provider-setup-fields) .provider-actions button:enabled { color: var(--settings-text); }
+:is(.provider-panel, .provider-setup-fields) .provider-actions button:disabled { opacity: .72; color: var(--provider-detail); }
+.provider-panel .provider-actions button.provider-remove:enabled:hover { color: var(--status-danger); }
+.provider-launcher { container-type: inline-size; color: var(--settings-text); }
+.provider-launcher-inner { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 18px; }
+.provider-launcher-inner > span { font-size: 13px; font-weight: 500; }
+.provider-launcher-inner small { display: block; font-size: 12px; color: var(--settings-text-secondary); font-weight: 400; margin-top: 4px; }
+.provider-logos {
+    --card-gap: 8px;
+    --card-height: 74px;
+    --card-label: 12.5px;
+    display: flex; flex-wrap: wrap; gap: var(--card-gap); width: min(100%, 448px);
+}
+[data-onboarding-sign-in] .provider-logos {
+    --card-gap: 10px;
+    --card-height: 94px;
+    --card-label: 14px;
+    width: min(100%, 488px); margin-inline: auto;
+}
+/* Three across the first row, four below. When a single-use method drops
+   out, the remaining cards share their row without changing tab order. */
+.provider-logos:has(> :nth-child(5)) > :nth-child(-n+3) { --columns: 3; }
+.provider-logos > :is(button,a) {
+    --columns: 4;
+    flex: 1 0 calc((100% + var(--card-gap)) / var(--columns) - var(--card-gap));
+    display: inline-flex; flex-direction: column; justify-content: center; align-items: center;
+    min-width: 0; min-height: var(--card-height); gap: 8px; border-radius: 9px; font-weight: 500; font-size: var(--card-label);
+    line-height: 18px; color: var(--settings-text); border: 1px solid var(--settings-border);
+    background: var(--settings-control); transition: background 120ms, border-color 120ms;
+}
+.provider-logos > :is(button,a):hover { background: var(--settings-control-hover); border-color: var(--settings-border-strong); }
+.provider-logos > button[aria-pressed=true] { border-color: var(--settings-text-secondary); background: var(--settings-control-hover); }
+.provider-logos > :is(button,a):focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
+.provider-logos > button:disabled { opacity: .6; }
+.provider-logos img { object-fit: contain; }
+.provider-logos > [data-family=custom] svg { color: inherit; }
+.provider-launcher + .provider-disclosure { border-top: 1px solid var(--settings-row-divider); }
+.provider-form code { font-size: 11.5px; color: var(--settings-text); user-select: text; }
+.provider-form-footer > div > p + p { margin-top: 4px; }
+@container (max-width: 675px) {
+    .provider-launcher-inner { flex-direction: column; align-items: flex-start; gap: 12px; padding: 14px; }
+    .provider-launcher-inner .provider-logos { width: 100%; }
+}
+/* Connections only: keep seven 70px cards and six gutters together as the caption wraps above. */
+@container (min-width: 568px) {
+    [data-add-provider-row] .provider-launcher-inner { flex-flow: row wrap; align-items: center; }
+    [data-add-provider-row] .provider-logos:has(> :nth-child(5)) { flex: 1 1 538px; flex-wrap: nowrap; }
+    [data-add-provider-row] .provider-logos > button { flex: 1; }
+    [data-add-provider-row] .provider-logos img { aspect-ratio: 1; }
+}
+@container (max-width: 420px) {
+    .provider-launcher .provider-logos { --card-gap: 6px; --card-label: 11.5px; --card-height: 68px; }
+    [data-onboarding-sign-in] .provider-logos { --card-height: 80px; --card-label: 12px; }
+}
+@container (max-width: 310px) {
+    .provider-logos > :is(button,a):nth-child(n+4) { --columns: 2; }
+    .provider-logos:not(:has(> :nth-child(5))) > :is(button,a) { --columns: 2; }
+}
+.provider-check { display: flex; align-items: center; gap: 5px; }
+.provider-check button, .provider-consent > button {
+    position: relative;
+    display: inline-grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    margin-block: -3px;
+    border-radius: 5px;
+    color: var(--provider-detail);
+}
+.provider-check button:enabled:hover, .provider-consent > button:hover {
+    background: var(--settings-control-hover);
+    color: var(--settings-text);
+}
+.provider-panel {
+    padding: 12px var(--provider-gutter);
+    border-top: 1px solid var(--settings-row-divider);
+    background: color-mix(in srgb, var(--settings-bg) 58%, var(--settings-section));
+    color: var(--provider-detail);
+    font-size: 12px;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+}
+.provider-panel > * + * { margin-top: 12px; }
+.provider-panel .provider-accounts { margin: -12px calc(-1 * var(--provider-gutter)); }
+.provider-accounts .zyra-settings-row { padding-inline: var(--provider-gutter); }
+.provider-accounts .zyra-settings-row + .zyra-settings-row { border-top: 1px solid var(--settings-row-divider); }
+.provider-panel > * + .provider-section {
+    margin-top: 0;
+    padding-top: 12px;
+    border-top: 1px solid var(--settings-row-divider);
+}
+.provider-panel > p + .provider-section { margin-top: 10px; }
+.provider-signin { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+.provider-consent { display: flex; align-items: center; gap: 2px; }
+.provider-consent label {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--settings-text);
+    cursor: pointer;
+}
+.provider-consent input { flex: none; width: 16px; height: 16px; margin-top: 2px; accent-color: var(--accent-primary); cursor: pointer; }
+.provider-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.provider-actions button { max-width: 100%; min-height: 32px; height: auto; padding-inline: 12px; }
+.provider-actions:has(.provider-remove) { justify-content: space-between; }
+.provider-actions:has(.provider-remove) button { border: 1px solid var(--settings-border); background: var(--settings-control); }
+.provider-actions:has(.provider-remove) button:enabled:hover { background: var(--settings-control-hover); }
+.provider-actions .provider-remove { margin-inline-start: auto; }
+.provider-setup-dialog > header { align-items: center; column-gap: 8px; padding: 10px 14px 10px var(--provider-gutter); }
+.provider-setup-dialog .provider-setup-body { padding: 16px var(--provider-gutter); }
+.provider-setup-dialog > header button { color: var(--provider-detail); }
+.provider-setup-dialog > header button:hover { color: var(--settings-text); }
+.provider-setup-fields, .provider-choices {
+    text-align: left;
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--provider-detail);
+    overflow-wrap: anywhere;
+}
+.provider-setup-fields > * + * { margin-top: 12px; }
+.provider-setup-fields p a { color: var(--settings-text); text-decoration: underline; }
+.provider-choices > button {
+    display: grid;
+    grid-template-columns: 20px minmax(0, 1fr) auto 14px;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    min-height: 52px;
+    padding: 10px 18px;
+    text-align: left;
+    font-size: 13px;
+    color: var(--settings-text);
+}
+.provider-choices > button + button { border-top: 1px solid var(--settings-row-divider); }
+.provider-choices > button:hover { background: var(--settings-row-hover); }
+.provider-setup-dialog .provider-choices > button:focus-visible { outline-offset: -2px; }
+.provider-choices > button > :first-child { justify-self: center; }
+.provider-choices > button > :last-child { color: var(--provider-detail); }
+.provider-form { display: grid; gap: 14px; min-width: 0; text-align: left; }
+.provider-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; }
+.provider-fields label { display: grid; gap: 5px; color: var(--settings-text); font-size: 12px; font-weight: 500; min-width: 0; }
+.provider-fields :is(input,select) { width: 100%; min-width: 0; height: 34px; font-weight: 400; }
+.provider-fields input::placeholder { color: var(--settings-text-secondary); }
+.provider-fields label .provider-detail { font-weight: 400; }
+.provider-field-wide { grid-column: 1 / -1; }
+.provider-form-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px 16px; }
+.provider-form-footer .provider-actions { flex: none; }
+.provider-access-help { text-align: left; color: var(--settings-text); }
+.provider-access-help > * + * { margin-top: 8px; }
+.provider-access-help a { display: inline-flex; align-items: center; gap: 3px; }
+.provider-access-help a, .provider-panel p a { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
+.provider-access-help a:hover, .provider-panel p a:hover { color: var(--accent-primary); }
+@container (max-width: 430px) {
+    .provider-fields { grid-template-columns: minmax(0, 1fr); }
+}
+@container (max-width: 550px) {
+    .provider-form-footer, .provider-signin { flex-direction: column; align-items: stretch; }
+    .provider-form-footer .provider-actions button, .provider-signin .provider-actions button, .provider-auth-methods button { flex: 1 0 auto; }
+}
+@container (max-width: 360px) {
+    .provider-choices > button { grid-template-columns: 20px minmax(0, 1fr) 14px; gap: 0 10px; }
+    .provider-choices > button .provider-detail { grid-column: 2; }
+    .provider-choices > button > :first-child { grid-row: 1 / 3; }
+    .provider-choices > button > :last-child { grid-area: 1 / 3 / 3; }
+    .provider-setup-fields .provider-consent { align-items: flex-start; }
+}
+@container (max-width: 450px) {
+    .provider-heading, .provider-panel { --provider-gutter: 14px; }
+    .provider-heading { grid-template-columns: 20px minmax(0, 1fr) 16px; column-gap: 10px; padding-block: 10px; }
+    .provider-summary { grid-column: 2; }
+    .provider-heading > :first-child, .provider-heading > svg:last-child { grid-row: 1 / 3; }
+    .provider-heading > svg:last-child { grid-column: 3; }
+    .provider-accounts .zyra-settings-row:has(input) > div { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+}

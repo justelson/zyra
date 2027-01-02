@@ -8,6 +8,7 @@ import { replaceFileWithRetry } from '../file-replacement.mjs';
 import path from "node:path";
 import { getProjectSessionsDir } from "../project-paths.mjs";
 import { CanonicalChatIndex } from "./chat-index.mjs";
+import { SharedChatDisplay } from './shared-chat-display.mjs';
 import { getAgentServerPaths } from "./paths.mjs";
 import { appendCanonicalMessage, findCanonicalMessageReceipt } from "./canonical-message-ledger.mjs";
 import { ZyraSessionManager } from "./zyra-session-manager.mjs";
@@ -33,6 +34,8 @@ export class CanonicalChatCatalog {
     this.paths = getAgentServerPaths(options);
     this.loadSessionManager = options.loadSessionManager || null;
     this.index = options.index || new CanonicalChatIndex(options);
+    this.sharedDisplay = new SharedChatDisplay(this.paths);
+    if (this.sharedDisplay.directory) this.index.on?.('duplicateChatId', id => this.sharedDisplay.bindings.set(id, null));
     this.catalogRevision = null;
     this.record = emptyCatalog();
     this.catalogWritePending = false;
@@ -106,8 +109,12 @@ export class CanonicalChatCatalog {
 
   projectPaths() { return this.record.projects.map(entry => entry.path); }
 
+  displayMetadata(chat) {
+    return this.sharedDisplay.metadata(chat, this.record.metadata[chat.canonicalChatId] || {});
+  }
+
   nextSettlementDeadline(chat) {
-    return automaticSettlementDeadline(chat, this.record.metadata[chat.canonicalChatId] || {});
+    return automaticSettlementDeadline(chat, this.displayMetadata(chat));
   }
 
   async list(options = {}) {
@@ -121,6 +128,14 @@ export class CanonicalChatCatalog {
     const indexed = this.loadSessionManager
       ? await this.listInjectedSessions(projects)
       : await this.index.listProjects(projects);
+    const bound = this.sharedDisplay.bindLegacy(indexed, this.record.metadata, projects, knownProjects);
+    if (bound.length) {
+      // Persist ownership first. If the local catalog cannot be saved, keep
+      // history readable but do not publish an unverified legacy assignment.
+      try { this.persist(); }
+      catch { for (const local of bound) delete local.displayKey; }
+    }
+    await this.sharedDisplay.prepare(indexed, this.record.metadata, projects);
     const byId = new Map();
     for (const indexedChat of indexed) {
       const chat = this.projectChatMetadata(indexedChat);
@@ -146,7 +161,7 @@ export class CanonicalChatCatalog {
   }
 
   projectChatMetadata(chat) {
-    const metadata = this.record.metadata[chat.canonicalChatId] || {};
+    const metadata = this.displayMetadata(chat);
     let kind = metadata.agentConversationKind;
     if (!kind && metadata.agentCreatedBy && /^\w[\w.-]{0,191}$/.test(metadata.agentCreatedBy)) {
       // Recover old promoted workers and real threads from one known parent
@@ -277,10 +292,23 @@ export class CanonicalChatCatalog {
 
   async find(selector, options = {}) {
     const normalized = this.resolveAlias(selector);
-    const direct = this.loadSessionManager
+    let direct = this.loadSessionManager
       ? null
       : this.index.get(normalized) || (path.isAbsolute(normalized) ? this.index.findByPath(normalized) : null);
+    if (direct && this.sharedDisplay.needsBinding(this.record.metadata[direct.canonicalChatId])
+      && this.sharedDisplay.bindings.get(direct.canonicalChatId) !== null) {
+      // A cached ID alone does not establish ownership on first upgrade.
+      await this.list({ ...options, includeArchived: true });
+      direct = path.isAbsolute(normalized) ? this.index.findByPath(normalized) : this.index.get(normalized);
+    }
+    if (direct && this.sharedDisplay.directory && this.index.refreshChat) {
+      // A sibling can append without a local list call. Never settle a stale
+      // message count or return private index offsets from refreshChat().
+      this.index.refreshChat(direct.canonicalChatId);
+      direct = path.isAbsolute(normalized) ? this.index.findByPath(normalized) : this.index.get(normalized);
+    }
     if (direct) {
+      await this.sharedDisplay.prepare([direct], this.record.metadata);
       const chat = this.projectChatMetadata(direct);
       return chat.deleted && options.includeDeleted !== true ? null : chat;
     }
@@ -328,8 +356,9 @@ export class CanonicalChatCatalog {
     // Preserve arrival order even when indexing/find awaits filesystem work.
     const previous = this.workContextUpdates.get(canonicalChatId) || Promise.resolve();
     const pending = previous.catch(() => {}).then(async () => {
-      const saved = readChatWorkContext(this.record.metadata[canonicalChatId]?.workContext);
-      if (saved && saved.folderPath === next.folderPath && saved.kind === next.kind && saved.shortName === next.shortName) return this.find(canonicalChatId, { allProjects: true });
+      const chat = await this.find(canonicalChatId, { allProjects: true });
+      const saved = chat?.workContext;
+      if (saved && saved.folderPath === next.folderPath && saved.kind === next.kind && saved.shortName === next.shortName) return chat;
       return this.updateChat(canonicalChatId, { workContext: { ...next, updatedAt: new Date().toISOString() } });
     });
     this.workContextUpdates.set(canonicalChatId, pending);
@@ -344,9 +373,24 @@ export class CanonicalChatCatalog {
     if (patch.settled !== undefined && !chat) throw new Error('Chat not found.');
     if (patch.workContext !== undefined && !readChatWorkContext(patch.workContext)) throw new Error('Invalid work context metadata.');
     if (patch.project !== undefined) this.registerProject(patch.project);
-    const existing = this.record.metadata[canonicalChatId] || {};
+    const local = () => this.record.metadata[canonicalChatId] || {};
+    const select = existing => this.selectMetadata(chat, existing, patch);
+    const editDisplay = !patch.agentCreatedBy && !patch.forkPending && !patch.deleted
+      && (patch.title !== undefined || patch.settled !== undefined || patch.archived !== undefined || patch.workContext !== undefined);
+    const next = editDisplay && this.sharedDisplay.directory ? await this.sharedDisplay.change(chat, local, select) : select(local());
+    if (!next) return next === null ? null : chat;
+    this.record.metadata[canonicalChatId] = next;
+    if (patch.title !== undefined || patch.project !== undefined || patch.cwd !== undefined) {
+      this.index.update(canonicalChatId, next);
+    }
+    this.persist();
+    const current = chat || this.index.get(canonicalChatId) || { canonicalChatId };
+    return applyMetadata(current, this.sharedDisplay.metadata(current, next), this.record, this.aliasesByChat);
+  }
+
+  selectMetadata(chat, existing, patch) {
     if (!patch.initialTitleOnly && patch.expectedTitle !== undefined && String(existing.title || chat?.title || '') !== patch.expectedTitle) throw new Error('The Chat title changed before this rename. Read it again.');
-    if (patch.initializeTitle && (existing.titleSource || existing.title)) return chat;
+    if (patch.initializeTitle && (existing.titleSource || existing.title)) return undefined;
     if (patch.titleSource === 'refresh' && (!existing.titleSource || existing.titleSource === 'manual')) throw new Error('The manually named or unclassified chat title is protected.');
     // Recheck after the history read: a manual rename may have won while an
     // initial-title event was in flight. Never let that event overwrite it.
@@ -354,13 +398,19 @@ export class CanonicalChatCatalog {
       !['initial', 'provisional'].includes(existing.titleSource)
       || String(existing.title || chat?.title || '') !== patch.expectedTitle
     )) return null;
-    const next = {
+    const changedAt = new Date().toISOString();
+    // Freeze legacy field times before a local edit (e.g. changing cwd) moves
+    // updatedAt. Otherwise an old name or unarchive can beat a newer peer edit.
+    const legacyTime = existing.updatedAt || new Date(0).toISOString();
+    return {
       ...existing,
+      ...(existing.title && !existing.titleChangedAt ? { titleChangedAt: legacyTime } : {}),
+      ...(typeof existing.archived === 'boolean' && !existing.archiveChangedAt ? { archiveChangedAt: existing.archivedAt || legacyTime } : {}),
       ...(patch.workContext !== undefined ? { workContext: readChatWorkContext(patch.workContext) } : {}),
       ...(patch.settled !== undefined && !(patch.settlementIfAbsent && currentChatSettlementChoice(chat, existing)) ? { settlement: {
-        state: patch.settled ? 'settled' : 'active', messageCount: Math.max(0, Number(chat.messageCount) || 0), changedAt: new Date().toISOString()
+        state: patch.settled ? 'settled' : 'active', messageCount: Math.max(0, Number(chat.messageCount) || 0), changedAt
       } } : {}),
-      ...(patch.title !== undefined ? { title: normalizeTitle(patch.title), titleSource: patch.titleSource || 'manual' } : {}),
+      ...(patch.title !== undefined ? { title: normalizeTitle(patch.title), titleSource: patch.titleSource || 'manual', titleChangedAt: changedAt } : {}),
       ...(patch.titleSource !== undefined && patch.title === undefined ? { titleSource: patch.titleSource } : {}),
       ...(patch.agentCreatedBy !== undefined ? { agentCreatedBy: String(patch.agentCreatedBy).slice(0, 192) } : {}),
       ...(patch.agentLabel !== undefined ? { agentLabel: String(patch.agentLabel).slice(0, 120) } : {}),
@@ -372,20 +422,15 @@ export class CanonicalChatCatalog {
       ...(patch.forkOrigin ? { forkOrigin: { canonicalChatId: String(patch.forkOrigin.canonicalChatId), namespaceId: patch.forkOrigin.namespaceId || null, entryId: String(patch.forkOrigin.entryId), messageId: String(patch.forkOrigin.messageId || patch.forkOrigin.entryId), worktree: patch.forkOrigin.worktree === 'isolated' ? 'isolated' : 'shared', createdAt: String(patch.forkOrigin.createdAt) } } : {}),
       ...(patch.archived !== undefined ? {
         archived: patch.archived === true,
-        archivedAt: patch.archived === true ? new Date().toISOString() : null
+        archivedAt: patch.archived === true ? changedAt : null,
+        archiveChangedAt: changedAt
       } : {}),
       ...(patch.deleted !== undefined ? {
         deleted: patch.deleted === true,
         deletedAt: patch.deleted === true ? new Date().toISOString() : null
       } : {}),
-      updatedAt: new Date().toISOString()
+      updatedAt: changedAt
     };
-    this.record.metadata[canonicalChatId] = next;
-    if (patch.title !== undefined || patch.project !== undefined || patch.cwd !== undefined) {
-      this.index.update(canonicalChatId, next);
-    }
-    this.persist();
-    return applyMetadata(chat || this.index.get(canonicalChatId) || { canonicalChatId }, next, this.record, this.aliasesByChat);
   }
 
   snapshot() {
@@ -393,9 +438,16 @@ export class CanonicalChatCatalog {
   }
 
   markSettlementActive(canonicalChatId) {
-    const existing = this.record.metadata[canonicalChatId];
-    if (existing?.settlement?.state !== 'settled') return false;
-    this.record.metadata[canonicalChatId] = { ...existing, settlement: { ...existing.settlement, state: 'active', changedAt: new Date().toISOString() } };
+    const chat = this.index.get?.(canonicalChatId);
+    const local = this.record.metadata[canonicalChatId] || {};
+    const ref = this.sharedDisplay.reference(chat, local);
+    if (ref?.conflict) return false;
+    const existing = this.sharedDisplay.metadata(chat, local);
+    if (existing.settlement?.state !== 'settled' && !(chat && projectChatSettlement(chat, existing))) return false;
+    this.record.metadata[canonicalChatId] = { ...existing, ...(ref ? { displayKey: ref.slot } : {}), settlement: {
+      state: 'active', messageCount: chat?.messageCount ?? existing.settlement?.messageCount, changedAt: new Date().toISOString()
+    } };
+    if (chat && this.sharedDisplay.directory) this.sharedDisplay.publishActivity(chat, this.record.metadata);
     this.persist();
     return true;
   }

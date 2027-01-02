@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { readPerformanceSamples, recordPerformanceSample, recordStreamQueue, startEditorMeasurement } from '../src/shared/performance-samples'
-import { providerFeatures, providerForAppFeature, RECOMMENDED_PROVIDER } from '../src/shared/assistant/provider-features'
+import { providerFeatures, providerForAppFeature } from '../src/shared/assistant/provider-features'
 import { publishRuntimeActivation, readRuntimeActivation, subscribeRuntimeActivation } from '../src/main/assistant/runtime-activation'
 let now = 100
 const editor = startEditorMeasurement(() => now)
@@ -12,7 +12,8 @@ assert.equal(readPerformanceSamples().at(-1)?.count,2)
 for(let i=0;i<500;i++) recordPerformanceSample({area:'stream',stage:'queue-flush',elapsedMs:i})
 assert.equal(readPerformanceSamples().length,120)
 for(const provider of ['opencode','anthropic','custom-example']) { assert.equal(providerFeatures(provider).voice,null);assert.equal(providerFeatures(provider).subscriptionUsage,false) }
-assert.equal(providerForAppFeature('voice'),'openai-codex');assert.equal(providerForAppFeature('subscriptionUsage'),'openai-codex');assert.equal(RECOMMENDED_PROVIDER,'openai-codex')
+assert.equal(providerForAppFeature('voice'),'openai-codex');assert.equal(providerForAppFeature('subscriptionUsage'),'openai-codex')
+for (const id of ['grok-build','antigravity','muse']) assert.equal(providerFeatures(id).modelDiscovery,'catalog')
 const phases:string[]=[];const unsubscribe=subscribeRuntimeActivation(s=>phases.push(s.phase))
 for(const phase of ['checking','waiting','restarting','ready'] as const)publishRuntimeActivation({phase})
 unsubscribe();publishRuntimeActivation({phase:'idle'})

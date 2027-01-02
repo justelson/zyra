@@ -10,6 +10,9 @@ function subscribe(channel) {
 }
 contextBridge.exposeInMainWorld('fullscreenTest', {
     ...createBrowserViewAdapter(),
+    focusTestOverlay: require('../../src/preload/adapters/native-overlay-adapter').createNativeOverlayAdapter(),
+    onBrowserAdDetected: subscribe('fixture:ads'),
+    onBrowserDownloadsChanged: subscribe('fixture:downloads'),
     onBrowserShortcut: subscribe(BROWSER_PREVIEW_SHORTCUT_CHANNEL),
     window: {
         setFullScreen: enabled => ipcRenderer.send('window:setFullScreen', enabled === true),

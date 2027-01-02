@@ -39,6 +39,7 @@ export type BrowserExtensionRecord = {
 
 export type ExtensionPrompt = {
     request: string
+    profileName?: string
     tabId?: string
     extension?: BrowserExtensionRecord
     error?: string

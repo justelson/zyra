@@ -277,7 +277,7 @@ try {
     const sdkSource = await readFile(path.join(root, 'src/zyra-sdk.mjs'), 'utf8');
     const contextStart = sdkSource.indexOf('function prepareZyraTurnContext(');
     const contextEnd = sdkSource.indexOf('\nexport async function runZyraPrompt(', contextStart);
-    const prepare = vm.runInNewContext(`(${sdkSource.slice(contextStart, contextEnd)})`, { hiddenTurnContext, skillTurnContext, runtimeTurnContext, injectLayeredMemory: () => '', defaults: { dataRoot: temporaryDirectory } });
+    const prepare = vm.runInNewContext(`(${sdkSource.slice(contextStart, contextEnd)})`, { hiddenTurnContext, skillTurnContext, runtimeTurnContext, ZYRA_LAYERED_MEMORY_CONTEXT: 'zyra_layered_memory_context', injectLayeredMemory: () => '', defaults: { dataRoot: temporaryDirectory } });
     const f = await fixture('private-outcome-turn-context');
     const runtime = { session: f.session, memoryEnabled: false };
     const prompt = 'What happened to the task started in Voice?';
@@ -297,7 +297,7 @@ try {
     const sdk = { setZyraMemoryEnabled() {}, setZyraReasoningSummary() {}, async runZyraPrompt(_runtime, userPrompt, actualOptions) { forwarded = { userPrompt, actualOptions }; } };
     const promptStart = bridge.indexOf('async function handlePrompt(');
     const promptEnd = bridge.indexOf('\nfunction messageTextForTitle(', promptStart);
-    const handle = vm.runInNewContext(`(${bridge.slice(promptStart, promptEnd)})`, { runtime, loadSdk: async () => sdk, currentChatConfig: () => ({}), applyChatConfig: async () => {}, normalizePromptImages: () => [] });
+    const handle = vm.runInNewContext(`(${bridge.slice(promptStart, promptEnd)})`, { runtime, stopGeneration: 0, loadSdk: async () => sdk, currentChatConfig: () => ({}), applyChatConfig: async () => {}, normalizePromptImages: () => [] });
     await handle({ prompt, privateVoiceTaskContext: outcome });
     assert.equal(forwarded.userPrompt, prompt);
     assert.equal(forwarded.actualOptions.privateVoiceTaskContext, outcome);

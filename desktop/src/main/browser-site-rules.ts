@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { siteCapabilities, type SiteCapability, type SitePair, type SiteRule } from '../shared/browser-site-access'
+import { permissionCapabilities, type SiteCapability, type SitePair, type SiteRule } from '../shared/browser-site-access'
 
 export function secureSite(value: string | undefined): string | null {
     if (!value) return null
@@ -27,7 +27,20 @@ export function requestedCapabilities(permission: string, types?: readonly strin
         if (types.includes('video')) result.push('camera')
         return result
     }
-    return permission === 'geolocation' || permission === 'notifications' || permission === 'clipboard-read' ? [permission] : []
+    const match = permissionCapabilities.find(id => id === permission && id !== 'camera' && id !== 'microphone')
+    return match ? [match] : []
+}
+
+// Never turn a one-page decision into blanket hardware, input or clipboard access.
+export function canRememberAllow(capability: SiteCapability): boolean {
+    return ['microphone', 'camera', 'geolocation', 'notifications', 'persistent-storage'].includes(capability)
+}
+
+// Electron request names are not necessarily Permissions Policy feature names.
+export function policyFeature(capability: SiteCapability) {
+    if (capability === 'midiSysex') return 'midi'
+    if (['notifications', 'pointerLock', 'keyboardLock', 'persistent-storage'].includes(capability)) return null
+    return capability
 }
 
 const MAX_RULES = 512
@@ -45,8 +58,8 @@ export class BrowserSiteRules {
             for (const row of rows) {
                 if (!row || typeof row.origin !== 'string' || typeof row.embedding !== 'string'
                     || secureSite(row.origin) !== row.origin || secureSite(row.embedding) !== row.embedding
-                    || !siteCapabilities.includes(row.capability) || !['allow', 'block'].includes(row.decision)
-                    || (row.decision === 'allow' && row.capability === 'clipboard-read')) continue
+                    || !permissionCapabilities.includes(row.capability) || !['allow', 'block'].includes(row.decision)
+                    || (row.decision === 'allow' && !canRememberAllow(row.capability))) continue
                 const { origin, embedding, capability, decision } = row
                 this.entries.set(siteRuleKey(row, capability), { id: randomUUID(), origin, embedding, capability, decision })
             }
@@ -55,7 +68,8 @@ export class BrowserSiteRules {
     list() { return [...this.entries.values()] }
     get(pair: SitePair, capability: SiteCapability) { return this.entries.get(siteRuleKey(pair, capability)) }
     set(pair: SitePair, capabilities: SiteCapability[], decision: 'allow' | 'block') {
-        if (decision === 'allow' && (!this.path || capabilities.includes('clipboard-read'))) return false
+        if (decision === 'allow' && (!this.path || !capabilities.every(canRememberAllow))) return false
+        if (!capabilities.every(cap => permissionCapabilities.some(id => id === cap))) return false
         const next = new Map(this.entries)
         for (const capability of capabilities) {
             next.set(siteRuleKey(pair, capability), { id: randomUUID(), origin: pair.origin, embedding: pair.embedding, capability, decision })

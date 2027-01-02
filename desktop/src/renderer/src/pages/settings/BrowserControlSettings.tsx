@@ -4,7 +4,7 @@ import type { SiteRule } from '@shared/browser-site-access'
 import { BrowserExtensionRow } from './BrowserExtensionRow'
 import type { DesktopLinkPreference } from '@shared/desktop-link-policy'
 import type { BrowserExtensionRecord } from '@shared/browser-extensions'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { TriangleAlert, Plus, Trash2 } from 'lucide-react'
 import { isElectronRendererRuntime } from '@/lib/browser-file-url'
 import { useSettings } from '@/lib/settings'
@@ -45,7 +45,7 @@ function SitePermissionSettings() {
     }, [api])
     if (!api) return null
     return <SettingsSection title="Site permissions" searchSection="Browser workspace">
-        <div className="px-4 py-3 text-xs">
+        <div className="zyra-site-settings px-4 text-xs leading-[1.5]">
             <p>Saved choices for the Local profile used in chats. Manage other profiles beside their address bar.</p>
             {error ? <p role="alert">Could not update site permissions.</p> : !rules ? <p>Loading…</p> : !rules.length ? <p>No saved choices.</p>
                 : <SiteDecisions rules={rules} showSites reset={rule => void api.settings(rule.id).then(setRules, () => setError(true))} />}
@@ -61,25 +61,30 @@ export default function BrowserControlSettings({ view = 'browsing' }: { view?: '
     const [adBlockBusy, setAdBlockBusy] = useState(false)
     const [status, setStatus] = useState<{ tone: 'success' | 'error'; message: string; view: typeof view } | null>(null)
     const [extensions, setExtensions] = useState<BrowserExtensionRecord[]>([])
+    const [extensionProfile, setExtensionProfile] = useState('')
+    const extensionRequest = useRef(0)
     const [extensionsBusy, setExtensionsBusy] = useState(false)
     const [webStoreInput, setWebStoreInput] = useState('')
     const showStatus = (next: Omit<NonNullable<typeof status>, 'view'>) => setStatus({ ...next, view })
     const integratedBrowserAvailable = isElectronRendererRuntime()
 
-    useEffect(() => {
-        if (view !== 'extensions') return
-        let cancelled = false
-        void window.devscope.listBrowserExtensions().then(result => {
-            if (!cancelled && result.success) setExtensions(result.extensions)
-        })
-        return () => { cancelled = true }
-    }, [view])
-
-    const refreshExtensions = async () => {
+    const refreshExtensions = useCallback(async () => {
+        const request = ++extensionRequest.current
         const result = await window.devscope.listBrowserExtensions()
-        if (result.success) setExtensions(result.extensions)
-        else throw new Error(result.error || 'Could not read Browser extensions.')
-    }
+        if (request !== extensionRequest.current) return
+        if (!result.success) throw new Error(result.error || 'Could not read Browser extensions.')
+        setExtensions(result.extensions)
+        setExtensionProfile(result.profileName || 'Local')
+    }, [])
+
+    useEffect(() => {
+        if (view !== 'extensions' || !integratedBrowserAvailable) return
+        // The chooser can rename the built-in profile while Settings stays open.
+        const update = () => { void refreshExtensions().catch(() => { /* Keep the last known profile and list together. */ }) }
+        update()
+        window.addEventListener('focus', update)
+        return () => { ++extensionRequest.current; window.removeEventListener('focus', update) }
+    }, [view, integratedBrowserAvailable, refreshExtensions])
 
     const installExtension = async () => {
         setExtensionsBusy(true)
@@ -209,7 +214,7 @@ export default function BrowserControlSettings({ view = 'browsing' }: { view?: '
                                 <Plus size={15} aria-hidden="true" />
                             </SettingsButton>
                         }>
-                            <SettingsRow title="Chrome Web Store" description="Review an extension for the Local profile. Named profiles and private browsing are not supported." control={<div className="flex w-full gap-2 sm:w-auto"><SettingsInput disabled={extensionsBusy} value={webStoreInput} onChange={event => setWebStoreInput(event.target.value)} placeholder="Extension URL or ID" aria-label="Chrome Web Store extension URL or ID" /><SettingsButton variant="accent" disabled={extensionsBusy || !webStoreInput.trim()} onClick={() => void installFromWebStore()}>{extensionsBusy ? 'Working…' : 'Install'}</SettingsButton></div>} />
+                            <SettingsRow title="Chrome Web Store" description={extensionProfile ? `Extensions run only in the “${extensionProfile}” profile, outside private browsing.` : 'Extensions run only in the default profile, outside private browsing.'} control={<div className="flex w-full gap-2 sm:w-auto"><SettingsInput disabled={extensionsBusy} value={webStoreInput} onChange={event => setWebStoreInput(event.target.value)} placeholder="Extension URL or ID" aria-label="Chrome Web Store extension URL or ID" /><SettingsButton variant="accent" disabled={extensionsBusy || !webStoreInput.trim()} onClick={() => void installFromWebStore()}>{extensionsBusy ? 'Working…' : 'Install'}</SettingsButton></div>} />
                             {extensions.length === 0 ? <div className="px-4 py-6 text-xs text-[var(--settings-text-secondary)]">No extensions installed.</div> : extensions.map(extension => (
                                 <BrowserExtensionRow key={extension.id} extension={extension} busy={extensionsBusy}
                                     onToggle={enabled => setExtensionEnabled(extension.id, enabled)}

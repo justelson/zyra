@@ -22,6 +22,15 @@ assert.equal(readInterface(builtin).saved.some(entry => entry.id === 'custom'), 
 const again = { ...builtin, ...interfacePatch(builtin, { themeId: 'harbor', appearance: 'system' }) }
 assert.equal(readInterface(again).current.themeId, 'harbor')
 assert.deepEqual(readInterface(again).sidebarRowLayout, ROW_LAYOUT_PRESETS['Title first'])
+const hoverAreas = ['sidebar.chatRow', 'sidebar.projectRow', 'chat.userMessage', 'chat.assistantMessage', 'chat.composer',
+    'workspace.inspectorTab', 'workspace.terminalSession', 'workspace.fileShortcut', 'workspace.fileRow', 'workspace.fileHeader', 'workspace.resourceVersion']
+const hoverEdits = hoverAreas.map(part => ({ part, property: 'actionVisibility', value: 'always' }))
+const customized = { ...again, ...interfacePatch(again, { edits: [...hoverEdits, { part: 'sidebar.chatRow', property: 'modelHover', value: 'fade' }] }) }
+assert.deepEqual(readInterface(customized).sidebarRowLayout, readInterface(again).sidebarRowLayout)
+for (const { part } of hoverEdits) assert.equal(readInterface(customized).overrides[part].actionVisibility, 'always')
+assert.equal(readInterface(customized).overrides['sidebar.chatRow'].modelHover, 'fade')
+const reset = interfacePatch(customized, { edits: [{ part: 'sidebar.chatRow', property: 'modelHover', value: 'truncate' }] })
+assert.deepEqual(readInterface({ ...customized, ...reset }).overrides['sidebar.chatRow'], { actionVisibility: 'always' })
 const restored = { ...again, ...interfacePatch(again, { themeId: 'custom' }) }
 assert.equal(readInterface(restored).current.themeId, 'custom')
 assert.deepEqual(readInterface(restored).theme, custom)
@@ -39,6 +48,9 @@ for (const invalid of [
     { ...create, theme: { ...theme, colors: { unregistered: '#ff0000' } } },
     { appearance: ['dark'] }, { appearance: 'auto' }, { wallpaper: { url: 'https://example.invalid' } },
     { edits: [{ part: 'permission.approval', property: 'radius', value: 4 }] },
+    { edits: [{ part: 'permission.approval', property: 'actionVisibility', value: 'hover' }] },
+    { edits: [{ part: 'sidebar.chatRow', property: 'modelHover', value: 'unknown' }] },
+    { edits: [{ part: 'chat.composer', property: 'actionVisibility', value: 'hidden' }] },
     { sidebarRowLayout: { ...DEFAULT_ROW_LAYOUT, middle: [], hidden: ['title', 'workspace'] } },
     { sidebarRowLayout: { ...DEFAULT_ROW_LAYOUT, middle: ['title', 'title:wrap'] } },
     { sidebarRowLayout: { ...DEFAULT_ROW_LAYOUT, middle: ['title:compact'] } },

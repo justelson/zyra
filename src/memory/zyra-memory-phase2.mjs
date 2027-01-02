@@ -5,14 +5,21 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { redactSecrets } from "./zyra-memory-prompts.mjs";
+import { filterMemoryLines } from "./zyra-memory-ranking.mjs";
 
 export function createMemoryPhase2Path(deps) {
   return {
     writePhase2WorkerOutput(root, output) {
-      deps.ensureMemoryWorkspace(root);
+      const inputs = { verified: new Map() };
+      deps.ensureMemoryWorkspace(root, inputs);
       const paths = deps.getMemoryPaths(root);
-      const memorySummary = redactSecrets(output?.memory_summary ?? output?.memorySummary ?? "").trim();
-      const memoryHandbook = redactSecrets(output?.memory_handbook ?? output?.memoryHandbook ?? "").trim();
+      // A projection may be withdrawn while the worker is sampling. Validate
+      // against the current selection, not the one from the worker request.
+      const live = new Set([...inputs.verified.keys()].filter(file => path.dirname(file) === paths.rolloutSummaries)
+        .map(file => `rollout_summaries/${path.basename(file)}`));
+      const clean = value => filterMemoryLines(redactSecrets(value), live).trim();
+      const memorySummary = clean(output?.memory_summary ?? output?.memorySummary ?? "");
+      const memoryHandbook = clean(output?.memory_handbook ?? output?.memoryHandbook ?? "");
       const skillPlan = normalizePhase2SkillPlan(paths, output);
       if (!memorySummary.startsWith("v1\n") && memorySummary !== "v1") {
         throw new Error("Phase-2 memory_summary must start with exactly `v1`.");

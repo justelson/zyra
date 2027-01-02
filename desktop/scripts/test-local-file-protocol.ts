@@ -7,6 +7,9 @@ import { mock } from 'bun:test'
 
 let handler: ((request: Request) => Response | Promise<Response>) | null = null
 let registeredScheme = ''
+let thumbnailCalls = 0, fallbackDecodes = 0, active = 0, peak = 0
+let release!: () => void
+const blocked = new Promise<void>(resolve => { release = resolve })
 let nextFetchResponse: Response | null = null
 let nextFetchError: unknown = null
 const fileSize = 1000
@@ -16,8 +19,14 @@ const errorLogs: unknown[][] = []
 mock.module('electron', () => ({
     nativeImage: {
         createEmpty: () => ({ isEmpty: () => true }),
-        createFromPath: () => ({ isEmpty: () => true }),
-        createThumbnailFromPath: async () => ({ isEmpty: () => true })
+        createFromPath: () => { fallbackDecodes++; return { isEmpty: () => true } },
+        createThumbnailFromPath: async () => {
+            thumbnailCalls++
+            peak = Math.max(peak, ++active)
+            await blocked
+            active--
+            return { isEmpty: () => true }
+        }
     },
     net: {
         fetch: async (input: string | Request, init?: RequestInit) => {
@@ -171,5 +180,27 @@ assert.ok(invalidPreview.headers.get('content-security-policy')?.includes("scrip
 const projectIconSource = await Bun.file(new URL('../src/renderer/src/components/ui/ProjectIcon.tsx', import.meta.url)).text()
 assert.match(projectIconSource, /failedCustomIconPaths/, 'failed custom project icons are not requested repeatedly during the same app session')
 
+const brokenImage = resolve(tmpdir(), `zyra-thumb-failure-${process.pid}.jpg`)
+try {
+    await Bun.write(brokenImage, new Uint8Array(2 * 1024 * 1024 + 1))
+    const before = fetchCalls.length
+    const url = pathToFileURL(brokenImage).href.replace(/^file:/, 'zyra:')
+    const pending = Array.from({ length: 48 }, (_, index) => handler!(new Request(`${url}?thumbnail=${100 + index}x112`)))
+    // Before native jobs are released, overload must settle at least one
+    // request instead of growing the cross-window queue indefinitely.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+        const first = await Promise.race([...pending, new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(Error('Unbounded native thumbnail backlog')), 2000)
+        })])
+        assert.equal(first.status, 422)
+        await Bun.sleep(60)
+    } finally { clearTimeout(timer); release() }
+    assert.ok((await Promise.all(pending)).every(response => response.status === 422))
+    assert.equal(peak, 4)
+    assert.ok(thumbnailCalls <= 32)
+    assert.equal(fallbackDecodes, 0, 'large images never synchronously decode as a fallback')
+    assert.equal(fetchCalls.length, before, 'no failed thumbnail falls back to streaming originals')
+} finally { await unlink(brokenImage) }
 await Promise.all([unlink(mediaPath), unlink(htmlPath)])
 console.log('Local file protocol streaming, range forwarding, and error semantics: ok')

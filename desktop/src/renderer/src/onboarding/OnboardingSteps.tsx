@@ -1,5 +1,5 @@
 import { useEffect, useState, type CSSProperties } from 'react'
-import { ArrowRight, ChevronRight, FolderOpen, Info, Palette } from 'lucide-react'
+import { ArrowRight, ChevronRight, FolderOpen, Info, Palette, Plug } from 'lucide-react'
 import type {
     OnboardingAppearanceSelection,
     OnboardingAuthStatus,
@@ -9,7 +9,7 @@ import type {
 import { useSettings, type Settings } from '@/lib/settings'
 import { getThemeDefinition } from '@/lib/settings-theme-catalog'
 import { SettingsSwitch } from '@/pages/settings/settings-layout'
-import { OpenAiLogo } from '@/components/ui/OpenAiLogo'
+import { SettingsProviderIcon } from '@/pages/settings/SettingsProviderIcon'
 import { cn } from '@/lib/utils'
 import { isPreviewDistribution } from '@shared/distribution-identity'
 
@@ -190,12 +190,18 @@ export function ReviewStep({
     const projectsFolder = record.data.projects?.projectsFolder || ''
     const accountUsesApiKey = record.data.auth?.method === 'api-key'
     const items = [
-        {
+        record.data.providerSkipped || !record.data.auth ? {
+            id: 'account',
+            label: 'Provider',
+            value: 'Set up later',
+            detail: 'Settings → Providers → Connections',
+            icon: <Plug size={15} />
+        } : {
             id: 'account',
             label: 'Account',
             value: record.data.auth?.label?.replace(/ connected$/i, '') || (accountUsesApiKey ? 'OpenAI API' : 'ChatGPT'),
-            detail: accountUsesApiKey ? 'API key verified' : 'Subscription connected',
-            icon: <OpenAiLogo className="size-[15px]" />
+            detail: record.data.auth?.method === 'local-agent' ? 'Local agent connected' : accountUsesApiKey ? 'API key verified' : 'Subscription connected',
+            icon: <SettingsProviderIcon provider={record.data.auth?.provider || (record.data.auth?.method === 'claude-code' ? 'claude-code' : 'openai')} size={15} />
         },
         {
             id: 'appearance',
@@ -260,7 +266,7 @@ export function useOpenAiStatus(load: () => Promise<OnboardingAuthStatus>, stepA
         try {
             setStatus(await load())
         } catch (statusError) {
-            setError(statusError instanceof Error ? statusError.message : 'Could not verify OpenAI.')
+            setError(statusError instanceof Error ? statusError.message : 'Could not check your provider.')
         } finally {
             setLoading(false)
             setActivity(null)

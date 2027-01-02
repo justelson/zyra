@@ -1,6 +1,6 @@
 {
     "name": "zyra-desktop",
-    "version": "0.8.7",
+    "version": "0.9.0",
     "private": true,
     "description": "Zyra desktop UI for project work, Zyra agent chat, memory, and settings.",
     "main": "./out/main/index.js",
@@ -44,6 +44,8 @@
         "typecheck:browser-runtime": "tsc --noEmit -p tsconfig.browser-runtime.json",
         "test:keybindings": "bun scripts/test-keybindings.ts && bun scripts/test-keybinding-preferences.ts && bun scripts/test-keybinding-search.ts && bun scripts/test-keybinding-navigation.ts",
         "test:shortcut-focus": "bun scripts/test-shortcut-focus.ts && node scripts/test-shortcut-focus-renderer.mjs && bun scripts/test-native-overlay-focus.ts && node scripts/test-assistant-focus-continuity.mjs",
+        "test:browser-page-focus": "bun scripts/test-shortcut-focus.ts && bun scripts/test-native-overlay-focus.ts && node scripts/test-browser-fullscreen.mjs --focus-only",
+        "test:browser-extension-profile": "bun scripts/test-browser-extension-profile.ts && bun scripts/test-accessory-profiles.ts && node scripts/test-browser-extension-surface.mjs",
         "test:timeline-working-startup": "bun scripts/test-timeline-working-startup.tsx",
         "test:activity-rail": "bun scripts/test-timeline-working-startup.tsx && bun scripts/test-activity-rail-contract.ts",
         "test:inspector-startup": "bun scripts/test-assistant-inspector-startup.ts",
@@ -66,7 +68,8 @@
         "test:runtime-lifecycle": "bun scripts/test-runtime-lifecycle-status.ts && bun run test:assistant-stop-recovery && node scripts/test-runtime-lifecycle-renderer.mjs",
         "test:runtime-connection-status": "bun scripts/test-runtime-lifecycle-status.ts && bun scripts/test-runtime-connection-status.ts && bun scripts/test-terminal-instance-isolation.ts",
         "test:runtime-notification": "node scripts/test-runtime-notification.mjs",
-        "test:memory-overview": "bun scripts/test-memory-overview-root.ts",
+        "test:memory-overview": "bun scripts/test-memory-overview-root.ts && bun scripts/test-memory-summary.ts && node scripts/test-memory-settings.mjs && node scripts/test-settings-model-picker.mjs",
+        "test:memory-chat": "bun --no-env-file scripts/test-assistant-chat-memory.ts && node scripts/test-assistant-chat-memory-ui.mjs",
         "test:model-catalog-refresh": "bun scripts/test-model-catalog-refresh-policy.ts && bun scripts/test-model-catalog-refresh-flow.ts",
         "test:action-batch": "bun scripts/test-action-batch.tsx && bun scripts/test-action-batch-scroll.mjs",
         "test:assistant-background-processes": "bun scripts/test-assistant-background-process-actions.ts && bun scripts/test-assistant-background-processes.tsx && bun scripts/test-assistant-startup-connection.ts && bun scripts/test-assistant-force-interrupt.ts && bun scripts/test-action-batch.tsx",
@@ -92,6 +95,7 @@
         "test:diff-layout-settings": "bun scripts/test-diff-layout-settings.tsx",
         "test:about-font-layout": "bun scripts/test-about-font-layout.tsx",
         "test:settings-disclosures-providers": "bun scripts/test-settings-disclosures-providers.tsx",
+        "test:claude-code": "bun scripts/test-claude-code-ipc.ts && bun scripts/test-claude-code-ipc-catalog.ts && bun scripts/test-claude-limit-reports.ts && node scripts/test-claude-settings.mjs && node scripts/test-claude-limits.mjs",
         "test:settings-consistency": "bun scripts/test-settings-consistency.tsx",
         "test:plugin-settings": "bun scripts/test-plugin-settings.tsx && bun scripts/test-plugin-settings-detail.tsx",
         "test:settings-refinement": "bun scripts/test-settings-refinement.tsx && bun src/renderer/src/pages/settings/SensitiveSettingValue.test.tsx && bun src/renderer/src/pages/settings/appearance/font-manager-model.test.ts && bun src/renderer/src/pages/settings/appearance/AppearanceFontManagerSources.test.tsx && bun src/renderer/src/pages/settings/appearance/font-preview-queue.test.ts",
@@ -138,7 +142,8 @@
         "test:browser-new-tab-theme": "node scripts/test-browser-new-tab-theme.mjs",
         "test:browser-new-tab-layout": "node scripts/test-browser-new-tab-layout-renderer.mjs",
         "test:browser-page-capture": "bun scripts/test-browser-page-capture.ts",
-        "test:browser-site-permissions": "bun scripts/test-browser-window-open-and-shortcuts.ts && node scripts/test-browser-site-permissions.mjs",
+        "test:browser-media-actions": "bun scripts/test-browser-guest-context-menu.ts && node scripts/test-browser-guest-context-menu.mjs && node scripts/test-browser-video-pip.mjs",
+        "test:browser-site-permissions": "bun scripts/test-browser-window-open-and-shortcuts.ts && bun scripts/test-browser-site-choosers.ts && node scripts/test-browser-site-permissions.mjs",
         "test:browser-signin": "bun scripts/test-browser-sensitive-handoff.ts && node scripts/test-browser-url-sanitization.mjs && node scripts/test-browser-signin-return.mjs",
         "test:browser-drafts": "bun scripts/test-browser-draft-move.ts && node scripts/test-browser-drafts.mjs",
         "test:browser-playback": "bun scripts/test-browser-adblock-policy.ts && node scripts/test-browser-playback.mjs",
@@ -217,6 +222,7 @@
         "test:file-change-lifecycle": "bun scripts/test-file-change-lifecycle.ts",
         "test:file-preview-navigation": "bun scripts/test-file-preview-navigation.ts",
         "test:file-preview-performance": "bun scripts/test-file-preview-performance.ts",
+        "test:explorer-thumbnail-scroll": "node scripts/test-explorer-thumbnail-scroll.mjs",
         "test:file-preview-opening": "bun scripts/test-file-preview-opening.tsx && bun scripts/test-markdown-immediate-section.ts && bun scripts/test-markdown-link-interactions.tsx",
         "test:file-markdown-electron": "node scripts/test-file-markdown-electron.mjs",
         "test:viewer": "node scripts/test-viewer-electron.mjs",
@@ -483,7 +489,8 @@
                 "to": "zyra-runtime",
                 "filter": [
                     "**/*",
-                    "!node_modules/**/*.d.{ts,mts,cts}"
+                    "!node_modules/**/*.d.{ts,mts,cts}",
+                    "!node_modules/@anthropic-ai/claude-agent-sdk-*/**/*"
                 ]
             },
             {
@@ -491,7 +498,8 @@
                 "to": "zyra-runtime/node_modules",
                 "filter": [
                     "**/*",
-                    "!**/*.d.{ts,mts,cts}"
+                    "!**/*.d.{ts,mts,cts}",
+                    "!@anthropic-ai/claude-agent-sdk-*/**/*"
                 ]
             },
             {

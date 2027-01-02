@@ -70,7 +70,10 @@ const browser = sources['BrowserControlSettings.tsx']
 assert.match(browser, /BrowserControlSettings\(\{ view = 'browsing' \}: \{ view\?: 'browsing' \| 'privacy' \| 'data' \| 'extensions' \}\)/)
 assert.match(browser, /useEffect\(\(\) => \{\s*if \(view !== 'data'\) return[\s\S]*getBrowserHistory/, 'site-data inspection runs only in the data view')
 assert.match(browser, /view === 'browsing'[\s\S]*title="Browsing"[\s\S]*view === 'privacy'[\s\S]*title="Browser privacy"[\s\S]*title="Site data"/)
-assert.equal((browser.match(/searchSection="Browser workspace"/g) || []).length, 3, 'Browser exact-row IDs remain under their original search section')
+assert.deepEqual([...browser.matchAll(/<SettingsSection title="([^"]+)" searchSection="Browser workspace"/g)].map(match => match[1]).sort(),
+    ['Browser privacy', 'Browsing', 'Site data', 'Site permissions'], 'Browser exact-row IDs remain under their original search section')
+assert.match(browser, /title="Extensions" searchSection="Browser extensions"/, 'renaming a profile must not change the extension search target')
+assert.match(browser, /setExtensionProfile\(result\.profileName[\s\S]*title="Chrome Web Store" description=\{extensionProfile \? `[^`]+\$\{extensionProfile\}/, 'Extensions displays the saved profile name')
 assert.match(browser, /window\.confirm\('Clear visited addresses and suggestions from the Local profile\?'\)/)
 assert.match(browser, /window\.confirm\('Sign out of websites in the Local profile\? History and cached files will stay\.'\)/)
 assert.match(browser, /window\.confirm\('Reset the Local profile used by chats,[^']+cannot be undone\.'\)/)

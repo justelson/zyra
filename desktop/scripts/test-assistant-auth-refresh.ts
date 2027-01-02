@@ -30,8 +30,11 @@ await service.updateChatGptAccounts({ action: 'primary', accountId: 'fixture' })
 assert.deepEqual(refreshes, ['openai-codex', 'openai-codex'], 'Changing the actual primary account still refreshes credentials')
 
 const setupSource = readFileSync(new URL('../src/main/setup/index.ts', import.meta.url), 'utf8')
-assert.match(setupSource, /onCredentialChanged:[\s\S]{0,200}refreshAuthProvider\(provider\)/,
-    'the real Desktop setup wires successful sign-ins to active chats')
+assert.match(setupSource, /onCredentialChanged:[\s\S]{0,200}refreshProviderCatalog\(provider\)/,
+    'the real Desktop setup refreshes the catalog after OpenAI changes')
+const assistantSource = readFileSync(new URL('../src/main/assistant/service.ts', import.meta.url), 'utf8')
+assert.match(assistantSource, /async refreshProviderCatalog\(provider: string\)[\s\S]{0,400}this\.refreshAuthProvider\(provider\)/,
+    'catalog refresh still invalidates attached chat credentials')
 const runtimeSource = readFileSync(new URL('../src/main/assistant/zyra-runtime.ts', import.meta.url), 'utf8')
 assert.match(runtimeSource, /async refreshAuthProvider\(provider: string\)[\s\S]{0,700}request\('auth\.refresh', \{ provider \}\)/,
     'the active chat worker forwards the refresh to its live provider runtime')

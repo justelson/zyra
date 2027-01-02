@@ -16,7 +16,9 @@ export function availableProviderAddChoices(existing: readonly string[], chatGpt
         if (choice.id === 'openai-codex') return true
         if (choice.id === 'openai') return !openAiConfigured
         return !existing.includes(choice.id)
-    }).map(choice => choice.id === 'openai-codex' && chatGptConfigured ? { ...choice, description: 'Sign in with another ChatGPT account.' } : choice)
+    }).map(choice => choice.id === 'openai-codex' && chatGptConfigured
+        ? { ...choice, label: 'Add another ChatGPT account', description: 'Sign in with another ChatGPT account.' }
+        : choice)
 }
 
 export type ProviderAddGroupId = 'openai' | 'opencode'

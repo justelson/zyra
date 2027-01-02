@@ -42,6 +42,7 @@ function areAssistantLatestTurnsEqual(left: AssistantLatestTurn | null, right: A
         && left.startedAt === right.startedAt
         && left.completedAt === right.completedAt
         && left.assistantMessageId === right.assistantMessageId
+        && left.memorySources === right.memorySources
         && left.effort === right.effort
         && left.serviceTier === right.serviceTier
         && left.usage?.totalTokens === right.usage?.totalTokens
@@ -54,6 +55,13 @@ function areAssistantLatestTurnsEqual(left: AssistantLatestTurn | null, right: A
         && left.usage?.costUsd === right.usage?.costUsd
         && left.usage?.sessionCostUsd === right.usage?.sessionCostUsd
         && left.usage?.sessionCostComplete === right.usage?.sessionCostComplete
+}
+
+// A peer can edit a label without changing the transcript or its activity time.
+type SessionWork = AssistantSnapshot['sessions'][number]['workContext']
+function sameWorkContext(left: SessionWork, right: SessionWork): boolean {
+    return left === right || (left?.kind === right?.kind && left?.shortName === right?.shortName
+        && left?.folderPath === right?.folderPath && left?.updatedAt === right?.updatedAt)
 }
 
 function areAssistantSessionsEqual(
@@ -72,6 +80,9 @@ function areAssistantSessionsEqual(
         && left.pendingLabRequest?.kind === right.pendingLabRequest?.kind
         && left.pendingLabRequest?.repoUrl === right.pendingLabRequest?.repoUrl
         && left.archived === right.archived
+        && left.settled === right.settled
+        && left.settlementManual === right.settlementManual
+        && sameWorkContext(left.workContext, right.workContext)
         && left.createdAt === right.createdAt
         && left.updatedAt === right.updatedAt
         && left.activeThreadId === right.activeThreadId
@@ -94,6 +105,8 @@ function areAssistantThreadsEqual(
         && left.model === right.model
         && left.thinking === right.thinking
         && left.codexServiceTier === right.codexServiceTier
+        && left.memoryUse === right.memoryUse
+        && left.memoryContribute === right.memoryContribute
         && left.profile === right.profile
         && left.cwd === right.cwd
         && left.messageCount === right.messageCount
@@ -332,7 +345,9 @@ export function areAssistantSessionsRailSelectionsEqual(left: AssistantSessionsR
     }
     if (left.sessions.length !== right.sessions.length) return false
     for (let index = 0; index < left.sessions.length; index += 1) {
-        if (getRailSessionSignature(left.sessions[index]) !== getRailSessionSignature(right.sessions[index])) return false
+        const a = left.sessions[index], b = right.sessions[index]
+        if (a === b) continue
+        if (!sameWorkContext(a.workContext, b.workContext) || getRailSessionSignature(a) !== getRailSessionSignature(b)) return false
     }
     return true
 }

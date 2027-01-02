@@ -961,6 +961,7 @@ export async function getAssistantSessionTurnUsageAction(
             startedAt: thread.latestTurn.startedAt,
             completedAt: thread.latestTurn.completedAt,
             assistantMessageId: thread.latestTurn.assistantMessageId,
+            ...(persisted?.memorySources ? { memorySources: persisted.memorySources } : {}),
             effort: thread.latestTurn.effort,
             serviceTier: thread.latestTurn.serviceTier,
             usage: thread.latestTurn.usage || null,

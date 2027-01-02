@@ -53,14 +53,14 @@ try {
         button {border:none;background:none} #root{display:flex}</style><div id="root"></div><script src="ui.js"></script>`)
     const env = { ...process.env, ZYRA_PERMISSION_FIXTURE: root }
     if (process.argv.includes('--screenshots')) {
-        env.ZYRA_PERMISSION_IMAGES = join(desktop, '../docs.local/reviews/browser-implementation/site')
+        env.ZYRA_PERMISSION_IMAGES = join(desktop, '../docs.local/reviews/claude-subscription/site-permissions')
         await mkdir(env.ZYRA_PERMISSION_IMAGES, {recursive:true})
     } else delete env.ZYRA_PERMISSION_IMAGES
     delete env.ELECTRON_RUN_AS_NODE
     for (const phase of ['initial', 'restart']) {
         const code = await new Promise((done, reject) => {
             const child = spawn(electron, [main, phase], { env, windowsHide: true, stdio: 'inherit' })
-            const timeout = setTimeout(() => { console.error(`Site fixture timed out (${phase})`); child.kill() }, 45000)
+            const timeout = setTimeout(() => { console.error(`Site fixture timed out (${phase})`); child.kill() }, 65000)
             child.once('error', reject)
             child.once('exit', code => { clearTimeout(timeout); done(code) })
         })

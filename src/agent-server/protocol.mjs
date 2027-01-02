@@ -67,15 +67,20 @@ export function assertAgentServerMethod(value) {
 }
 
 export function assertAgentServerMessageSize(value) {
-  if (Buffer.byteLength(JSON.stringify(value), "utf8") > MAX_AGENT_SERVER_MESSAGE_BYTES) {
+  assertEncodedSize(JSON.stringify(value));
+}
+
+function assertEncodedSize(json) {
+  if (Buffer.byteLength(json, "utf8") > MAX_AGENT_SERVER_MESSAGE_BYTES) {
     throw new AgentServerProtocolError("Agent-server message exceeds the size limit.", "AGENT_SERVER_MESSAGE_TOO_LARGE");
   }
 }
 
 export function writeAgentServerMessage(stream, value) {
-  assertAgentServerMessageSize(value);
+  const json = JSON.stringify(value);
+  assertEncodedSize(json);
   if (!stream?.writable) return false;
-  return stream.write(`${JSON.stringify(value)}\n`);
+  return stream.write(`${json}\n`);
 }
 
 export function createAgentServerLineReader(stream, onMessage, onError) {

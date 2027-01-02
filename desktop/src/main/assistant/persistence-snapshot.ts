@@ -28,6 +28,8 @@ export function toAssistantThreadShell(thread: AssistantThread): AssistantThread
         model: thread.model,
         thinking: thread.thinking,
         codexServiceTier: thread.codexServiceTier,
+        memoryUse: thread.memoryUse,
+        memoryContribute: thread.memoryContribute,
         cwd: thread.cwd,
         messageCount: thread.messageCount,
         lastMessageAt: latestAssistantMessageAt(thread.messages, thread.lastMessageAt),

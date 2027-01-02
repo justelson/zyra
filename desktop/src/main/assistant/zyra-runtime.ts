@@ -46,10 +46,12 @@ import type { AssistantRuntimePolicy } from '../../shared/assistant/runtime-poli
 import { analyzeAssistantReadResult } from '../../shared/assistant/read-activity'
 import { isAssistantTransportFailure } from '../../shared/assistant/transport-failure'
 import { resolveZyraRoot } from '../zyra/zyra-root'
+import { resolveZyraDataRoot } from '../zyra/zyra-data-root'
 import { desktopTerminalEnvironment } from './agent-server-namespace'
 import type { PreparedAssistantPromptImage } from './prompt-images'
 import { toUserInputQuestions } from './codex-runtime-session-utils'
 import { getAssistantCanonicalThreadId } from './thread-identity'
+import { effectiveChatMemory, readMemorySources, type ChatMemoryChoices } from '../../shared/assistant/chat-memory'
 import { remoteAssistantPromptMessageId } from './canonical-message-identity'
 import type { PluginMcpConnections } from './plugin-mcp-connections'
 import {
@@ -1212,14 +1214,14 @@ function getPrivateVoiceWorkerKey(
 function getPrivateVoiceConnectPayload(
     configuration: ResolvedPrivateVoiceTaskConfiguration,
     privateThreadId: string,
-    memoryEnabled = true
+    memory: ReturnType<typeof effectiveChatMemory>
 ): Record<string, unknown> {
     return {
         cwd: configuration.cwd,
         filesystemScope: configuration.filesystemScope || undefined,
         localThreadId: privateThreadId,
         noSession: true,
-        memoryEnabled,
+        ...memory,
         model: configuration.model,
         codexServiceTier: configuration.codexServiceTier,
         thinking: configuration.effort,
@@ -1504,7 +1506,11 @@ export class ZyraRuntime extends EventEmitter {
     private modelCache: AssistantModelInfo[] = []
     private availabilityCache: { root: string; checkedAt: number; result: { available: boolean; reason: string | null } } | null = null
     private agentServerConnection: DesktopAgentServerConnection | null = null
-    private memoryEnabledResolver: () => Promise<boolean> = async () => true
+    private memoryEnabledResolver: () => Promise<boolean> = async () => false
+    private chatMemoryResolver?: (localId: string, canonicalId?: string) => ChatMemoryChoices
+    private memoryMaster = false
+    private memoryRevision = 0
+    private readonly voiceMemoryOwners = new WeakMap<ZyraWorker, string>()
     private pluginMcpConnections: PluginMcpConnections | null = null
     private pluginAppViewSettingsResolver: (pluginId: string) => Promise<{ enabled: boolean; displayMode: 'manual' | 'automatic' }> = async () => ({ enabled: false, displayMode: 'manual' })
     private unsubscribeCatalogChanged: (() => void) | null = null
@@ -1523,8 +1529,9 @@ export class ZyraRuntime extends EventEmitter {
     private privateVoiceUpdatePending: Set<ZyraWorker> | null = null
     private readonly privateVoiceRuns = new Set<Promise<void>>()
 
-    setMemoryEnabledResolver(resolver: () => Promise<boolean>): void {
+    setMemoryEnabledResolver(resolver: () => Promise<boolean>, choices?: (localId: string, canonicalId?: string) => ChatMemoryChoices): void {
         this.memoryEnabledResolver = resolver
+        this.chatMemoryResolver = choices
     }
 
     setPluginMcpConnections(connections: PluginMcpConnections): void {
@@ -1585,32 +1592,54 @@ export class ZyraRuntime extends EventEmitter {
     }
 
     async setMemoryEnabled(enabled: boolean): Promise<void> {
-        const contexts = [...new Set(this.sessions.values())]
+        this.memoryRevision++
+        this.memoryMaster = enabled === true
+        await this.refreshChatMemory().catch(error => {
+            log.warn('[ZyraRuntime] Memory preference could not be applied to an active session', error)
+        })
+    }
+
+    private memoryPolicy(localId: string, canonicalId?: string) {
+        return effectiveChatMemory(this.memoryMaster, this.chatMemoryResolver?.(localId, canonicalId))
+    }
+
+    async refreshChatMemory(localId?: string, canonicalId?: string, contributionChanged = false): Promise<void> {
+        // A dormant chat may be scanned by a different worker before this one
+        // ever attaches. Publish the same durable gate that startup checks.
+        if (contributionChanged && localId && canonicalId) {
+            const file = join(resolveZyraRoot(), 'src', 'memory', 'memory-privacy.mjs')
+            const { setContribution } = await import(/* @vite-ignore */ pathToFileURL(file).href)
+            setContribution(resolveZyraDataRoot(), canonicalId, this.memoryPolicy(localId, canonicalId).memoryContribute)
+        }
+        const contexts = [...new Set(this.sessions.values())].filter(context => !localId
+            || context.localThreadId === localId || context.providerThreadId === canonicalId)
+        const voice = new Set([...this.privateVoiceWorkers.values(),
+            ...[...this.privateVoiceBackgroundWorkers.values()].map(owner => owner.worker),
+            ...(this.preparedPrivateVoiceWorker ? [this.preparedPrivateVoiceWorker.worker] : [])])
+        const configure = async (worker: Pick<ZyraWorkerLike, 'isAlive' | 'request'>, id: string, providerId?: string) => {
+            if (!worker.isAlive()) return
+            const { memoryEnabled: enabled, memoryUse, memoryContribute } = this.memoryPolicy(id, providerId)
+            await worker.request('memory.global.configure', { enabled, memoryUse, memoryContribute })
+        }
         await Promise.all([
-            ...contexts.map(async (context) => {
-                if (!context.worker.isAlive()) return
-                await context.worker.request('memory.global.configure', { enabled }).catch((error) => {
-                    log.warn('[ZyraRuntime] Memory preference could not be applied to an active session', {
-                        threadId: context.localThreadId,
-                        error
-                    })
-                })
+            ...contexts.map(async context => {
+                if (context.connectPromise) await context.connectPromise.catch(() => undefined)
+                await configure(context.worker, context.localThreadId, context.providerThreadId)
             }),
-            ...[...this.privateVoiceWorkers.values(), ...[...this.privateVoiceBackgroundWorkers.values()].map(owner => owner.worker), ...(this.preparedPrivateVoiceWorker ? [this.preparedPrivateVoiceWorker.worker] : [])].map(async (worker) => {
-                if (!worker.isAlive()) return
-                await worker.request('memory.global.configure', { enabled }).catch((error) => {
-                    log.warn('[ZyraRuntime] Memory preference could not be applied to a Private Voice session', { error })
-                })
+            ...[...voice].map(worker => {
+                const owner = this.voiceMemoryOwners.get(worker)
+                if (owner && (!localId || owner === localId)) return configure(worker, owner)
             })
         ])
     }
 
     private async isMemoryEnabled(): Promise<boolean> {
-        try {
-            return await this.memoryEnabledResolver()
-        } catch {
-            return false
-        }
+        const revision = this.memoryRevision
+        let enabled = false
+        try { enabled = await this.memoryEnabledResolver() === true } catch { /* Fail closed. */ }
+        // An in-flight preference read cannot undo a more recent master change.
+        if (revision === this.memoryRevision) this.memoryMaster = enabled
+        return this.memoryMaster
     }
 
     setDesktopWorkspaceHandler(handler: ((request: Record<string, unknown>) => Promise<Record<string, unknown>>) | null, cancelHandler: ((requestId: string) => void) | null = null, turnHandler: ((canonicalChatId: string, turnId: string) => void) | null = null, detachedControlHandler: ((input: { canonicalChatId: string; turnId: string | null; operation: unknown; principal?: unknown; signal: AbortSignal }) => Promise<Record<string, unknown>>) | null = null, turnEndHandler: ((canonicalChatId: string, turnId: string) => void) | null = null): void {
@@ -2102,6 +2131,7 @@ export class ZyraRuntime extends EventEmitter {
             sessionUsage: null,
             fleetSnapshot: null
         }
+        worker.memoryPolicy = () => this.memoryPolicy(context.localThreadId, context.providerThreadId)
         worker.setControlRequestHandler(async (operation, signal, principalValue) => {
             if ((operation as Record<string, unknown>)?.['operation'] === 'plugin_mcp') {
                 if (principalValue !== undefined) throw new Error('Delegated agents cannot use Plugin MCP connections.')
@@ -2399,15 +2429,16 @@ export class ZyraRuntime extends EventEmitter {
         if (current?.claimed) return
         this.disposePreparedPrivateVoiceTask()
 
-        const memoryEnabled = await this.isMemoryEnabled()
+        await this.isMemoryEnabled()
         this.assertPrivateVoiceAdmission()
         const worker = new ZyraWorker(root, bridgePath, configuration.cwd)
+        this.voiceMemoryOwners.set(worker, configuration.localThreadId)
         const privateThreadId = `voice-private:prepared:${randomUUID()}`
         const prepared: PreparedPrivateVoiceWorker = {
             key,
             privateThreadId,
             worker,
-            connectPromise: worker.request('connect', getPrivateVoiceConnectPayload(configuration, privateThreadId, memoryEnabled)),
+            connectPromise: worker.request('connect', getPrivateVoiceConnectPayload(configuration, privateThreadId, this.memoryPolicy(configuration.localThreadId))),
             claimed: false
         }
         this.preparedPrivateVoiceWorker = prepared
@@ -2526,7 +2557,7 @@ export class ZyraRuntime extends EventEmitter {
         const root = resolveZyraRoot()
         const bridgePath = resolveBridgePath(root)
         const configuration = resolvePrivateVoiceTaskConfiguration(input)
-        const memoryEnabled = await this.isMemoryEnabled()
+        await this.isMemoryEnabled()
         this.assertPrivateVoiceAdmission()
         const prepared = await this.claimPreparedPrivateVoiceWorker(root, bridgePath, configuration, input.signal)
         this.assertPrivateVoiceAdmission()
@@ -2577,6 +2608,7 @@ export class ZyraRuntime extends EventEmitter {
             fleetSnapshot: null
         }
         this.privateVoiceThreadTargets.set(privateThreadId, input.localThreadId)
+        this.voiceMemoryOwners.set(worker, input.localThreadId)
         this.privateVoiceWorkers.set(input.taskId, worker)
         const evidenceWrites: Promise<void>[] = []
         const unsubscribe = worker.onEvent((eventValue) => {
@@ -2601,7 +2633,7 @@ export class ZyraRuntime extends EventEmitter {
         let completedSuccessfully = false
         try {
             const connected = prepared?.connected
-                || await worker.request('connect', getPrivateVoiceConnectPayload(configuration, privateThreadId, memoryEnabled))
+                || await worker.request('connect', getPrivateVoiceConnectPayload(configuration, privateThreadId, this.memoryPolicy(input.localThreadId)))
             context.providerThreadId = String(connected['threadId'] || connected['providerThreadId'] || privateThreadId)
             this.assertPrivateVoiceAdmission()
             promptStartedAt = Date.now()
@@ -2609,7 +2641,7 @@ export class ZyraRuntime extends EventEmitter {
                 prompt: recoveryContext ? `${recoveryContext}\n\nCurrent task request:\n${input.prompt}` : input.prompt,
                 turnId: input.taskId,
                 ...(input.images?.length ? { images: input.images } : {}),
-                memoryEnabled,
+                ...this.memoryPolicy(input.localThreadId),
                 model,
                 thinking: effort,
                 profile,
@@ -3146,7 +3178,7 @@ export class ZyraRuntime extends EventEmitter {
         try {
             await this.ensureConnected(context)
             if (context.activeTurnId !== turnId || pending?.cancelled) return
-            const [memoryEnabled, predictPrompts, privateVoiceTaskContext] = await Promise.all([
+            const [, predictPrompts, privateVoiceTaskContext] = await Promise.all([
                 this.isMemoryEnabled(),
                 this.promptPredictions?.enabled().catch(() => false),
                 this.readPrivateVoiceTaskSummary(context.localThreadId).catch(error => {
@@ -3161,7 +3193,7 @@ export class ZyraRuntime extends EventEmitter {
                 turnId,
                 ...(settlePrediction ? { predictPrompts: true } : {}),
                 codexServiceTier: options?.serviceTier ?? 'default',
-                memoryEnabled,
+                ...this.memoryPolicy(context.localThreadId, context.providerThreadId),
                 model: context.model,
                 thinking: context.thinking,
                 profile: context.profile,
@@ -3279,6 +3311,7 @@ export class ZyraRuntime extends EventEmitter {
             const requestedThreadId = shouldResumeProviderSession ? context.resumeProviderThreadId || undefined : undefined
             let result: Record<string, unknown>
             try {
+                await this.isMemoryEnabled()
                 result = await context.worker.request('connect', {
                     cwd: context.cwd,
                     filesystemScope: context.filesystemScope || undefined,
@@ -3288,7 +3321,7 @@ export class ZyraRuntime extends EventEmitter {
                     providerThreadId: requestedThreadId,
                     ...(context.activeTurnId && (!context.pendingPrompt || context.pendingPrompt.dispatched) ? { recoverTurnId: context.activeTurnId } : {}),
                     noSession: false,
-                    memoryEnabled: await this.isMemoryEnabled(),
+                    ...this.memoryPolicy(context.localThreadId, context.providerThreadId),
                     codexServiceTier: context.codexServiceTier,
                     model: context.model,
                     thinking: context.thinking,
@@ -3638,6 +3671,21 @@ export class ZyraRuntime extends EventEmitter {
         if (type === 'zyra_server_prompt_accepted' && turnId && metadata?.replay !== true) {
             this.emitRuntime({ eventId: randomUUID(), type: 'turn.accepted', createdAt: metadata?.occurredAt || nowIso(),
                 threadId: context.localThreadId, providerThreadId: context.providerThreadId, turnId, payload: {} })
+        }
+
+        if (type === 'memory_sources') {
+            const explicit = asString(event['turnId'])
+            if (event['turnId'] !== undefined && !explicit) return
+            if (explicit && observedTurnId && explicit !== observedTurnId) return
+            // Never attach an unowned replay to the turn currently on screen.
+            const owner = observedTurnId || explicit || (!metadata?.replay && context.activeTurnId)
+            if (!owner) return
+            const sources = readMemorySources(event['sources'])
+            if (sources.length) this.emitRuntime({ eventId: randomUUID(), type: 'memory.sources',
+                createdAt: metadata?.occurredAt || nowIso(), sourceSequence: metadata?.sequence,
+                threadId: context.localThreadId, providerThreadId: context.providerThreadId,
+                turnId: owner, payload: { sources } })
+            return
         }
 
         if (type === 'model_request_progress') {

@@ -1,154 +1,168 @@
-import { addOverlayEventListener, createOverlayPortal as createPortal, isOverlayEventInside } from '@/components/ui/native-overlay-portal'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Check, ChevronDown, ChevronRight, Search, X } from 'lucide-react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { ChevronDown, CircleAlert, Plus, Repeat2 } from 'lucide-react'
+import { isLocalAgentId } from '@shared/onboarding/contracts'
+import { addOverlayEventListener, isOverlayEventInside, NativeOverlayPortal } from '@/components/ui/native-overlay-portal'
 import { cn } from '@/lib/utils'
-import { SettingsProviderIcon } from './SettingsProviderIcon'
+import { AssistantModelPicker, modelControlsPanelClass, modelTriggerClass } from '../assistant/AssistantModelPicker'
+import { groupAssistantModels, modelRouteLabel } from '../assistant/assistant-model-groups'
+import { RouteMark } from '../assistant/RouteMark'
 
-export type ChatDefaultModelOption = { id: string; label: string; description?: string }
-type ProviderGroup = { id: string; label: string; models: ChatDefaultModelOption[] }
-type PopoverLayout = { left: number; top: number; width: number; maxHeight: number }
-const LONG_CATALOG_THRESHOLD = 8
-
-function providerId(modelId: string) { return modelId.split('/', 1)[0] || 'other' }
-function providerLabel(provider: string) {
-    if (provider === 'openai-codex') return 'ChatGPT subscription'
-    if (provider === 'openai') return 'OpenAI API'
-    if (provider === 'opencode') return 'OpenCode Zen'
-    if (provider === 'opencode-harness') return 'OpenCode harness'
-    if (provider === 'anthropic') return 'Claude API'
-    return provider.replace(/[-_]/g, ' ')
-}
-function providerIcon(provider: string) { return provider === 'openai-codex' ? 'chatgpt' : provider }
-function compactModelLabel(model: ChatDefaultModelOption) { return model.label || model.id.split('/').slice(1).join('/') || model.id }
-
-export function ChatDefaultModelPicker({ value, models, onValueChange, ariaLabel = 'Default assistant model', defaultOptionLabel = 'Provider default', disabled = false }: {
+export type ChatDefaultModelOption = { id: string; label: string; description?: string; providerLabel?: string; hint?: string }
+type Group = { id: string; label: string; choices: ChatDefaultModelOption[] }
+type PickerProps = {
     value: string
     models: readonly ChatDefaultModelOption[]
     onValueChange: (value: string) => void | Promise<void>
     ariaLabel?: string
-    defaultOptionLabel?: string
+    placeholder?: string
+    fallbackId?: string
+    missingHint?: string
+    // Only a real preference (e.g. following the provider) can submit the empty value.
+    emptyChoice?: { label: string; hint: string }
     disabled?: boolean
-}) {
-    const [open, setOpen] = useState(false)
-    const [query, setQuery] = useState('')
-    const [expandedProviders, setExpandedProviders] = useState<Set<string>>(() => new Set())
-    const [popoverLayout, setPopoverLayout] = useState<PopoverLayout | null>(null)
-    const rootRef = useRef<HTMLDivElement | null>(null)
-    const popoverRef = useRef<HTMLDivElement | null>(null)
-    const inputRef = useRef<HTMLInputElement | null>(null)
-    const selected = models.find((model) => model.id === value)
-    const selectedProvider = selected ? providerId(selected.id) : null
-    const groups = useMemo<ProviderGroup[]>(() => {
-        const normalizedQuery = query.trim().toLowerCase()
-        const byProvider = new Map<string, ChatDefaultModelOption[]>()
-        for (const model of models) {
-            const provider = providerId(model.id)
-            const searchable = `${model.label} ${model.id} ${providerLabel(provider)}`.toLowerCase()
-            if (normalizedQuery && !searchable.includes(normalizedQuery)) continue
-            const group = byProvider.get(provider) || []
-            group.push(model)
-            byProvider.set(provider, group)
-        }
-        return [...byProvider.entries()].map(([id, providerModels]) => ({ id, label: providerLabel(id), models: providerModels }))
-    }, [models, query])
+    loading?: boolean
+    saving?: boolean
+}
 
-    const positionPopover = useCallback(() => {
-        const trigger = rootRef.current
-        if (!trigger) return
-        const rect = trigger.getBoundingClientRect()
-        const padding = 8
-        const gap = 6
-        const preferredHeight = 384
-        const below = window.innerHeight - rect.bottom - gap - padding
-        const above = rect.top - gap - padding
-        const openAbove = below < 220 && above > below
-        const available = openAbove ? above : below
-        const maxHeight = Math.min(preferredHeight, Math.max(160, available))
-        const width = Math.min(432, window.innerWidth - padding * 2)
-        const left = Math.max(padding, Math.min(rect.right - width, window.innerWidth - width - padding))
-        const top = openAbove
-            ? Math.max(padding, rect.top - gap - maxHeight)
-            : Math.min(window.innerHeight - maxHeight - padding, rect.bottom + gap)
-        setPopoverLayout({ left, top, width, maxHeight })
-    }, [])
+export function supportsBackgroundModel(model: ChatDefaultModelOption) {
+    const provider = model.id.split('/', 1)[0]
+    return !!provider && model.id.length > provider.length + 1 && !isLocalAgentId(provider)
+        && !/(?:pi|transport) support pending/i.test(model.description || '')
+}
 
+function providerName(id: string, label: string) {
+    if (id === 'openai-codex') return 'ChatGPT subscription'
+    if (id === 'opencode-harness') return 'OpenCode harness'
+    if (label !== id) return label
+    return id.replace(/^custom-/, '').replace(/[-_]+/g, ' ').replace(/\b\w/g, letter => letter.toUpperCase())
+}
+
+// Keep provider and route distinctions even when search leaves just one result.
+export function settingsModelGroups(models: readonly ChatDefaultModelOption[]): Group[] {
+    const unique = new Map<string, ChatDefaultModelOption>()
+    for (const model of models) if (model.id && !unique.has(model.id)) unique.set(model.id, model)
+    const groups = groupAssistantModels([...unique.values()]).map(group => ({ ...group, label: providerName(group.id, group.label) }))
+    return groups.map(group => {
+        const label = groups.some(other => other !== group && other.label === group.label) ? `${group.label} · ${group.id}` : group.label
+        const rows = group.models.map(({ model }) => ({ ...model, label: model.label?.trim() || model.id.split('/').at(-1) || model.id }))
+        const names = new Map<string, number>()
+        for (const row of rows) names.set(row.label, (names.get(row.label) || 0) + 1)
+        const choices = rows.map(row => {
+            if (names.get(row.label) === 1) return { ...row, providerLabel: label }
+            const route = row.id.slice(group.id.length + 1)
+            const upstream = route.split('/', 1)[0]
+            const distinctSource = group.id === 'opencode-harness' && route.includes('/')
+                && !rows.some(other => other !== row && other.label === row.label && other.id.startsWith(`${group.id}/${upstream}/`))
+            const detail = distinctSource ? modelRouteLabel(route) : route
+            return { ...row, providerLabel: label, label: `${row.label} · ${detail}` }
+        })
+        return { id: group.id, label, choices }
+    })
+}
+
+function position(trigger: HTMLElement) {
+    const rect = trigger.getBoundingClientRect()
+    const gutter = 16, gap = 5
+    const width = Math.min(304, window.innerWidth - 2 * gutter)
+    const below = window.innerHeight - rect.bottom - gap
+    const above = rect.top - gap
+    const up = below < 240 && above > below
+    return {
+        left: Math.max(gutter, Math.min(rect.right - width, window.innerWidth - width - gutter)),
+        top: up ? above : rect.bottom + gap,
+        transform: up ? 'translateY(-100%)' : undefined,
+        // The shared picker header, tabs, border and padding occupy 95px.
+        '--picker-list-room': `${Math.max(37, Math.floor(up ? above : below) - 95 - 8)}px`
+    }
+}
+
+export function ChatDefaultModelPicker({ value: saved, models, onValueChange, ariaLabel = 'Choose model', placeholder = 'Choose model',
+    fallbackId = '', missingHint = 'Saved model unavailable', emptyChoice, disabled, loading, saving }: PickerProps) {
+    const value = saved || fallbackId
+    const id = useId()
+    const trigger = useRef<HTMLButtonElement>(null)
+    const popup = useRef<HTMLDivElement>(null)
+    const list = useRef<HTMLDivElement>(null)
+    const positions = useRef(new Map<string, number>())
+    const [layout, setLayout] = useState<ReturnType<typeof position> | null>(null)
+    const [search, setSearch] = useState(false)
+    const choices = useMemo(() => settingsModelGroups(models).flatMap(group => group.choices), [models])
+    const selected = choices.find(choice => choice.id === value)
+    const missing = value && !selected && !loading
+    const unavailable = disabled || loading || (!emptyChoice && !choices.length)
+    // Keep focus on the trigger during a save; native disabled would drop it onto the page.
+    const blocked = unavailable || saving
+    const open = !!layout && !blocked
+    const close = (restore = false) => {
+        setLayout(null)
+        if (restore) trigger.current?.focus({ preventScroll: true })
+    }
+    const show = (withSearch = false) => {
+        if (!trigger.current || blocked) return
+        positions.current.clear()
+        setSearch(withSearch)
+        setLayout(position(trigger.current))
+    }
+    useLayoutEffect(() => {
+        if (blocked) setLayout(null)
+    }, [blocked])
     useEffect(() => {
         if (!open) return
-        positionPopover()
-        const close = () => {
-            setOpen(false)
+        const outside = (event: Event) => { if (!isOverlayEventInside(event, trigger.current, popup.current)) close() }
+        const removePointer = addOverlayEventListener('pointerdown', outside)
+        const removeFocus = addOverlayEventListener('focusin', outside)
+        const update = (event: Event) => {
+            if (isOverlayEventInside(event, popup.current) || !trigger.current) return
+            const rect = trigger.current.getBoundingClientRect()
+            if (rect.bottom < 0 || rect.top > window.innerHeight) close()
+            else setLayout(position(trigger.current))
         }
-        const onPointerDown = (event: PointerEvent) => {
-            if (!isOverlayEventInside(event, rootRef.current) && !isOverlayEventInside(event, popoverRef.current)) close()
-        }
-        const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') close() }
-        const updatePosition = () => positionPopover()
-        const removePointerListener = addOverlayEventListener('pointerdown', onPointerDown)
-        const removeKeyListener = addOverlayEventListener('keydown', onKeyDown)
-        window.addEventListener('resize', updatePosition)
-        window.addEventListener('scroll', updatePosition, true)
-        const focusTimer = window.setTimeout(() => inputRef.current?.focus(), 0)
+        window.addEventListener('resize', update)
+        window.addEventListener('scroll', update, true)
         return () => {
-            window.clearTimeout(focusTimer)
-            removePointerListener()
-            removeKeyListener()
-            window.removeEventListener('resize', updatePosition)
-            window.removeEventListener('scroll', updatePosition, true)
+            removePointer(); removeFocus()
+            window.removeEventListener('resize', update)
+            window.removeEventListener('scroll', update, true)
         }
-    }, [open, positionPopover])
+    }, [open])
 
-    const select = (nextValue: string) => {
-        void onValueChange(nextValue)
-        setOpen(false)
-        setQuery('')
-    }
-    const toggleProvider = (provider: string) => setExpandedProviders((current) => {
-        const next = new Set(current)
-        if (next.has(provider)) next.delete(provider)
-        else next.add(provider)
-        return next
-    })
-    const selectedText = selected ? compactModelLabel(selected) : defaultOptionLabel
-    const selectedProviderLabel = selected ? providerLabel(providerId(selected.id)) : null
-
-    const popover = open && popoverLayout ? <div ref={popoverRef} role="listbox" aria-label={`${ariaLabel} options`} className="fixed z-[3000] overflow-hidden rounded-lg border border-[var(--settings-border-strong)] bg-[var(--settings-popover)] py-1 shadow-[0_16px_40px_color-mix(in_srgb,var(--color-bg)_60%,transparent)]" style={{ left: popoverLayout.left, top: popoverLayout.top, width: popoverLayout.width, maxHeight: popoverLayout.maxHeight }}>
-        <div className="flex items-center gap-2 border-b border-[var(--settings-divider)] px-2.5 py-2">
-            <Search size={13} className="shrink-0 text-[var(--settings-text-muted)]" />
-            <input ref={inputRef} value={query} onChange={(event) => setQuery(event.currentTarget.value)} onKeyDown={(event) => { if (event.key !== 'Enter') return; const first = groups[0]?.models[0]; if (first) select(first.id) }} placeholder="Search models or providers" className="min-w-0 flex-1 bg-transparent text-xs text-[var(--settings-text)] outline-none placeholder:text-[var(--settings-text-faint)]" />
-            {query ? <button type="button" aria-label="Clear model search" onClick={() => setQuery('')} className="inline-flex size-5 items-center justify-center rounded text-[var(--settings-text-muted)] hover:bg-[var(--settings-control-hover)] hover:text-[var(--settings-text)]"><X size={12} /></button> : null}
-        </div>
-        <div className="overflow-y-auto py-1" style={{ maxHeight: popoverLayout.maxHeight - 41 }}>
-            <div className="px-1.5 pb-1">
-                <div className="px-2 py-1 text-[10px] font-medium text-[var(--settings-text-muted)]">Current</div>
-                <button type="button" role="option" aria-selected={!value} onClick={() => select('')} className={cn('flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-xs transition-colors', !value ? 'bg-[var(--settings-row-hover)] text-[var(--settings-text)]' : 'text-[var(--settings-text-secondary)] hover:bg-[var(--settings-row-hover)] hover:text-[var(--settings-text)]')}>
-                    <span className="size-[14px] shrink-0" /><span className="min-w-0 flex-1 truncate">{defaultOptionLabel}</span>{!value ? <Check size={14} className="shrink-0 text-[var(--accent-primary)]" /> : null}
-                </button>
-            </div>
-            {groups.map((group) => {
-                const canCollapse = !query && group.models.length > LONG_CATALOG_THRESHOLD
-                const expanded = !canCollapse || expandedProviders.has(group.id) || group.id === selectedProvider
-                return <div key={group.id} className="border-t border-[var(--settings-divider)] px-1.5 py-1">
-                    <button type="button" onClick={() => canCollapse && toggleProvider(group.id)} disabled={!canCollapse} className={cn('flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[11px] font-medium text-[var(--settings-text-secondary)]', canCollapse && 'hover:bg-[var(--settings-row-hover)] hover:text-[var(--settings-text)]')}>
-                        <SettingsProviderIcon provider={providerIcon(group.id)} size={13} /><span className="min-w-0 flex-1 truncate">{group.label}</span><span className="text-[10px] font-normal text-[var(--settings-text-muted)]">{group.models.length}</span>{canCollapse ? <ChevronRight size={12} className={cn('shrink-0 transition-transform', expanded && 'rotate-90')} /> : null}
-                    </button>
-                    {expanded ? group.models.map((model) => {
-                        const active = model.id === value
-                        return <button key={model.id} type="button" role="option" aria-selected={active} onClick={() => select(model.id)} className={cn('flex min-h-8 w-full items-center gap-2 rounded-md px-2 text-left text-xs transition-colors', active ? 'bg-[var(--settings-row-hover)] text-[var(--settings-text)]' : 'text-[var(--settings-text-secondary)] hover:bg-[var(--settings-row-hover)] hover:text-[var(--settings-text)]')}>
-                            <span className="size-[13px] shrink-0" /><span className="min-w-0 flex-1 truncate">{compactModelLabel(model)}</span>{active ? <Check size={14} className="shrink-0 text-[var(--accent-primary)]" /> : null}
-                        </button>
-                    }) : null}
-                </div>
-            })}
-            {groups.length === 0 ? <div className="px-3 py-4 text-xs text-[var(--settings-text-secondary)]">No models found.</div> : null}
-        </div>
-    </div> : null
-
-    return <div ref={rootRef} className="w-full sm:w-[17.5rem]">
-        <button type="button" aria-label={ariaLabel} aria-haspopup="listbox" aria-expanded={open} disabled={disabled} onClick={() => setOpen((current) => !current)} className="flex h-8 w-full min-w-0 items-center gap-2 rounded-md border border-[var(--settings-border)] bg-[var(--settings-control)] px-2.5 text-left text-xs text-[var(--settings-text)] outline-none transition-colors hover:border-[var(--settings-border-strong)] hover:bg-[var(--settings-control-hover)] focus:border-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-50">
-            {selected ? <SettingsProviderIcon provider={providerIcon(providerId(selected.id))} size={14} /> : null}
-            <span className="min-w-0 flex-1 truncate">{selectedText}{selectedProviderLabel ? <span className="text-[var(--settings-text-muted)]"> {'\u00b7'} {selectedProviderLabel}</span> : null}</span>
-            <ChevronDown size={13} className="shrink-0 text-[var(--settings-text-muted)]" />
+    const leadingOptions = []
+    if (missing) leadingOptions.push({ id: value, label: value, hint: missingHint, disabled: true, icon: <CircleAlert size={15} /> })
+    if (emptyChoice) leadingOptions.push({ id: '', ...emptyChoice, icon: <Repeat2 size={15} /> })
+    const text = loading ? 'Loading models…' : selected?.label || value || emptyChoice?.label || placeholder
+    const detail = selected?.providerLabel
+    const ambiguous = selected && choices.some(choice => choice.id !== value && choice.label === selected.label)
+    return <div className="flex min-w-0 max-w-full sm:max-w-[17.5rem]">
+        <button ref={trigger} type="button" aria-label={ariaLabel} aria-describedby={`${id}-value`} aria-haspopup="dialog" aria-expanded={open}
+            aria-controls={open ? id : undefined} title={selected ? `${text} · ${detail}\n${value}` : missing ? `${text}\n${missingHint}` : text}
+            disabled={unavailable} aria-disabled={saving || undefined} aria-busy={saving || undefined}
+            onClick={() => open ? close() : show()} onKeyDown={event => {
+                if (event.altKey || event.metaKey || event.ctrlKey || !['/', 'ArrowDown', 'ArrowUp'].includes(event.key)) return
+                event.preventDefault(); event.stopPropagation(); show(event.key === '/')
+            }}
+            className={modelTriggerClass(Boolean(blocked))}>
+            <span id={`${id}-value`} className="pointer-events-none inline-flex min-w-0 max-w-full items-center gap-1.5">
+                {!loading && (selected ? <RouteMark id={value} summary /> : missing ? <CircleAlert size={14} /> : emptyChoice ? <Repeat2 size={14} /> : !unavailable && <Plus size={14} />)}
+                <span className="min-w-0 truncate px-0.5">{text}</span>
+                {missing && <span className="sr-only">{missingHint}</span>}
+                {detail && !loading && <span className={ambiguous ? 'max-w-[50%] truncate text-[var(--settings-text-secondary)]' : 'sr-only'}>{detail}</span>}
+                <ChevronDown size={12} className="-mr-0.5 ml-0.5 shrink-0 opacity-70" />
+            </span>
         </button>
-        {popover && typeof document !== 'undefined' ? createPortal(popover, document.body) : null}
+        {layout && open && <NativeOverlayPortal autoFocus={false} onReady={() => {
+            const focus = popup.current?.querySelector<HTMLInputElement>('[role=combobox]') ?? list.current
+            focus?.focus({ preventScroll: true })
+        }}>
+            <div ref={popup} role="dialog" aria-label={ariaLabel} id={id} data-model-chooser style={layout}
+                className={cn('fixed z-[3000]', modelControlsPanelClass(true))}
+                onKeyDown={event => {
+                    if (event.key === 'Tab' && !event.shiftKey && event.target === list.current) close(true)
+                }}>
+                <AssistantModelPicker models={choices} selectedId={value} speed={false} latestModelId={null}
+                    listRef={list} positions={positions} startWithSearch={search} onBack={() => close(true)}
+                    standalone={{ backLabel: 'Back to settings', leadingOptions }}
+                    onChoose={next => { close(true); void onValueChange(next) }} />
+            </div>
+        </NativeOverlayPortal>}
     </div>
 }

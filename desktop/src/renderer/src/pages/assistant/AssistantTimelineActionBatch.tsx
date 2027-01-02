@@ -20,6 +20,22 @@ function ActionBatchContent({ children }: { children: ReactNode | (() => ReactNo
     return <>{typeof children === 'function' ? children() : children}</>
 }
 
+function ActionBatchMeta({ activity, count, running }: { activity: AssistantActivity; count: number; running: boolean }) {
+    const [, tick] = useState(0)
+    useEffect(() => {
+        if (!running) return
+        const timer = window.setInterval(() => tick(value => value + 1), 1000)
+        return () => window.clearInterval(timer)
+    }, [running])
+    const elapsed = getActivityElapsed(activity, running ? new Date().toISOString() : null)
+    const meta = [
+        `${count} ${count === 1 ? 'action' : 'actions'}`,
+        formatAssistantActionTime(activity.createdAt),
+        elapsed
+    ].filter(Boolean).join(' · ')
+    return <span className="shrink-0 font-mono text-[9px] tabular-nums text-sparkle-text-muted/70">{meta}</span>
+}
+
 export function AssistantTimelineActionBatch(props: {
     activities: AssistantActivity[]
     projectRootPath?: string | null
@@ -40,7 +56,6 @@ export function AssistantTimelineActionBatch(props: {
         if (containsRevealTarget) setExpanded(true)
     }, [props.revealActivityRequest, containsRevealTarget])
     const triggerRef = useRef<HTMLButtonElement | null>(null)
-    const [nowIso, setNowIso] = useState(() => new Date().toISOString())
     const isRunning = (activity: AssistantActivity) => getActivityStatus(activity) === 'running'
         && !isAssistantBackgroundProcessActivity(activity)
         && (!isAssistantConnectionRecoveryActivity(activity) || activity === props.activities.at(-1))
@@ -58,15 +73,6 @@ export function AssistantTimelineActionBatch(props: {
         .find((value): value is string => Boolean(value)) || null
     const browserRun = props.controlRun && getAssistantActionFamily(currentActivity) === 'browser'
     const title = running ? currentActionTitle : settledIntent || (props.controlRun ? browserRun ? 'Using the browser' : 'Using the computer' : currentActionTitle)
-    const elapsed = useMemo(
-        () => getActivityElapsed(currentActivity, running ? nowIso : null),
-        [currentActivity, nowIso, running]
-    )
-    useEffect(() => {
-        if (!grouped || !running) return
-        const intervalId = window.setInterval(() => setNowIso(new Date().toISOString()), 1000)
-        return () => window.clearInterval(intervalId)
-    }, [grouped, running])
     const diffTotals = useMemo(() => props.activities.reduce((totals, activity) => {
         if (activity.payload?.approvalPending === true || getActivityStatus(activity) !== 'success') return totals
         const stats = getActivityDiffStats(activity)
@@ -76,11 +82,6 @@ export function AssistantTimelineActionBatch(props: {
         }
         return totals
     }, { additions: 0, deletions: 0 }), [props.activities])
-    const meta = [
-        `${props.activities.length} ${props.activities.length === 1 ? 'action' : 'actions'}`,
-        formatAssistantActionTime(currentActivity.createdAt),
-        elapsed
-    ].filter(Boolean).join(' · ')
 
     return (
         <div
@@ -124,7 +125,7 @@ export function AssistantTimelineActionBatch(props: {
                     {title}
                 </span>
                 {diffTotals.additions > 0 || diffTotals.deletions > 0 ? <InlineDiffStats {...diffTotals} animated={!settings.accessibilityReduceMotion} className="shrink-0" /> : null}
-                {settings.assistantShowActionStats && meta ? <span className="shrink-0 font-mono text-[9px] tabular-nums text-sparkle-text-muted/70">{meta}</span> : null}
+                {settings.assistantShowActionStats ? <ActionBatchMeta activity={currentActivity} count={props.activities.length} running={running} /> : null}
                 {failed ? <span className="size-1.5 shrink-0 rounded-full bg-[var(--status-danger)] opacity-70" aria-label="Failed action in batch" /> : null}
                 <ChevronRight
                     size={11}

@@ -1,5 +1,6 @@
 import { AnchoredNativeOverlay } from '@/components/ui/AnchoredNativeOverlay'
 import { LoaderCircle, ShieldCheck, X } from 'lucide-react'
+import { useRef } from 'react'
 
 function displayOrigin(origin: string): string {
     try {
@@ -22,8 +23,9 @@ export function AssistantBrowserAdBlockPrompt({
     onEnable: () => void
     onKeepOff: () => void
 }) {
+    const notice = useRef<HTMLElement>(null)
     return (
-        <AnchoredNativeOverlay><aside className="absolute bottom-4 left-1/2 z-[40] w-[min(360px,calc(100%-32px))] -translate-x-1/2 rounded-xl border border-[color-mix(in_srgb,var(--color-text)_13%,transparent)] bg-[color-mix(in_srgb,var(--color-card)_97%,var(--color-bg))] p-3 shadow-[0_18px_54px_rgba(0,0,0,0.38)]" role="dialog" aria-label="Turn on built-in ad blocking">
+        <AnchoredNativeOverlay inputRegionRef={notice} autoFocus={false}><aside ref={notice} className="absolute bottom-4 left-1/2 z-[40] w-[min(360px,calc(100%-32px))] -translate-x-1/2 rounded-xl border border-[color-mix(in_srgb,var(--color-text)_13%,transparent)] bg-[color-mix(in_srgb,var(--color-card)_97%,var(--color-bg))] p-3 shadow-[0_18px_54px_rgba(0,0,0,0.38)]" role="dialog" aria-label="Turn on built-in ad blocking">
             <div className="flex items-start gap-2.5">
                 <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-full border border-emerald-300/20 bg-emerald-400/[0.08] text-emerald-200"><ShieldCheck size={15} /></span>
                 <div className="min-w-0 flex-1">

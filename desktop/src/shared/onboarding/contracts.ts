@@ -14,6 +14,13 @@ export const ONBOARDING_STEPS = [
 export type OnboardingStep = typeof ONBOARDING_STEPS[number]
 export type OnboardingCompletionStatus = 'in-progress' | 'completed'
 export type OnboardingAuthMethod = 'chatgpt' | 'api-key'
+type SetupConnectionMethod = OnboardingAuthMethod | 'claude-code' | 'local-agent'
+
+export type LocalAgentId = 'grok-build' | 'antigravity' | 'muse'
+
+export function isLocalAgentId(value: unknown): value is LocalAgentId {
+    return value === 'grok-build' || value === 'antigravity' || value === 'muse'
+}
 
 export type OnboardingAppearanceSelection = {
     appearanceThemeMode: 'system' | 'light' | 'dark'
@@ -45,8 +52,10 @@ export type OnboardingRecord = {
     updatedAt: string
     completedAt: string | null
     data: {
+        /** Explicit setup deferral, mutually exclusive with the verified auth checkpoint. */
+        providerSkipped?: true
         auth?: {
-            method: OnboardingAuthMethod
+            method: SetupConnectionMethod
             provider?: string
             label?: string
             verifiedAt: string
@@ -77,7 +86,7 @@ export type OnboardingSnapshot = {
 export type OnboardingAuthStatus = {
     checking: boolean
     verified: boolean
-    method: OnboardingAuthMethod | null
+    method: SetupConnectionMethod | null
     provider: string | null
     label: string
     detail: string | null
@@ -159,7 +168,7 @@ export type UpdateOnboardingAppearanceInput = {
 
 export type CommitOnboardingStepInput =
     | { expectedRevision: number; step: 'welcome' }
-    | { expectedRevision: number; step: 'connect-openai' }
+    | { expectedRevision: number; step: 'connect-openai'; skipProvider?: true }
     | { expectedRevision: number; step: 'appearance'; selection: OnboardingAppearanceSelection }
     | { expectedRevision: number; step: 'projects'; selection: OnboardingProjectsSelection }
     | { expectedRevision: number; step: 'review' }
@@ -188,16 +197,40 @@ export type AgentRoleModels = Record<string, Partial<Record<'planner' | 'impleme
 export type AgentRoleModelInput = { provider: string; role: string; model: string }
 
 export type ModelProviderInput = { provider: 'opencode' | 'anthropic' | 'custom'; apiKey: string; name?: string; baseUrl?: string; model?: string; api?: 'openai-completions' | 'openai-responses' | 'anthropic-messages' }
-export type ModelProviderConnection = { provider: string; label: string; model: string; verified: boolean; verifiedAt?: string }
+export type ClaudeLimit = {
+    window: string
+    status: 'allowed' | 'allowed_warning' | 'rejected'
+    utilization?: number // Fraction used, from 0 to 1
+    resetsAt?: number // Unix milliseconds
+    overage: boolean
+    observedAt: number // Unix milliseconds
+}
+export type ModelProviderConnection = {
+    provider: string
+    label: string
+    model: string
+    /** For a local agent this confirms model discovery, not a subscription or plan. */
+    verified: boolean
+    accountVerified?: boolean
+    verifiedAt?: string
+    claudeLimits?: ClaudeLimit[]
+}
 export type ModelHarnessConnectInput = { model?: string }
 export type HarnessDetection = { detected: { executable: string; version: string } | null }
 export const HARNESS_PROVIDER_ID = 'opencode-harness'
+export const CLAUDE_CODE_PROVIDER_ID = 'claude-code'
+export type ClaudeCodeDetection = { installed: boolean; version?: string; signedIn: boolean; plan?: string }
+export type ClaudeCodeConnectInput = { riskAcknowledged: true; signIn: boolean }
 export const ONBOARDING_IPC = {
     connectModelProvider: 'zyra:providers:connect',
+    connectLocalAgent: 'zyra:providers:connectLocalAgent',
     disconnectModelProvider: 'zyra:providers:disconnect',
     listModelProviders: 'zyra:providers:list',
     detectHarness: 'zyra:providers:detectHarness',
     connectHarness: 'zyra:providers:connectHarness',
+    detectClaudeCode: 'zyra:providers:detectClaudeCode',
+    connectClaudeCode: 'zyra:providers:connectClaudeCode',
+    cancelClaudeCode: 'zyra:providers:cancelClaudeCode',
     getDelegationPreferences: 'zyra:providers:delegationPreferences',
     saveDelegationPreferences: 'zyra:providers:saveDelegationPreferences',
     getAgentRoleModels: 'zyra:providers:roleModels',

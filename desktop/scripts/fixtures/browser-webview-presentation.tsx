@@ -18,6 +18,7 @@ const subscriptions = new Set<(event: BrowserViewEvent) => void>()
 const releases: string[] = []
 const ensured: string[] = []
 const states = new Map<string, BrowserViewState>()
+let holdEnsure: Promise<void> | undefined
 function stateFor(tabId: string): BrowserViewState {
     let state = states.get(tabId)
     if (!state) {
@@ -34,7 +35,7 @@ Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: {
 } })
 ;(window as any).devscope = {
     browserView: {
-        ensure: async (input: { tabId: string }) => { ensured.push(input.tabId); return { success: true, created: true, state: stateFor(input.tabId) } },
+        ensure: async (input: { tabId: string }) => { ensured.push(input.tabId); await holdEnsure; return { success: true, created: true, state: stateFor(input.tabId) } },
         command: async (input: BrowserViewCommand) => { commands.push(input); return { success: true, accepted: true, state: stateFor(input.tabId) } },
         release: (tabId: string) => releases.push(tabId),
         reportSlot: (input: BrowserViewSlotInput) => slots.push(input),
@@ -63,7 +64,8 @@ const lastSlot = () => slots.filter(slot => slot.tabId === tabId).at(-1)
     await pause(200)
     check(lastSlot()?.visible === true && lastSlot()?.active === true, 'loaded active native page is visible')
     for (const listener of subscriptions) listener({ type: 'focus', tabId: 'other-tab', guestWebContentsId: 99 })
-    check(guestFocuses.length === 0, 'focus on another guest cannot dismiss this address field')
+    for (const listener of subscriptions) listener({ type: 'focus', tabId, guestWebContentsId: 99 })
+    check(guestFocuses.length === 0, 'focus on another or replaced guest cannot dismiss this address field')
     for (const listener of subscriptions) listener({ type: 'focus', tabId, guestWebContentsId: stateFor(tabId).guestWebContentsId })
     check(guestFocuses.length === 1 && guestFocuses[0] === tabId, 'native page focus reaches the address blur callback')
     results.push('native guest focus reaches only the active tab callback')
@@ -116,7 +118,17 @@ const lastSlot = () => slots.filter(slot => slot.tabId === tabId).at(-1)
 
     const previousTab = tabId
     tabId = 'native-tab:b'
+    let release!: () => void
+    holdEnsure = new Promise(resolve => { release = resolve })
     render(true)
+    handle.current!.blur()
+    check(commands.at(-1)?.type === 'blur', 'release old keyboard ownership without awaiting slow initialization')
+    const sent = commands.length
+    render(false, false)
+    render(true)
+    release()
+    await pause()
+    check(!commands.slice(sent).some(command => command.type === 'blur'), 'late initialization cannot blur the reselected page')
     await waitFor(() => ensured.includes(tabId) && subscriptions.size === 1, 'switching tabs attaches only the new event subscription')
     check(releases.includes(previousTab), 'previous tab releases its renderer lease')
     check(slots.filter(slot => slot.tabId === previousTab).at(-1)?.active === false, 'previous tab reports its inactive slot')

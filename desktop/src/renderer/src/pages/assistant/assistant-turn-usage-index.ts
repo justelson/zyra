@@ -26,6 +26,7 @@ export function buildAssistantTurnUsageIndex(
             startedAt: live.latestTurn.startedAt,
             completedAt: live.latestTurn.completedAt,
             assistantMessageId: live.latestTurn.assistantMessageId || persisted?.assistantMessageId || null,
+            memorySources: live.latestTurn.memorySources ?? persisted?.memorySources,
             effort: live.latestTurn.effort ?? persisted?.effort,
             serviceTier: live.latestTurn.serviceTier ?? persisted?.serviceTier,
             usage: live.latestTurn.usage || persisted?.usage || null,

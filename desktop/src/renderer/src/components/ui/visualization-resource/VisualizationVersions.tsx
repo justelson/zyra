@@ -25,13 +25,13 @@ export function VisualizationVersions({ resource, version, preview, open, compar
         {[...resource.versions].reverse().map((item,index) => {
             const selected = item.version === version
             const latest = item.version === resource.latestVersion
-            return <li key={item.version} className={`visualization-history-row group relative flex min-w-0 items-center gap-3 rounded-lg p-2 ${selected ? 'bg-[var(--surface-active)]' : 'hover:bg-[var(--surface-hover)]'}`} style={{ animationDelay:`${Math.min(5,index)*25}ms` }}>
+            return <li key={item.version} data-zyra-part="workspace.resourceVersion" className={`visualization-history-row group relative flex min-w-0 items-center gap-3 rounded-lg p-2 ${selected ? 'bg-[var(--surface-active)]' : 'hover:bg-[var(--surface-hover)]'}`} style={{ animationDelay:`${Math.min(5,index)*25}ms` }}>
                 <Thumbnail>{preview(item)}</Thumbnail>
                 <div className="min-w-0">
                     <button type="button" aria-pressed={selected} aria-current={latest ? 'true' : undefined} title={item.changeNote || item.summary || item.title} onClick={() => open(item.version)} className="block text-xs font-medium after:absolute after:inset-0 aria-pressed:text-[var(--accent-primary)]">Version {item.version}</button>
                     <time className="mt-0.5 block truncate text-[10px] text-sparkle-text-muted" dateTime={item.createdAt}>{visualizationDate(item.createdAt)}</time>
                 </div>
-                <div className="relative ml-auto flex gap-1 text-sparkle-text-secondary opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100">
+                <div data-hover-actions="workspace.resourceVersion" className="relative ml-auto flex gap-1 text-sparkle-text-secondary opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100">
                             {!selected && <button type="button" aria-label={`Compare v${item.version} with v${version}`} title={`Compare with v${version}`} className="rounded p-1 hover:bg-[var(--surface-hover)]" onClick={() => compare(item.version)}><GitCompareArrows size={14}/></button>}
                             {!latest && restore && <button type="button" aria-label={`Restore v${item.version} as new version`} title="Restore as a new version" className="rounded p-1 hover:bg-[var(--surface-hover)]" onClick={() => restore(item)}><RotateCcw size={14}/></button>}
                 </div>

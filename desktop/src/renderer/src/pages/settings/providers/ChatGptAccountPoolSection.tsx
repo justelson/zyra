@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { ChevronRight, RefreshCw } from 'lucide-react'
-import { SettingsNotice, SettingsRow } from '../settings-layout'
-import { SettingsPageLink } from '../SettingsPageTabs'
+import { SettingsButton, SettingsNotice, SettingsRow, SettingsSection } from '../settings-layout'
+import { ProviderLogos } from './ProviderLogos'
 import { createSettingsRowTargetId } from '../settings-search'
 import { useBalance, BalanceContext, Balance, type Mode } from '../insights/Balance'
 import { Outlook } from '../insights/Outlook'
@@ -94,6 +94,16 @@ export function ChatGptAccountPoolSection({
             <RefreshCw size={14} className={refreshing ? 'motion-safe:animate-spin' : ''} />
         </button>
     )
+    if (snapshot && !accounts.length && !error) return <SettingsSection title="Usage limits" headerAction={
+        <SettingsButton variant="ghost" id="syncUsage" disabled={busy || refreshing} aria-label="Refresh usage and balances"
+            onClick={() => { void pool.refresh(true); onRefresh?.() }}><RefreshCw size={13} className={refreshing ? 'motion-safe:animate-spin' : ''} />Refresh</SettingsButton>
+    }>
+        {notice}
+        <div className="provider-launcher"><div className="provider-launcher-inner">
+            <span>Connect to your provider<small>See limits when available.</small></span>
+            <ProviderLogos />
+        </div></div>
+    </SettingsSection>
     return (
         <BalanceContext.Provider value={balance}>
             {error && <SettingsNotice tone="error">{error}</SettingsNotice>}
@@ -116,13 +126,6 @@ export function ChatGptAccountPoolSection({
                     )}
                 </div>
                 {!snapshot && !error && <SettingsRow title="Checking usage" description="Loading your connected accounts." />}
-                {snapshot && !accounts.length && (
-                    <SettingsPageLink
-                        to="/settings/providers"
-                        title="Connect a ChatGPT account"
-                        description="Add accounts in Connections to see usage here."
-                    />
-                )}
                 {active && snapshot && (
                     <>
                         {report ? (

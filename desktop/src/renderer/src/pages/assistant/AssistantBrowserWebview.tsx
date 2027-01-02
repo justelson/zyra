@@ -144,9 +144,9 @@ export const AssistantBrowserWebview = memo(forwardRef<AssistantBrowserWebviewHa
                 return
             }
             if (event.type === 'focus') {
-                if (event.tabId === tab.id) {
+                if (activeRef.current && event.tabId === tab.id && event.guestWebContentsId === stateRef.current?.guestWebContentsId) {
                     dismissTransientMenus()
-                    if (activeRef.current) callbacksRef.current.onGuestFocus(tab.id)
+                    callbacksRef.current.onGuestFocus(tab.id)
                 }
                 return
             }
@@ -268,7 +268,10 @@ export const AssistantBrowserWebview = memo(forwardRef<AssistantBrowserWebviewHa
         goForward: () => { void runCommand({ tabId: tab.id, type: 'forward' }).catch(() => undefined) },
         reload: () => { void runCommand({ tabId: tab.id, type: 'reload' }).catch(() => undefined) },
         stop: () => { void runCommand({ tabId: tab.id, type: 'stop' }).catch(() => undefined) },
-        blur: () => { void runCommand({ tabId: tab.id, type: 'blur' }).catch(() => undefined) },
+        // Send before the inactive slot. Waiting on ensure can blur a later visit.
+        blur: () => {
+            if (activeRef.current) void window.devscope.browserView.command({ tabId: tab.id, type: 'blur' }).catch(() => undefined)
+        },
         getDeveloperTarget: () => {
             const state = stateRef.current
             if (!state) throw new Error('Browser view is not ready yet.')

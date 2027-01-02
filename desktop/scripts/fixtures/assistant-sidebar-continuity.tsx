@@ -1,6 +1,10 @@
 import { createRoot } from 'react-dom/client'
 import { flushSync } from 'react-dom'
 import { Bot } from 'lucide-react'
+import { SidebarRowContext } from '../../src/renderer/src/components/ui-parts/SidebarRowContents'
+import { validateRowLayout, type SidebarRowLayout } from '../../src/shared/sidebar-row-layout'
+import type { UiPartConfig } from '../../src/shared/ui-parts'
+import { rowStyle } from '../../src/renderer/src/components/ui-parts/row-style'
 import { AssistantConversationHeader } from '../../src/renderer/src/pages/assistant/AssistantConversationHeader'
 import { AssistantAgentInboxSidebar } from '../../src/renderer/src/pages/assistant/AssistantAgentInboxSidebar'
 import { RailButton } from '../../src/renderer/src/pages/assistant/AssistantRailButton'
@@ -71,15 +75,18 @@ function CompletionViewReporter() {
     useAssistantThreadView(sessions.find(session => session.id === selected)?.threads[0])
     return null
 }
+let sidebarLayout: SidebarRowLayout | undefined
+let overrides: UiPartConfig['overrides'] = {}
 function render() {
-    flushSync(() => root.render(<div id="rail" className="flex h-full w-[300px] flex-col p-2">
+    const config: UiPartConfig = { version: 1, overrides, ...(sidebarLayout && { sidebarRowLayout: sidebarLayout }) }
+    flushSync(() => root.render(<SidebarRowContext.Provider value={config}><style>{rowStyle(config, false)}</style><div id="rail" className="flex h-full w-[300px] flex-col p-2">
         {location.search.includes('unreadCompletion=1') && <CompletionViewReporter />}
         <AssistantAgentInboxSidebar sessions={sessions} pinnedSessionIds={pinnedIds} activeSessionId={selected} activeThreadId={`${selected}-thread`} commandPending={disabled}
             pendingControlThreadIds={new Set()} projectIconOverrides={{}} onSelectSession={id => { selected = id; render() }}
             onCreateProjectChat={() => undefined} onRename={() => undefined} getSessionMenuItems={() => [{ id: 'rename', label: 'Rename chat', onSelect: () => undefined }, { id: 'copy-thread-id', label: 'Copy thread ID', disabled: true, onSelect: () => undefined }]} onOpenContextMenu={() => undefined}
             headerActions={<RailButton label="New chat" icon={<Bot size={16} />} disabled={disabled} onClick={() => undefined} />} />
         <div hidden data-agent-reference><Bot size={15} strokeWidth={1.9} /></div>
-    </div>))
+    </div></SidebarRowContext.Provider>))
 }
 function row(id: string) { return document.querySelector<HTMLElement>(`[data-agent-inbox-layout-id="${id}"]`)! }
 function rowIds(assertCommitted = true) {
@@ -475,6 +482,99 @@ async function checkRowHoverMotion(id: string) {
     verifyGeometry()
 }
 
+async function checkTwoLineActions() {
+    sidebarLayout = validateRowLayout({
+        top: ['title', 'pin', 'spacer', 'time'],
+        middle: ['projectIcon', 'projectName', 'spacer', 'model:wide', 'agents', 'terminals', 'phone'],
+        bottom: [], hidden: ['workspace']
+    })
+    sessions = [session('design'), session('review'), session('child')]
+    const samples = [['Review the sidebar layout', 'Sidebar layout'], ['Check the login flow', 'Account recovery flow'], ['Update audio controls', 'Audio controls']]
+    sessions.forEach((chat, i) => {
+        chat.title = samples[i][0]
+        chat.workContext = { kind: 'coding', shortName: samples[i][1], folderPath: null, updatedAt: now }
+        chat.threads[0].model = 'openai-codex/gpt-6.3-astra'
+    })
+    sessions[1].threads[0].codexServiceTier = 'priority'
+    sessions[2].threads[0].model = 'openai-codex/gpt-long-model-label-for-truncation'
+    selected = 'design'
+    render(); await movePointer(900, 750); await sleep(300)
+    const rail = document.getElementById('rail')!
+    for (const width of [240, 420, 300]) {
+        rail.style.width = `${width}px`
+        await sleep(60)
+        const card = row('review')
+        const context = card.querySelector<HTMLElement>('[data-row-item="projectName"]')!
+        const time = card.querySelector<HTMLElement>('[data-agent-inbox-status]')!
+        const name = card.querySelector<HTMLElement>('[data-model-name]')!
+        const actions = card.querySelector<HTMLElement>('[data-zyra-part="sidebar.chatRow.actions"]')!
+        const menu = actions.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!
+        const before = context.getBoundingClientRect()
+        const gap = time.getBoundingClientRect().right - name.getBoundingClientRect().right
+        check(Math.abs(gap) < 1, `${width}: idle model ends under time instead of leaving ${gap}px for hidden controls`)
+        check(name.checkVisibility({ checkOpacity: true }) && name.textContent === 'gpt-6.3-astra', 'Model name is visible at rest')
+        const activity = card.querySelector<HTMLElement>('[data-zyra-part="sidebar.chatRow.context"]')!
+        if (width >= 300) check(activity.scrollWidth <= activity.clientWidth + 1 && name.scrollWidth <= name.clientWidth + 1, 'Activity and model fit together')
+        const crowded = row('child')
+        const badgeLine = crowded.querySelector<HTMLElement>('[data-row-line="middle"]')!
+        const crowdedLabel = crowded.querySelector<HTMLElement>('[data-model-name]')!
+        check(badgeLine.offsetHeight === card.querySelector<HTMLElement>('[data-row-line="middle"]')!.offsetHeight, 'Device badges do not create another line')
+        const crowdedActivity = crowded.querySelector<HTMLElement>('[data-row-item="projectName"]')!
+        check(crowdedActivity.offsetWidth >= 30, `${width}: leave room for the activity beside a long model and three badges`)
+        if (width === 240) check(crowdedLabel.scrollWidth > crowdedLabel.clientWidth && getComputedStyle(crowdedLabel).textOverflow === 'ellipsis', 'Long model names yield space with an ellipsis')
+        const badges = Array.from(badgeLine.querySelectorAll<HTMLElement>('[role="status"]'))
+        await movePointer(40, badgeLine.getBoundingClientRect().top + 5); await sleep(200)
+        const slot = badgeLine.querySelector<HTMLElement>('[data-zyra-part="sidebar.chatRow.actions"]')!.getBoundingClientRect()
+        check(badges.length === 3 && badges.every(badge => badge.getBoundingClientRect().left >= slot.right && badge.getBoundingClientRect().right <= badgeLine.getBoundingClientRect().right + 1), 'Agent, terminal and phone stay clear of the actions')
+        await movePointer(before.left + 5, before.top + 5); await sleep(200)
+        const prefixVisible = () => name.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+            && name.clientWidth >= 28 && name.scrollWidth > name.clientWidth && getComputedStyle(name).textOverflow === 'ellipsis'
+            && name.getBoundingClientRect().right <= actions.getBoundingClientRect().left + .5
+        check(prefixVisible(), `${width}: keep a readable model prefix beside the action pair, width=${name.clientWidth}, opacity=${getComputedStyle(name).opacity}`)
+        check(card.querySelector<HTMLElement>('[data-model-speed]')!.getBoundingClientRect().right < actions.getBoundingClientRect().left, 'Provider speed mark clears the Settle button')
+        check(actions.checkVisibility({ checkOpacity: true }) && actions.querySelector('[aria-label="Settle chat"]'), 'Hover exposes both actions')
+        const after = context.getBoundingClientRect()
+        check(before.x === after.x && before.width === after.width && before.y === after.y && after.right <= actions.getBoundingClientRect().left, 'Activity remains stationary clear of actions')
+        check(Math.abs(actions.getBoundingClientRect().right - time.getBoundingClientRect().right) < 1, 'Action pair replaces the model at the right edge')
+        if (width !== 300) { await movePointer(900, 750); await sleep(200); continue }
+        const button = menu.getBoundingClientRect()
+        await movePointer(button.x + button.width / 2, button.y + button.height / 2, true)
+        await movePointer(900, 750); await sleep(200)
+        check(menu.getAttribute('aria-expanded') === 'true' && prefixVisible(), 'Open menu keeps both its anchor and the abbreviated name')
+        await movePointer(900, 750, true); await sleep(250)
+        check(name.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && name.scrollWidth <= name.clientWidth + 1, 'Dismissal restores the full model name')
+        await keyboardFocusStyle('review', true); await sleep(200)
+        check(actions.checkVisibility({ checkOpacity: true }) && prefixVisible(), 'Keyboard focus keeps the abbreviated name')
+        await keyboardFocusStyle('review', false)
+        await movePointer(before.left + 5, before.top + 5); await sleep(200)
+    }
+    const modelName = () => row('review').querySelector<HTMLElement>('[data-model-name]')!
+    const controls = () => row('review').querySelector<HTMLElement>('[data-hover-actions]')!
+    const clearOfActions = () => modelName().getBoundingClientRect().right <= controls().getBoundingClientRect().left + .5
+    const change = async (values: Record<string, string>) => {
+        overrides = { 'sidebar.chatRow': values }
+        render()
+        await waitForCheck(() => !controls().getAnimations().length, 'Updated visibility finishes its transition')
+    }
+    await change({ modelHover: 'fade' })
+    check(getComputedStyle(modelName()).maskImage.includes('linear-gradient') && modelName().clientWidth >= 28 && clearOfActions(), 'Fade keeps a readable prefix')
+    await change({ modelHover: 'hide' })
+    check(getComputedStyle(modelName()).opacity === '0' && getComputedStyle(controls()).opacity === '1', 'Hiding the model name is opt-in')
+    await movePointer(900, 750); await sleep(30)
+    check(getComputedStyle(modelName()).opacity === '1' && getComputedStyle(controls()).opacity === '0', 'Leaving immediately restores the model without overlapping outgoing controls')
+    await change({ modelHover: 'reserve' })
+    check(!row('review').querySelector('[data-model-actions]') && clearOfActions(), 'Separate space keeps the previous fixed gutter')
+    await change({ actionVisibility: 'dim' })
+    check(getComputedStyle(controls()).opacity === '0.55' && clearOfActions(), 'Dimmed actions have their own resting space')
+    await keyboardFocusStyle('review', true); await sleep(200)
+    check(getComputedStyle(controls()).opacity === '1' && clearOfActions(), 'Keyboard focus fully reveals dimmed actions')
+    await keyboardFocusStyle('review', false)
+    await change({ actionVisibility: 'always' })
+    check(getComputedStyle(controls()).opacity === '1' && getComputedStyle(controls()).pointerEvents === 'auto' && clearOfActions(), 'Always-visible actions are reachable at rest without covering the model')
+    await change({})
+    check(getComputedStyle(controls()).opacity === '0' && modelName().scrollWidth <= modelName().clientWidth + 1, 'Reset releases the model space')
+}
+
 async function checkRowHoverActions() {
     sessions.find(item => item.id === 'other')!.threads[0].canonicalPresence!.clients = [{ clientId: 'working-phone', surface: 'mobile', displayName: 'Working phone' }]
     render(); await sleep(250)
@@ -541,7 +641,19 @@ async function checkRowHoverActions() {
         await sleep(200)
         await waitForCheck(() => menu.getAttribute('aria-expanded') === 'false' && getComputedStyle(actions).opacity === '0', 'Closing the menu releases pointer hover actions')
     }
-    return ['right-aligned recency and shared hover-action slot preserve three-row reading geometry at 240/300/420px; slide/fade, reduced motion, live status, keyboard and open-menu access pass']
+    overrides = { 'sidebar.chatRow': { actionVisibility: 'always' } }
+    render()
+    for (const id of ['child', 'other']) {
+        const actions = row(id).querySelector<HTMLElement>('[data-hover-actions]')!
+        const adjacent = row(id).querySelector<HTMLElement>('[data-row-recency], [data-presence-action-slot]')!
+        await waitForCheck(() => getComputedStyle(actions).opacity === '1' && !actions.getAnimations().length && !adjacent.getAnimations().length, `${id}: permanent actions settle at full opacity`)
+        const adjacentRight = adjacent.getBoundingClientRect().right
+        const actionsLeft = actions.getBoundingClientRect().left
+        check(adjacentRight <= actionsLeft + .5, `${id}: recency or presence ends at ${adjacentRight}, before permanent actions at ${actionsLeft}`)
+    }
+    overrides = {}
+    await checkTwoLineActions()
+    return ['fade, hide, separate space, dim, always and reset; stock recency and presence clear persistent controls', 'two-line activity and model share the right edge with hover, keyboard and menu actions', 'right-aligned recency and shared hover-action slot preserve three-row reading geometry at 240/300/420px; slide/fade, reduced motion, live status, keyboard and open-menu access pass']
 }
 
 async function run() {

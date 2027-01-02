@@ -4,13 +4,15 @@ import { createRoot } from 'react-dom/client'
 import { useRef } from 'react'
 import { useAssistantComposerPlacementMotion } from '../../src/renderer/src/pages/assistant/useAssistantComposerPlacementMotion'
 import { flushSync } from 'react-dom'
-import { SettingsProvider, loadSettings } from '../../src/renderer/src/lib/settings'
+import { SettingsProvider, loadSettings, useSettings, type Settings } from '../../src/renderer/src/lib/settings'
 import { applyAppearanceMotionRate } from '../../src/renderer/src/lib/settings-motion'
 import { useAssistantComposerController } from '../../src/renderer/src/pages/assistant/useAssistantComposerController'
 import { useComposerConfigurationSequence } from '../../src/renderer/src/pages/assistant/useComposerConfigurationSequence'
 import { ComposerFooterControls } from '../../src/renderer/src/pages/assistant/AssistantComposerSections'
-import { rememberComposerChoices } from '../../src/renderer/src/pages/assistant/assistant-remembered-choices'
-import type { AssistantModelInfo } from '../../src/shared/assistant/contracts'
+import { ASSISTANT_REMEMBERED_CHOICES_KEY, readRememberedChoices, rememberComposerChoices } from '../../src/renderer/src/pages/assistant/assistant-remembered-choices'
+import { changeModelVisibility } from '../../src/renderer/src/lib/model-visibility'
+import { resolveAssistantComposerLaunchConfiguration } from '../../src/renderer/src/pages/assistant/assistant-new-chat-composer-config'
+import type { AssistantModelInfo, AssistantRuntimeMode, AssistantUpdateSessionConfigurationInput } from '../../src/shared/assistant/contracts'
 
 checkSettingsDefaults()
 function checkSettingsDefaults() {
@@ -44,13 +46,32 @@ let selecting = false, requestId = 0, snapshotSequence = 0
 const confirmations: Array<(sequence: number) => void> = []
 const confirmConfiguration = () => new Promise<number>(resolve => confirmations.push(resolve))
 let threadId: string | undefined
-let mode: 'approval-required' | 'edits-only' = 'approval-required'
+let mode: AssistantRuntimeMode = 'approval-required'
 let centered = false
 let latestTurnSpeed: boolean | 'ultrafast' | undefined
 let controller!: ReturnType<typeof useAssistantComposerController>
 const sent: any[] = []
+let settings: Settings
+let snapshot = { revision: 0, desktopLegacyMigrationComplete: true, settings: {
+    assistantDefaultModel: first, assistantDefaultEffort: 'high', assistantDefaultRuntimeMode: 'approval-required'
+} }
+let preferenceGate: Promise<void> | undefined
+const preferenceWrites: Partial<Settings>[] = []
+const chatWrites: AssistantUpdateSessionConfigurationInput[] = []
 ;(window as any).devscope = {
-    preferences: { get: async () => ({ success: true, snapshot: { revision: 0, desktopLegacyMigrationComplete: true, settings: {} } }), onChanged: () => () => {}, update: async () => ({ success: true }) },
+    preferences: {
+        get: async () => ({ success: true, snapshot }), onChanged: () => () => {},
+        update: async ({ patch }: { patch: Partial<Settings> }) => {
+            preferenceWrites.push(patch)
+            await preferenceGate
+            snapshot = { ...snapshot, revision: snapshot.revision + 1, settings: { ...snapshot.settings, ...patch } }
+            return { success: true, snapshot }
+        }
+    },
+    assistant: { updateSessionConfiguration: async (patch: AssistantUpdateSessionConfigurationInput) => {
+        chatWrites.push(patch)
+        return { success: true }
+    } },
     secrets: { migrateLegacyHostedAiKeys: async () => ({ success: false }) },
 }
 rememberComposerChoices({ model: first, effort: 'high', runtimeMode: 'approval-required' })
@@ -116,7 +137,9 @@ async function checkPermissionPicker() {
     }
 }
 
+let providersOpened = false
 function Fixture() {
+    settings = useSettings().settings
     const sequence = useComposerConfigurationSequence(sessionId, threadId ?? null, requestId, selecting, confirmConfiguration)
     const configurationLoading = sequence === null || snapshotSequence < sequence
     const pane = useRef<HTMLDivElement>(null)
@@ -128,7 +151,7 @@ function Fixture() {
     })
     return <div ref={pane} style={{ padding: 24, marginTop: centered ? 40 : 220, boxSizing: 'border-box', width: 'min(100%, 650px)' }}>
         <textarea ref={controller.textareaRef} value={controller.text} onChange={event => controller.setText(event.target.value)} />
-        <ComposerFooterControls {...controller as any} placement="bottom" permissionContext={controller.configurationThreadId}
+        <ComposerFooterControls {...controller as any} onManageProviders={() => { providersOpened = true }} placement="bottom" permissionContext={controller.configurationThreadId}
             permissionLocked={controller.capabilities.controlsLocked} fastModeEnabled={controller.effectiveSpeed} serviceTiers={controller.selectedModelMetadata?.serviceTiers} />
         <ComposerSendButton disabled={controller.capabilities.sendDisabled || Boolean(controller.selectionUnavailableReason)}
             isConnected isThinking={working} canSend={controller.capabilities.canSend}
@@ -142,9 +165,113 @@ function checkModelSummary(expected: string) {
     check(trigger?.getAttribute('aria-label') === expected && trigger.title === expected,
         `model trigger announces and shows the same saved values: ${expected}`)
 }
+async function pick(id: string, label: string, provider = 'ChatGPT') {
+    flushSync(() => controller.setShowTraitsDropdown(true))
+    await wait(() => Boolean(document.querySelector('[aria-label="Choose model"]')), 'model control is ready')
+    flushSync(() => document.querySelector<HTMLButtonElement>('[aria-label="Choose model"]')!.click())
+    const tab = document.querySelector<HTMLButtonElement>(`[data-model-chooser] [role="tab"][title="${provider}"]`)
+    check(tab, 'picker has a tab for ' + provider)
+    flushSync(() => tab!.click())
+    const option = () => Array.from(document.querySelectorAll<HTMLButtonElement>('[data-model-chooser] [role="option"]'))
+        .find(button => button.textContent?.includes(label))
+    await wait(() => Boolean(option()), 'model is listed in the picker: ' + label)
+    flushSync(() => option()!.click())
+    const saved = JSON.parse(localStorage.getItem(ASSISTANT_REMEMBERED_CHOICES_KEY) || '{}')
+    check(saved.model === id && saved.effort === controller.selectedEffort && readRememberedChoices().model === id,
+        'explicit picker selection is synchronous before New Chat: ' + id)
+    await wait(() => controller.selectedModel === id && Boolean(document.querySelector('[data-effort-card]:not([hidden])')), 'switch to ' + label)
+}
+
+function openDraft(id: string) {
+    const launch = resolveAssistantComposerLaunchConfiguration({ useSettingsDefaults: true, settings, thread: null, fallbackModel: first })
+    sessionId = id; threadId = undefined; defaults = true
+    activeModel = launch.activeModel || ''; activeEffort = launch.activeEffort; mode = launch.runtimeMode
+    render()
+}
+
+async function checkModelContinuity() {
+    const subscription = 'claude-code/sonnet', api = 'anthropic/sonnet', legacy = 'openai-codex/gpt-5.3-codex'
+    const initial = models
+    models = [...models, { id: legacy, label: 'Older model', supportedEfforts: ['low', 'high'] },
+        ...[subscription, api].map(id => ({ id, label: 'Sonnet', supportedEfforts: ['high' as const] }))]
+    render()
+    await pick(subscription, 'Sonnet', 'Claude subscription')
+    await wait(() => snapshot.settings.assistantDefaultModel === subscription, 'draft picker updates shared preferences without sending')
+    check(snapshot.settings.assistantDefaultEffort === 'high' && !chatWrites.length, 'draft mirrors its effort without publishing a live configuration')
+    openDraft('subscription-draft')
+    check(controller.selectedModel === subscription && controller.selectedEffort === 'high', 'new draft inherits the exact subscription and effort')
+    check(document.querySelector('[role=img][aria-label="Claude subscription"] img'), 'composer shows Claude subscription mark')
+    changeModelVisibility(subscription, false)
+    await wait(() => !!controller.selectionUnavailableReason && !controller.filteredModelOptions.some(item => item.id === subscription), 'hidden draft model requires replacement')
+    check(controller.selectedModel === subscription && controller.filteredModelOptions.some(item => item.id === api), 'no fallback to same-name billable model')
+    flushSync(() => controller.setText('blocked draft'))
+    await controller.handleSend()
+    check(!sent.length, 'hidden subscription draft cannot send on either route')
+    changeModelVisibility(subscription, true)
+    await wait(() => !controller.selectionUnavailableReason, 'unhiding restores the chosen subscription')
+    const fullCatalog = models
+    models = models.filter(model => model.id !== subscription)
+    openDraft('missing-subscription')
+    check(controller.selectedModel === subscription && controller.selectionUnavailableReason, 'a missing remembered route is retained, not swapped for the API')
+    flushSync(() => controller.setText('missing model'))
+    await controller.handleSend()
+    check(!sent.length && readRememberedChoices().model === subscription, 'a catalog miss neither dispatches nor changes the preference')
+
+    models = fullCatalog
+    defaults = false; sessionId = 'existing-choice'; threadId = 'existing-thread'
+    activeModel = legacy; activeEffort = 'low'; mode = 'edits-only'; render()
+    confirmations.pop()!(snapshotSequence)
+    await wait(() => !controller.configurationLoading && controller.selectedModel === legacy, 'existing chat restores its own configuration')
+    check(readRememberedChoices().model === subscription && preferenceWrites.length === 1, 'navigation does not select a model for future chats')
+    const earlier = Promise.withResolvers<void>(), latest = Promise.withResolvers<void>()
+    preferenceGate = earlier.promise
+    await pick(legacy, 'Older model')
+    await wait(() => preferenceWrites.length === 2, 'explicitly reselecting the active row is remembered')
+    check(!chatWrites.length && readRememberedChoices().effort === 'low', 'reselection uses the chat effort without republishing its configuration')
+    preferenceGate = latest.promise
+    await pick(api, 'Sonnet', 'Claude API')
+    earlier.resolve()
+    await wait(() => preferenceWrites.length === 3 && chatWrites.length === 1, 'newer preference is queued behind the old snapshot')
+    check(snapshot.settings.assistantDefaultModel === legacy && readRememberedChoices().model === api, 'an older Settings acknowledgement cannot reclaim New Chat')
+    check(chatWrites[0].threadId === threadId && chatWrites[0].model === api && chatWrites[0].effort === 'default', 'existing chat publishes the exact selected route and compatible effort')
+    latest.resolve(); preferenceGate = undefined
+    await wait(() => settings.assistantDefaultModel === api && settings.assistantDefaultEffort === 'default', 'shared settings finish on the latest model and effort')
+    check(readRememberedChoices().runtimeMode === 'approval-required', 'existing chat permissions do not become new-chat permissions')
+    working = true; render()
+    await pick(legacy, 'Older model')
+    await wait(() => snapshot.settings.assistantDefaultModel === legacy, 'a selection while streaming is remembered for the next chat')
+    check(chatWrites.length === 1 && controller.selectedEffort === 'low', 'the picker restores per-model effort without reconfiguring the stream')
+    working = false
+    openDraft('inherited-selection')
+    flushSync(() => controller.setText('first message'))
+    await controller.handleSend()
+    const submitted = sent.pop()
+    check(submitted?.model === legacy && submitted.effort === 'low' && submitted.runtimeMode === 'approval-required', 'first Send uses the inherited model and effort without copying chat permissions')
+    models = initial
+    openDraft('missing-older-model')
+    await sleep()
+    check(controller.selectedModel === legacy && controller.selectionUnavailableReason, 'a remembered older model cannot fall through to the latest provider')
+    models = []; render()
+    check(controller.selectedModel === legacy && controller.selectionUnavailableReason, 'an empty catalog cannot reset the selection')
+    flushSync(() => controller.setShowTraitsDropdown(true))
+    const manage = () => [...document.querySelectorAll<HTMLButtonElement>('[data-effort-card] button')].find(b => b.textContent?.trim() === 'Manage providers')
+    await wait(() => Boolean(manage()), 'an empty catalog offers provider settings')
+    flushSync(() => manage()!.click())
+    check(providersOpened && !controller.showTraitsDropdown && readRememberedChoices().model === legacy, 'provider settings do not switch the model')
+    models = fullCatalog
+    openDraft('subscription-draft')
+    check(controller.selectedModel === subscription && controller.text === 'blocked draft', 'a previous draft keeps its own model and unsent text')
+    flushSync(() => controller.setSelectedEffort('default'))
+    check(readRememberedChoices().model === legacy && readRememberedChoices().effort === 'low', 'editing another model’s effort cannot promote it or change the remembered effort')
+    flushSync(() => controller.setSelectedModel(first))
+    models = initial
+    openDraft('reasoning-after-continuity')
+}
+
 ;(window as any).verifyReasoning = (async () => {
     await checkMotionRate()
     render(); await wait(() => controller.selectedEffort === 'high', 'initial choice remains exact')
+    await checkModelContinuity()
     flushSync(() => controller.setSelectedModel(second))
     await wait(() => controller.selectedEffort === 'default' && !controller.selectionUnavailableReason, 'model switch defaults without inventing an effort')
     flushSync(() => controller.setSelectedEffort('variant:Deep%20mode'))
@@ -294,6 +421,7 @@ function checkModelSummary(expected: string) {
         speedButton().click()
         await wait(() => controller.selectedModel === second + suffix && !!speedButton()?.ariaLabel?.startsWith(`Response speed: ${label}.`), `OpenCode switches to ${label}`)
         checkModelSummary(`Native variants (OpenCode), ${label} speed`)
+        if (suffix === '-fast') await pick(second + suffix, 'Native variants', 'OpenCode')
         check(summary().getBoundingClientRect().width === initialWidth, 'bolt does not move model text')
         check(controller.filteredModelOptions.filter(model => model.id.startsWith(second)).length === 1, 'speed routes share a single model row')
         flushSync(() => controller.setText(`Route ${label}`))
@@ -344,9 +472,28 @@ function checkModelSummary(expected: string) {
     check(toggle && slider.max === '4', 'Persistent is separate from the effort range')
     flushSync(() => toggle.click())
     check(controller.selectedEffort === 'variant:persistent' && slider.disabled && slider.style.getPropertyValue('--zyra-effort-progress') === '100%', 'Persistent overrides the full slider')
-    flushSync(() => toggle.click())
-    check(controller.selectedEffort === 'high' && !slider.disabled, 'toggle restores the previous effort')
-    return ['OpenCode bolt routes, stable summary, full-size picker and empty search recovery', 'New Chat motion survives handoff and known settings render before connection', 'working draft sends steer, empty draft stops, fresh settings default to steer', 'future models/native variants, per-model restore, exact submission, refresh invalidation/recovery, unknown capabilities', 'composer speed choices survive late history, reconnect and chat reopening; sends retain the chosen tier']
+    const alternate = 'openai-codex/alternate'
+    models = [...models, { id: alternate, label: 'Alternate model', supportedEfforts: ['low', 'high'] }]
+    render()
+    await pick(alternate, 'Alternate model')
+    check(!document.querySelector('[aria-label="Persistent mode"]') && controller.selectedEffort === 'default', 'Persistent stays off on a model without support')
+    await pick(first, 'Future model')
+    const restored = document.querySelector<HTMLButtonElement>('[aria-label="Persistent mode"]')!
+    check(restored?.getAttribute('aria-pressed') === 'true' && !controller.selectionUnavailableReason, 'switching back restores Persistent')
+    const beforeLoading = models
+    models = [{ id: first, label: first }]
+    render(); await sleep()
+    models = beforeLoading
+    render(); await sleep()
+    check(controller.selectedEffort === 'variant:persistent' && !controller.selectionUnavailableReason, 'a temporary model row without capabilities cannot reset the draft')
+    flushSync(() => controller.setText('Persistent fixture'))
+    await controller.handleSend()
+    check(sent.at(-1)?.model === first && sent.at(-1)?.effort === 'variant:persistent', 'the restored model and effort reach Send')
+    flushSync(() => controller.setShowTraitsDropdown(true))
+    await wait(() => Boolean(document.querySelector('[aria-label="Persistent mode"]')), 'Persistent control reopens')
+    flushSync(() => document.querySelector<HTMLButtonElement>('[aria-label="Persistent mode"]')!.click())
+    check(controller.selectedEffort === 'high' && !document.querySelector<HTMLInputElement>('.zyra-effort-slider')!.disabled, 'toggle restores the previous effort')
+    return ['Draft and existing picker choices seed New Chat across delayed Settings writes, streaming, hidden and missing routes', 'Persistent survives a model round trip and Send, then restores the previous effort', 'OpenCode bolt routes, stable summary, full-size picker and empty search recovery', 'New Chat motion survives handoff and known settings render before connection', 'working draft sends steer, empty draft stops, fresh settings default to steer', 'future models/native variants, per-model restore, exact submission, refresh invalidation/recovery, unknown capabilities', 'composer speed choices survive late history, reconnect and chat reopening; sends retain the chosen tier']
 })()
 
 ;(window as any).showNativeChoices = async () => {

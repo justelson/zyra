@@ -1,5 +1,6 @@
 import { AnchoredNativeOverlay } from '@/components/ui/AnchoredNativeOverlay'
 import { isOverlayEventInside } from '@/components/ui/native-overlay-portal'
+import { getOverlayOwnerRect } from '@/components/ui/native-overlay-events'
 import { addOverlayEventListener, addOverlayWindowBlurListener } from '@/components/ui/native-overlay-portal'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createOverlayPortal as createPortal } from '@/components/ui/native-overlay-portal'
@@ -138,6 +139,7 @@ export function AssistantBrowserDownloadsButton({
     useThemeRevision()
     const iconTheme = typeof document !== 'undefined' && document.body.classList.contains('light') ? 'light' : 'dark'
     const rootRef = useRef<HTMLDivElement | null>(null)
+    const panelRef = useRef<HTMLElement>(null)
     const knownIdsRef = useRef(new Set<string>())
     const autoCloseTimerRef = useRef(0)
     const [downloads, setDownloads] = useState<BrowserDownloadRecord[]>([])
@@ -322,7 +324,7 @@ export function AssistantBrowserDownloadsButton({
             </button>
 
             {open ? (
-                <AnchoredNativeOverlay><section className="absolute right-0 top-8 z-[430] flex max-h-[min(390px,calc(100vh-64px))] w-[306px] flex-col overflow-hidden rounded-[7px] border border-[color-mix(in_srgb,var(--color-text)_12%,transparent)] bg-[color-mix(in_srgb,var(--color-card)_97%,var(--color-bg))] shadow-[0_14px_34px_rgba(0,0,0,0.34)]" aria-label="Browser downloads">
+                <AnchoredNativeOverlay inputRegionRef={panelRef} autoFocus={false}><section ref={panelRef} className="absolute right-0 top-8 z-[430] flex max-h-[min(390px,calc(100vh-64px))] w-[306px] flex-col overflow-hidden rounded-[7px] border border-[color-mix(in_srgb,var(--color-text)_12%,transparent)] bg-[color-mix(in_srgb,var(--color-card)_97%,var(--color-bg))] shadow-[0_14px_34px_rgba(0,0,0,0.34)]" aria-label="Browser downloads">
                     <header className="flex h-9 shrink-0 items-center border-b border-[var(--surface-divider)] px-2.5">
                         <h3 className="min-w-0 flex-1 text-[11px] font-semibold text-sparkle-text">Downloads</h3>
                         <button type="button" onClick={() => void act({ type: 'open-folder' })} className="inline-flex size-6 items-center justify-center rounded-[4px] text-sparkle-text-muted/55 hover:bg-[var(--surface-hover)] hover:text-sparkle-text" title="Open Downloads folder" aria-label="Open Downloads folder"><FolderOpen size={13} /></button>
@@ -354,7 +356,7 @@ export function AssistantBrowserDownloadsButton({
                                             {(download.status === 'paused' || download.status === 'interrupted') && download.canResume ? <button type="button" onClick={() => void act({ type: 'resume', id: download.id })} className="inline-flex size-5 items-center justify-center rounded-[3px] text-sparkle-text-muted/55 hover:bg-[var(--surface-hover)] hover:text-sparkle-text" title="Resume download" aria-label={`Resume ${download.filename}`}><Play size={11} /></button> : null}
                                             {active ? <button type="button" onClick={() => void act({ type: 'cancel', id: download.id })} className="inline-flex size-5 items-center justify-center rounded-[3px] text-sparkle-text-muted/55 hover:bg-red-400/[0.10] hover:text-red-200" title="Cancel download" aria-label={`Cancel ${download.filename}`}><X size={11} /></button> : null}
                                             {hasOptions ? <button type="button" data-browser-download-options onClick={(event) => {
-                                                const rect = event.currentTarget.getBoundingClientRect()
+                                                const rect = getOverlayOwnerRect(event.currentTarget)
                                                 const estimatedHeight = download.exists ? 126 : 38
                                                 const top = rect.bottom + 4 + estimatedHeight <= window.innerHeight
                                                     ? rect.bottom + 4

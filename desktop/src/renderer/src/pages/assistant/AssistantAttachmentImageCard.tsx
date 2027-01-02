@@ -83,6 +83,7 @@ export function AssistantAttachmentImageCard({
             {removable ? (
                 <button
                     type="button"
+                    data-hover-actions={presentation === 'card' ? 'chat.composer' : undefined}
                     onPointerDown={(event) => event.stopPropagation()}
                     onClick={(event) => {
                         event.stopPropagation()

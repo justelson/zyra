@@ -5,6 +5,7 @@ import { join, parse } from 'node:path'
 import { DevicePreferencesService } from '../src/main/setup/device-preferences-service'
 import { OnboardingService, validateOnboardingProjectsFolder } from '../src/main/setup/onboarding-service'
 import { OpenAIConnectionService } from '../src/main/setup/openai-connection-service'
+import type { CommitOnboardingStepInput, OnboardingSnapshot } from '../src/shared/onboarding/contracts'
 
 const root = await mkdtemp(join(tmpdir(), 'zyra-onboarding-test-'))
 const onboardingPath = join(root, 'setup', 'onboarding.json')
@@ -33,10 +34,6 @@ async function verifyOpenAiConnectionContract() {
     const apiAuth = new OpenAIConnectionService({
         now,
         openExternal: () => undefined,
-        getAssistantDefaultModel: readDefaultModel,
-        setAssistantDefaultModel: async (assistantDefaultModel) => {
-            await defaultPreferences.updateSharedFromMain({ assistantDefaultModel })
-        },
         loadAccount: async () => ({
             // A pre-existing subscription must not let an unverified API-key action pass.
             buildChatGptAccountStatus: async () => ({ provider: 'openai-codex', status: { configured: subscriptionConfigured }, usage: subscriptionConfigured ? {} : undefined })
@@ -57,7 +54,13 @@ async function verifyOpenAiConnectionContract() {
             }
         })
     })
-    const apiStatus = await apiAuth.connectApiKey('test-openai-key')
+    const apiPath = join(root, 'setup', 'api-setup.json')
+    const apiSetup = new OnboardingService(apiPath, defaultPreferences, apiAuth, now)
+    await apiSetup.commitStep({ expectedRevision: 0, step: 'welcome' })
+    assert.equal((await apiSetup.getAuthStatus()).method, 'chatgpt')
+    const connectingApi = apiSetup.connectApiKey('test-openai-key')
+    await assert.rejects(apiSetup.connectChatGpt(), /Wait for the current OpenAI connection action/)
+    const apiStatus = await connectingApi
     assert.equal(verifiedApiKey, 'test-openai-key')
     assert.equal(verificationCalls, 1, 'API-key onboarding must execute Pi’s provider verification call')
     assert.equal(apiStatus.method, 'api-key')
@@ -66,20 +69,29 @@ async function verifyOpenAiConnectionContract() {
     const connectedMethods = await apiAuth.getConnectionsStatus()
     assert.equal(connectedMethods.apiKey.verified, true)
     assert.equal(connectedMethods.chatgpt.verified, true)
+    tick += 65_000
+    assert.equal((await apiSetup.getAuthStatus()).provider, 'openai', 'API setup survives the ChatGPT-first cache expiring')
+    assert.equal((await apiAuth.getStatus('openai-codex')).provider, 'openai-codex')
+    assert.equal((await apiSetup.getAuthStatus()).provider, 'openai', 'a cached subscription cannot override the selected API route')
     const disconnectedMethods = await apiAuth.disconnect('api-key')
     assert.equal(disconnectedMethods.apiKey.configured, false)
-    assert.equal(await readDefaultModel(), 'openai-codex/gpt-5.6-sol', 'disconnecting the selected API connection falls back to verified ChatGPT')
+    assert.equal(await readDefaultModel(), 'openai/gpt-5.6-luna', 'disconnecting the selected API route never opts into ChatGPT')
+    assert.equal((await apiSetup.getAuthStatus()).verified, false, 'a different connected account cannot validate the selected route')
 
-    await apiAuth.connectApiKey('replacement-openai-key')
-    assert.equal(await readDefaultModel(), 'openai-codex/gpt-5.6-sol', 'adding another connection does not replace an explicit usable default')
+    await defaultPreferences.updateSharedFromMain({ assistantDefaultModel: 'openai/missing' })
+    await apiSetup.connectApiKey('replacement-openai-key')
+    assert.equal(await readDefaultModel(), 'openai/missing', 'replacement cannot replace a missing model on the same provider')
+    await apiSetup.connectChatGpt()
+    assert.equal((await apiSetup.getAuthStatus()).provider, 'openai-codex')
+    assert.equal(await readDefaultModel(), 'openai/missing', 'subscription sign-in keeps the explicit API choice')
+    await defaultPreferences.updateSharedFromMain({ assistantDefaultModel: 'openai-codex/missing' })
+    const beforeChanges = await defaultPreferences.get({ surface: 'desktop' })
     await apiAuth.disconnect('chatgpt')
-    assert.equal(await readDefaultModel(), 'openai/gpt-5.6-luna', 'disconnecting the selected ChatGPT connection falls back to the verified API model')
+    await apiSetup.connectApiKey('stale-default-replacement-key')
+    assert.equal((await apiSetup.getAuthStatus()).provider, 'openai')
     await apiAuth.disconnect('api-key')
-    assert.equal(await readDefaultModel(), '', 'disconnecting the last selected connection clears the unavailable default')
-
-    await defaultPreferences.updateSharedFromMain({ assistantDefaultModel: 'openai-codex/gpt-5.6-sol' })
-    await apiAuth.connectApiKey('stale-default-replacement-key')
-    assert.equal(await readDefaultModel(), 'openai/gpt-5.6-luna', 'a stale disconnected-provider default cannot survive a successful API connection')
+    assert.equal(await readDefaultModel(), 'openai-codex/missing', 'disconnect, replacement and last removal preserve the exact unavailable ID')
+    assert.deepEqual(await defaultPreferences.get({ surface: 'desktop' }), beforeChanges, 'no temporary fallback writes or preference events')
 
     let releaseRemoval: (() => void) | null = null
     let removalStarted: (() => void) | null = null
@@ -108,11 +120,9 @@ async function verifyOpenAiConnectionContract() {
     await firstDisconnect
 
     let removalCalls = 0
-    const failedPreferenceWrite = new OpenAIConnectionService({
+    const failedRemoval = new OpenAIConnectionService({
         now,
         openExternal: () => undefined,
-        getAssistantDefaultModel: async () => 'openai/gpt-5.6-luna',
-        setAssistantDefaultModel: async () => { throw new Error('preference disk unavailable') },
         loadAccount: async () => ({
             buildChatGptAccountStatus: async () => ({ provider: 'openai-codex', status: { configured: true }, usage: {} })
         }),
@@ -121,11 +131,11 @@ async function verifyOpenAiConnectionContract() {
             configureZyraOpenAIApiKey: async () => ({ model: 'openai/gpt-5.6-luna' }),
             verifyZyraOpenAIApiAuth: async () => ({ model: 'openai/gpt-5.6-luna' }),
             getZyraAuthStatus: async () => ({ provider: 'openai', status: { configured: true } }),
-            removeZyraAuth: async () => { removalCalls += 1 }
+            removeZyraAuth: async () => { removalCalls += 1; throw new Error('removal failed') }
         })
     })
-    await assert.rejects(failedPreferenceWrite.disconnect('api-key'), /preference disk unavailable/)
-    assert.equal(removalCalls, 0, 'a failed fallback preference write cannot delete the still-selected credential')
+    await assert.rejects(failedRemoval.disconnect('api-key'), /removal failed/)
+    assert.equal(removalCalls, 1, 'a failed removal surfaces once without a fallback or retry')
 
     let chatConnected = false
     let openedUrl: string | null = null
@@ -193,7 +203,9 @@ async function verifyOpenAiConnectionContract() {
     const cancelledAttempt = cancellableAuth.connectChatGpt('device-code')
     const rejectedAttempt = assert.rejects(cancelledAttempt, (failure: unknown) => Boolean(failure && typeof failure === 'object' && 'code' in failure && failure.code === 'ZYRA_OAUTH_CANCELLED'))
     await loginStarted
+    const blockedKey = assert.rejects(cancellableAuth.connectApiKey('fixture'), /Wait for the current OpenAI connection action/)
     assert.equal(await cancellableAuth.cancelChatGpt(), true)
+    await blockedKey
     await rejectedAttempt
     assert.equal(cancelledLoginWrites, 0)
     assert.equal(cancellableAuth.getChatGptDeviceCode(), null)
@@ -241,9 +253,242 @@ function createAuth() {
     })
 }
 
+async function verifySetupRoutes() {
+    const path = join(root, 'setup', 'local-agent.json')
+    const preferences = new DevicePreferencesService(join(root, 'setup', 'route-preferences.json'), now)
+    const remembered = 'openai-codex/unavailable'
+    const agent = { provider: 'muse', label: 'Meta Muse Code', verified: true, accountVerified: false, model: 'muse/family/model' }
+    const routes = [
+        { provider: 'anthropic', label: 'Claude API', verified: true },
+        { provider: 'grok-build', label: 'Grok Build', verified: true },
+        agent
+    ]
+    const create = () => new OnboardingService(path, preferences, createAuth(), now, undefined, async () => routes)
+    const setup = create()
+    await setup.commitStep({ expectedRevision: 0, step: 'welcome' })
+    assert.equal((await setup.getAuthStatus()).method, 'chatgpt')
+    const choice = preferences.updateSharedFromMain({ assistantDefaultModel: remembered })
+    await Promise.all([choice, setup.providerConnected(agent.provider, agent.model)])
+    assert.equal((await preferences.getNewChatWebDefaults()).model, remembered, 'an earlier queued composer selection wins')
+    const status = await setup.getAuthStatus()
+    assert.equal(status.provider, agent.provider)
+    assert.equal(status.verified, true, 'model discovery does not require account verification')
+    assert.equal(status.method, 'local-agent')
+    assert.equal(status.label, 'Meta Muse Code connected')
+    await setup.commitStep({ expectedRevision: 1, step: 'connect-openai' })
+    await setup.commitStep({ expectedRevision: 2, step: 'appearance', selection: appearanceSelection })
+    await setup.commitStep({ expectedRevision: 3, step: 'projects', selection: { projectsFolder: projectsPath } })
+    const review = create()
+    assert.equal((await review.initialize()).record?.data.auth?.method, 'local-agent')
+    assert.equal((await review.getAuthStatus()).provider, agent.provider)
+    agent.verified = false
+    await assert.rejects(review.commitStep({ expectedRevision: 4, step: 'review' }), /Reconnect the selected provider/)
+    agent.verified = true
+    const complete = await review.commitStep({ expectedRevision: 4, step: 'review' })
+    assert.equal(complete.record?.data.auth?.provider, agent.provider, 'review must not fall back to ChatGPT or the first listed provider')
+    assert.equal((await create().initialize()).accessAllowed, true)
+    assert.equal((await preferences.getNewChatWebDefaults()).model, remembered)
+    await preferences.updateSharedFromMain({ assistantDefaultModel: '' })
+    await review.providerConnected(agent.provider, agent.model)
+    await review.connectChatGpt()
+    assert.equal((await preferences.getNewChatWebDefaults()).model, '', 'Settings cannot seed even an empty selection')
+    await review.beginReview({ expectedRevision: 5 })
+    await review.commitStep({ expectedRevision: 6, step: 'welcome' })
+    await review.providerConnected('grok-build', 'grok-build/fixture')
+    assert.equal((await review.getAuthStatus()).provider, 'grok-build')
+    assert.equal((await preferences.getNewChatWebDefaults()).model, '', 'optional setup review is not first run')
+
+    const freshPath = join(root, 'setup', 'new-agent.json')
+    const fresh = () => new OnboardingService(freshPath, preferences, createAuth(), now, undefined, async () => routes)
+    const first = fresh()
+    await first.commitStep({ expectedRevision: 0, step: 'welcome' })
+    await first.providerConnected(agent.provider, agent.model)
+    assert.equal((await preferences.getNewChatWebDefaults()).model, agent.model, 'first run seeds the entire nested model ID')
+    assert.equal((await fresh().getAuthStatus()).provider, agent.provider, 'a restart before Continue recognizes the selected model provider')
+    await first.providerConnected('anthropic', 'anthropic/another')
+    assert.equal((await first.getAuthStatus()).provider, 'anthropic')
+    assert.equal((await preferences.getNewChatWebDefaults()).model, agent.model, 'linking a second provider leaves the seed alone')
+
+    const chatPreferences = new DevicePreferencesService(join(root, 'setup', 'chat-preferences.json'), now)
+    const chatSetup = new OnboardingService(join(root, 'setup', 'chat-first.json'), chatPreferences, createAuth(), now)
+    await chatSetup.commitStep({ expectedRevision: 0, step: 'welcome' })
+    await chatSetup.connectChatGpt()
+    assert.equal((await chatPreferences.getNewChatWebDefaults()).model, 'openai-codex/gpt-5.6-sol')
+    await chatSetup.providerConnected('claude-code', 'claude-code/fixture')
+    assert.equal((await chatPreferences.getNewChatWebDefaults()).model, 'openai-codex/gpt-5.6-sol')
+}
+
+function assertDeferred(snapshot: OnboardingSnapshot) {
+    assert.ok(snapshot.record)
+    assert.equal(snapshot.record.data.providerSkipped, true)
+    assert.equal('auth' in snapshot.record.data, false, 'deferring a provider is not a connection')
+}
+
+async function reachReview(service: OnboardingService, revision: number) {
+    await service.commitStep({ expectedRevision: revision, step: 'appearance', selection: appearanceSelection })
+    return service.commitStep({ expectedRevision: revision + 1, step: 'projects', selection: { projectsFolder: projectsPath } })
+}
+
+async function verifyDeferredProvider() {
+    const path = join(root, 'setup', 'deferred.json')
+    const preferences = new DevicePreferencesService(join(root, 'setup', 'deferred-preferences.json'), now)
+    let checks = 0
+    const create = () => new OnboardingService(path, preferences, createAuth(), now, undefined, async () => {
+        checks++
+        return []
+    })
+    const setup = create()
+    const skip = { expectedRevision: 1, step: 'connect-openai', skipProvider: true } as const
+    await assert.rejects(setup.commitStep({ ...skip, expectedRevision: 0 }), /Finish the welcome/)
+    await setup.commitStep({ expectedRevision: 0, step: 'welcome' })
+    await assert.rejects(setup.commitStep({ ...skip, expectedRevision: 0 }), /expected revision 0, found 1/)
+    await assert.rejects(setup.commitStep({ expectedRevision: 1, step: 'connect-openai' }), /Connect a model provider/)
+    for (const malformed of [
+        ...[false, 'true', 1, null, undefined, {}].map(skipProvider => ({ ...skip, skipProvider })),
+        { ...skip, expectedRevision: '1' }, { ...skip, auth: { verified: true } }, Object.create(skip)
+    ]) {
+        await assert.rejects(setup.commitStep(malformed), /skip/i)
+    }
+    assert.equal(checks, 1, 'only ordinary Continue should have checked for a connection')
+    const skipped = await setup.commitStep(skip)
+    assertDeferred(skipped)
+    assert.equal(skipped.record?.currentStep, 'appearance')
+    assert.deepEqual(skipped.record?.completedSteps, ['welcome', 'connect-openai'])
+    assert.equal(skipped.accessAllowed, false)
+    assert.equal(setup.isAccessAllowed(), false)
+    await assert.rejects(setup.commitStep(skip), /expected revision 1, found 2/)
+    await assert.rejects(setup.navigate({ expectedRevision: 2, step: 'review' }), /in order/)
+    assertDeferred(await setup.updateAppearance({ expectedRevision: 2, selection: appearanceSelection }))
+
+    const resumed = create()
+    assertDeferred(await resumed.initialize())
+    const review = await reachReview(resumed, 3)
+    assertDeferred(review)
+    assert.equal(review.accessAllowed, false)
+    const finishing = create()
+    assertDeferred(await finishing.initialize())
+    await assert.rejects(finishing.commitStep({ ...skip, expectedRevision: 5, step: 'review' } as CommitOnboardingStepInput), /skip/i)
+    const complete = await finishing.commitStep({ expectedRevision: 5, step: 'review' })
+    assertDeferred(complete)
+    assert.equal(complete.accessAllowed, true)
+    assert.equal(complete.showOnboarding, false)
+    assert.equal(checks, 1, 'neither skip nor deferred review should probe providers')
+    const stored = JSON.parse(await readFile(path, 'utf8'))
+    assert.equal(stored.data.providerSkipped, true)
+    assert.equal('auth' in stored.data, false)
+
+    const reopened = create()
+    assertDeferred(await reopened.initialize())
+    assert.equal(reopened.isAccessAllowed(), true)
+    assert.equal(reopened.shouldShowOnboarding(), false)
+    assert.equal((await reopened.getAuthStatus()).verified, false, 'setup completion grants no authentication')
+    assertDeferred(await reopened.beginReview({ expectedRevision: 6 }))
+    const reviewing = create()
+    const active = await reviewing.initialize()
+    assertDeferred(active)
+    assert.ok(active.accessAllowed && active.showOnboarding)
+    await reviewing.commitStep({ expectedRevision: 7, step: 'welcome' })
+    await assert.rejects(reviewing.commitStep({ expectedRevision: 8, step: 'connect-openai' }), /Connect a model provider/)
+    assertDeferred(await reviewing.commitStep({ ...skip, expectedRevision: 8 }))
+    assertDeferred(await reachReview(reviewing, 9))
+    assertDeferred(await reviewing.commitStep({ expectedRevision: 11, step: 'review' }))
+    await reviewing.beginReview({ expectedRevision: 12 })
+    const cancelled = await create().cancelReview({ expectedRevision: 13 })
+    assertDeferred(cancelled)
+    assert.equal(cancelled.showOnboarding, false)
+    assert.equal((await create().initialize()).accessAllowed, true)
+    assert.equal((await preferences.getNewChatWebDefaults()).model, '')
+
+    for (const data of [
+        { ...stored.data, providerSkipped: undefined }, { ...stored.data, providerSkipped: 'true' },
+        { ...stored.data, providerSkipped: false }, { ...stored.data, auth: null },
+        { ...stored.data, auth: { method: 'chatgpt', verifiedAt: stored.updatedAt } },
+        { ...stored.data, appearance: undefined }, { ...stored.data, projects: undefined }
+    ]) {
+        await writeFile(path, JSON.stringify({ ...stored, data }))
+        const invalid = await create().initialize()
+        assert.equal(invalid.accessAllowed, false)
+        assert.equal(invalid.recovery?.reason, 'invalid-current-schema')
+        assert.ok(invalid.recovery?.backupPath)
+    }
+}
+
+async function verifyConnectionAfterSkip() {
+    const path = join(root, 'setup', 'revisit.json')
+    const preferences = new DevicePreferencesService(join(root, 'setup', 'revisit-preferences.json'), now)
+    const agent = { provider: 'muse', label: 'Meta Muse Code', verified: false }
+    const create = () => new OnboardingService(path, preferences, createAuth(), now, undefined, async () => [agent])
+    const setup = create()
+    await setup.commitStep({ expectedRevision: 0, step: 'welcome' })
+    await setup.commitStep({ expectedRevision: 1, step: 'connect-openai', skipProvider: true })
+    await setup.navigate({ expectedRevision: 2, step: 'connect-openai' })
+    await assert.rejects(setup.commitStep({ expectedRevision: 3, step: 'connect-openai' }), /Connect a model provider/)
+    assertDeferred(await setup.getState())
+    agent.verified = true
+    await setup.providerConnected(agent.provider, 'muse/family/model')
+    assertDeferred(await setup.getState())
+    assert.equal((await preferences.getNewChatWebDefaults()).model, '', 'a deferred checkpoint cannot seed a model')
+    const verified = await setup.commitStep({ expectedRevision: 3, step: 'connect-openai' })
+    assert.equal(verified.record?.data.auth?.method, 'local-agent')
+    assert.equal(verified.record?.data.providerSkipped, undefined)
+    await reachReview(setup, 4)
+    const review = create()
+    assert.equal((await review.initialize()).record?.data.providerSkipped, undefined)
+    agent.verified = false
+    await assert.rejects(review.commitStep({ expectedRevision: 6, step: 'review' }), /Reconnect the selected provider/)
+    // A failed verification at first-run Review must still leave an explicit way to finish offline.
+    await review.navigate({ expectedRevision: 6, step: 'connect-openai' })
+    assertDeferred(await review.commitStep({ expectedRevision: 7, step: 'connect-openai', skipProvider: true }))
+    await reachReview(review, 8)
+    assertDeferred(await review.commitStep({ expectedRevision: 10, step: 'review' }))
+
+    agent.verified = true
+    await review.beginReview({ expectedRevision: 11 })
+    await review.commitStep({ expectedRevision: 12, step: 'welcome' })
+    await review.commitStep({ expectedRevision: 13, step: 'connect-openai' })
+    await reachReview(review, 14)
+    const complete = await review.commitStep({ expectedRevision: 16, step: 'review' })
+    assert.equal(complete.record?.data.auth?.provider, agent.provider)
+    assert.equal(complete.record?.data.providerSkipped, undefined)
+
+    const remembered = 'anthropic/remembered'
+    await preferences.updateSharedFromMain({ assistantDefaultModel: remembered })
+    await review.beginReview({ expectedRevision: 17 })
+    await review.commitStep({ expectedRevision: 18, step: 'welcome' })
+    const kept = await review.commitStep({ expectedRevision: 19, step: 'connect-openai', skipProvider: true })
+    assert.deepEqual(kept.record?.data.auth, complete.record?.data.auth, 'skip during review keeps the confirmed route')
+    assert.equal(kept.record?.data.providerSkipped, undefined)
+    await reachReview(review, 20)
+    agent.verified = false
+    await assert.rejects(create().commitStep({ expectedRevision: 22, step: 'review' }), /Reconnect the selected provider/)
+    agent.verified = true
+    const saved = await create().commitStep({ expectedRevision: 22, step: 'review' })
+    assert.equal(saved.record?.data.auth?.provider, agent.provider)
+    assert.equal((await preferences.getNewChatWebDefaults()).model, remembered)
+}
+
 try {
     await verifyOpenAiConnectionContract()
+    await verifySetupRoutes()
     const preferences = new DevicePreferencesService(preferencesPath, now)
+    connected = false
+    await verifyDeferredProvider()
+    await verifyConnectionAfterSkip()
+    const harnessOnly = new OnboardingService(join(root, 'setup', 'harness-only.json'), preferences, createAuth(), now, undefined,
+        async () => [{ provider: 'opencode-harness', label: 'OpenCode', verified: true }])
+    await harnessOnly.commitStep({ expectedRevision: 0, step: 'welcome' })
+    assert.equal((await harnessOnly.getAuthStatus()).verified, false, 'an installed Settings-only harness cannot satisfy first setup')
+    const subscriptionPath = join(root, 'setup', 'subscription-onboarding.json')
+    const newSubscriptionSetup = () => new OnboardingService(subscriptionPath, preferences, createAuth(), now, undefined,
+        async () => [{ provider: 'claude-code', label: 'Claude subscription', verified: true }])
+    const subscription = newSubscriptionSetup()
+    await subscription.initialize()
+    await subscription.commitStep({ expectedRevision: 0, step: 'welcome' })
+    await subscription.commitStep({ expectedRevision: 1, step: 'connect-openai' })
+    const restored = await newSubscriptionSetup().initialize()
+    assert.equal(restored.record?.currentStep, 'appearance')
+    assert.equal(restored.record?.data.auth?.method, 'claude-code', 'a subscription must not be recorded as an API key')
+    connected = true
     const service = new OnboardingService(onboardingPath, preferences, createAuth(), now)
     let snapshot = await service.initialize()
     assert.equal(snapshot.accessAllowed, false)
@@ -349,6 +594,13 @@ try {
             projects: { projectsFolder: projectsPath }
         }
     }
+    const legacySkipPath = join(root, 'setup', 'flow-v1-invalid-skip.json')
+    await writeFile(legacySkipPath, JSON.stringify({
+        ...legacyCompletedRecord,
+        data: { ...legacyCompletedRecord.data, auth: undefined, providerSkipped: true }
+    }))
+    const legacySkip = await new OnboardingService(legacySkipPath, preferences, createAuth(), now).initialize()
+    assert.equal(legacySkip.recovery?.reason, 'invalid-current-schema', 'a legacy record cannot assert a decision that did not exist')
     const legacyCompletedPath = join(root, 'setup', 'flow-v1-completed.json')
     await writeFile(legacyCompletedPath, JSON.stringify(legacyCompletedRecord))
     const migratedCompleted = await new OnboardingService(legacyCompletedPath, preferences, createAuth(), now).initialize()

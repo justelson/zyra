@@ -1,8 +1,4 @@
-import {
-  existsSync,
-  readFileSync,
-  readdirSync,
-} from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import {
   renderConsolidationInstructions,
@@ -10,6 +6,7 @@ import {
   renderStage1WorkerPrompt,
 } from "./zyra-memory-prompts.mjs";
 import { renderSkillsForPrompt } from "./zyra-memory-read.mjs";
+import { filterMemoryLines } from "./zyra-memory-ranking.mjs";
 
 export function createMemoryWorkerPromptPath(deps) {
   return {
@@ -24,43 +21,51 @@ export function createMemoryWorkerPromptPath(deps) {
     },
 
     buildPhase2WorkerPrompt(root, options = {}) {
-      deps.ensureMemoryWorkspace(root);
+      const inputs = { verified: new Map() };
+      const state = deps.ensureMemoryWorkspace(root, inputs);
       const paths = deps.getMemoryPaths(root);
-      const outputs = deps.rebuildPhase2Inputs(root, options);
+      let outputs = state.phase2.selectedThreadIds;
+      if (options.limit !== undefined) {
+        inputs.verified.clear();
+        outputs = deps.rebuildPhase2Inputs(root, { ...options, inputs });
+      }
       const workspaceDiff = existsSync(paths.workspaceDiff)
         ? readText(paths.workspaceDiff).trim()
         : "# Memory Workspace Diff\n\n## Status\n- not generated\n";
-      const skills = renderSkillsForPrompt(paths.skills);
-      const rolloutSummaries = safeReadDir(paths.rolloutSummaries)
-        .filter((file) => file.endsWith(".md"))
-        .sort()
-        .map((file) => {
-          const fullPath = path.join(paths.rolloutSummaries, file);
-          return [`## ${file}`, readText(fullPath).trim()].join("\n");
-        })
-        .join("\n\n---\n\n");
+      const live = new Set();
+      const summaries = [];
+      for (const [file, text] of inputs.verified) {
+        if (path.dirname(file) !== paths.rolloutSummaries) continue;
+        const pointer = `rollout_summaries/${path.basename(file)}`;
+        live.add(pointer);
+        summaries.push(`## [source: ${pointer}]\n${text.trim()}`);
+      }
+      const skills = renderSkillsForPrompt(paths.skills, live);
+      const rolloutSummaries = summaries.join("\n\n---\n\n");
 
       return renderPhase2WorkerPrompt({
         paths,
         outputs,
-        workspaceDiff,
+        workspaceDiff: currentDiff(workspaceDiff, live),
         skills,
         rolloutSummaries,
-        summary: readText(paths.summary).trim(),
-        handbook: readText(paths.handbook).trim(),
-        rawMemories: readText(paths.rawMemories).trim(),
+        summary: filterMemoryLines(readText(paths.summary), live).trim(),
+        handbook: filterMemoryLines(readText(paths.handbook), live).trim(),
+        rawMemories: inputs.verified.get(paths.rawMemories)?.trim(),
         options,
       });
     },
   };
 }
 
-function safeReadDir(dir) {
-  try {
-    return readdirSync(dir).sort();
-  } catch {
-    return [];
-  }
+// Preserve the change map and additions, not removed text or stale context
+// lines. The live projections above are the only authoritative source bodies.
+function currentDiff(diff, live) {
+  const marker = diff.indexOf("## Diff");
+  if (marker < 0) return filterMemoryLines(diff, live);
+  const additions = diff.slice(marker).split(/\r?\n/)
+    .filter(line => line.startsWith("+") || line.startsWith("diff --git "));
+  return `${diff.slice(0, marker)}## Diff (additions only)\n${filterMemoryLines(additions.join("\n"), live)}`;
 }
 
 function readText(file) {

@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import path from "node:path";
 import readline from "node:readline";
+import { bridgeTextDecoder } from './bridge-text-stream.mjs';
 import { existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { BridgeCrashDiagnostic, describeBridgeExit } from './bridge-crash-diagnostic.mjs';
@@ -12,6 +13,7 @@ export class AgentBridgeWorker extends EventEmitter {
     this.root = path.resolve(options.root);
     this.cwd = path.resolve(options.cwd || this.root);
     this.bridgePath = path.resolve(options.bridgePath || path.join(this.root, "src", "zyra-ui-bridge.mjs"));
+    this.customBridge = Boolean(options.bridgePath);
     this.child = null;
     this.lines = null;
     this.nextId = 1;
@@ -94,6 +96,8 @@ export class AgentBridgeWorker extends EventEmitter {
     const childArgs = process.env.ZYRA_STANDALONE === "1"
       ? ["--internal-agent-bridge"]
       : [...(existsSync(schemaPreload) ? ['--import', pathToFileURL(schemaPreload).href] : []), this.bridgePath];
+    this.decodePacket = bridgeTextDecoder();
+    if (process.env.ZYRA_STANDALONE !== '1' && !this.customBridge) childArgs.push('--zyra-bridge-text-v1');
     this.child = spawn(process.execPath, childArgs, {
       cwd: this.root,
       env: {
@@ -139,7 +143,8 @@ export class AgentBridgeWorker extends EventEmitter {
   handleLine(line) {
     let message;
     try {
-      message = JSON.parse(line);
+      const packet = JSON.parse(line);
+      message = this.decodePacket ? this.decodePacket(packet) : packet;
     } catch {
       this.emit("stderr", line);
       return;

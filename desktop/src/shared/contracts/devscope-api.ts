@@ -4,7 +4,7 @@ import type { BrowserExtensionRecord } from '../browser-extensions'
 import type { BrowserRecordingOverlayCommand, BrowserRecordingOverlayPresentation, BrowserRecordingOverlayState } from './browser-recording-overlay'
 import type { NativeOverlayApi } from './native-overlay'
 import type { AgentRoleModels, AgentRoleModelInput, DelegationPreferencesUpdate, DelegationSettingsSnapshot } from '../onboarding/contracts'
-import type { ModelProviderInput, ModelProviderConnection, ModelHarnessConnectInput, HarnessDetection } from '../onboarding/contracts'
+import type { LocalAgentId, ModelProviderInput, ModelProviderConnection, ModelHarnessConnectInput, HarnessDetection, ClaudeCodeDetection, ClaudeCodeConnectInput } from '../onboarding/contracts'
 import type {
     AssistantApprovalResponseInput,
     AssistantAccountOverviewPayload,
@@ -77,6 +77,7 @@ import type {
     AssistantReadPluginAppViewInput,
     AssistantCallPluginAppViewToolInput,
     AssistantSetSessionProjectInput,
+    AssistantUpdateChatMemoryInput,
     AssistantUpdateSessionConfigurationInput,
     AssistantSessionTurnUsageResultPayload,
     AssistantShellSnapshot,
@@ -594,6 +595,7 @@ export interface DevScopeOnboardingApi {
     updateChatGptAccounts: (input: ChatGptAccountsUpdate) => Promise<DevScopeResult<{ pool: ChatGptPoolSnapshot }>>
     getState: () => Promise<DevScopeResult<{ snapshot: OnboardingSnapshot }>>
     connectModelProvider: (input: ModelProviderInput) => Promise<DevScopeResult<{ connection: ModelProviderConnection }>>
+    connectLocalAgent: (provider: LocalAgentId) => Promise<DevScopeResult<{ connection: ModelProviderConnection }>>
     disconnectModelProvider: (provider: string) => Promise<DevScopeResult<{ provider: string }>>
     getDelegationPreferences: () => Promise<DevScopeResult<DelegationSettingsSnapshot>>
     saveDelegationPreferences: (input: DelegationPreferencesUpdate) => Promise<DevScopeResult<DelegationSettingsSnapshot>>
@@ -602,6 +604,9 @@ export interface DevScopeOnboardingApi {
     listModelProviders: () => Promise<DevScopeResult<{ connections: ModelProviderConnection[] }>>
     detectHarness: () => Promise<DevScopeResult<HarnessDetection>>
     connectHarness: (input: ModelHarnessConnectInput) => Promise<DevScopeResult<{ connection: ModelProviderConnection }>>;
+    detectClaudeCode: () => Promise<DevScopeResult<ClaudeCodeDetection>>
+    connectClaudeCode: (input: ClaudeCodeConnectInput) => Promise<DevScopeResult<{ connection: ModelProviderConnection }>>
+    cancelClaudeCode: () => Promise<DevScopeResult<{}>>
     getAuthStatus: () => Promise<DevScopeResult<{ status: OnboardingAuthStatus }>>
     getConnectionsStatus: (input?: AccountConnectionStatusInput) => Promise<DevScopeResult<{ status: OpenAIConnectionsStatus }>>
     getChatGptDeviceCode: () => Promise<DevScopeResult<{ deviceCode: ChatGptDeviceCode | null }>>
@@ -732,6 +737,7 @@ export interface DevScopeAssistantApi {
     deleteMessage: (input: AssistantDeleteMessageInput) => Promise<DevScopeResult>
     clearLogs: (input?: AssistantClearLogsInput) => Promise<DevScopeResult>
     updateSessionConfiguration: (input: AssistantUpdateSessionConfigurationInput) => Promise<DevScopeResult>
+    updateChatMemory?: (input: AssistantUpdateChatMemoryInput) => Promise<DevScopeResult>
     setSessionProject: (sessionId: string, input: AssistantSetSessionProjectInput) => Promise<DevScopeResult>
     setSessionProjectPath: (sessionId: string, projectPath: string | null) => Promise<DevScopeResult>
     setPlaygroundRoot: (input: AssistantSetPlaygroundRootInput) => Promise<DevScopeResult<AssistantPlaygroundResultPayload>>
@@ -1004,7 +1010,7 @@ export interface DevScopeApi {
     closePreviewTerminal: (input: string | (DevScopePreviewTerminalAccess & { sessionId: string })) => Promise<DevScopeResult<{ closed: boolean }>>
     onPreviewTerminalEvent: (callback: (event: DevScopePreviewTerminalEvent) => void, workspaceCapability?: string) => () => void
     getBrowserPreviewConfig: () => Promise<DevScopeResult<DevScopeBrowserPreviewConfig>>
-    listBrowserExtensions: () => Promise<DevScopeResult<{ extensions: BrowserExtensionRecord[] }>>
+    listBrowserExtensions: () => Promise<DevScopeResult<{ extensions: BrowserExtensionRecord[]; profileName?: string }>>
     installBrowserExtension: () => Promise<DevScopeResult<{ extension: BrowserExtensionRecord }>>
     inspectBrowserExtensionFromWebStore: (urlOrId: string) => Promise<DevScopeResult<{ extension: BrowserExtensionRecord }>>
     approveBrowserExtensionFromWebStore: (request: string) => Promise<{ success: boolean }>

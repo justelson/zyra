@@ -3,10 +3,10 @@ import { EventEmitter } from 'node:events';
 import { noteComposerEntry, inheritComposerEntry } from './composer-configuration.mjs';
 import { catalogUnchanged, indexRevision, unchangedFile, verifiedAppendBoundary } from './index-revision.mjs';
 import { beginTurnIndex, noteTurnAnchor, precedingTurn } from './history-turn-anchor.mjs';
-import { ChatIndexCheckpoint } from './chat-index-checkpoint.mjs';
+import { ChatIndexCheckpoint, readCheckpoint } from './chat-index-checkpoint.mjs';
 import { ChatModelBackfill } from './chat-model-backfill.mjs';
 import { applyEntryModel, isVoiceTranscriptModel, newModelPresentation } from './chat-model.mjs';
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { getProjectSessionsDir } from "../project-paths.mjs";
@@ -33,8 +33,9 @@ export class CanonicalChatIndex extends EventEmitter {
     super();
     this.paths = getAgentServerPaths(options);
     this.file = path.join(this.paths.stateDirectory, "chat-index-v3.json");
-    this.record = readIndex(this.file);
+    this.record = emptyIndex();
     this.checkpoint = new ChatIndexCheckpoint(this.file, () => this.record, error => this.emit('checkpointError', error));
+    this.record = readCheckpoint(this.checkpoint, this.record);
     this.projectScans = new Map();
     const modelChanges = new Map();
     this.modelBackfill = new ChatModelBackfill({
@@ -130,6 +131,12 @@ export class CanonicalChatIndex extends EventEmitter {
         changed = true;
       }
       if (!next.canonicalChatId) continue;
+      // The public index has one row per ID. Tell local metadata migration
+      // about collisions before that projection discards one of the paths.
+      const prior = this.record.chats[next.canonicalChatId];
+      if (prior && prior !== current && pathKey(prior.sessionPath) !== pathKey(next.sessionPath)) {
+        this.emit('duplicateChatId', next.canonicalChatId);
+      }
       this.record.chats[next.canonicalChatId] = next;
       if (current?.agentThread) next.agentThread = true;
       changed = true;
@@ -312,7 +319,7 @@ export class CanonicalChatIndex extends EventEmitter {
 
   persist() {
     this.record.updatedAt = new Date().toISOString();
-    writeJsonAtomic(this.file, this.record);
+    this.checkpoint.writeSync();
     this.checkpoint.supersede();
   }
 }
@@ -655,22 +662,5 @@ function toIso(value, fallback) {
 }
 
 function emptyIndex() {
-  return { version: INDEX_VERSION, chats: {}, updatedAt: new Date().toISOString() };
-}
-
-function readIndex(file) {
-  try {
-    const value = JSON.parse(readFileSync(file, "utf8"));
-    if (value?.version !== INDEX_VERSION || !value.chats || typeof value.chats !== "object") return emptyIndex();
-    return { version: INDEX_VERSION, chats: value.chats, updatedAt: String(value.updatedAt || new Date().toISOString()) };
-  } catch {
-    return emptyIndex();
-  }
-}
-
-function writeJsonAtomic(file, value) {
-  mkdirSync(path.dirname(file), { recursive: true });
-  const temporary = `${file}.${process.pid}.tmp`;
-  writeFileSync(temporary, JSON.stringify(value), { encoding: "utf8", mode: 0o600 });
-  renameSync(temporary, file);
+  return { version: INDEX_VERSION, chats: Object.create(null), updatedAt: new Date().toISOString() };
 }

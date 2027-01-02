@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, open, unlink } from 'node:fs/promises';
-import { renameSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 // The JSONL transcript is authoritative. This is only a checkpoint of the
@@ -10,6 +10,8 @@ import path from 'node:path';
 export class ChatIndexCheckpoint {
   constructor(file, getIndex, reportError) {
     this.file = file;
+    this.parts = file + '.parts';
+    this.saved = new Map();
     this.getIndex = getIndex;
     this.reportError = reportError;
     this.epoch = 0;
@@ -60,36 +62,81 @@ export class ChatIndexCheckpoint {
     }
   }
 
-  async write(epoch) {
-    const { version, updatedAt, chats } = this.getIndex();
+  // Immutable parts are staged before the root rename. Reference equality is
+  // sufficient: scans, catalog edits and model backfill replace chat records.
+  plan() {
+    const { version, chats, updatedAt } = this.getIndex();
     const entries = Object.entries(chats);
+    const compact = entries.length <= 1 || (!this.saved.size && entries.length <= 8
+      && entries.reduce((n, [, c]) => n + c.entryOffsets.length, 0) <= 1024);
+    const saved = new Map(), files = [], names = Object.create(null);
+    if (!compact) for (const [id, chat] of entries) {
+      let part = this.saved.get(id);
+      if (part?.chat !== chat) {
+        part = { chat, name: randomUUID() + '.json' };
+        files.push([path.join(this.parts, part.name), chat]);
+      }
+      saved.set(id, part);
+      names[id] = part.name;
+    }
     const temporary = this.file + '.' + randomUUID() + '.tmp';
-    await mkdir(path.dirname(this.file), { recursive: true });
-    const handle = await open(temporary, 'wx', 0o600);
+    files.push([temporary, compact ? { version, updatedAt, chats: Object.fromEntries(entries) }
+      : { version, updatedAt, parts: names }]);
+    return { files, temporary, saved };
+  }
+
+  publish(plan) {
+    renameSync(plan.temporary, this.file);
+    const previous = this.saved;
+    this.saved = plan.saved;
+    for (const [id, part] of previous) if (plan.saved.get(id) !== part) discard(path.join(this.parts, part.name));
+  }
+
+  writeSync() {
+    const plan = this.plan();
+    mkdirSync(plan.saved.size ? this.parts : path.dirname(this.file), { recursive: true });
+    try {
+      for (const [file, value] of plan.files) writeFileSync(file, JSON.stringify(value), { flag: 'wx', mode: 0o600 });
+      this.publish(plan);
+    } catch (error) { for (const [file] of plan.files) discard(file); throw error; }
+  }
+
+  async write(epoch) {
+    const plan = this.plan();
     let published = false;
     try {
-      try {
-        let chunk = '{"version":' + JSON.stringify(version) + ',"chats":{';
-        let since = performance.now();
-        for (const [i, [id, chat]] of entries.entries()) {
-          if (epoch !== this.epoch) return;
-          chunk += (i ? ',' : '') + JSON.stringify(id) + ':' + JSON.stringify(chat);
-          if (chunk.length >= 128 * 1024 || performance.now() - since >= 4) {
-            await handle.writeFile(chunk, 'utf8');
-            chunk = '';
-            since = performance.now();
-          }
-        }
-        await handle.writeFile(chunk + '},"updatedAt":' + JSON.stringify(updatedAt) + '}', 'utf8');
-      } finally {
-        await handle.close();
+      await mkdir(plan.saved.size ? this.parts : path.dirname(this.file), { recursive: true });
+      for (const [file, value] of plan.files) {
+        if (epoch !== this.epoch) return;
+        await writeFile(file, JSON.stringify(value), { flag: 'wx', mode: 0o600 });
       }
-      // No await between the epoch check and atomic replacement.
       if (epoch !== this.epoch) return;
-      renameSync(temporary, this.file);
+      this.publish(plan);
       published = true;
-    } finally {
-      if (!published) await unlink(temporary);
-    }
+    } finally { if (!published) for (const [file] of plan.files) discard(file); }
   }
+}
+
+function discard(file) {
+  try { rmSync(file, { force: true }); } catch { /* Unreferenced cache file. */ }
+}
+
+export function readCheckpoint(checkpoint, empty) {
+  try {
+    const root = JSON.parse(readFileSync(checkpoint.file, 'utf8'));
+    if (root.version !== empty.version) return empty;
+    const chats = Object.create(null);
+    if (root.parts) {
+      for (const [id, name] of Object.entries(root.parts)) {
+        if (typeof name !== 'string' || !/^[a-f0-9-]{36}\.json$/.test(name)) continue;
+        try {
+          const chat = JSON.parse(readFileSync(path.join(checkpoint.parts, name), 'utf8'));
+          if (chat?.canonicalChatId !== id || !Array.isArray(chat.entryOffsets)) continue;
+          chats[id] = chat;
+          checkpoint.saved.set(id, { chat, name });
+        } catch { /* A missing or corrupt part is rebuilt by the project scan. */ }
+      }
+    } else Object.assign(chats, root.chats);
+    return { ...empty, updatedAt: root.updatedAt || empty.updatedAt, chats };
+  } catch { return empty; }
 }

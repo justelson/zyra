@@ -54,12 +54,12 @@ export function ProjectFileShortcuts({ shortcuts, open, light }: {
                 const key = normalizePathKey(item.path)
                 const parent = item.path.replace(/\\/g,'/').split('/').at(-2)
                 const target = scope.working.get(key)?.target
-                return <div key={key} className="group flex h-7 items-center rounded-md pl-2 pr-1 hover:bg-[var(--surface-hover)] focus-within:bg-[var(--surface-hover)]">
+                return <div key={key} data-zyra-part="workspace.fileShortcut" className="group flex h-7 items-center rounded-md pl-2 pr-1 hover:bg-[var(--surface-hover)] focus-within:bg-[var(--surface-hover)]">
                     <button className="flex h-full min-w-0 flex-1 items-center gap-2 text-left text-[12px]" title={item.path} onClick={() => open(item)}>
                         <FileSystemEntryIcon path={item.path} kind={item.type} light={light} size={17}/>
                         <span className="truncate">{name}</span><span className="min-w-0 max-w-[30%] truncate text-[10px] text-sparkle-text-muted">{parent}</span>
                     </button>
-                    <button aria-label={`Unpin ${name}`} title="Unpin" className="grid size-6 shrink-0 place-items-center rounded text-sparkle-text-muted opacity-0 hover:text-sparkle-text group-hover:opacity-100 group-focus-within:opacity-100" onClick={() => shortcuts.toggle(item)}><PinOff size={13}/></button>
+                    <button data-hover-actions="workspace.fileShortcut" aria-label={`Unpin ${name}`} title="Unpin" className="grid size-6 shrink-0 place-items-center rounded text-sparkle-text-muted opacity-0 hover:text-sparkle-text group-hover:opacity-100 group-focus-within:opacity-100" onClick={() => shortcuts.toggle(item)}><PinOff size={13}/></button>
                     {target && scope.openChange && <button className="grid size-6 shrink-0 place-items-center rounded font-mono text-[10px] text-[var(--accent-primary)] hover:bg-[var(--surface-active)]" title="View chat changes" aria-label={`View changes to ${name}`} onClick={() => scope.openChange?.(target)}>{target.isNew || target.changeKind === 'add' ? 'A' : target.changeKind === 'move' ? 'R' : 'M'}</button>}
                 </div>
             })}

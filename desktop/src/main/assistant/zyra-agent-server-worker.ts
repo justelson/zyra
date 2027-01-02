@@ -1,6 +1,7 @@
 import { hasInstallHandoff, inspectInstallRecovery, recoverInstallHandoff, type InstallRecoveryProof, readStoppedInstallHandoff, renewStoppedInstallHandoff, restoreStoppedInstallHandoff, type InstallGuardPaths, type StoppedInstallHandoff } from '../../../../src/agent-server/install-guard.mjs'
 import { recoverAttachmentReplay, type ReplayEntry } from './agent-server-attachment-recovery'
 import { selectDesktopControlWorker } from './external-tool-routing'
+import type { effectiveChatMemory } from '../../shared/assistant/chat-memory'
 import { resolveDesktopAgentServerNamespace, runtimeNamespaceId } from './agent-server-namespace'
 export { resolveDesktopAgentServerNamespace } from './agent-server-namespace'
 import { publishRuntimeActivation } from './runtime-activation'
@@ -394,6 +395,10 @@ export class DesktopAgentServerConnection {
                 runtimeMode: payload['runtimeMode'],
                 webSearch: payload['webSearch'],
                 webFetch: payload['webFetch'],
+                // Reattachment can reuse a payload captured before a privacy change.
+                ...(worker.memoryPolicy?.() ?? {
+                    memoryEnabled: payload['memoryEnabled'], memoryUse: payload['memoryUse'], memoryContribute: payload['memoryContribute']
+                }),
                 noSession: payload['noSession'],
                 ...(payload['recoverTurnId'] ? { recoverTurnId: payload['recoverTurnId'] } : {}),
                 lastSequence: worker.latestSequence
@@ -451,6 +456,16 @@ export class DesktopAgentServerConnection {
     }
 
     async request(worker: ZyraAgentServerWorker, type: string, payload: Record<string, unknown>, options?: ZyraWorkerRequestOptions): Promise<Record<string, unknown>> {
+        if (type === 'memory.global.configure') {
+            // A preference edit must never attach a cold chat or trigger history replay.
+            const client = await this.clientPromise
+            const sessionKey = worker.sessionKey
+            if (!client || !sessionKey || !this.workers.get(sessionKey)?.has(worker)) return {}
+            const current = worker.memoryPolicy?.()
+            return client.requestConnected('session.request', { sessionKey, type, payload: current
+                ? { enabled: current.memoryEnabled, memoryUse: current.memoryUse, memoryContribute: current.memoryContribute }
+                : payload }, { timeoutMs: 5_000 })
+        }
         if (type === 'model.preconnect') {
             // A draft may use an existing attachment only. Normal Send owns
             // reconnects, replay and read-only to writable transitions.
@@ -463,6 +478,13 @@ export class DesktopAgentServerConnection {
         }
         await this.ensureAttached(worker)
         const client = await this.getClient()
+        const dispatchOptions = type === 'prompt' && worker.memoryPolicy ? {
+            beforeDispatch: () => {
+                // The socket may have waited for a new connection or a writable attachment.
+                Object.assign(payload, worker.memoryPolicy?.())
+                options?.beforeDispatch?.()
+            }
+        } : options
         const request = () => client.request('session.request', {
             sessionKey: worker.sessionKey,
             type,
@@ -473,7 +495,7 @@ export class DesktopAgentServerConnection {
                     localThreadId: worker.localThreadId
                 }
             } : {})
-        }, options)
+        }, dispatchOptions)
         try {
             return await request()
         } catch (error: any) {
@@ -845,6 +867,7 @@ export class ZyraAgentServerWorker implements ZyraWorkerLike {
     localThreadId: string | null = null
     latestSequence = 0
     connectPayload: Record<string, unknown> | null = null
+    memoryPolicy?: () => ReturnType<typeof effectiveChatMemory>
 
     constructor(
         private readonly connection: DesktopAgentServerConnection,

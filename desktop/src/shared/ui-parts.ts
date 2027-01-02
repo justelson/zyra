@@ -2,26 +2,42 @@ import { isDefaultRowLayout, validateRowLayout, type SidebarRowLayout } from './
 import { UI_SCREENS } from './ui-screens'
 
 // Public IDs describe user-visible objects, never DOM paths or session IDs.
-export type UiProperty = { type: 'enum' | 'number' | 'color'; default: string | number; values?: readonly string[]; min?: number; max?: number; writable: boolean }
+export type UiProperty = { type: 'enum' | 'number' | 'color'; label?: string; default: string | number; values?: readonly string[]; min?: number; max?: number; writable: boolean }
 export type UiPart = { id: string; label: string; parent: string | null; states: readonly string[]; properties: Record<string, UiProperty>; protection: 'normal' | 'protected' | 'native' }
 export type UiPartConfig = { version: 1; overrides: Record<string, Record<string, string | number>>; sidebarRowLayout?: SidebarRowLayout }
 const part = (id: string, label: string, parent: string | null, states: string[] = [], protection: UiPart['protection'] = 'normal'): UiPart => ({ id, label, parent, states, protection, properties: {} })
 const background: UiProperty = { type: 'color', default: 'theme', writable: true }
 const radius: UiProperty = { type: 'number', min: 0, max: 24, default: 'theme', writable: true }
 const surface = (id: string, label: string, parent: string, corners = true): UiPart => ({ ...part(id,label,parent), properties: corners ? { background, radius } : { background } })
+const actionVisibility = (label: string, initial: 'hover' | 'dim' | 'auto' = 'hover'): UiProperty => ({
+    label, type: 'enum', default: initial, writable: true,
+    values: initial === 'auto' ? ['auto', 'hover', 'dim', 'always'] : ['hover', 'dim', 'always']
+})
+const withActions = (area: UiPart, label: string, initial?: 'hover' | 'dim' | 'auto'): UiPart => ({
+    ...area, properties: { ...area.properties, actionVisibility: actionVisibility(label, initial) }
+})
 export const UI_PARTS: readonly UiPart[] = [
     part('workspace', 'Workspace', null), part('sidebar', 'Chat sidebar', 'workspace', ['empty','populated']),
     { ...part('sidebar.chatRow', 'Chat row', 'sidebar', ['selected','pinned','settled','ready','working','approval','input','failed','stopped','done']), properties: {
+        modelHover: { label: 'Model name on hover', type: 'enum', values: ['truncate', 'fade', 'hide', 'reserve'], default: 'truncate', writable: true },
+        actionVisibility: actionVisibility('Chat actions'),
         density: { type: 'enum', values: ['compact','default','comfortable'], default: 'default', writable: true },
         radius: { type: 'number', min: 0, max: 24, default: 'theme', writable: true },
         background: { type: 'color', default: 'theme', writable: true }, motion: { type: 'number', min: 0, max: 400, default: 'theme', writable: true }
     } },
     ...Object.entries({ title:'Chat title', activityIndicator:'Chat activity', actions:'Chat actions', context:'Work context', model:'Model and presence' }).map(([id,label]) => part(`sidebar.chatRow.${id}`, label, 'sidebar.chatRow')),
+    withActions(part('sidebar.projectRow', 'Project row', 'sidebar'), 'Project actions', 'dim'),
     surface('chat.timeline','Message timeline','screen.assistant',false),
     surface('chat.header','Conversation header','screen.assistant'),
-    surface('chat.composer','Message composer','screen.assistant'),
-    surface('chat.userMessage','User message bubble','screen.assistant'),
-    surface('chat.assistantMessage','Assistant response','screen.assistant'),
+    withActions(surface('chat.composer','Message composer','screen.assistant'), 'Remove attachment'),
+    withActions(surface('chat.userMessage','User message bubble','screen.assistant'), 'Time and actions', 'auto'),
+    withActions(surface('chat.assistantMessage','Assistant response','screen.assistant'), 'Copy button'),
+    withActions(part('workspace.inspectorTab', 'Inspector tab', 'workspace'), 'Close tab'),
+    withActions(part('workspace.terminalSession', 'Terminal session', 'workspace'), 'Close terminal'),
+    withActions(part('workspace.fileShortcut', 'Pinned file', 'workspace'), 'Unpin button'),
+    withActions(part('workspace.fileRow', 'File tree row', 'workspace'), 'File menu'),
+    withActions(part('workspace.fileHeader', 'File preview header', 'workspace'), 'Copy path'),
+    withActions(part('workspace.resourceVersion', 'Visualization version', 'workspace'), 'Compare and restore'),
     surface('settings.section','Settings section card','workspace'),
     surface('settings.row','Settings row','settings.section'),
     part('permission.approval','Action approval','workspace',['pending','responding'],'protected'),

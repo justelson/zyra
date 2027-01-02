@@ -133,7 +133,7 @@ function useEditorState() {
 
     return { saved, visible, draft, changed, selected, select, stage, conflict, canUndo, status, busy, save, discard,
         compare, setCompare, picking, startPicking, inboxEnabled: settings.assistantAgentInboxSidebarEnabled,
-        library: settings.appearanceThemeLibrary, reduceMotion: settings.accessibilityReduceMotion }
+        library: settings.appearanceThemeLibrary, reduceMotion: settings.accessibilityReduceMotion, minimal: settings.assistantChatDisplayMode === 'minimal' }
 }
 
 const EditorContext = createContext<ReturnType<typeof useEditorState> | null>(null)
@@ -148,7 +148,7 @@ export function UiPartsRuntime({ children }: { children: ReactNode }) {
     const { library, visible, picking, reduceMotion } = editor
     const css = library?.selected ? library.themes[library.selected]?.css : ''
     return <EditorContext.Provider value={editor}>
-        <SidebarRowContext.Provider value={visible.sidebarRowLayout}>
+        <SidebarRowContext.Provider value={visible}>
             <style>{css ? compileInterfaceCss(css) : ''}{rowStyle(visible, reduceMotion)}</style>
             {children}
             {picking && <>

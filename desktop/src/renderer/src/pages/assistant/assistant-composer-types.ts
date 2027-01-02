@@ -63,6 +63,7 @@ export type AssistantComposerProps = {
     sessionId?: string | null
     predictionTurn?: Pick<import('@shared/assistant/contracts').AssistantLatestTurn, 'id' | 'state'> | null
     configurationThreadId?: string | null
+    chatMemory?: import('@shared/assistant/contracts').AssistantUpdateChatMemoryInput
     useSettingsDefaults?: boolean
     configurationLoading?: boolean
     permissionLimit?: import('@shared/assistant/contracts/runtime').AssistantPermissionLimit

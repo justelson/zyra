@@ -39,14 +39,10 @@ export function createDesktopSetupServices(userDataPath: string): DesktopSetupSe
         loadAccount: async () => authWorker.account,
         prewarm: () => authWorker.warm(),
         dispose: () => authWorker.dispose(),
-        getAssistantDefaultModel: async () => String(
-            (await preferences.get({ surface: 'desktop' })).settings.assistantDefaultModel || ''
-        ),
-        setAssistantDefaultModel: async (assistantDefaultModel) => {
-            await preferences.updateSharedFromMain({ assistantDefaultModel })
-        },
         onCredentialChanged: async (provider) => {
-            await peekAssistantService()?.refreshAuthProvider(provider)
+            await peekAssistantService()?.refreshProviderCatalog(provider).catch(() => {
+                console.warn('[Setup] Could not refresh the OpenAI model catalog.')
+            })
         }
     })
     const onboarding = new OnboardingService(

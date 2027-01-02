@@ -573,11 +573,11 @@ export const TimelineToolCallCard = memo(({
     }, [handleToggleExpanded, onRevealActivity, opensRelatedCommand, relatedCommandActivityId])
 
     useEffect(() => {
-        if (status !== 'running' || isRead) return
+        if (status !== 'running' || isRead || !showStats) return
         setNowIso(new Date().toISOString())
         const intervalId = window.setInterval(() => setNowIso(new Date().toISOString()), 1000)
         return () => window.clearInterval(intervalId)
-    }, [isRead, status])
+    }, [isRead, showStats, status])
 
     useLayoutEffect(() => {
         const wasExpanded = outputWasExpandedRef.current

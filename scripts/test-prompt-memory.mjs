@@ -52,7 +52,10 @@ try {
   const session = {};
   const sourceReads = result => result.reads.filter(file => [paths.stage1, paths.rolloutSummaries].includes(path.dirname(file)));
   assert.equal(sourceReads(retrieve('unrelatedmiss', session)).length, 12);
-  assert.equal(sourceReads(retrieve('unrelatedmiss', session)).length, 0, 'reuse unchanged files within the same session');
+  const warm = retrieve('unrelatedmiss', session);
+  assert.equal(sourceReads(warm).length, 0, 'reuse unchanged files within the same session');
+  assert.ok(!warm.reads.some(file => [paths.summary, paths.handbook, paths.rawMemories].includes(file)),
+    'reuse unchanged summary, handbook and raw inputs without caching hits or modes');
   assert.equal(sourceReads(retrieve('unrelatedmiss', {})).length, 12, 'a separate session has its own input snapshot');
   clearMemoryInputs(session);
   assert.equal(sourceReads(retrieve('unrelatedmiss', session)).length, 12, 'turning memory off must release the snapshot');
@@ -76,31 +79,32 @@ try {
   assert.equal(reads.filter(file => path.dirname(file) === paths.stage1).length, 11,
     'one scan of six sources plus fresh reads of the five being updated');
   assert.equal(context.matches.length, 5);
-  assert.deepEqual(context.citation.rolloutIds, ['sample-0', 'sample-1', 'sample-2', 'sample-3', 'sample-4']);
+  assert.deepEqual(context.citation.rolloutIds, ['sample-5', 'sample-4', 'sample-3', 'sample-2', 'sample-1'],
+    'equally relevant evidence should prefer recent sessions, not the oldest filenames');
   const state = readMemoryState(root);
   for (const threadId of context.citation.rolloutIds) {
     assert.equal(readStage1Output(root, threadId).usageCount, 1);
     assert.equal(state.stage1Outputs[threadId].usageCount, 1);
     assert.ok(state.stage1Outputs[threadId].lastUsage);
   }
-  assert.equal(state.stage1Outputs['sample-5'].usageCount, 0);
+  assert.equal(state.stage1Outputs['sample-0'].usageCount, 0);
   assert.equal(writes.filter(file => file.startsWith('.state.json.')).length, 1, 'commit usage metadata once');
   assert.equal(writes.length, 6, 'only touched sources and a single state write');
   assert.deepEqual(retrieve('unrelatedmiss').writes, []);
 
   // A different process may change source data and modes between any two turns.
-  const source = path.join(paths.stage1, 'sample-0.json');
-  const output = { ...readStage1Output(root, 'sample-0'), rolloutSummary: 'freshcontent\nfreshcontent', rawMemory: 'newrawmemory' };
+  const source = path.join(paths.stage1, 'sample-5.json');
+  const output = { ...readStage1Output(root, 'sample-5'), rolloutSummary: 'freshcontent\nfreshcontent', rawMemory: 'newrawmemory' };
   fs.writeFileSync(source, JSON.stringify(output));
   const refreshed = retrieve('freshcontent', session).context;
-  assert.deepEqual(refreshed.citation.rolloutIds, ['sample-0']);
-  assert.equal(readStage1Output(root, 'sample-0').usageCount, 2, 'count a source only once per prompt');
+  assert.deepEqual(refreshed.citation.rolloutIds, ['sample-5']);
+  assert.equal(readStage1Output(root, 'sample-5').usageCount, 2, 'count a source only once per prompt');
   assert.ok(searchMemory(root, { queries: ['newrawmemory'] }).matches.length);
   const summary = path.join(paths.root, refreshed.matches[0].path);
   fs.unlinkSync(summary);
   assert.ok(retrieve('freshcontent', session).context.prompt.includes('freshcontent'), 'repair missing projections');
   assert.ok(fs.existsSync(summary));
-  assert.equal(forgetMemory(root, 'sample-0'), true);
+  assert.equal(forgetMemory(root, 'sample-5'), true);
   assert.deepEqual(retrieve('freshcontent', session).context.matches, []);
   assert.deepEqual(retrieve('newrawmemory').context.matches, []);
   setThreadMemoryMode(root, 'sample-1', 'disabled');

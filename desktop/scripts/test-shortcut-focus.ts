@@ -9,13 +9,17 @@ import { subscribeAssistantComposerFocus } from '../src/renderer/src/pages/assis
 // Execute the actual native guest input callback without booting Desktop,
 // opening a page, reading a user profile, or attaching control services.
 const noop = () => {}
-mock.module('electron', () => ({ BaseWindow: class {}, BrowserWindow: class {}, WebContentsView: class {}, dialog: {}, nativeImage: {}, Menu: {}, clipboard: {} }))
+mock.module('electron', () => ({
+    BaseWindow: class {}, BrowserWindow: class {}, WebContentsView: class {},
+    dialog: {}, nativeImage: {}, Menu: {}, clipboard: {}, session: {}, app: {}, shell: {}, webContents: {}
+}))
 mock.module('electron-log', () => ({ default: { info: noop, debug: noop, warn: noop, error: noop } }))
 mock.module('../src/main/ipc/trusted-ipc', () => ({ assertTrustedIpcEvent: noop, ipcMain: { handle: noop, on: noop } }))
 mock.module('../src/main/agent-control', () => ({ bindTrustedBrowserTarget: noop, transferTrustedBrowserTargetOwner: noop }))
 mock.module('../src/main/browser-threat-protection-service', () => ({ getBrowserThreatProtectionService: () => null }))
 mock.module('../src/main/browser-extension-manager', () => ({ getBrowserExtensionManager: () => ({ loadEnabled: async () => {} }) }))
-mock.module('../src/main/browser-site-access', () => ({ browserSiteAccess: { hide: noop, show: noop } }))
+let sitePrompt = false
+mock.module('../src/main/browser-site-access', () => ({ browserSiteAccess: { hide: noop, show: noop, hasPrompt: () => sitePrompt } }))
 mock.module('../src/main/browser-web-store-install', () => ({ BrowserWebStoreInstall: class {} }))
 mock.module('../src/main/ipc/handlers/browser-preview-handlers', () => ({ createIncognitoBrowserSession: noop, disposeIncognitoBrowserSession: noop, getGlobalBrowserSession: noop, getNamedBrowserSession: noop, profileSession: noop, isSafeBrowserNavigationUrl: () => true, registerBrowserPermissionTarget: noop, scheduleGlobalBrowserProfileFlush: noop, transferBrowserPermissionTargetOwner: noop, recordGlobalBrowserHistory: noop }))
 mock.module('../src/main/ipc/handlers/browser-preview-developer-handlers', () => ({ assertBrowserPreviewDeveloperTransferable: noop, transferBrowserPreviewDeveloperOwner: noop, inheritBrowserPreviewPresentation: noop, openBrowserPreviewDevTools: noop }))
@@ -23,7 +27,8 @@ mock.module('../src/main/browser-local-file-service', () => ({ authorizeBrowserL
 const { BrowserViewManager } = await import('../src/main/browser-view-manager')
 const { registerKeybindingRecording } = await import('../src/main/keybindings')
 configureShortcutOverrides(() => ({}))
-registerKeybindingRecording(noop, noop)
+const dispatched: string[] = []
+registerKeybindingRecording(command => dispatched.push(command), command => dispatched.push(command))
 let ownerDestroyed = false
 let ownerFocused = true
 let viewVisible = true
@@ -31,11 +36,15 @@ let keyboardOwner = 'guest'
 const sequence: string[] = []
 const deliveries: unknown[] = []
 const owner = { isFocused: () => ownerFocused, isVisible: () => true, isMinimized: () => false, isDestroyed: () => ownerDestroyed, isFullScreen: () => false, webContents: {
-    id: 100, isDestroyed: () => ownerDestroyed,
+    id: 100, isDestroyed: () => ownerDestroyed, isFocused: () => keyboardOwner === 'host',
     focus: () => { keyboardOwner = 'host'; sequence.push('focus') },
     send: (_channel: string, payload: unknown) => { sequence.push('send'); deliveries.push(payload) }
 } }
-const page = Object.assign(new EventEmitter(), { id: 101, session: {} })
+let pageFocused = true
+const page = Object.assign(new EventEmitter(), {
+    id: 101, session: {}, isFocused: () => pageFocused,
+    focus: () => { keyboardOwner = 'guest'; pageFocused = true }
+})
 const manager = new BrowserViewManager({} as never)
 ;(manager as unknown as { installPageLifecycle(record: unknown): void }).installPageLifecycle({ view: { webContents: page, getVisible: () => viewVisible }, ownerWindow: owner, tabId: 'browser:focus-fixture', sessionMode: 'normal' })
 const press = (key: string, extra = {}) => {
@@ -44,6 +53,36 @@ const press = (key: string, extra = {}) => {
     page.emit('before-input-event', { preventDefault: () => { prevented = true } }, { type: 'keyDown', key, control: process.platform !== 'darwin', meta: process.platform === 'darwin', ...extra })
     return prevented
 }
+for (const key of ['a', 'f', ' ', 'Tab', 'Enter', 'Escape', 'ArrowUp', 'ArrowDown', 'PageDown', 'Home', 'End']) {
+    assert.equal(press(key, { control: false, meta: false }), false, `page owns ${key}`)
+    assert.deepEqual(sequence, [])
+}
+for (const extra of [{isAutoRepeat:true}, {isComposing:true}, {type:'keyUp'}]) assert.equal(press('l', extra), false)
+assert.equal(press('m', {alt:true}), true)
+assert.deepEqual(dispatched.splice(0), ['app.composer'])
+pageFocused = false
+assert.equal(press('l'), false, 'an unfocused view cannot interrupt chrome or another surface')
+assert.equal(press('m', {alt:true}), false)
+pageFocused = true
+sitePrompt = true
+assert.equal(press('t'), false, 'site choice / server authentication owns the interaction')
+assert.equal(press('m', {alt:true}), false)
+assert.deepEqual(dispatched, [])
+sitePrompt = false
+const { dispatchPageInput } = await import('../src/main/browser-input-ownership')
+keyboardOwner = 'host'
+pageFocused = false
+const mouse = (type: string) => page.emit('before-mouse-event', {}, {type, button:'left'})
+mouse('mouseMove'); mouse('mouseWheel')
+assert.equal(keyboardOwner, 'host', 'scrolling over the page must not take the address/composer keyboard')
+await dispatchPageInput(page as never, async () => { mouse('mouseDown') })
+assert.equal(keyboardOwner, 'host', 'injected clicks must never move native focus')
+sitePrompt = true
+mouse('mouseDown')
+assert.equal(keyboardOwner, 'host', 'a pending trusted prompt prevents page focus requests')
+sitePrompt = false
+mouse('mouseDown')
+assert.equal(keyboardOwner, 'guest', 'intentional click hands chrome input to the page')
 // A native window can leave before the page acknowledges exit (or without
 // a second event). A later audio update must not cover the toolbar again.
 {
@@ -58,7 +97,7 @@ const press = (key: string, extra = {}) => {
     let requestId = 0
     let cleared = false
     const video = Object.assign(new EventEmitter(), {
-        id: 103, session: {}, isDestroyed: () => false, getURL: () => 'about:blank', isCurrentlyAudible: () => true, isAudioMuted: () => muted, setAudioMuted: (value: boolean) => { muted = value },
+        id: 103, session: {}, isFocused: () => keyboardOwner === 'guest', focus: () => { keyboardOwner = 'guest' }, isDestroyed: () => false, getURL: () => 'about:blank', isCurrentlyAudible: () => true, isAudioMuted: () => muted, setAudioMuted: (value: boolean) => { muted = value },
         navigationHistory: { canGoBack: () => false, canGoForward: () => false },
         findInPage: () => ++requestId,
         stopFindInPage: (action: string) => { cleared = action === 'clearSelection' },
@@ -123,6 +162,24 @@ const press = (key: string, extra = {}) => {
         {sender:shell.webContents}, {tabId:record.tabId,active:true,visible:true,fullscreen,bounds,revision}
     )
     report(1,false,normal)
+    for (const owner of ['overlay', 'host'] as const) {
+        keyboardOwner = owner
+        sitePrompt = owner === 'host'
+        await lifecycle.command({}, {type:'focus', tabId:record.tabId})
+        assert.equal(keyboardOwner, owner, 'page focus cannot bypass another native surface or approval')
+    }
+    sitePrompt = false
+    await lifecycle.command({}, {type:'focus', tabId:record.tabId})
+    assert.equal(keyboardOwner, 'guest', 'explicit return from chrome to the current page')
+    let visibilityWrites = 0
+    Object.assign(record.view, { setVisible: () => { visibilityWrites++ } })
+    for (let i = 0; i < 5; i++) {
+        report(1, false, normal)
+        video.emit('audio-state-changed')
+        video.emit('page-title-updated')
+    }
+    assert.equal(visibilityWrites, 0, 'passive reports never re-show an already visible guest')
+    assert.equal(keyboardOwner, 'guest')
     enter()
     shell.emit('enter-full-screen')
     report(2,true,expanded)
@@ -244,7 +301,6 @@ viewVisible = false
 assert.equal(press('l'), false)
 assert.deepEqual(sequence, [], 'hidden guests cannot redirect keyboard focus')
 viewVisible = true
-const { dispatchPageInput } = await import('../src/main/browser-input-ownership')
 await dispatchPageInput(page as never, async () => {
     assert.equal(press('t'), false)
     assert.deepEqual(sequence, [], 'injected input must stay in the guest')

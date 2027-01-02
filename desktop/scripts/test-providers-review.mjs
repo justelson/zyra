@@ -5,7 +5,8 @@ import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { spawn } from 'node:child_process'
 
-const output = resolve(import.meta.dirname, '../../docs.local/reviews/providers-ui-review')
+const connectionsOnly = process.argv.includes('--connections-only')
+const output = resolve(import.meta.dirname, '../../docs.local/reviews/providers-ui-review', connectionsOnly ? 'connections' : '.')
 const base = process.env.ZYRA_REVIEW_URL || 'http://127.0.0.1:5184/providers-review.html'
 const limitsOnly = process.argv.includes('--limits-only')
 if (!process.versions.electron) {
@@ -31,7 +32,7 @@ async function runElectronTest() {
     if (!profile || dirname(resolve(profile)) !== resolve(tmpdir()) || !basename(profile).startsWith('zyra-providers-review-')) throw Error('Unexpected fixture path')
     app.setPath('userData', profile)
     await app.whenReady()
-    const window = new BrowserWindow({ show: false, width: 1535, height: 900, webPreferences: { backgroundThrottling: false } })
+    const window = new BrowserWindow({ show: false, focusable: false, width: 1535, height: 900, webPreferences: { backgroundThrottling: false } })
     window.setContentSize(1535, 855)
     const errors = []
     let exitCode = 0
@@ -50,8 +51,46 @@ async function runElectronTest() {
     }
     const painted = () => read('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))')
     const screenshot = async name => { await painted(); await read(`Promise.all(document.getAnimations().filter(animation=>animation.effect?.getTiming().iterations!==Infinity).map(animation=>animation.finished.catch(()=>{})))`); await writeFile(join(output, name + '.png'), (await window.webContents.capturePage()).toPNG()) }
+    async function openAccounts(scenario) {
+        await load(scenario, '/settings/providers')
+        await wait(`document.querySelector('[data-provider="openai-codex"] .provider-toggle:enabled') && document.querySelector('[data-family="claude"]')`, 'provider directory')
+        await click('ChatGPT subscription')
+        await wait('document.querySelectorAll("[data-chatgpt-connection-account]").length===2', 'expand both accounts')
+        await painted()
+    }
+    async function reviewConnections() {
+        await openAccounts('weekly')
+        await screenshot('connections')
+        const connections = await read(`[...document.querySelectorAll('main [data-chatgpt-connection-account]')].map(row=>({title:row.querySelector('h3')?.textContent,height:row.getBoundingClientRect().height,detail:row.querySelector('p')?.textContent}))`)
+        assert(connections.length === 2 && connections.every((row, i) => row.height > 0 && row.title === ['Quiet Comet 123', 'Silver Otter 456'][i] && row.detail) && Math.abs(connections[0].height - connections[1].height) < 1, 'account identity, plan and equal height: ' + JSON.stringify(connections))
+        assert(await read(`document.querySelector('[data-provider="openai-codex"]') && document.querySelector('[data-family="claude"]') && document.querySelector('[data-family="muse"]') && !document.querySelector('[role=meter], [role=dialog]')`), 'Connected accounts and neutral provider choices, no duplicate limits or nested dialogs')
+        assert(await read(`document.querySelectorAll('main [data-add-provider-row]').length===1 && document.querySelectorAll('[data-provider="openai-codex"]').length===1 && document.querySelectorAll('[data-chatgpt-connection-account] [role=switch]').length===2`), 'one expandable ChatGPT row, per-account pause, one inline directory')
+        assert(await read(`!document.querySelector('.provider-accounts')?.parentElement.querySelector('.provider-auth-methods') && document.querySelector('[data-add-provider-row] [data-family="openai"]')?.innerText === 'ChatGPT'`), 'Additional accounts start from the same ChatGPT card even with the API key already saved')
+        await read(`document.querySelector('[data-add-provider-row] [data-family="openai"]').click()`)
+        await wait(`document.querySelector('[data-add-provider-row] [data-provider="openai-codex"]')?.innerText.includes('Continue with browser') && !document.querySelector('[data-chatgpt-connection-account]')`, 'sign-in under Add a connection only')
+        assert(await read(`!document.querySelector('[data-add-provider-row] [data-provider="openai"]') && document.querySelectorAll('.provider-toggle[aria-expanded=true]').length === 1`), 'The saved key is not offered again and only the add row opens')
+        await screenshot('add-chatgpt')
+        await click('Continue with browser')
+        await wait('document.querySelectorAll("[data-chatgpt-connection-account]").length===3 && !document.querySelector("[data-add-provider-row] .provider-toggle")', 'successful addition returns to the unified list')
+        assert(await read(`window.__providersReview.readPool().accounts[0].alias === 'Quiet Comet 123' && !!document.querySelector('[data-add-provider-row] [data-family="openai"]')`), 'Preserves the original account and keeps the card available')
+        await openAccounts('signin')
+        assert(await read(`document.querySelector('[data-chatgpt-connection-account="review-1"]').textContent.includes('Sign in again') && !document.querySelector('[data-chatgpt-connection-account="review-1"] [data-provider-connected]')`), 'sign-in warning is visible')
+        await read(`document.querySelector('button[title="Manage Silver Otter 456"]').click()`)
+        await wait('document.querySelector("[role=menu]")', 'account reconnect menu')
+        await read(`[...document.querySelectorAll('[role^="menuitem"]')].find(b=>b.textContent.trim()==='Sign in again').click()`)
+        await wait(`window.__providersReview.readPool().accounts[1].state === 'ready'`, 'reconnect targets the affected account')
+        assert(await read(`window.__providersReview.readPool().accounts.length===2 && window.__providersReview.readPool().accounts[0].alias==='Quiet Comet 123'`), 'reconnect preserves the other account and does not add a duplicate')
+        return connections
+    }
     try {
         await mkdir(output, { recursive: true })
+        if (connectionsOnly) {
+            const connections = await reviewConnections()
+            assert(errors.length === 0, 'renderer errors: ' + errors.join('; '))
+            await writeFile(join(output, 'checks.json'), JSON.stringify({ status: 'passed', scope: 'connections', fixtureData: true, connections }, null, 2))
+            console.log('Provider directory: expandable accounts, inline setup, separate Claude routes, add and reconnect passed.')
+            return
+        }
         await load()
         await wait('document.querySelectorAll("[role=meter]").length===2', 'individual weekly account meters')
         assert(await read(`[...document.querySelectorAll('[role=meter]')].map(m=>m.getAttribute('aria-valuenow')).join() === '85,65' && !document.querySelector('[data-chatgpt-usage-header] [role=meter]')`), 'each account reports its own quota without a misleading overall average')
@@ -100,27 +139,7 @@ async function runElectronTest() {
         assert(await read(`document.querySelector('[role=meter]').getAttribute('aria-valuenow')==='85' && window.__providersReview.readPool().accounts[0].enabled`), 'exclusion changes routing without changing the account quota or pausing it')
         await read(`document.querySelector('[aria-label="Enable Silver Otter 456"]').click()`)
         await wait(`window.__providersReview.readPool().accounts[1].state === 'paused'`, 'paused account')
-        let connections = []
-        if (!limitsOnly) {
-        await load('weekly', '/settings/providers')
-        await wait('document.querySelectorAll("[data-chatgpt-connection-account]").length===2', 'unified connections')
-        await painted()
-        assert(await read(`[...document.querySelectorAll('main h2')].map(h=>h.textContent).join('|')==='Connections|Other uses'`), 'one connections section for every provider/account')
-        assert(await read(`[...document.querySelectorAll('main button')].filter(b=>b.textContent.trim()==='Add provider').length===1 && !document.querySelector('main').textContent.includes('Add account')`), 'one add-provider flow')
-        assert(await read('document.querySelectorAll("[role=meter]").length===0'), 'connections does not duplicate limits')
-        connections = await read(`[...document.querySelectorAll('main .zyra-settings-row')].map(row=>({title:row.querySelector('h3')?.textContent,height:row.getBoundingClientRect().height,detail:row.querySelector('p')?.textContent}))`)
-        assert(connections.length===4 && connections.every(row=>Math.abs(row.height-64)<1) && connections[0].title.startsWith('ChatGPT') && connections[1].title.startsWith('ChatGPT'), 'ChatGPT first and all connection rows equal height: ' + JSON.stringify(connections))
-        assert(connections.every(row=>row.detail && !row.detail.startsWith('Connect ')), 'connection rows use short details, without blank lines or setup instructions')
-        assert(await read(`!document.querySelector('[data-provider-connected]') && !document.querySelector('main .lucide-check') && ![...document.querySelectorAll('main span')].some(span=>span.textContent.trim()==='Connected')`), 'healthy connections have no checks or Connected pills')
-        await screenshot('connections')
-        await click('Add provider')
-        await wait('document.querySelector("[role=dialog]")', 'provider picker')
-        await read(`[...document.querySelectorAll('[role=dialog] button')].find(b=>b.textContent.includes('ChatGPT subscription')).click()`)
-        await wait(`document.querySelector('[role=dialog]').textContent.includes('Continue with browser')`, 'ChatGPT sign-in choice')
-        await screenshot('add-chatgpt')
-        await click('Continue with browser')
-        await wait('document.querySelectorAll("[data-chatgpt-connection-account]").length===3', 'added test account in unified list')
-        }
+        const connections = limitsOnly ? [] : await reviewConnections()
         await load('dual')
         await wait('document.querySelectorAll("[role=meter]").length===4 && document.querySelector("[data-chatgpt-usage-comparison]")', 'two individual account usage columns')
         assert(await read(`!document.querySelector('[data-chatgpt-usage-header] [role=meter]') && [...document.querySelectorAll('[role=meter]')].every(m=>m.closest('[data-chatgpt-usage-account]') && m.getBoundingClientRect().width<=24)`), 'all compact donuts belong to actual accounts, with no competing overall quota')
@@ -137,7 +156,7 @@ async function runElectronTest() {
         await wait(`document.querySelectorAll('[data-chatgpt-usage-account]').length===2`, 'account with a missing weekly window')
         assert(await read(`document.querySelector('[data-chatgpt-usage-account="review-1"] [data-chatgpt-usage-window="604800"]').textContent.includes('Unavailable') && document.querySelector('[data-chatgpt-usage-account="review-0"] [data-chatgpt-usage-window="604800"] [role=meter]').getAttribute('aria-valuenow')==='55'`), 'missing weekly quota remains unavailable without changing the other account')
         await load('empty')
-        await wait(`document.querySelector('main').textContent.includes('Connect a ChatGPT account')`, 'empty state')
+        await wait(`document.querySelector('main').textContent.includes('Connect to your provider')`, 'empty state')
         assert(await read('document.querySelectorAll("[role=meter]").length===0'), 'empty accounts have no fake usage')
         await load('error')
         await wait(`document.querySelector('main').textContent.includes('Test: account usage unavailable')`, 'error state')
@@ -152,14 +171,6 @@ async function runElectronTest() {
         await wait(`window.__providersReview.readPool().accounts[1].state === 'ready' && !document.querySelector('[aria-label="Sign in again to Silver Otter 456"]')`, 'inline action reconnects the affected account')
         assert(await read(`location.hash === '#/settings/providers/limits' && !document.querySelector('[role=dialog]')`), 'sign-in completes on Limits without navigating or blocking with a success dialog')
         if (!limitsOnly) {
-        await load('signin', '/settings/providers')
-        await wait(`document.querySelector('[data-chatgpt-connection-account="review-1"]')`, 'Connections keeps its own reconnect control')
-        assert(await read(`document.querySelector('[data-chatgpt-connection-account="review-1"]').textContent.includes('Sign in again') && !document.querySelector('[data-chatgpt-connection-account="review-1"] [data-provider-connected]')`), 'account requiring sign-in retains its explicit warning instead of a checkmark')
-        await read(`document.querySelector('button[title="Manage Silver Otter 456"]').click()`)
-        await wait('document.querySelector("[role=menu]")', 'account reconnect menu')
-        await click('Sign in again')
-        await wait(`window.__providersReview.readPool().accounts[1].state === 'ready'`, 'reconnect targets the affected account')
-        assert(await read(`window.__providersReview.readPool().accounts.length===2 && window.__providersReview.readPool().accounts[0].email==='Quiet Comet 123'`), 'reconnect preserves the other account and does not add a duplicate')
         await load('weekly', '/review/thread')
         await wait(`document.querySelector('main').textContent.includes('No running background processes')`, 'thread details empty state')
         assert(await read(`!document.body.textContent.includes('App-owned processes') && !document.body.textContent.includes('Stop turn leaves')`), 'background description removed')
@@ -170,7 +181,7 @@ async function runElectronTest() {
         await wait(`document.querySelector('main').textContent.includes('No running background processes')`, 'stop controls')
         }
         assert(errors.length === 0, 'renderer errors: ' + errors.join('; '))
-        await writeFile(join(output, 'checks.json'), JSON.stringify({ status: 'passed', scope: limitsOnly ? 'limits-only' : 'full-providers-review', fixtureData: true, geometry, connections, checks: [...(limitsOnly ? [] : ['unified connections with ChatGPT first', 'equal connection row heights and short details', 'one add-provider flow including another ChatGPT account']), 'account-first usage and per-account reset times, no overall average or expand control', 'compact rows', 'menu before toggle', 'menu icons', 'routing and pause', 'per-account text-only reset counts', 'weekly and dual windows', 'narrow layout', 'empty and error states', ...(limitsOnly ? [] : ['background controls without description'])], capturedAt: new Date().toISOString() }, null, 2))
+        await writeFile(join(output, 'checks.json'), JSON.stringify({ status: 'passed', scope: limitsOnly ? 'limits-only' : 'full-providers-review', fixtureData: true, geometry, connections, checks: [...(limitsOnly ? [] : ['unified connections with ChatGPT first', 'equal account heights and short details', 'inline subscription and API rows, add and reconnect ChatGPT']), 'account-first usage and per-account reset times, no overall average or expand control', 'compact rows', 'menu before toggle', 'menu icons', 'routing and pause', 'per-account text-only reset counts', 'weekly and dual windows', 'narrow layout', 'empty and error states', ...(limitsOnly ? [] : ['background controls without description'])], capturedAt: new Date().toISOString() }, null, 2))
         console.log((limitsOnly ? 'Limits-only UI review' : 'Providers UI review') + ': all scoped checks passed; screenshots in ' + output)
     } catch (error) {
         console.error(error.stack)

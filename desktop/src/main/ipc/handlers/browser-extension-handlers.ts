@@ -1,5 +1,6 @@
 import { localExtensionOwner, promptExtension, replyExtension } from '../../browser-extension-prompt'
-import { BrowserWindow, screen, type IpcMainInvokeEvent, type Session } from 'electron'
+import { app, BrowserWindow, screen, type IpcMainInvokeEvent, type Session } from 'electron'
+import { localBrowserDisplayName } from '../../browser-profile-store'
 import { getBrowserExtensionManager } from '../../browser-extension-manager'
 
 function ownerWindow(event: IpcMainInvokeEvent): BrowserWindow {
@@ -13,6 +14,15 @@ export async function handleListBrowserExtensions(_event: IpcMainInvokeEvent) {
     catch (error) { return { success: false as const, error: error instanceof Error ? error.message : 'Could not list Browser extensions.' } }
 }
 
+// Only trusted window UI needs the display name. Keep the agent list free of profile metadata.
+export async function listBrowserExtensionsForWindow(event: IpcMainInvokeEvent, allowed: () => boolean) {
+    const denied = { success: false as const, error: 'Open an active tab in the default Browser profile to use extensions.' }
+    if (!allowed()) return denied
+    const [result, profileName] = await Promise.all([handleListBrowserExtensions(event), localBrowserDisplayName(app.getPath('userData'))])
+    if (!allowed()) return denied
+    return result.success ? { ...result, profileName } : result
+}
+
 async function reviewInstall(event: IpcMainInvokeEvent, input?: { urlOrId?: string }) {
     const sender = event.sender
     const frame = event.senderFrame
@@ -22,7 +32,7 @@ async function reviewInstall(event: IpcMainInvokeEvent, input?: { urlOrId?: stri
     try {
         const owner = ownerWindow(event)
         const valid = () => !cancelled && localExtensionOwner(owner) && frame === sender.mainFrame
-        if (!valid()) throw new Error('Extensions are available only in the Local profile, outside private browsing.')
+        if (!valid()) throw new Error('Open Extensions in Zyra Settings to review this installation.')
         const manager = getBrowserExtensionManager()
         const review = input ? await manager.inspectWebStore(input.urlOrId || '') : await manager.chooseAndInstall(owner)
         const token = review.reviewId!
@@ -103,7 +113,7 @@ export async function prepareBrowserExtensionPopup(owner: BrowserWindow, action:
 export async function handleOpenBrowserExtensionPopup(event: IpcMainInvokeEvent, id: string, valid: () => boolean) {
     try {
         const owner = ownerWindow(event)
-        if (!valid()) throw new Error('Open a Local Browser tab to use extensions.')
+        if (!valid()) throw new Error('Open an active tab in the default Browser profile to use extensions.')
         const action = getBrowserExtensionManager().actionPopup(id)
         if (!action) throw new Error('This extension has no available popup.')
         const popup = await prepareBrowserExtensionPopup(owner, action)

@@ -1,4 +1,10 @@
 import { commitProviderConnection, recoverProviderTransaction, withProviderStoreLock, writeProviderJson } from "./provider-transactions.mjs";
+import { claudeProviderStore, hasClaudeConsent } from './claude-code/provider.mjs';
+import { CLAUDE_CODE_ID } from './claude-code/sdk.mjs';
+import { detectClaudeCode } from './claude-code/auth.mjs';
+import { claudeStateDirectory } from './claude-code/cli-paths.mjs';
+import { isLocalAgent, localAgentDefinitions } from './local-agents/launch.mjs';
+import { localAgentStore } from './local-agents/provider.mjs';
 import {
   HARNESS_BASE_URL_SENTINEL,
   HARNESS_MODEL_API,
@@ -53,7 +59,7 @@ export function readProviderConnections(file = providerConfigPath()) {
     const saved = JSON.parse(readFileSync(file, "utf8"));
     if (!saved || typeof saved !== "object" || Array.isArray(saved)) throw new Error("Invalid provider metadata.");
     for (const [id, entry] of Object.entries(saved)) {
-      if (!/^(opencode|anthropic|opencode-harness|custom-[a-z0-9-]+)$/.test(id) || !entry || typeof entry.label !== "string"
+      if ((!isLocalAgent(id) && !/^(opencode|anthropic|claude-code|opencode-harness|custom-[a-z0-9-]+)$/.test(id)) || !entry || typeof entry.label !== "string"
         || typeof entry.model !== "string" || !entry.model.startsWith(`${id}/`)
         || !entry.config || !Array.isArray(entry.config.models)) throw new Error("Invalid provider metadata.");
     }
@@ -61,14 +67,70 @@ export function readProviderConnections(file = providerConfigPath()) {
   }
   catch (error) { if (error.code === "ENOENT") return {}; throw new Error("Saved provider connections could not be read."); }
 }
+// The older providers.json is shared by multiple installs. Never put a
+// Claude login generation or usage report there. Explicit fixture/embedded
+// store paths remain self-contained; legacy provider transactions stay intact.
+function claudeFile(file = providerConfigPath()) {
+  return path.resolve(file) === path.resolve(providerConfigPath())
+    ? path.join(claudeStateDirectory(), 'claude-code-connection.json') : file;
+}
+function agentsFile(file = providerConfigPath()) {
+  return path.resolve(file) === path.resolve(providerConfigPath())
+    ? path.join(claudeStateDirectory(), 'local-agent-connections.json') : file;
+}
+function agents(file, options) {
+  return localAgentStore(agentsFile(file), readProviderConnections, options);
+}
+export function connectLocalAgentProvider(provider, options = {}) {
+  return agents(options.file, options).connect(provider);
+}
+export function syncLocalAgentProvider(registry, provider, file, options = {}) {
+  if (!isLocalAgent(provider)) throw new Error('Unknown agent.');
+  agents(file, options).restore(registry, provider, readProviderConnections(agentsFile(file))[provider]);
+}
+function catalogConnections(file = providerConfigPath()) {
+  const saved = readProviderConnections(file);
+  const scoped = claudeFile(file);
+  if (scoped !== file) {
+    delete saved[CLAUDE_CODE_ID];
+    const entry = readProviderConnections(scoped)[CLAUDE_CODE_ID];
+    if (entry) saved[CLAUDE_CODE_ID] = entry;
+    const linked = readProviderConnections(agentsFile(file));
+    for (const id of Object.keys(localAgentDefinitions)) {
+      delete saved[id];
+      if (linked[id]) saved[id] = linked[id];
+    }
+  }
+  return saved;
+}
+function claudeStore(file, options = {}) {
+  return claudeProviderStore(claudeFile(file), readProviderConnections, {
+    resolveCwd: options.harness?.resolveCwd, turns: options.harness?.claudeTurns, ...options.claudeCode,
+  });
+}
+export function syncClaudeCodeProvider(registry, file, options = {}) {
+  claudeStore(file, options).restore(registry, readProviderConnections(claudeFile(file))[CLAUDE_CODE_ID]);
+}
+export function connectClaudeCodeProvider(input, options = {}) {
+  return claudeStore(options.file, options).connect(input, options);
+}
+export function disconnectClaudeCodeProvider(options = {}) {
+  return claudeStore(options.file, options).disconnect(options);
+}
 export function registerSavedProviders(registry, file, options = {}) {
   let saved;
-  try { saved = readProviderConnections(file); } catch { return; }
+  try { saved = catalogConnections(file); } catch { return; }
   const authStorage = options.authStorage ?? registry?.authStorage;
+  if (!saved[CLAUDE_CODE_ID]) claudeStore(file, options).restore(registry, null);
+  for (const id of Object.keys(localAgentDefinitions)) {
+    if (!saved[id]) agents(file, options).restore(registry, id, null);
+  }
   // One damaged custom connection must not prevent built-in providers from starting.
   for (const [id, entry] of Object.entries(saved || {})) {
     try {
-      if (id === HARNESS_PROVIDER_ID) restoreHarnessProvider(registry, entry, options.harness);
+      if (id === CLAUDE_CODE_ID) claudeStore(file, options).restore(registry, entry);
+      else if (isLocalAgent(id)) agents(file, options).restore(registry, id, entry);
+      else if (id === HARNESS_PROVIDER_ID) restoreHarnessProvider(registry, entry, options.harness);
       else registry.registerProvider(id, withConnectedProviderRefresh(id, entry.config, {
         authStorage,
         file,
@@ -204,7 +266,7 @@ export async function refreshSavedProviderModels(options = {}) {
   const file = options.file ?? options.providerConfigPath ?? providerConfigPath();
   const authStorage = options.authStorage ?? options.runtime?.authStorage ?? createStandaloneAuthStorage(options);
   const harness = options.harness ?? {};
-  const connections = readProviderConnections(file);
+  const connections = catalogConnections(file);
   const controller = new AbortController();
   const requestedTimeout = Number(options.refreshTimeoutMs);
   const timeoutMs = Number.isFinite(requestedTimeout) && requestedTimeout > 0 ? Math.min(requestedTimeout, 20_000) : 20_000;
@@ -218,6 +280,8 @@ export async function refreshSavedProviderModels(options = {}) {
   try {
     signal.throwIfAborted();
     const refresh = Promise.all(Object.entries(connections).map(async ([provider, entry]) => {
+      if (provider === CLAUDE_CODE_ID) return { provider, models: await claudeStore(file, options).refresh(entry, signal) };
+      if (isLocalAgent(provider)) return { provider, models: await agents(file, options).refresh(provider, entry, signal) };
       const models = provider === HARNESS_PROVIDER_ID
         ? await refreshHarnessProviderModels(entry, { ...options, signal, harness }, file)
         : await createConnectedProviderRefreshModels(provider, entry.config, {
@@ -420,9 +484,20 @@ export async function listModelProviders(options = {}) {
   const file = options.file || providerConfigPath();
   const authStorage = options.authStorage ?? options.runtime?.authStorage ?? createStandaloneAuthStorage(options);
   await recoverProviderTransaction(file, authStorage, readProviderConnections);
-  const entries = Object.entries(readProviderConnections(file));
+  const entries = Object.entries(catalogConnections(file));
   const resolved = [];
   for (const [provider, entry] of entries) {
+    if (provider === CLAUDE_CODE_ID) {
+      const acknowledged = hasClaudeConsent(entry);
+      const verified = acknowledged && (await detectClaudeCode(options.claudeCode?.auth)).signedIn;
+      resolved.push({ provider, label: entry.label, model: entry.model, verified,
+        verifiedAt: entry.verifiedAt, claudeLimits: acknowledged ? entry.claudeLimits ?? [] : [] });
+      continue;
+    }
+    if (isLocalAgent(provider)) {
+      resolved.push(await agents(file, options).describe(provider, entry));
+      continue;
+    }
     const verified = provider === HARNESS_PROVIDER_ID
       ? (options.harness?.findExecutable ? await options.harness.findExecutable() !== null : findHarnessExecutable(options.harness?.find ?? {}) !== null)
       : authStorage.hasAuth(provider);
@@ -432,6 +507,8 @@ export async function listModelProviders(options = {}) {
 }
 
 export function disconnectModelProvider(provider, options = {}) {
+  if (provider === CLAUDE_CODE_ID) return disconnectClaudeCodeProvider(options);
+  if (isLocalAgent(provider)) return agents(options.file, options).disconnect(provider);
   const task = mutations.catch(() => {}).then(async () => {
     const file = options.file || providerConfigPath();
     const connections = readProviderConnections(file);

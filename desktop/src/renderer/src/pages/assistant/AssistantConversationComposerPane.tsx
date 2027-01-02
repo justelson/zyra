@@ -55,6 +55,7 @@ export const AssistantConversationComposerPane = memo(function AssistantConversa
     onMoveQueuedMessage?: (messageId: string, targetMessageId: string) => boolean | Promise<void> | void
     selectedSessionId: string | null
     configurationThreadId?: string | null
+    chatMemory?: import('@shared/assistant/contracts').AssistantUpdateChatMemoryInput
     configurationLoading?: boolean
     useSettingsDefaults: boolean
     resetComposerStateToken?: string | null
@@ -287,6 +288,7 @@ export const AssistantConversationComposerPane = memo(function AssistantConversa
                         } : undefined}
                         predictionTurn={props.questionThread?.latestTurn}
                         configurationThreadId={props.configurationThreadId}
+                        chatMemory={props.chatMemory}
                         configurationLoading={props.configurationLoading}
                         permissionLimit={props.useSettingsDefaults ? undefined : props.questionThread?.canonicalPresence?.permissionLimit}
                         useSettingsDefaults={props.useSettingsDefaults}

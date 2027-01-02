@@ -22,6 +22,8 @@ import {
     rectanglesIntersect
 } from './previewIconGridSelection'
 import { getFileThumbnailUrl } from './utils'
+import { createGridThumbnailQueue } from './gridThumbnailQueue'
+import { ImageIcon } from 'lucide-react'
 import { PreviewTreeContextMenu, type PreviewTreeMenuAnchor } from './PreviewTreeContextMenu'
 import { usePreviewVirtualWindow } from './usePreviewVirtualWindow'
 import { handleFileSelectionShortcut } from './previewFileSelectionKeyboard'
@@ -59,6 +61,7 @@ function getParentPath(pathValue: string): string {
 const PreviewFileIconCell = memo(function PreviewFileIconCell({
     node,
     index,
+    thumbnails,
     columnCount,
     selected,
     light,
@@ -70,6 +73,7 @@ const PreviewFileIconCell = memo(function PreviewFileIconCell({
 }: {
     node: DevScopeFileTreeNode
     index: number
+    thumbnails: ReturnType<typeof createGridThumbnailQueue>
     columnCount: number
     selected: boolean
     light: boolean
@@ -81,6 +85,9 @@ const PreviewFileIconCell = memo(function PreviewFileIconCell({
 }) {
     const image = isImageFile(node)
     const thumbnailUrl = image ? getFileThumbnailUrl(node.path) : ''
+    const attachThumbnail = useCallback((element: HTMLImageElement | null) => {
+        if (element) return thumbnails.attach(element, thumbnailUrl)
+    }, [thumbnails, thumbnailUrl])
     return (
         <button
             data-explorer-icon-item="true"
@@ -111,7 +118,10 @@ const PreviewFileIconCell = memo(function PreviewFileIconCell({
         >
             {image ? (
                 <span className="relative flex h-14 w-full max-w-[76px] items-center justify-center overflow-hidden rounded-md bg-black/20 ring-1 ring-white/[0.07]">
-                    <img src={thumbnailUrl} alt="" loading="lazy" decoding="async" fetchPriority="low" draggable={false} className="max-h-full max-w-full object-contain" />
+                    <img key={thumbnailUrl} ref={attachThumbnail} alt="" loading="lazy" decoding="async" fetchPriority="low" draggable={false}
+                        onLoad={event => { event.currentTarget.dataset.ready = 'true' }}
+                        className="peer max-h-full max-w-full object-contain" />
+                    <ImageIcon aria-hidden size={20} className="absolute opacity-30 peer-data-[ready=true]:hidden" />
                 </span>
             ) : (
                 <span className="flex size-14 items-center justify-center">
@@ -144,6 +154,7 @@ export function PreviewFileIconGrid({
     getNodeActions: (node: DevScopeFileTreeNode) => FileActionsMenuItem[]
     getSelectionActions?: (nodes: DevScopeFileTreeNode[]) => FileActionsMenuItem[]
 }) {
+    const [thumbnails] = useState(createGridThumbnailQueue)
     const initialSelection = selectedPath ? new Set([selectedPath]) : new Set<string>()
     const [selectedNodePaths, setSelectedNodePaths] = useState(initialSelection)
     const [menuState, setMenuState] = useState<{ items: FileActionsMenuItem[]; anchor: PreviewTreeMenuAnchor } | null>(null)
@@ -184,6 +195,7 @@ export function PreviewFileIconGrid({
         const scrollElement = scrollElementRef.current
         if (!scrollElement) return
         const updateWidth = () => {
+            thumbnails.wake()
             const nextWidth = Math.max(0, scrollElement.clientWidth - ICON_GRID_HORIZONTAL_PADDING * 2)
             setGridWidth((current) => Math.abs(current - nextWidth) < 0.5 ? current : nextWidth)
         }
@@ -195,7 +207,7 @@ export function PreviewFileIconGrid({
             observer?.disconnect()
             if (!observer) window.removeEventListener('resize', updateWidth)
         }
-    }, [scrollElementRef])
+    }, [scrollElementRef, thumbnails])
 
     useEffect(() => {
         setSelectedNodePaths((current) => {
@@ -375,6 +387,7 @@ export function PreviewFileIconGrid({
                 ref={scrollElementRef}
                 className="project-surface-scrollbar relative min-h-0 flex-1 select-none overflow-y-auto p-3"
                 role="grid"
+                onScroll={event => thumbnails.scroll(event.currentTarget.scrollTop)}
                 tabIndex={0}
                 onKeyDownCapture={(event) => handleFileSelectionShortcut(event, nodes, selectedNodePathsRef.current, replaceSelection, getNodeActions, getSelectionActions, quickLook.show)}
                 aria-label="Workspace icon view"
@@ -407,6 +420,7 @@ export function PreviewFileIconGrid({
                             return (
                                 <PreviewFileIconCell
                                     key={node.path}
+                                    thumbnails={thumbnails}
                                     node={node}
                                     index={index}
                                     columnCount={columnCount}

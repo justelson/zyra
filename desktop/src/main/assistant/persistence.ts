@@ -534,9 +534,10 @@ export class AssistantPersistence {
         return this.enqueue(() => readAssistantSessionTurnUsage(this.requireDb(), undefined, since))
     }
 
-    async readSessionTurnUsage(sessionId: string): Promise<AssistantSessionTurnUsageEntry[]> {
+    async readSessionTurnUsage(sessionId: string, includeMemorySources = false): Promise<AssistantSessionTurnUsageEntry[]> {
         await this.ensureInitialized()
-        return this.enqueue(() => readAssistantSessionTurnUsage(this.requireDb(), sessionId))
+        if (includeMemorySources) await this.processPendingEvents()
+        return this.enqueue(() => readAssistantSessionTurnUsage(this.requireDb(), sessionId, undefined, includeMemorySources))
     }
 
     projectFleet(threadId: string, snapshot: FleetSnapshot): void {

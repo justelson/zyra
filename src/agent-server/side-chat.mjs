@@ -27,7 +27,7 @@ function assertSource(source, epoch, turn, mode) {
 function connectOptions(source, sender) {
   return {
     ...source.chatEnvironment, project: sender.project, cwd: source.connectedResult.cwd || sender.project,
-    purpose: 'side-chat', memoryEnabled: source.memoryEligible,
+    purpose: 'side-chat', memoryEnabled: source.memoryCanRead === true, memoryContribute: false,
   };
 }
 

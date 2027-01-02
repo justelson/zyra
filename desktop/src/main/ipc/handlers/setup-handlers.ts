@@ -1,8 +1,14 @@
 import { getSharedProviderWorkerClient } from '../../setup/provider-worker-client'
+import { createClaudeCodeSetup } from '../../setup/claude-code-setup'
+import { createLocalAgentSetup, requireProviderWindow } from '../../setup/local-agent-setup'
+import { peekAssistantService } from '../../assistant'
 import type { ModelHarnessConnectInput, ModelProviderInput } from '../../../shared/onboarding/contracts'
 import { BrowserWindow } from 'electron'
 import {
+    CLAUDE_CODE_PROVIDER_ID,
+    HARNESS_PROVIDER_ID,
     ONBOARDING_IPC,
+    isLocalAgentId,
     type AccountConnectionAnalyticsInput,
     type ChatGptAccountsUpdate,
     type AccountConnectionStatusInput,
@@ -36,6 +42,10 @@ const PRE_ONBOARDING_SETUP_CHANNELS = new Set<string>([
     DEVICE_SECRETS_IPC.migrateLegacyHostedAiKeys,
     ONBOARDING_IPC.getState,
     ONBOARDING_IPC.connectModelProvider,
+    ONBOARDING_IPC.connectLocalAgent,
+    ONBOARDING_IPC.detectClaudeCode,
+    ONBOARDING_IPC.connectClaudeCode,
+    ONBOARDING_IPC.cancelClaudeCode,
     ONBOARDING_IPC.listModelProviders,
     ONBOARDING_IPC.getAuthStatus,
     ONBOARDING_IPC.connectChatGpt,
@@ -86,7 +96,20 @@ function broadcast(channel: string, payload: unknown): void {
     }
 }
 
-export function registerSetupIpcHandlers(services: DesktopSetupServices): void {
+export function registerSetupIpcHandlers(services: DesktopSetupServices, getMainWindow: () => BrowserWindow | null): void {
+    function refreshCatalog(provider: string) {
+        void peekAssistantService()?.refreshProviderCatalog(provider).catch(() => {
+            console.warn('[Setup] Could not refresh the provider model catalog.')
+        })
+    }
+    const claudeCode = createClaudeCodeSetup(getMainWindow, () => refreshCatalog(CLAUDE_CODE_PROVIDER_ID),
+        model => services.onboarding.providerConnected(CLAUDE_CODE_PROVIDER_ID, model))
+    const connectLocalAgent = createLocalAgentSetup(getMainWindow, services.onboarding, requireProviderStep, refreshCatalog)
+    async function requireProviderStep() {
+        if (services.onboarding.isAccessAllowed()) return
+        const snapshot = await services.onboarding.getState()
+        if (snapshot.blockedReason || snapshot.record?.currentStep !== 'connect-openai') requireOnboardingAccess(services)
+    }
     services.preferences.subscribe((event) => broadcast(DEVICE_PREFERENCES_IPC.changed, event))
     services.onboarding.subscribe((snapshot) => broadcast(ONBOARDING_IPC.changed, snapshot))
     services.analytics.subscribeStatus((status) => broadcast(ANALYTICS_IPC.statusChanged, status))
@@ -130,26 +153,62 @@ export function registerSetupIpcHandlers(services: DesktopSetupServices): void {
     ipcMain.handle(ONBOARDING_IPC.getState, () => result(async () => ({
         snapshot: await services.onboarding.getState()
     })))
-    ipcMain.handle(ONBOARDING_IPC.disconnectModelProvider, (_event, provider: string) => result(async () => await getSharedProviderWorkerClient().providers.disconnect(provider)))
+    ipcMain.handle(ONBOARDING_IPC.disconnectModelProvider, (event, ...args: unknown[]) => result(async () => {
+        const [provider] = args
+        if (args.length !== 1 || typeof provider !== 'string') throw new Error('Choose a saved provider.')
+        if (provider === CLAUDE_CODE_PROVIDER_ID) return claudeCode.disconnect(event)
+        if (isLocalAgentId(provider)) requireProviderWindow(event, getMainWindow())
+        else if (provider !== HARNESS_PROVIDER_ID && !/^(opencode|anthropic|custom-[a-z0-9-]+)$/.test(provider)) {
+            throw new Error('Choose a saved provider.')
+        }
+        await getSharedProviderWorkerClient().providers.disconnect(provider)
+        refreshCatalog(provider)
+        return { provider }
+    }))
     ipcMain.handle(ONBOARDING_IPC.getDelegationPreferences, () => result(async () => getSharedProviderWorkerClient().providers.delegationPreferences()))
     ipcMain.handle(ONBOARDING_IPC.saveDelegationPreferences, (_event, input) => result(async () => getSharedProviderWorkerClient().providers.saveDelegationPreferences(input)))
     ipcMain.handle(ONBOARDING_IPC.getAgentRoleModels, () => result(async () => ({ models: await getSharedProviderWorkerClient().providers.roleModels() })))
     ipcMain.handle(ONBOARDING_IPC.setAgentRoleModel, (_event, input) => result(async () => ({ models: await getSharedProviderWorkerClient().providers.saveRoleModel(input) })))
-    ipcMain.handle(ONBOARDING_IPC.listModelProviders, () => result(async () => ({ connections: await getSharedProviderWorkerClient().providers.list() })))
+    ipcMain.handle(ONBOARDING_IPC.listModelProviders, (event, ...args: unknown[]) => result(async () => {
+        if (args.length) throw new Error('Provider listing does not accept options.')
+        requireProviderWindow(event, getMainWindow())
+        await requireProviderStep()
+        return { connections: await getSharedProviderWorkerClient().providers.list() }
+    }))
+    ipcMain.handle(ONBOARDING_IPC.connectLocalAgent, (event, ...args: unknown[]) => result(() => connectLocalAgent(event, ...args)))
     ipcMain.handle(ONBOARDING_IPC.connectModelProvider, (_event, input: ModelProviderInput) => result(async () => {
+        if (!['opencode', 'anthropic', 'custom'].includes(input?.provider)) throw new Error('Choose a supported API provider.')
+        await requireProviderStep()
         const connection = await getSharedProviderWorkerClient().providers.connect(input)
-        await services.preferences.updateSharedFromMain({ assistantDefaultModel: connection.model })
+        refreshCatalog(connection.provider)
+        await services.onboarding.providerConnected(connection.provider, connection.model)
         return { connection }
     }))
     ipcMain.handle(ONBOARDING_IPC.detectHarness, () => result(async () => await getSharedProviderWorkerClient().providers.detectHarness()))
     ipcMain.handle(ONBOARDING_IPC.connectHarness, (_event, input: ModelHarnessConnectInput) => result(async () => {
         const connection = await getSharedProviderWorkerClient().providers.connectHarness(input ?? {})
-        await services.preferences.updateSharedFromMain({ assistantDefaultModel: connection.model })
+        refreshCatalog(HARNESS_PROVIDER_ID)
         return { connection }
     }))
-    ipcMain.handle(ONBOARDING_IPC.getAuthStatus, () => result(async () => ({
-        status: await services.onboarding.getAuthStatus()
-    })))
+    ipcMain.handle(ONBOARDING_IPC.detectClaudeCode, (event, ...args: unknown[]) => result(async () => {
+        if (args.length) throw new Error('Claude Code detection does not accept options.')
+        await requireProviderStep()
+        return claudeCode.detect(event)
+    }))
+    ipcMain.handle(ONBOARDING_IPC.connectClaudeCode, (event, ...args: unknown[]) => result(async () => {
+        if (args.length !== 1) throw new Error('Expected one Claude Code connection request.')
+        await requireProviderStep()
+        return claudeCode.connect(event, args[0])
+    }))
+    ipcMain.handle(ONBOARDING_IPC.cancelClaudeCode, (event, ...args: unknown[]) => result(() => {
+        if (args.length) throw new Error('Claude Code cancellation does not accept options.')
+        return claudeCode.cancel(event)
+    }))
+    ipcMain.handle(ONBOARDING_IPC.getAuthStatus, (event) => result(async () => {
+        requireProviderWindow(event, getMainWindow())
+        await requireProviderStep()
+        return { status: await services.onboarding.getAuthStatus() }
+    }))
     ipcMain.handle(ONBOARDING_IPC.getConnectionsStatus, (_event, input?: AccountConnectionStatusInput) => result(async () => {
         const retry = input?.analyticsAction === 'retry'
         if (retry) services.analytics.capture({ event: 'zyra_v1_account_connection', properties: { action: 'retry', method: 'unknown', outcome: 'started' } })
@@ -166,6 +225,7 @@ export function registerSetupIpcHandlers(services: DesktopSetupServices): void {
     ipcMain.handle(ONBOARDING_IPC.getChatGptAccounts, (_event, input?: { refreshUsage?: boolean }) => result(async () => ({ pool: await services.auth.getChatGptAccounts(input?.refreshUsage === true) })))
     ipcMain.handle(ONBOARDING_IPC.updateChatGptAccounts, (_event, input: ChatGptAccountsUpdate) => result(async () => ({ pool: await services.auth.updateChatGptAccounts(input) })))
     ipcMain.handle(ONBOARDING_IPC.connectChatGpt, (_event, input?: AccountConnectionAnalyticsInput) => result(async () => {
+        await requireProviderStep()
         const action = input?.analyticsAction === 'replace' ? 'replace' : 'connect'
         services.analytics.capture({ event: 'zyra_v1_account_connection', properties: { action, method: 'subscription', outcome: 'started' } })
         try {
@@ -180,6 +240,7 @@ export function registerSetupIpcHandlers(services: DesktopSetupServices): void {
     }))
     ipcMain.handle(ONBOARDING_IPC.cancelChatGpt, () => result(async () => ({ cancelled: await services.onboarding.cancelChatGpt() })))
     ipcMain.handle(ONBOARDING_IPC.connectApiKey, (_event, apiKey: string, input?: AccountConnectionAnalyticsInput) => result(async () => {
+        await requireProviderStep()
         const action = input?.analyticsAction === 'replace' ? 'replace' : 'connect'
         services.analytics.capture({ event: 'zyra_v1_account_connection', properties: { action, method: 'api', outcome: 'started' } })
         try {
@@ -210,7 +271,8 @@ export function registerSetupIpcHandlers(services: DesktopSetupServices): void {
             throw error
         }
     }))
-    ipcMain.handle(ONBOARDING_IPC.commitStep, (_event, input: CommitOnboardingStepInput) => result(async () => {
+    ipcMain.handle(ONBOARDING_IPC.commitStep, (event, input: CommitOnboardingStepInput) => result(async () => {
+        if (input?.step === 'connect-openai' && input.skipProvider === true) requireProviderWindow(event, getMainWindow())
         const snapshot = await services.onboarding.commitStep(input)
         services.analytics.capture({
             event: 'zyra_v1_onboarding',

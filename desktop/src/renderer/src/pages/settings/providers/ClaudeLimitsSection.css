@@ -1,0 +1,116 @@
+.claude-limits header {
+    gap: 3px 16px;
+    flex-wrap: wrap;
+    margin-bottom: 10px;
+}
+.claude-limits header > span,
+.claude-limits small,
+.claude-limits p {
+    color: var(--sub);
+    font-size: 12px;
+}
+.claude-limits .icon {
+    color: var(--sub);
+}
+.claude-limits .icon:disabled {
+    cursor: wait;
+}
+.claude-limits p {
+    padding: 6px 0 12px;
+}
+.claude-limits .caution {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--warn);
+}
+.claude-limits li {
+    display: grid;
+    align-items: center;
+    grid-template-columns: 1fr 1.2fr 1fr;
+    gap: 6px 24px;
+    border-top: 1px solid var(--soft);
+    padding: 12px 0;
+    font-size: 13px;
+    overflow-wrap: anywhere;
+}
+.claude-limits h3 {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-weight: 520;
+}
+.claude-limits h3 button[data-tone=warning] {
+    color: var(--warn);
+    width: 24px;
+    height: 24px;
+    margin-block: -2px;
+}
+.claude-limits small {
+    display: block;
+    margin-top: 2px;
+}
+.claude-limits .report {
+    text-align: right;
+}
+.claude-limits .allowed_warning {
+    color: var(--warn);
+}
+.claude-limits .rejected {
+    color: var(--status-danger);
+}
+.claude-limits .amount {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 12px;
+    color: var(--sub);
+    font-size: 12px;
+}
+.claude-limits .flipBalance {
+    color: var(--text);
+    font-size: 14px;
+    font-weight: 540;
+    min-height: 26px;
+    min-width: 6em;
+    text-align: right;
+}
+.claude-limits .track {
+    flex: 1;
+    height: 5px;
+    background: var(--line);
+    border-radius: 3px;
+}
+.claude-limits .track > span {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--accent);
+}
+.claude-limits [data-claude-window='five_hour'] .track > span {
+    background: var(--b);
+}
+@container insights (max-width: 630px) {
+    .claude-limits li {
+        grid-template-columns: minmax(0, 1fr) auto;
+        column-gap: 12px;
+    }
+    .claude-limits .amount {
+        flex-direction: column-reverse;
+        align-items: stretch;
+        gap: 3px;
+    }
+    .claude-limits .track {
+        flex: none;
+    }
+    .claude-limits .report {
+        grid-column: 1 / -1;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 0 10px;
+        text-align: left;
+        font-size: 12px;
+    }
+}

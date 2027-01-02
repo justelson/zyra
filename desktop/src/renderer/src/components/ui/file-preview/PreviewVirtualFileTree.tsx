@@ -410,6 +410,7 @@ export function PreviewVirtualFileTree({
                                     else rowElementsRef.current.delete(row.key)
                                 }}
                                 role="treeitem"
+                                data-zyra-part="workspace.fileRow"
                                 tabIndex={active ? 0 : -1}
                                 aria-level={row.depth + 1}
                                 aria-posinset={row.positionInSet}
@@ -476,7 +477,10 @@ export function PreviewVirtualFileTree({
                                 <button
                                     type="button"
                                     tabIndex={-1}
-                                    className="ml-1 inline-flex size-6 shrink-0 items-center justify-center rounded-md text-sparkle-text-secondary opacity-0 hover:bg-[var(--surface-active)] hover:text-sparkle-text group-hover/tree-row:opacity-100 group-focus-within/tree-row:opacity-100"
+                                    className="ml-1 inline-flex size-6 shrink-0 items-center justify-center rounded-md text-sparkle-text-secondary opacity-0 hover:bg-[var(--surface-active)] hover:text-sparkle-text group-hover/tree-row:opacity-100 group-focus-within/tree-row:opacity-100 aria-expanded:opacity-100"
+                                    data-hover-actions="workspace.fileRow"
+                                    aria-haspopup="menu"
+                                    aria-expanded={menuState?.node.path === row.node.path}
                                     title={`Actions for ${row.node.name}`}
                                     aria-label={`Actions for ${row.node.name}`}
                                     onClick={(event) => {

@@ -24,6 +24,10 @@ const THUMBNAIL_CACHE_MAX_ENTRIES = 384
 const THUMBNAIL_CACHE_MAX_BYTES = 48 * 1024 * 1024
 const THUMBNAIL_MAX_EDGE = 512
 const THUMBNAIL_CONCURRENCY = 4
+// Renderer limits are per grid. Bound the shared queue too, including callers
+// whose detached images timed out while the OS was busy with a slow drive.
+const THUMBNAIL_MAX_PENDING = 32
+const THUMBNAIL_SYNC_FALLBACK_BYTES = 2 * 1024 * 1024
 
 type ThumbnailCacheEntry = { data: Buffer; bytes: number }
 const thumbnailCache = new Map<string, ThumbnailCacheEntry>()
@@ -142,11 +146,14 @@ function retainThumbnail(key: string, data: Buffer): void {
     }
 }
 
-async function createThumbnail(filePath: string, width: number, height: number): Promise<Buffer | null> {
+async function createThumbnail(filePath: string, width: number, height: number, size: number): Promise<Buffer | null> {
     await acquireThumbnailSlot()
     try {
-        let image = await nativeImage.createThumbnailFromPath(filePath, { width, height }).catch(() => nativeImage.createEmpty())
+        let image = typeof nativeImage.createThumbnailFromPath === 'function'
+            ? await nativeImage.createThumbnailFromPath(filePath, { width, height }).catch(() => nativeImage.createEmpty())
+            : nativeImage.createEmpty()
         if (image.isEmpty()) {
+            if (size > THUMBNAIL_SYNC_FALLBACK_BYTES) return null
             const source = nativeImage.createFromPath(filePath)
             if (source.isEmpty()) return null
             const sourceSize = source.getSize()
@@ -173,7 +180,8 @@ function getThumbnail(filePath: string, width: number, height: number, size: num
     }
     const pending = thumbnailRequests.get(key)
     if (pending) return pending
-    const request = createThumbnail(filePath, width, height).then((data) => {
+    if (thumbnailRequests.size >= THUMBNAIL_MAX_PENDING) return Promise.resolve(null)
+    const request = createThumbnail(filePath, width, height, size).then((data) => {
         if (data) retainThumbnail(key, data)
         return data
     }).finally(() => thumbnailRequests.delete(key))
@@ -213,6 +221,9 @@ export async function serveLocalFileRequest(filePath: string, request: Request, 
             body.set(thumbnail)
             return request.method === 'HEAD' ? emptyResponse(200, headers) : new Response(body.buffer, { status: 200, headers })
         }
+        // A failed thumbnail must never silently stream the full-resolution
+        // original to every grid card. Opening the file still uses its own URL.
+        return emptyResponse(422, { 'Cache-Control': 'no-store' })
     }
 
     const rangeHeader = request.method === 'GET' ? request.headers.get('range') : null

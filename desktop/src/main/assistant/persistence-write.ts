@@ -1,4 +1,5 @@
 import { encodeApprovalScope } from './approval-persistence'
+import { getAssistantCanonicalThreadId } from './thread-identity'
 import { readAssistantMessageReplayDuplicateIds } from './persistence-message-replay'
 import {
     repairTimelineReferences, storedTimelineId, timelineInsertKeySql, timelineInsertKeyValues, timelineKeys, transferTimelineRows
@@ -73,6 +74,7 @@ export function persistAssistantEvent(db: SqlDatabase, event: AssistantDomainEve
                     if (!syncAssistantSessionPersistence(db, session)) break
                     for (const createdThread of session.threads) {
                         upsertAssistantThreadSummary(db, session.id, createdThread)
+                        persistChatMemory(db, createdThread)
                     }
                 }
                 break
@@ -123,12 +125,17 @@ export function persistAssistantEvent(db: SqlDatabase, event: AssistantDomainEve
                 db.run('DELETE FROM assistant_meta WHERE key = ?', [`canonicalSettlement:${duplicateSessionId}`])
                 syncAssistantSessionPersistence(db, session)
                 upsertAssistantThreadSummary(db, session.id, thread.thread)
+                persistChatMemory(db, thread.thread)
                 if (thread.thread.latestTurn) upsertAssistantTurn(db, thread.thread.id, thread.thread.model, thread.thread.latestTurn)
                 for (const approval of thread.thread.pendingApprovals) upsertAssistantPendingApproval(db, thread.thread.id, approval)
                 for (const input of thread.thread.pendingUserInputs) upsertAssistantPendingUserInput(db, thread.thread.id, input)
                 break
             }
             case 'session.deleted':
+                db.run(`DELETE FROM assistant_meta WHERE key IN (
+                    SELECT 'chatMemory:' || COALESCE(NULLIF(provider_thread_id, ''), id) FROM assistant_threads WHERE session_id = ?
+                    UNION ALL SELECT 'memorySources:' || t.id FROM assistant_turns t JOIN assistant_threads h ON h.id = t.thread_id WHERE h.session_id = ?
+                )`, [event.payload['sessionId'] as SqlValue, event.payload['sessionId'] as SqlValue])
                 db.run('DELETE FROM assistant_sessions WHERE id = ?', [event.payload['sessionId'] as SqlValue])
                 db.run('DELETE FROM assistant_meta WHERE key = ?', [`canonicalSettlement:${event.payload['sessionId']}`])
                 db.run('DELETE FROM assistant_meta WHERE key = ?', [`manualTitle:${event.payload['sessionId']}`])
@@ -139,6 +146,7 @@ export function persistAssistantEvent(db: SqlDatabase, event: AssistantDomainEve
                 if (session && thread) {
                     if (!syncAssistantSessionPersistence(db, session)) break
                     upsertAssistantThreadSummary(db, thread.sessionId, thread.thread)
+                    persistChatMemory(db, thread.thread)
                 }
                 break
             case 'thread.updated': {
@@ -146,6 +154,7 @@ export function persistAssistantEvent(db: SqlDatabase, event: AssistantDomainEve
                 if (thread) {
                     upsertAssistantThreadSummary(db, thread.sessionId, thread.thread)
                     const patch = (event.payload['patch'] as Record<string, unknown> | undefined) || {}
+                    if ('memoryUse' in patch || 'memoryContribute' in patch || 'providerThreadId' in patch) persistChatMemory(db, thread.thread)
                     const readRemovedIds = (key: string) => Array.isArray(event.payload[key])
                         ? event.payload[key].map((entry) => String(entry || '')).filter(Boolean)
                         : []
@@ -302,6 +311,7 @@ export function replaceAssistantSnapshot(db: SqlDatabase, snapshot: AssistantSna
         db.run("DELETE FROM assistant_meta WHERE key LIKE 'manualTitle:%'")
         db.run("DELETE FROM assistant_meta WHERE key LIKE 'forkOrigin:%'")
         db.run("DELETE FROM assistant_meta WHERE key LIKE 'workContext:%'")
+        db.run("DELETE FROM assistant_meta WHERE key GLOB 'chatMemory:*' OR key GLOB 'memorySources:*'")
         db.run('DELETE FROM assistant_playground_labs')
 
         persistAssistantSnapshotMeta(db, snapshot)
@@ -311,6 +321,7 @@ export function replaceAssistantSnapshot(db: SqlDatabase, snapshot: AssistantSna
             if (!syncAssistantSessionPersistence(db, session)) continue
             for (const thread of session.threads) {
                 upsertAssistantThreadSummary(db, session.id, thread)
+                persistChatMemory(db, thread)
                 replaceAssistantMessages(db, thread)
                 if (thread.latestTurn) upsertAssistantTurn(db, thread.id, thread.model, thread.latestTurn)
                 replaceAssistantActivities(db, thread)
@@ -421,6 +432,15 @@ function upsertAssistantPlaygroundLab(db: SqlDatabase, lab: AssistantPlaygroundL
         lab.createdAt,
         lab.updatedAt
     ])
+}
+
+function persistChatMemory(db: SqlDatabase, thread: AssistantThread): void {
+    const { memoryUse, memoryContribute } = thread
+    if (memoryUse === undefined && memoryContribute === undefined) return
+    const id = getAssistantCanonicalThreadId(thread)
+    upsertAssistantMeta(db, `chatMemory:${id}`, jsonStringify({ memoryUse, memoryContribute }))
+    // Drafts own a local key until the first successful canonical attachment.
+    if (id !== thread.id) db.run('DELETE FROM assistant_meta WHERE key = ?', [`chatMemory:${thread.id}`])
 }
 
 function upsertAssistantThreadSummary(db: SqlDatabase, sessionId: string, thread: AssistantThread): void {
@@ -580,6 +600,8 @@ function replaceAssistantPendingUserInputs(db: SqlDatabase, thread: AssistantThr
 }
 
 function upsertAssistantTurn(db: SqlDatabase, threadId: string, model: string, turn: AssistantLatestTurn): void {
+    // assistant_turns.id is the durable primary key, including after local alias repair.
+    if (turn.memorySources?.length) upsertAssistantMeta(db, `memorySources:${turn.id}`, jsonStringify(turn.memorySources))
     // A later settled turn on this single-owner thread proves that an older
     // running projection cannot still be live. Never settle by age alone.
     if (turn.completedAt && turn.state !== 'running') {
@@ -635,6 +657,7 @@ function resolvePersistedAssistantMessageReference(db: SqlDatabase, threadId: st
 function deleteAssistantTurns(db: SqlDatabase, turnIds: string[]): void {
     if (turnIds.length === 0) return
     const placeholders = turnIds.map(() => '?').join(', ')
+    db.run(`DELETE FROM assistant_meta WHERE key IN (${placeholders})`, turnIds.map(id => `memorySources:${id}`))
     db.run(`DELETE FROM assistant_turns WHERE id IN (${placeholders})`, turnIds)
 }
 

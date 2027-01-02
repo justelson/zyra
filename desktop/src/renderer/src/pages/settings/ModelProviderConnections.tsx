@@ -1,171 +1,231 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { MessageSquarePlus, Plus, RefreshCw, Repeat2, Unplug } from 'lucide-react'
-import type { ModelProviderConnection } from '@shared/onboarding/contracts'
-import { HARNESS_PROVIDER_ID, type ChatGptSignInMethod } from '@shared/onboarding/contracts'
-import { HarnessConnectPanel } from './providers/HarnessConnectPanel'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useLocation } from 'react-router-dom'
+import { RefreshCw, KeyRound, Unplug } from 'lucide-react'
+import { isLocalAgentId, type LocalAgentId, CLAUDE_CODE_PROVIDER_ID, HARNESS_PROVIDER_ID, type ChatGptAccountProfile, type ChatGptSignInMethod, type ModelProviderConnection, type OpenAIConnectionMethodStatus } from '@shared/onboarding/contracts'
 import { ModelProviderForm } from '@/components/ui/ModelProviderForm'
 import { ConfirmModal } from '@/components/ui/ConfirmModal'
-import { isElectronRendererRuntime } from '@/lib/browser-file-url'
-import { useSettings } from '@/lib/settings'
-import { invalidateSettingsModels, loadSettingsModels } from './settings-model-catalog-cache'
-import { SettingsActionsMenu } from './SettingsActionsMenu'
-import { SettingsProviderIcon } from './SettingsProviderIcon'
-import { createSettingsRowTargetId } from './settings-search'
+import { SettingsButton, SettingsNotice, SettingsSection } from './settings-layout'
+import { ClaudeSubscriptionRow } from './providers/ClaudeSubscriptionRow'
+import { HarnessConnectPanel } from './providers/HarnessConnectPanel'
 import { ProviderAddPicker } from './providers/ProviderAddPicker'
+import { ProviderMethodSwitch } from './providers/ProviderMethodSwitch'
+import { families, familyFor, ProviderLogos, type ProviderFamily } from './providers/ProviderLogos'
+import { LocalAgentSetup, agentSetup } from './providers/LocalAgentSetup'
+import { providerFeatures } from '@shared/assistant/provider-features'
+import { createSettingsRowTargetId } from './settings-search'
 import { ProviderConnectionRow } from './providers/ProviderConnectionRow'
+import { accountLabel, accountPlan, accountStates } from './providers/chatgpt-account-presentation'
 import { availableProviderAddChoices, type ProviderAddKind } from './providers/provider-add-options'
-import { SettingsButton, SettingsDialog, SettingsNotice, SettingsSection } from './settings-layout'
+import { useModelProviderConnections } from './providers/useModelProviderConnections'
 
-export function ModelProviderConnections({ children, notices, onRefresh, refreshDisabled = false, chatGptConfigured = false, openAiConfigured = false, onAddChatGpt, onAddOpenAiKey }: {
-    children?: ReactNode
-    notices?: ReactNode
-    onRefresh?: () => Promise<void>
-    refreshDisabled?: boolean
-    chatGptConfigured?: boolean
-    openAiConfigured?: boolean
-    onAddChatGpt?: (signInMethod?: ChatGptSignInMethod) => Promise<void>
-    onAddOpenAiKey?: (onBackToProviders: () => void) => void
-}) {
-    const { settings, updateSettings } = useSettings()
-    const desktopHost = isElectronRendererRuntime()
-    const [connections, setConnections] = useState<ModelProviderConnection[]>([])
-    const [loading, setLoading] = useState(desktopHost)
-    const [error, setError] = useState('')
+type SetupKind = Exclude<ProviderAddKind, 'openai' | 'openai-codex'> | 'chatgpt' | LocalAgentId
+type SetupProps = {
+    addProvider: SetupKind
+    onAddChatGpt: (method: ChatGptSignInMethod) => Promise<void>
+    onConnected: (connection: ModelProviderConnection) => Promise<void>
+    onBusyChange: (busy: boolean) => void
+    onCancel?: () => void
+    disabled: boolean
+}
+
+function ProviderSetup({ addProvider, onAddChatGpt, onConnected, onBusyChange, disabled, onCancel }: SetupProps) {
+    if (addProvider === 'chatgpt') return <div className="provider-actions provider-auth-methods">
+        <SettingsButton variant="accent" disabled={disabled} onClick={() => void onAddChatGpt('browser')}>Continue with browser</SettingsButton>
+        <SettingsButton variant="ghost" disabled={disabled} onClick={() => void onAddChatGpt('device-code')}>Use device code instead</SettingsButton>
+    </div>
+    if (isLocalAgentId(addProvider)) return <LocalAgentSetup provider={addProvider} onConnected={onConnected} onBusyChange={onBusyChange} onCancel={onCancel} disabled={disabled} />
+    if (addProvider === 'opencode-harness') return <HarnessConnectPanel onConnected={onConnected} onBusyChange={onBusyChange} onCancel={onCancel} disabled={disabled} />
+    return <ModelProviderForm provider={addProvider} onConnected={onConnected} onBusyChange={onBusyChange} disabled={disabled} onCancel={onCancel} />
+}
+
+type Props = {
+    children: ReactNode
+    notices: ReactNode
+    onRefresh: () => Promise<void>
+    refreshDisabled: boolean
+    accounts: ChatGptAccountProfile[]
+    chatGptRows: ReactNode
+    legacyChatGpt: boolean
+    openAiKey: OpenAIConnectionMethodStatus | null
+    onAddChatGpt: (method: ChatGptSignInMethod) => Promise<boolean>
+    openAiSetup: (disabled: boolean) => ReactNode
+    clearOpenAiDraft: () => void
+}
+
+export function ModelProviderConnections({ children, notices, onRefresh, refreshDisabled, accounts, chatGptRows,
+    legacyChatGpt, openAiKey, onAddChatGpt, openAiSetup, clearOpenAiDraft }: Props) {
+    const providers = useModelProviderConnections()
+    const { desktopHost, busy, loading, connections } = providers
+    const location = useLocation()
+    const [family, setFamily] = useState<ProviderFamily>()
+    const [expanded, setExpanded] = useState('')
+    const [replacing, setReplacing] = useState('')
     const [removing, setRemoving] = useState<ModelProviderConnection | null>(null)
-    const [busy, setBusy] = useState(false)
-    const [adding, setAdding] = useState(false)
-    const [addProvider, setAddProvider] = useState<'chatgpt' | 'opencode' | 'anthropic' | 'custom' | 'opencode-harness' | null>(null)
     const [connecting, setConnecting] = useState(false)
-    const [providerFormReady, setProviderFormReady] = useState(false)
-    const requestId = useRef(0)
-    const mounted = useRef(false)
-    const currentDefault = useRef(settings.assistantDefaultModel)
-    currentDefault.current = settings.assistantDefaultModel
-    const load = useCallback(async () => {
-        if (!desktopHost) return
-        const id = ++requestId.current
-        setLoading(true)
-        try {
-            const result = await window.devscope.onboarding.listModelProviders()
-            if (!mounted.current || id !== requestId.current) return
-            if (!result.success) throw new Error(result.error)
-            setConnections(result.connections)
-        } finally {
-            if (mounted.current && id === requestId.current) setLoading(false)
-        }
-    }, [desktopHost])
+    const [refreshRevision, setRefreshRevision] = useState(0)
+    const root = useRef<HTMLDivElement>(null)
+    const locked = connecting || busy || loading
+    const primary = accounts.find(account => account.primary) ?? accounts[0]
+    const openAiConfigured = !!openAiKey?.configured
+    const hasConnections = !!primary || legacyChatGpt || openAiConfigured || !!connections.length
+    const claude = connections.find(item => item.provider === CLAUDE_CODE_PROVIDER_ID)
+    const hasChatGpt = !!primary || legacyChatGpt
+    // The subscription can have multiple accounts. Keep its management and
+    // sign-in disclosures independent even though they share a provider ID.
+    const accountsOpen = expanded === 'chatgpt-accounts'
+    const addingAccount = family?.id === 'openai' && expanded === 'openai-codex'
+    const choices = availableProviderAddChoices(connections.map(item => item.provider), hasChatGpt, openAiConfigured)
+    const available = [
+        ...choices.map(choice => choice.id), ...(!claude ? [CLAUDE_CODE_PROVIDER_ID] : []),
+        ...Object.keys(agentSetup).filter(id => !connections.some(item => item.provider === id))
+    ]
+    const requested = useRef('')
+    const methods = family?.routes.filter(route => available.includes(route)) ?? []
+    const selected = methods.find(route => route === expanded)
+    const active = selected ? family?.id : undefined
+    function selectMethod(id: string) {
+        if (expanded === 'openai') clearOpenAiDraft()
+        setReplacing('')
+        setExpanded(id)
+    }
+    function choose(next: ProviderFamily) {
+        const close = active === next.id
+        setFamily(close ? undefined : next)
+        selectMethod(close ? '' : next.routes.find(route => available.includes(route)) ?? '')
+    }
     useEffect(() => {
-        mounted.current = true
-        void load().catch(cause => { if (mounted.current) setError(cause instanceof Error ? cause.message : 'Could not load providers.') })
-        return () => { mounted.current = false; requestId.current += 1 }
-    }, [load])
+        if (!providers.loaded || locked || refreshDisabled || requested.current === location.key) return
+        requested.current = location.key
+        const params = new URLSearchParams(location.search)
+        const target = params.get('setting')
+        const route = families.flatMap(item => [...item.routes]).find(id => {
+            const title = id === 'openai' ? 'OpenAI API key' : id === 'openai-codex' ? 'ChatGPT subscription' : providerFeatures(id).label
+            return target === createSettingsRowTargetId(id.startsWith('openai') ? 'OpenAI connections' : 'Connections', title)
+        })
+        const next = route ? familyFor(route) : families.find(item => item.id === params.get('connect'))
+        if (!next) return
+        const routes = next.routes.filter(id => available.includes(id))
+        const manageAccounts = route === 'openai-codex' && hasChatGpt
+        setFamily(!manageAccounts && routes.length && (!route || available.includes(route)) ? next : undefined)
+        selectMethod(manageAccounts ? 'chatgpt-accounts' : route ?? routes[0] ?? next.routes[0])
+    }, [location, providers.loaded, locked, refreshDisabled, available, expanded, hasChatGpt, clearOpenAiDraft])
+
+    function toggle(id: string) {
+        if (locked) return
+        if (active && expanded === id) root.current?.querySelector<HTMLButtonElement>(`[data-family="${active}"]`)?.focus({ preventScroll: true })
+        setFamily(undefined)
+        selectMethod(expanded === id ? '' : id)
+    }
+    function reveal(id: string) {
+        setReplacing('')
+        setExpanded(id)
+        requestAnimationFrame(() => {
+            const button = root.current?.querySelector<HTMLButtonElement>(`[data-provider="${CSS.escape(id)}"] .provider-toggle`)
+            button?.focus({ preventScroll: true })
+            button?.scrollIntoView({ block: 'nearest' })
+        })
+    }
     async function refresh() {
-        invalidateSettingsModels()
-        await Promise.all([load(), loadSettingsModels(true)])
+        setRefreshRevision(value => value + 1)
+        await Promise.all([providers.refresh(), onRefresh()])
     }
-    async function refreshConnections() {
-        setError('')
-        try { await Promise.all([load(), onRefresh?.()]) }
-        catch { if (mounted.current) setError('Could not refresh provider connections.') }
+    async function connected(connection: ModelProviderConnection) {
+        setConnecting(false)
+        setReplacing('')
+        await providers.connected(connection)
+        setFamily(undefined)
+        reveal(connection.provider)
     }
-    async function connected() {
-        try { await refresh(); setError('') }
-        catch { if (mounted.current) setError('Provider connected, but its model list could not be refreshed.') }
-        finally { if (mounted.current) setAdding(false) }
+    async function disconnect(connection: ModelProviderConnection) {
+        if (await providers.disconnect(connection.provider)) {
+            setRemoving(null)
+            const id = connection.provider.startsWith('custom-') ? 'custom' : connection.provider
+            setFamily(familyFor(id))
+            reveal(id)
+        }
     }
-    const addChoices = availableProviderAddChoices(connections.map(connection => connection.provider), chatGptConfigured, openAiConfigured)
-        .filter(choice => choice.id === 'openai-codex' ? Boolean(onAddChatGpt) : choice.id === 'openai' ? Boolean(onAddOpenAiKey) : true)
-    const chooseProvider = (provider: ProviderAddKind) => {
-        if (provider === 'openai-codex') { setAddProvider('chatgpt'); return }
-        if (provider === 'openai') { setAdding(false); onAddOpenAiKey?.(() => setAdding(true)); return }
-        setProviderFormReady(false)
-        setAddProvider(provider)
+    async function addChatGpt(method: ChatGptSignInMethod) {
+        if (!await onAddChatGpt(method)) return
+        setFamily(undefined)
+        setExpanded('chatgpt-accounts')
     }
-    const startChatGptSignIn = (signInMethod: ChatGptSignInMethod) => {
-        setAdding(false)
-        setAddProvider(null)
-        void onAddChatGpt?.(signInMethod)
+    function setup(kind: ProviderAddKind | LocalAgentId, onCancel?: () => void) {
+        if (kind === 'openai') return openAiSetup(locked || refreshDisabled)
+        return <ProviderSetup addProvider={kind === 'openai-codex' ? 'chatgpt' : kind} onAddChatGpt={addChatGpt}
+            onConnected={connected} onBusyChange={setConnecting} disabled={locked || refreshDisabled} onCancel={onCancel} />
     }
-    const addProviderTitle = addProvider === 'chatgpt' ? 'Connect ChatGPT subscription'
-        : addProvider === 'opencode' ? 'Connect OpenCode Zen'
-            : addProvider === 'anthropic' ? 'Connect Claude API'
-                : addProvider === 'opencode-harness' ? 'Connect OpenCode harness'
-                    : addProvider === 'custom' ? 'Connect custom endpoint'
-                        : 'Add provider'
-    const addProviderIcon = addProvider === 'chatgpt' ? 'chatgpt'
-        : addProvider === 'anthropic' ? 'claude'
-            : addProvider === 'custom' ? 'custom-provider'
-                : addProvider
-    const addProviderDescription = addProvider === 'chatgpt'
-        ? 'Sign in to use your ChatGPT subscription with OpenAI models in Zyra.'
-        : addProvider === 'opencode'
-            ? 'Uses a Zen API key. OpenCode restricts its public free tier to its own app. Zyra verifies model access before saving.'
-            : addProvider === 'anthropic'
-                ? 'Uses Anthropic API credits. Claude subscription sign-in is not supported. Zyra verifies model access before saving.'
-                : addProvider === 'custom'
-                    ? 'Choose an API format supported by this endpoint. Zyra verifies model access before saving.'
-                    : undefined
-    const providerFormId = addProvider && ['opencode', 'anthropic', 'custom'].includes(addProvider) ? `connect-provider-${addProvider}` : undefined
-    const replaceProvider = (provider: string) => {
-        setProviderFormReady(false)
-        setAddProvider(provider === 'anthropic' ? 'anthropic' : provider === 'opencode' ? 'opencode' : provider === HARNESS_PROVIDER_ID ? 'opencode-harness' : 'custom')
-        setAdding(true)
-    }
-    async function disconnect() {
-        if (!removing || busy) return
-        const provider = removing.provider
-        setBusy(true); setError('')
-        let disconnected = false
-        try {
-            const result = await window.devscope.onboarding.disconnectModelProvider(provider)
-            if (!result.success) throw new Error(result.error)
-            disconnected = true
-            if (mounted.current) {
-                setConnections(current => current.filter(connection => connection.provider !== provider))
-                setRemoving(null)
-            }
-            await refresh()
-            const previousDefault = currentDefault.current
-            if (previousDefault.startsWith(`${provider}/`)) {
-                const models = await loadSettingsModels()
-                if (currentDefault.current === previousDefault) updateSettings({ assistantDefaultModel: models[0]?.id || '' })
-            }
-            if (mounted.current) setRemoving(null)
-        } catch (cause) {
-            if (mounted.current) setError(disconnected ? 'Provider disconnected, but the model list could not be refreshed.' : cause instanceof Error ? cause.message : 'Could not disconnect provider.')
-        } finally { if (mounted.current) setBusy(false) }
-    }
-    return <>
-        <SettingsSection title="Connections" headerAction={desktopHost ? <SettingsButton variant="ghost" onClick={() => void refreshConnections()} disabled={loading || busy || connecting || refreshDisabled}><RefreshCw size={13} className={loading ? 'animate-spin motion-reduce:animate-none' : ''} />Refresh</SettingsButton> : undefined}>
-            {notices}
-            {error ? <SettingsNotice tone="error">{error}<SettingsButton variant="ghost" onClick={() => { setError(''); void load().catch(() => setError('Could not refresh providers.')) }}>Retry</SettingsButton></SettingsNotice> : null}
-            {loading ? <SettingsNotice>Checking provider connections…</SettingsNotice> : null}
-            {children}
-            {connections.map(connection => <ProviderConnectionRow key={connection.provider} title={connection.label} description={null}
-                icon={<SettingsProviderIcon provider={connection.provider === 'anthropic' ? 'claude' : connection.provider} />}
-                status={connection.verified ? 'Connected' : 'Needs attention'} statusTone={connection.verified ? 'ready' : 'warning'}
-                control={desktopHost ? <SettingsActionsMenu ariaLabel={`Manage ${connection.label}`} label="Manage" disabled={busy || connecting} items={[
-                    { id: 'use', label: 'Use for new chats', icon: <MessageSquarePlus size={13} />, disabled: !connection.verified, checked: settings.assistantDefaultModel === connection.model, onSelect: () => updateSettings({ assistantDefaultModel: connection.model }) },
-                    { id: 'replace', label: 'Replace connection', icon: <Repeat2 size={13} />, onSelect: () => replaceProvider(connection.provider) },
-                    { id: 'remove', label: 'Disconnect', icon: <Unplug size={13} />, danger: true, separatorBefore: true, onSelect: () => setRemoving(connection) }
-                ]} /> : undefined} />)}
-            {desktopHost && addChoices.length > 0 ? <div data-settings-search-target={!chatGptConfigured ? createSettingsRowTargetId('OpenAI connections', 'ChatGPT subscription') : undefined} tabIndex={-1}>
-                <div data-settings-search-target={!openAiConfigured ? createSettingsRowTargetId('OpenAI connections', 'OpenAI API key') : undefined} tabIndex={-1}>
-                <button type="button" data-add-provider-row="true"
-                disabled={loading || busy || connecting}
-                onClick={() => { setAddProvider(null); setAdding(true) }}
-                className="flex h-9 w-full items-center justify-center gap-2 rounded-b-xl px-3 text-[12px] font-medium text-[var(--settings-text-secondary)] transition-colors hover:bg-[var(--settings-row-hover)] hover:text-[var(--settings-text)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-45">
-                <Plus size={13} />Add provider
-                </button></div>
-            </div> : null}
-        </SettingsSection>
-        <SettingsDialog open={adding} title={addProviderTitle} titleIcon={addProviderIcon ? <SettingsProviderIcon provider={addProviderIcon} /> : undefined} description={addProviderDescription} descriptionMode="info" onClose={() => { if (!connecting) setAdding(false) }}
-            footer={<>{addProvider ? <SettingsButton variant="ghost" disabled={connecting} onClick={() => { setProviderFormReady(false); setAddProvider(null) }}>Back</SettingsButton> : <SettingsButton variant="ghost" disabled={connecting} onClick={() => setAdding(false)}>Cancel</SettingsButton>}{providerFormId ? <SettingsButton type="submit" form={providerFormId} variant="accent" className="min-w-44" disabled={connecting || !providerFormReady}>{connecting ? 'Connecting…' : 'Connect provider'}</SettingsButton> : null}</>}>
-            {adding ? addProvider ? addProvider === 'chatgpt' ? <div className="space-y-3">
-                <SettingsButton variant="accent" className="w-full" onClick={() => startChatGptSignIn('browser')}>Continue with browser</SettingsButton>
-                <SettingsButton variant="ghost" className="w-full" onClick={() => startChatGptSignIn('device-code')}>Use device code instead</SettingsButton>
-            </div> : addProvider === 'opencode-harness' ? <HarnessConnectPanel onConnected={connected} onBusyChange={setConnecting} /> : <ModelProviderForm key={addProvider} formId={providerFormId} initialProvider={addProvider} lockProvider onConnected={connected} onBusyChange={setConnecting} onReadyChange={setProviderFormReady} /> : <ProviderAddPicker choices={addChoices} onSelect={chooseProvider} builtInBusy={refreshDisabled} /> : null}
-        </SettingsDialog>
-        <ConfirmModal isOpen={Boolean(removing)} title={`Disconnect ${removing?.label || 'provider'}?`} message={removing?.provider === HARNESS_PROVIDER_ID ? 'Remove this saved harness connection and stop its local server. Your OpenCode login stays untouched. Chats using it will need another connected model.' : 'Remove this saved connection and API key. Chats using it will need another connected model.'} confirmLabel={busy ? 'Disconnecting…' : 'Disconnect'} variant="warning" onCancel={() => { if (!busy) setRemoving(null) }} onConfirm={() => void disconnect()} />
+    const methodSwitch = family && selected && methods.length > 1 ? <ProviderMethodSwitch family={family} options={methods}
+        selected={selected} disabled={locked || refreshDisabled} onSelect={selectMethod} /> : null
+    const claudeRow = <ClaudeSubscriptionRow connection={claude} methodSwitch={claude ? null : methodSwitch}
+        open={expanded === CLAUDE_CODE_PROVIDER_ID} onToggle={() => toggle(CLAUDE_CODE_PROVIDER_ID)}
+        disabled={locked} onBusyChange={setConnecting} refreshRevision={refreshRevision} onRefresh={providers.load}
+        onConnected={connected}
+        onDisconnect={async () => { if (claude) await disconnect(claude) }} />
+    const addRows = providers.loaded && desktopHost && <div data-add-provider-row="true" className="divide-y divide-[var(--settings-row-divider)] overflow-clip">
+        <div className="provider-launcher"><div className="provider-launcher-inner">
+            <span>Connect to your provider</span>
+            <ProviderLogos available={available} active={active} onChoose={choose} disabled={locked || refreshDisabled} />
+        </div></div>
+        {selected === CLAUDE_CODE_PROVIDER_ID && !claude && claudeRow}
+        {isLocalAgentId(active) && <ProviderConnectionRow provider={active} title={providerFeatures(active).label} add
+            summary={agentSetup[active].protocol} open={expanded === active} disabled={locked} onToggle={() => toggle(active)}>
+            {setup(active)}
+        </ProviderConnectionRow>}
+        {selected && <ProviderAddPicker choices={choices} onSelect={toggle} builtInBusy={refreshDisabled}
+            inline={{ open: selected, disabled: locked, anotherAccount: hasChatGpt, methodSwitch, renderSetup: setup }} />}
+    </div>
+    const refreshButton = desktopHost && <SettingsButton variant="ghost" aria-label="Refresh connections" onClick={() => void refresh()} disabled={locked || refreshDisabled}>
+        <RefreshCw size={13} className={loading ? 'motion-safe:animate-spin' : ''} />Refresh
+    </SettingsButton>
+    const feedback = <>
+            {!addingAccount && notices}
+            {providers.error && <SettingsNotice tone="error" className="!text-[var(--status-danger)]"><span role="alert">{providers.error}</span>
+                <SettingsButton variant="ghost" onClick={() => void refresh()} disabled={locked}>Retry</SettingsButton></SettingsNotice>}
+            {!providers.loaded && loading && <SettingsNotice>Checking provider connections…</SettingsNotice>}
     </>
+    return <div ref={root} className="flex min-w-0 flex-col gap-6">
+        {hasConnections && <SettingsSection title="Connections" displayTitle="Connected" headerAction={refreshButton}>
+            {feedback}
+            {primary && <ProviderConnectionRow provider="openai-codex" title="ChatGPT subscription"
+                description={accountsOpen ? undefined : `${accountLabel(primary)} · ${primary.enabled && primary.state === 'ready' ? accountPlan(primary) : accountStates[primary.enabled ? primary.state : 'paused']}`}
+                summary={accounts.some(account => account.state === 'needs-sign-in') ? 'Sign in again' : `${accounts.length} ${accounts.length === 1 ? 'account' : 'accounts'}`}
+                open={accountsOpen} disabled={locked || refreshDisabled} onToggle={() => toggle('chatgpt-accounts')}>
+                <div className="provider-accounts">{chatGptRows}</div>
+            </ProviderConnectionRow>}
+            {children}
+            {openAiConfigured && <ProviderConnectionRow provider="openai" title="OpenAI API" open={expanded === 'openai'}
+                summary={openAiKey.verified ? 'API key' : 'Needs attention'} description={!openAiKey.verified && openAiKey.detail}
+                disabled={locked || refreshDisabled} onToggle={() => toggle('openai')}>
+                {desktopHost ? setup('openai') : 'Manage this key in Zyra Desktop.'}
+            </ProviderConnectionRow>}
+            {claude && claudeRow}
+            {connections.filter(item => item.provider !== CLAUDE_CODE_PROVIDER_ID).map(connection => {
+                const { provider, verified, label } = connection
+                const local = provider === HARNESS_PROVIDER_ID || isLocalAgentId(provider)
+                const kind = local || provider === 'anthropic' || provider === 'opencode' ? provider : 'custom'
+                const method = isLocalAgentId(provider) ? agentSetup[provider].protocol : local ? 'Installed app' : 'API key'
+                return <ProviderConnectionRow key={provider} provider={provider} title={provider === 'anthropic' ? 'Claude API' : label} description={null}
+                    open={expanded === provider} disabled={locked} onToggle={() => toggle(provider)} summary={verified ? method : 'Needs attention'}>
+                    {replacing === provider ? setup(kind, () => setReplacing('')) : <>
+                        {isLocalAgentId(provider) && <p>{!verified ? 'CLI unavailable. Check the installation and reconnect.' : connection.accountVerified ? 'Account verified at connection.' : 'Models discovered. Check your login and billing in the CLI.'}</p>}
+                        <div className="provider-actions">
+                            <SettingsButton disabled={locked} onClick={() => setReplacing(provider)}>{local ? <><RefreshCw size={13} />Reconnect</> : <><KeyRound size={13} />{kind === 'custom' ? 'Replace connection' : 'Replace key'}</>}</SettingsButton>
+                            <SettingsButton className="provider-remove" disabled={locked} onClick={() => setRemoving(connection)}><Unplug size={13} />Disconnect</SettingsButton>
+                        </div>
+                    </>}
+                </ProviderConnectionRow>
+            })}
+        </SettingsSection>}
+        {(!hasConnections || (desktopHost && providers.loaded)) && <SettingsSection title={hasConnections ? 'Add a connection' : 'Connections'}
+            displayTitle={hasConnections ? 'Add a connection' : 'Connections'} headerAction={!hasConnections && refreshButton}>
+            {!hasConnections && feedback}
+            {!hasConnections && children}
+            {addingAccount && notices}
+            {addRows}
+        </SettingsSection>}
+        <ConfirmModal isOpen={Boolean(removing)} title={`Disconnect ${removing?.label || 'provider'}?`}
+            message={isLocalAgentId(removing?.provider) ? 'Remove the connection from Zyra? Your CLI login and existing chats will be kept.' : removing?.provider === HARNESS_PROVIDER_ID ? 'Remove this saved harness connection and stop its local server. Your OpenCode login stays untouched. Chats using it will need another connected model.' : 'Remove this saved connection and API key. Chats using it will need another connected model.'}
+            confirmLabel={busy ? 'Disconnecting…' : 'Disconnect'} variant="warning" onCancel={() => { if (!busy) setRemoving(null) }}
+            onConfirm={() => { if (removing) void disconnect(removing) }} />
+    </div>
 }

@@ -119,6 +119,7 @@ export interface AssistantPlaygroundState {
 
 export interface AssistantLatestTurn {
     id: string
+    memorySources?: import('../chat-memory').MemorySource[]
     /** Last observed work awaiting fresh canonical presence after Desktop restart, not a terminal outcome. */
     runtimeRecoveryPending?: boolean
     state: 'running' | 'completed' | 'interrupted' | 'error'
@@ -134,6 +135,7 @@ export interface AssistantLatestTurn {
 export type AssistantThreadSource = 'root' | 'subagent' | 'other'
 
 export interface AssistantSessionTurnUsageEntry {
+    memorySources?: import('../chat-memory').MemorySource[]
     canonicalThreadId?: string | null
     id: string
     sessionId: string
@@ -174,6 +176,9 @@ export interface AssistantThreadShell {
     lastSeenCompletedTurnId: string | null
     runtimeMode: AssistantRuntimeMode
     interactionMode: AssistantInteractionMode
+    /** Desktop choices, independent of the device's master memory switch. */
+    memoryUse?: boolean
+    memoryContribute?: boolean
     /** Per-chat execution values. Null/undefined means a legacy canonical chat owns the value. */
     webSearch?: boolean | null
     webFetch?: boolean | null

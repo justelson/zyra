@@ -52,8 +52,15 @@ const runtimeDependencyResource = (buildConfig.extraResources || []).find(
 )
 assert(runtimeDependencyResource, 'electron-builder must copy staged dependencies through a non-node_modules matcher root')
 assert.equal(runtimeDependencyResource.from, '.release/zyra-runtime/node_modules')
-assert.deepEqual(runtimeDependencyResource.filter, ['**/*', '!**/*.d.{ts,mts,cts}'],
-    'runtime files are packaged except for TypeScript declarations')
+for (const [resource, prefix] of [[runtimeResource, 'node_modules/'], [runtimeDependencyResource, '']] as const) {
+    const included = (file: string) => resource.filter.every((pattern: string) => minimatch(`${prefix}@anthropic-ai/${file}`, pattern))
+    assert(included('claude-agent-sdk/sdk.mjs'), 'package the SDK that communicates with the installed CLI')
+    assert(included('sdk/index.js'), 'retain the separate API client')
+    assert(!included('sdk/index.d.ts'), 'exclude type declarations')
+    for (const file of ['win32-x64/claude.exe', 'darwin-arm64/claude', 'darwin-x64/claude', 'linux-x64/claude', 'linux-x64-musl/claude']) {
+        assert(!included(`claude-agent-sdk-${file}`), `do not redistribute the optional platform CLI: ${file}`)
+    }
+}
 
 const macUniversalRuntimePattern = buildConfig.mac.x64ArchFiles
 assert.equal(typeof macUniversalRuntimePattern, 'string')

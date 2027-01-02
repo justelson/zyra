@@ -19,6 +19,6 @@ export function AssistantContextAttachment({ file, removing, onOpen, onRemove }:
             </span>
             {hasPreview && <pre className="line-clamp-3 max-h-14 overflow-hidden border-t border-[var(--surface-divider)] px-2 py-1.5 font-mono text-[10px] leading-4 text-sparkle-text-muted">{text}</pre>}
         </button>
-        <button type="button" aria-label={`Remove ${file.name}`} title={`Remove ${file.name}`} disabled={removing} onClick={event => { event.stopPropagation(); onRemove() }} className="absolute right-1 top-1.5 flex size-6 items-center justify-center rounded text-sparkle-text-muted opacity-0 transition-opacity hover:bg-white/10 hover:text-sparkle-text focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"><X size={12} /></button>
+        <button data-hover-actions="chat.composer" type="button" aria-label={`Remove ${file.name}`} title={`Remove ${file.name}`} disabled={removing} onClick={event => { event.stopPropagation(); onRemove() }} className="absolute right-1 top-1.5 flex size-6 items-center justify-center rounded text-sparkle-text-muted opacity-0 transition-opacity hover:bg-white/10 hover:text-sparkle-text focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"><X size={12} /></button>
     </article>
 }

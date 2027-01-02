@@ -3,6 +3,7 @@ import { logicalTimelineId } from './persistence-timeline-identity'
 import { decodeApprovalScope } from './approval-persistence'
 import { readChatWorkContext } from '../../shared/assistant/work-context'
 import type { Database as SqlDatabase, SqlValue } from 'sql.js/dist/sql-asm.js'
+import { readMemorySources, type ChatMemoryChoices } from '../../shared/assistant/chat-memory'
 import type {
     AssistantActivity,
     AssistantLatestTurn,
@@ -314,7 +315,7 @@ export function readAssistantPendingUserInput(db: SqlDatabase, requestId: string
     return row ? { threadId: String(row[userInputColumns.length]), userInput: pendingUserInputFromRow(row) } : null
 }
 
-export function readAssistantSessionTurnUsage(db: SqlDatabase, sessionId?: string, since?: string): AssistantSessionTurnUsageEntry[] {
+export function readAssistantSessionTurnUsage(db: SqlDatabase, sessionId?: string, since?: string, includeMemorySources = false): AssistantSessionTurnUsageEntry[] {
     const rows = db.exec(`
         SELECT
             assistant_turns.id,
@@ -331,6 +332,7 @@ export function readAssistantSessionTurnUsage(db: SqlDatabase, sessionId?: strin
             assistant_turns.usage_json,
             assistant_turns.updated_at,
             assistant_threads.provider_thread_id
+            ${includeMemorySources && sessionId ? ", (SELECT value FROM assistant_meta WHERE key = 'memorySources:' || assistant_turns.id)" : ''}
         FROM assistant_turns
         INNER JOIN assistant_threads ON assistant_threads.id = assistant_turns.thread_id
         WHERE ${sessionId ? 'assistant_threads.session_id = ?' : 'assistant_turns.requested_at >= ?'}
@@ -351,11 +353,13 @@ export function readAssistantSessionTurnUsage(db: SqlDatabase, sessionId?: strin
         serviceTier: toNullableString(row[10]) as AssistantLatestTurn['serviceTier'],
         usage: parseJson(row[11], null),
         updatedAt: String(row[12] || new Date(0).toISOString()),
-        canonicalThreadId: toNullableString(row[13])
+        canonicalThreadId: toNullableString(row[13]),
+        ...(row[14] ? { memorySources: readMemorySources(parseJson(row[14], null)) } : {})
     }))
 }
 
 interface SnapshotMeta extends AssistantMetaRow {
+    chatMemory: Map<string, ChatMemoryChoices>
     workContexts: Map<string, NonNullable<AssistantSession['workContext']>>
     manualTitles: Map<string, boolean>
     forkOrigins: Map<string, AssistantSession['forkOrigin']>
@@ -368,7 +372,8 @@ function readAssistantMeta(db: SqlDatabase): SnapshotMeta {
     const manualTitles: SnapshotMeta['manualTitles'] = new Map()
     const forkOrigins: SnapshotMeta['forkOrigins'] = new Map()
     const canonicalSettlement: SnapshotMeta['canonicalSettlement'] = new Map()
-    for (const row of db.exec('SELECT key, value FROM assistant_meta')[0]?.values || []) {
+    const chatMemory: SnapshotMeta['chatMemory'] = new Map()
+    for (const row of db.exec("SELECT key, value FROM assistant_meta WHERE key NOT GLOB 'memorySources:*'")[0]?.values || []) {
         const key = typeof row[0] === 'string' ? row[0] : ''
         // The old SQL LIKE filters folded ASCII prefix case only. IDs can contain colons.
         const prefix = /^[A-Za-z]+:/.exec(key)?.[0]
@@ -378,6 +383,13 @@ function readAssistantMeta(db: SqlDatabase): SnapshotMeta {
         }
         const sessionId = key.slice(prefix.length)
         switch (prefix.toLowerCase()) {
+            case 'chatmemory:': {
+                const value = parseJson<ChatMemoryChoices | null>(row[1], null)
+                if (value) chatMemory.set(sessionId, {
+                    memoryUse: value.memoryUse !== false, memoryContribute: value.memoryContribute !== false
+                })
+                break
+            }
             case 'workcontext:': {
                 const value = readChatWorkContext(parseJson<unknown>(row[1], null))
                 if (value) workContexts.set(sessionId, value)
@@ -406,7 +418,7 @@ function readAssistantMeta(db: SqlDatabase): SnapshotMeta {
         selectedSessionId: values.get('selectedSessionId') || null,
         playgroundRootPath: values.get('playgroundRootPath') || null,
         knownModels: parseJson(values.get('knownModels') || '', []),
-        workContexts, manualTitles, forkOrigins, canonicalSettlement
+        chatMemory, workContexts, manualTitles, forkOrigins, canonicalSettlement
     }
 }
 
@@ -571,6 +583,7 @@ function readAssistantSessionSummaries(db: SqlDatabase, meta: SnapshotMeta): Ass
         const thread: AssistantThread = summarizeThread({
             id: threadId,
             providerThreadId: toNullableString(row[2]),
+            ...meta.chatMemory.get(toNullableString(row[2]) || threadId),
             source: String(row[3] || 'root') as AssistantThread['source'],
             parentThreadId: toNullableString(row[4]),
             providerParentThreadId: toNullableString(row[5]),

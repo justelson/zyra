@@ -1,4 +1,5 @@
 import { canonicalSpeedPatch } from './canonical-live-sync'
+import { readMemorySources } from '../../shared/assistant/chat-memory'
 import { findInactiveRuntimeCompactions, reconcileRuntimeCompaction } from './compaction-reconciliation'
 import { reconcileAssistantUserInputResponseMessageIds } from '../../shared/assistant/user-input-continuation'
 import { remoteAssistantPromptMessageId } from './canonical-message-identity'
@@ -688,6 +689,19 @@ export function handleAssistantRuntimeEvent(event: AssistantRuntimeEvent, deps: 
     let eventThreadRecord = deps.findThreadRecord(event.threadId)
     let eventSession = eventThreadRecord?.session || deps.findSessionByThreadId(event.threadId)
     let eventThreadId = eventThreadRecord?.thread.id || event.threadId
+    if (event.type === 'memory.sources') {
+        const turn = eventThreadRecord?.thread.latestTurn
+        if (!eventSession || !turn || turn.id !== event.turnId || !event.payload.sources.length) return
+        // The initial context and each memory_search report separate batches. Keep
+        // first-seen order, bound the whole turn, and ignore replays of known ranges.
+        const previous = turn.memorySources || []
+        const memorySources = readMemorySources([...previous, ...event.payload.sources])
+        if (memorySources.length === previous.length) return
+        deps.appendEvent('thread.latest-turn.updated', event.createdAt, {
+            threadId: eventThreadId, latestTurn: { ...turn, memorySources }
+        }, eventSession.id, eventThreadId)
+        return
+    }
     if (event.type === 'model.progress') {
         if (!eventSession || !eventThreadRecord || !event.turnId || eventThreadRecord.thread.latestTurn?.id !== event.turnId
             || eventThreadRecord.thread.latestTurn?.state !== 'running') return

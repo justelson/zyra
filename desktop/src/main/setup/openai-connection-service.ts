@@ -23,7 +23,6 @@ type ChatGptStatusResult = {
 
 type ApiVerificationResult = {
     model?: unknown
-    availableModelIds?: unknown
 }
 
 type ZyraSdkAuthModule = {
@@ -47,12 +46,10 @@ export type OpenAIConnectionServiceDependencies = {
     prewarm?: () => Promise<void>
     dispose?: () => Promise<unknown> | unknown
     now?: () => Date
-    getAssistantDefaultModel?: () => Promise<string>
-    setAssistantDefaultModel?: (model: string) => Promise<void>
     onCredentialChanged?: (provider: 'openai-codex' | 'openai') => Promise<void>
 }
 
-const CHATGPT_DEFAULT_MODEL = 'openai-codex/gpt-5.6-sol'
+type OpenAIProvider = OpenAIConnectionMethodStatus['provider']
 
 function moduleUrl(relativePath: string): string {
     return pathToFileURL(join(resolveZyraRoot(), ...relativePath.split('/'))).href
@@ -98,19 +95,6 @@ function verifiedApiModel(verification: ApiVerificationResult): string | null {
     return model.startsWith('openai/') && model.length <= 256 ? model : null
 }
 
-function apiVerificationSupportsModel(verification: ApiVerificationResult, model: string): boolean {
-    if (!model.startsWith('openai/')) return false
-    if (verifiedApiModel(verification) === model) return true
-    const modelId = model.slice('openai/'.length)
-    return Array.isArray(verification.availableModelIds)
-        && verification.availableModelIds.some((candidate) => candidate === modelId)
-}
-
-function disconnectedMethodOwnsDefault(method: OnboardingAuthMethod, model: string): boolean {
-    if (method === 'chatgpt') return !model || model.startsWith('openai-codex/')
-    return model.startsWith('openai/')
-}
-
 function isUsableSubscription(status: ChatGptStatusResult): boolean {
     if (status.status?.configured !== true) return false
     if (status.usage && !status.usageError) return true
@@ -128,7 +112,7 @@ export class OpenAIConnectionService {
     private readonly loadSdk: () => Promise<ZyraSdkAuthModule>
     private readonly loadAccount: () => Promise<ChatGptAccountModule>
     private readonly now: () => Date
-    private lastVerifiedApiModel: string | null = null
+    private statusProvider?: OpenAIProvider
     private chatGptDeviceCode: ChatGptDeviceCode | null = null
     private chatGptLoginController: AbortController | null = null
 
@@ -146,14 +130,15 @@ export class OpenAIConnectionService {
         await this.dependencies.dispose?.()
     }
 
-    getStatus(): Promise<OnboardingAuthStatus> {
-        if (this.operation) return this.operation
-        if (this.disconnectOperation) return this.disconnectOperation.then(() => this.getStatus())
-        if (this.verifiedCache && this.verifiedCache.expiresAt > this.now().getTime()) {
+    getStatus(provider?: OpenAIProvider): Promise<OnboardingAuthStatus> {
+        if (this.operation) return this.operation.then(status => !provider || status.provider === provider ? status : this.getStatus(provider))
+        if (this.disconnectOperation) return this.disconnectOperation.then(() => this.getStatus(provider))
+        if (this.verifiedCache && (!provider || this.verifiedCache.status.provider === provider) && this.verifiedCache.expiresAt > this.now().getTime()) {
             return Promise.resolve({ ...this.verifiedCache.status, checkedAt: this.now().toISOString() })
         }
-        if (this.statusOperation) return this.statusOperation
-        const tracked = this.verifyConnections().then(status => {
+        if (this.statusOperation && this.statusProvider === provider) return this.statusOperation
+        this.statusProvider = provider
+        const tracked = this.verifyConnections(provider).then(status => {
             if (this.statusOperation === tracked && !this.operation) {
                 this.verifiedCache = status.verified ? { status, expiresAt: this.now().getTime() + 60_000 } : null
             }
@@ -191,21 +176,9 @@ export class OpenAIConnectionService {
 
     private async performDisconnect(method: OnboardingAuthMethod): Promise<OpenAIConnectionsStatus> {
         this.verifiedCache = null
-        const currentDefault = await this.dependencies.getAssistantDefaultModel?.() || ''
-        const beforeStatus = await this.readConnectionsStatus()
-        const ownsDefault = disconnectedMethodOwnsDefault(method, currentDefault)
-        const fallback = method === 'chatgpt'
-            ? beforeStatus.apiKey.verified ? this.lastVerifiedApiModel || '' : ''
-            : beforeStatus.chatgpt.verified ? CHATGPT_DEFAULT_MODEL : ''
-
-        if (ownsDefault) await this.dependencies.setAssistantDefaultModel?.(fallback)
+        // Removing access must never pick another billing route or erase a remembered model.
         const sdk = await this.loadSdk()
-        try {
-            await sdk.removeZyraAuth(method === 'chatgpt' ? 'subscription' : 'api')
-        } catch (error) {
-            if (ownsDefault) await this.dependencies.setAssistantDefaultModel?.(currentDefault).catch(() => undefined)
-            throw error
-        }
+        await sdk.removeZyraAuth(method === 'chatgpt' ? 'subscription' : 'api')
         await this.dependencies.onCredentialChanged?.(method === 'chatgpt' ? 'openai-codex' : 'openai')
         return this.readConnectionsStatus()
     }
@@ -252,8 +225,9 @@ export class OpenAIConnectionService {
     }
 
     connectChatGpt(signInMethod: ChatGptSignInMethod = 'browser', accountId?: string): Promise<OnboardingAuthStatus> {
-        if (this.operation) return this.operation
-        if (this.disconnectOperation || this.poolOperation) return Promise.reject(new Error('Wait for the current OpenAI connection action to finish.'))
+        // Only status reads may join a pending action. A different account or billing
+        // method must not receive another connection's successful verification.
+        if (this.operation || this.disconnectOperation || this.poolOperation) return Promise.reject(new Error('Wait for the current OpenAI connection action to finish.'))
         this.statusOperation = null
         this.verifiedCache = null
         const controller = new AbortController()
@@ -315,10 +289,10 @@ export class OpenAIConnectionService {
         }
     }
 
-    connectApiKey(apiKey: string): Promise<OnboardingAuthStatus> {
-        if (this.operation) return this.operation
-        if (this.disconnectOperation) return Promise.reject(new Error('Wait for the current OpenAI connection action to finish.'))
+    connectApiKey(apiKey: string, onVerifiedModel?: (model: string) => Promise<void>): Promise<OnboardingAuthStatus> {
+        if (this.operation || this.disconnectOperation || this.poolOperation) return Promise.reject(new Error('Wait for the current OpenAI connection action to finish.'))
         this.statusOperation = null
+        this.verifiedCache = null
         return this.track((async () => {
             const key = typeof apiKey === 'string' ? apiKey.trim() : ''
             if (!key || /\s/.test(key) || key.length > 4_096) throw new Error('Enter a valid OpenAI API key.')
@@ -327,14 +301,7 @@ export class OpenAIConnectionService {
             await this.dependencies.onCredentialChanged?.('openai')
             const model = verifiedApiModel(verification)
             if (!model) throw new Error('The API key is valid, but no supported GPT-5.6 API model is available to this account.')
-            this.lastVerifiedApiModel = model
-            const currentDefault = await this.dependencies.getAssistantDefaultModel?.() || ''
-            const keepCurrentDefault = currentDefault.startsWith('openai/')
-                ? apiVerificationSupportsModel(verification, currentDefault)
-                : currentDefault.startsWith('openai-codex/')
-                    ? (await this.readChatGptConnection()).verified
-                    : Boolean(currentDefault)
-            if (!keepCurrentDefault) await this.dependencies.setAssistantDefaultModel?.(model)
+            await onVerifiedModel?.(model)
             return {
                 checking: false,
                 verified: true,
@@ -362,11 +329,11 @@ export class OpenAIConnectionService {
         return tracked
     }
 
-    private async readChatGptConnection(): Promise<OpenAIConnectionMethodStatus> {
+    private async readChatGptConnection(checkPool = true): Promise<OpenAIConnectionMethodStatus> {
         const checkedAt = this.now().toISOString()
         try {
-            const sdk = await this.loadSdk()
-            if (sdk.getChatGptAccounts) {
+            const sdk = checkPool ? await this.loadSdk() : null
+            if (sdk?.getChatGptAccounts) {
                 const pool = await sdk.getChatGptAccounts()
                 const usable = pool.accounts.some(account => account.state !== 'needs-sign-in' && Date.parse(account.tokenExpiresAt || '') > this.now().getTime() + 60_000)
                 if (pool.accounts.length && usable) return { method: 'chatgpt', provider: 'openai-codex', configured: true, verified: true, label: 'ChatGPT connected', detail: null, checkedAt }
@@ -418,7 +385,6 @@ export class OpenAIConnectionService {
             const verification = await sdk.verifyZyraOpenAIApiAuth()
             const model = verifiedApiModel(verification)
             if (!model) throw new Error('The API key is valid, but no supported GPT-5.6 API model is available to this account.')
-            this.lastVerifiedApiModel = model
             return {
                 method: 'api-key',
                 provider: 'openai',
@@ -429,7 +395,6 @@ export class OpenAIConnectionService {
                 checkedAt
             }
         } catch (error) {
-            this.lastVerifiedApiModel = null
             return {
                 method: 'api-key',
                 provider: 'openai',
@@ -465,56 +430,17 @@ export class OpenAIConnectionService {
         }
     }
 
-    private async verifyConnections(): Promise<OnboardingAuthStatus> {
+    private async verifyConnections(provider?: OpenAIProvider): Promise<OnboardingAuthStatus> {
         const checkedAt = this.now().toISOString()
-        let subscriptionError: string | null = null
-        try {
-            const account = await this.loadAccount()
-            const status = await account.buildChatGptAccountStatus('openai-codex', { includeUsage: false, refreshCredential: false })
-            if (isUsableSubscription(status)) {
-                return {
-                    checking: false,
-                    verified: true,
-                    method: 'chatgpt',
-                    provider: 'openai-codex',
-                    label: 'ChatGPT connected',
-                    detail: null,
-                    checkedAt
-                }
-            }
-            if (status.status?.configured) subscriptionError = status.usageError || 'The ChatGPT connection could not be verified.'
-        } catch (error) {
-            subscriptionError = errorMessage(error)
+        // Passive setup checks use the existing account status path, without enumerating the pool.
+        const subscription = provider === 'openai' ? null : await this.readChatGptConnection(false)
+        const api = provider === 'openai-codex' || subscription?.verified ? null : await this.readApiKeyConnection()
+        const connection = subscription?.verified ? subscription : api
+        if (connection?.verified) {
+            const { method, provider, label } = connection
+            return { checking: false, verified: true, method, provider, label, detail: null, checkedAt }
         }
-
-        let apiConfigured = false
-        let apiError: string | null = null
-        try {
-            const sdk = await this.loadSdk()
-            const status = await sdk.getZyraAuthStatus('openai')
-            apiConfigured = status.status?.configured === true
-            if (apiConfigured) {
-                const verification = await sdk.verifyZyraOpenAIApiAuth()
-                const model = verifiedApiModel(verification)
-                if (!model) throw new Error('The API key is valid, but no supported GPT-5.6 API model is available to this account.')
-                this.lastVerifiedApiModel = model
-                return {
-                    checking: false,
-                    verified: true,
-                    method: 'api-key',
-                    provider: 'openai',
-                    label: 'OpenAI API connected',
-                    detail: null,
-                    checkedAt
-                }
-            }
-        } catch (error) {
-            apiError = errorMessage(error)
-        }
-
-        const detail = apiConfigured
-            ? apiError || subscriptionError
-            : subscriptionError
+        const detail = api?.detail || subscription?.detail || (subscription?.configured ? 'The ChatGPT connection could not be verified.' : null)
         return {
             checking: false,
             verified: false,

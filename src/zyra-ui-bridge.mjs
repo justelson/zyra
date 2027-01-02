@@ -4,6 +4,7 @@ import { normalizeCodexServiceTierPreference } from './codex-service-tier-prefer
 import { normalizePromptImages } from './prompt-images.mjs';
 import { normalizeReasoningChoice } from './reasoning-choices.mjs';
 import { resolveSessionThinkingModel } from './thinking-levels.mjs';
+import { refreshSelectedCodexCapabilities } from './openai-model-catalog.mjs';
 import { pingActiveModel } from './model-ping.mjs';
 import { abortManagedBashForegroundJobs, assertManagedBashCleanup, listManagedBashJobs, stopManagedBashJobs } from './managed-bash-tool.mjs';
 import { assistantMessageCost } from './model-pricing/message-cost.mjs';
@@ -11,9 +12,11 @@ import { normalizeCanonicalMessageSourceId } from './message-identity.mjs';
 import { createUserTurnContinuity, readUserTurnRootMessageId } from './user-turn-continuity.mjs';
 import { ensureSessionDurable } from './agent-server/session-durability.mjs';
 import { sessionPreferences } from './session-preferences.mjs';
-import { refreshSavedProviderModels, registerSavedProviders } from "./provider-connections.mjs";
+import { refreshSavedProviderModels, registerSavedProviders, syncClaudeCodeProvider, syncLocalAgentProvider } from "./provider-connections.mjs";
 import { stopHarnessServe } from './opencode-harness.mjs';
 import { HARNESS_PROVIDER_ID } from "./opencode-harness.mjs";
+import { CLAUDE_CODE_ID, CLAUDE_CODE_LABEL } from './claude-code/sdk.mjs';
+import { isLocalAgent, isLocalAgentModel, localAgentDefinitions } from './local-agents/launch.mjs';
 import { HarnessTransportBrokerClient, borrowedHarnessHooks } from './agent-server/harness-transport-broker.mjs';
 import { createIdleMemoryScheduler } from "./memory/idle-memory-scheduler.mjs";
 import { randomUUID } from "node:crypto";
@@ -60,12 +63,15 @@ const controlBridgeClient = new AgentControlBridgeClient({ send: (message) => se
 const threadBridgeClient = new ThreadBridgeClient(message => send(message));
 const harnessTransportBroker = new HarnessTransportBrokerClient(message => send(message));
 
+import { bridgeTextEncoder } from './agent-server/bridge-text-stream.mjs';
+const encodePacket = process.argv.includes('--zyra-bridge-text-v1') ? bridgeTextEncoder() : null;
+
 function stringifyProtocol(value) {
   return JSON.stringify(value);
 }
 
 function send(message) {
-  process.stdout.write(`${stringifyProtocol(message)}\n`);
+  process.stdout.write(`${stringifyProtocol(encodePacket ? encodePacket(message) : message)}\n`);
 }
 
 function sendResponse(id, ok, payload = {}) {
@@ -111,7 +117,9 @@ function latestUserRequest() {
 }
 
 function syncPermissionReviewer() {
-  if (!runtime || activePermissionMode !== "auto-review") {
+  // A coding agent cannot be its own tool-free permission reviewer. Falling
+  // through to 'ask' keeps approval on the existing user-facing path.
+  if (!runtime || activePermissionMode !== "auto-review" || isLocalAgent(runtime.session?.model?.provider)) {
     permissionReviewer?.dispose?.();
     permissionReviewer = undefined;
     return;
@@ -198,15 +206,15 @@ function stopTemporaryBrowserRelay() {
 }
 
 function modelToInfo(model, sdk) {
-  // Restored session copies can predate discovery. Use the account's current
-  // capabilities for the selected model just as we do when applying reasoning.
-  if (model === runtime?.session?.model) model = resolveSessionThinkingModel(runtime.session, model);
+  // Provider refresh can recompose any model, including unselected rows.
+  // Report the same account capabilities used when applying reasoning.
+  model = resolveSessionThinkingModel(runtime?.session, model);
   if (model.zyraModelInfo) return { ...model.zyraModelInfo, id: `${model.provider}/${model.id}` };
   const isHarness = model.provider === "opencode-harness";
   return {
     id: `${model.provider}/${model.id}`,
-    label: isHarness ? (model.name && !model.name.includes("/") ? model.name : String(model.id).split("/").pop()) : model.id,
-    description: isHarness ? "OpenCode harness" : model.name && model.name !== model.id ? model.name : model.provider,
+    label: isHarness || model.provider === CLAUDE_CODE_ID || isLocalAgent(model.provider) ? (model.name && !model.name.includes("/") ? model.name : String(model.id).split("/").pop()) : model.id,
+    description: isLocalAgent(model.provider) ? localAgentDefinitions[model.provider].label : model.provider === CLAUDE_CODE_ID ? CLAUDE_CODE_LABEL : isHarness ? "OpenCode harness" : model.name && model.name !== model.id ? model.name : model.provider,
     supportedEfforts: sdk.getZyraModelThinkingLevels(model),
     reasoningStatus: isHarness && !Array.isArray(model.harness?.variants) ? 'unknown' : 'known',
     inputModes: model.harness?.inputModes ?? (Array.isArray(model.input) ? [...model.input] : ['text']),
@@ -284,6 +292,9 @@ async function handleConnect(payload) {
     project: payload.cwd,
     harnessTransport: payload.harnessTransport,
     memoryEnabled: payload.memoryEnabled !== false,
+    memoryUse: payload.memoryUse,
+    memoryContribute: payload.memoryContribute,
+    onMemorySources: sources => send({ type: 'event', event: { type: 'memory_sources', sources } }),
     filesystemScope: payload.filesystemScope,
     pluginSkillSources: Array.isArray(payload.pluginSkillSources) ? payload.pluginSkillSources : [],
     session: requestedThreadId,
@@ -352,7 +363,7 @@ async function handleConnect(payload) {
       run: async (signal) => {
         if (runtime !== ownedRuntime || ownedRuntime.session.isStreaming || ownedRuntime.session.isCompacting) return;
         const includeCurrent = ownedRuntime.session.state?.messages?.some(message => message.role === "assistant");
-        return sdk.runZyraMemoryConsolidation(ownedRuntime, { signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]), includeCurrent: Boolean(includeCurrent), maxStartupClaims: 1, phase2CooldownSeconds: 900 });
+        return sdk.runZyraMemoryConsolidation(ownedRuntime, { automatic: true, signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]), includeCurrent: Boolean(includeCurrent), maxStartupClaims: 1, phase2CooldownSeconds: 900 });
       },
       onError: () => process.stderr.write("[memory] Idle consolidation failed; check Memory status.\n"),
     });
@@ -633,10 +644,10 @@ function normalizeAssistantMessageEvent(event) {
   if (delta) normalized.delta = delta;
   const partial = event.partial && typeof event.partial === "object" ? event.partial : undefined;
   if (partial) {
-    normalized.partial = {
-      ...cloneJsonValue(partial),
-      content: normalizeContent(partial.content),
-    };
+    // Content is normalized separately. Avoid serializing a growing reply
+    // just to discard that copy immediately afterwards.
+    const { content, ...metadata } = partial;
+    normalized.partial = { ...cloneJsonValue(metadata), content: normalizeContent(content) };
   }
   const content = normalizeContent(event.content);
   if (typeof content === "string" ? content : content.length > 0) {
@@ -787,6 +798,11 @@ async function applyChatConfig(sdk, value, options = {}) {
   const currentBeforeRefresh = currentChatConfig(sdk);
   const requestedProvider = String(requested.model || currentBeforeRefresh.model || "").split(/[/:]/, 1)[0];
   if (requestedProvider) await refreshServerAuthProvider(requestedProvider);
+  const selected = runtime.session.model;
+  if (options.emit !== false && (requested.thinking || options.forPrompt) && selected?.provider === 'openai-codex'
+    && (!requested.model || requested.model === currentBeforeRefresh.model)) {
+    await refreshSelectedCodexCapabilities(runtime.session.modelRegistry, selected.id);
+  }
   const current = currentChatConfig(sdk);
   if (requested.model && requested.model !== current.model) {
     await sdk.setModel(runtime, requested.model, { skipAvailabilityCheck: true, forPrompt: options.forPrompt });
@@ -819,7 +835,7 @@ async function applyChatConfig(sdk, value, options = {}) {
   syncPermissionReviewer();
 
   const next = currentChatConfig(sdk);
-  const configurationChanged = !sameChatConfig(current, next);
+  const configurationChanged = !sameChatConfig(currentBeforeRefresh, next);
   const sessionManager = runtime.session.sessionManager;
   const stored = readStoredChatConfig(sessionManager);
   if (!sameChatConfig(stored, next) && typeof sessionManager?.appendCustomEntry === "function" && sessionManager.getSessionFile?.()) {
@@ -838,12 +854,25 @@ async function handleAuthRefresh(payload) {
   const provider = String(payload?.provider || "").trim();
   if (provider === 'openai-codex') runtime?.draftConnection?.cancel();
   await refreshServerAuthProvider(provider);
-  return { provider, configured: runtime.session.modelRegistry.authStorage.hasAuth(provider) };
+  const registry = runtime.session.modelRegistry;
+  return { provider, configured: isLocalAgent(provider) || provider === CLAUDE_CODE_ID
+    ? registry.getAll().some(model => model.provider === provider)
+    : registry.authStorage.hasAuth(provider) };
 }
 
 async function refreshServerAuthProvider(provider) {
   if (!runtime) throw new Error("Zyra bridge is not connected.");
   if (!/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(provider)) throw new Error("Auth refresh provider is invalid.");
+  if (isLocalAgent(provider)) {
+    syncLocalAgentProvider(runtime.session.modelRegistry, provider, undefined, { harness: runtime.harnessHooks });
+    return;
+  }
+  if (provider === CLAUDE_CODE_ID) {
+    // The CLI owns credentials. Rebind the saved generation instead of
+    // looking for an Anthropic key in the host's credential snapshot.
+    syncClaudeCodeProvider(runtime.session.modelRegistry, undefined, { harness: runtime.harnessHooks });
+    return;
+  }
   const authStorage = runtime.session?.modelRegistry?.authStorage;
   if (typeof authStorage?.refreshAuthProvider !== "function") throw new Error("The server auth store cannot refresh authentication.");
   const result = await authStorage.refreshAuthProvider(provider);
@@ -870,7 +899,9 @@ async function handlePrompt(payload) {
   }
   // runZyraPrompt retrieves memory for the actual query. Do not perform an
   // additional empty-query retrieval (and charge usage) during admission.
-  if (typeof payload.memoryEnabled === "boolean") sdk.setZyraMemoryEnabled(runtime, payload.memoryEnabled, { deferRetrieval: true });
+  if (typeof payload.memoryEnabled === 'boolean') sdk.setZyraMemoryEnabled(runtime, payload.memoryEnabled, {
+    deferRetrieval: true, memoryUse: payload.memoryUse, memoryContribute: payload.memoryContribute,
+  });
   sdk.setZyraReasoningSummary(runtime, payload.reasoningSummary);
   const images = normalizePromptImages(payload.images);
   if (generation !== stopGeneration) throw new Error('Turn stopped during setup.');
@@ -906,9 +937,11 @@ async function handleGenerateText(payload) {
 
   const sdk = await loadSdk();
   const models = await sdk.listAvailableModels({ skipAvailability: true });
+  if (isLocalAgentModel(payload.model)) throw new Error('Choose a model that supports tool-free background generation.');
+  const exact = payload.requireExactModel || String(payload.model).startsWith(`${CLAUDE_CODE_ID}/`);
   const requestedModel = models.some(model => model.id === payload.model) ? payload.model
-    : payload.requireExactModel ? undefined : models[0]?.id;
-  if (payload.requireExactModel && !requestedModel) throw new Error('The selected model is unavailable.');
+    : exact ? undefined : models.find(model => !isLocalAgentModel(model.id) && !model.id.startsWith(`${CLAUDE_CODE_ID}/`))?.id;
+  if (exact && !requestedModel) throw new Error('The selected model is unavailable.');
   if (!requestedModel) throw new Error('Connect a model provider before generating a title.');
   if (requestedModel.startsWith(`${HARNESS_PROVIDER_ID}/`)) {
     const text = await sdk.runZyraHarnessBackgroundTextPrompt(requestedModel, prompt, {
@@ -936,7 +969,7 @@ async function handleGenerateText(payload) {
   });
   try {
     const selected = titleRuntime.session.model;
-    if (payload.requireExactModel && (!selected || selected.provider + '/' + selected.id !== requestedModel)) {
+    if (exact && (!selected || selected.provider + '/' + selected.id !== requestedModel)) {
       throw new Error('The selected model changed.');
     }
     const text = await sdk.runZyraBackgroundTextPrompt(titleRuntime, prompt);
@@ -1169,14 +1202,23 @@ let pluginRevocationPromise;
 let pendingConnect;
 
 async function consolidateIdleMemory() {
-  if (!runtime || runtime.memoryEnabled === false || runtime.session.isStreaming || runtime.session.isCompacting || process.env.ZYRA_MEMORY_BACKGROUND === "0") return { skipped: true };
+  if (!runtime || runtime.memoryEnabled === false || runtime.memoryContribute === false || runtime.session.isStreaming || runtime.session.isCompacting || process.env.ZYRA_MEMORY_BACKGROUND === "0") return { skipped: true };
   if (memoryJobController) return { skipped: true };
   const controller = new AbortController(); memoryJobController = controller;
   try {
     const sdk = await loadSdk();
-    const result = await sdk.runZyraMemoryConsolidation(runtime, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(120_000)]), includeCurrent: runtime.session.state?.messages?.some(message => message.role === "assistant") === true, maxStartupClaims: 1, phase2CooldownSeconds: 900 });
+    const result = await sdk.runZyraMemoryConsolidation(runtime, { automatic: true, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(120_000)]), includeCurrent: runtime.session.state?.messages?.some(message => message.role === "assistant") === true, maxStartupClaims: 1, phase2CooldownSeconds: 900 });
     controller.signal.throwIfAborted();
-    return { updated: result.stage1?.succeeded > 0 || result.phase2?.status === "succeeded", failed: result.stage1?.failed > 0 || result.phase2?.status === "failed" };
+    const updated = result.stage1?.succeeded > 0 || result.phase2?.status === 'succeeded';
+    const failed = result.stage1?.failed > 0 || result.phase2?.status === 'failed' || result.retryAfterMs !== undefined;
+    return {
+      updated,
+      failed,
+      lowQuota: result.lowQuota === true,
+      quotaRetryAfterMs: result.quotaRetryAfterMs,
+      checkedOnly: !updated && !failed && !result.lowQuota && !result.stage1?.noOutput,
+      retryAfterMs: result.retryAfterMs,
+    };
   } finally { if (memoryJobController === controller) memoryJobController = undefined; }
 }
 
@@ -1194,8 +1236,9 @@ async function handleMessage(message) {
       if (!runtime) throw new Error("Zyra bridge is not connected.");
       const sdk = await loadSdk();
       const enabled = message.payload?.enabled === true;
-      if (!enabled) memoryJobController?.abort();
-      sendResponse(id, true, { result: { enabled: sdk.setZyraMemoryEnabled(runtime, enabled) } });
+      const { memoryUse, memoryContribute } = message.payload ?? {};
+      if (!enabled || memoryContribute === false) memoryJobController?.abort();
+      sendResponse(id, true, { result: { enabled: sdk.setZyraMemoryEnabled(runtime, enabled, { memoryUse, memoryContribute, deferRetrieval: true }) } });
       return;
     }
     if (message?.type === 'memory.run') {
@@ -1208,7 +1251,7 @@ async function handleMessage(message) {
       } finally { if (memoryJobController === controller) memoryJobController = undefined; }
       return;
     }
-    if (message?.type === "memory.consolidate") { sendResponse(id, true, await consolidateIdleMemory()); return; }
+    if (message?.type === "memory.consolidate") { sendResponse(id, true, { result: await consolidateIdleMemory() }); return; }
     if (message?.type === 'plugin.revoke') {
       pluginRevocationPromise ??= Promise.resolve().then(async () => {
         await pendingConnect?.catch(() => undefined);

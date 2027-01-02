@@ -7,6 +7,9 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { renderSessionForMemory } from "./zyra-memory-prompts.mjs";
+import { isMixedThread, markMixedThread } from "./memory-policy.mjs";
+import { hasExternalInput } from './zyra-memory-extraction.mjs';
+import { eligibleEntries } from './memory-privacy.mjs';
 
 export function createMemorySessionPath(deps) {
   return {
@@ -44,7 +47,7 @@ export function createMemorySessionPath(deps) {
           : undefined;
         if (!snapshot) continue;
         const inputPath = path.join(paths.stage1Inputs, `${claim.threadId}.md`);
-        const rendered = renderSessionForMemory(snapshot, { maxChars: options.maxChars ?? 30000 });
+        const rendered = renderInput(root, claim.threadId, snapshot, options);
         writeFileSync(inputPath, rendered, "utf8");
         deps.updateStage1Job(root, claim.threadId, claim.ownershipToken, {
           inputPath,
@@ -88,7 +91,7 @@ export function createMemorySessionPath(deps) {
       const inputPath = path.join(paths.stage1Inputs, `${threadId}.md`);
       const outputPath = deps.stage1File(paths.stage1, threadId);
       const summaryPath = path.join(paths.rolloutSummaries, `${threadId}.md`);
-      const rendered = renderSessionForMemory(snapshot, { maxChars: 30000 });
+      const rendered = renderInput(root, threadId, snapshot, options);
       writeFileSync(inputPath, rendered, "utf8");
       deps.updateStage1Job(root, threadId, claim.ownershipToken, {
         inputPath,
@@ -115,11 +118,21 @@ export function createMemorySessionPath(deps) {
   };
 }
 
-function sessionSourceFromFile(sourcePath) {
+function renderInput(root, threadId, snapshot, options) {
+  // The sidecar retains the SDK's original ID even on older sessions whose
+  // stage-1 filenames use sanitized IDs. Do not lose either signal.
+  const ids = new Set([threadId, snapshot.sessionId, snapshot.header?.id].filter(Boolean));
+  const mixed = [...ids].some(id => isMixedThread(root, id)) || snapshot.incomplete || snapshot.entries.some(hasExternalInput);
+  if (mixed && !isMixedThread(root, threadId)) markMixedThread(root, threadId);
+  const entries = eligibleEntries(root, threadId, snapshot.entries);
+  return renderSessionForMemory({ ...snapshot, entries }, { mixed, maxChars: options.maxChars });
+}
+
+function sessionSourceFromFile(sourcePath, knownHeader) {
   if (!existsSync(sourcePath)) return undefined;
   const stat = statSync(sourcePath);
   if (!stat.isFile()) return undefined;
-  const header = readSessionHeader(sourcePath);
+  const header = knownHeader ?? readSessionHeader(sourcePath);
   const threadId = sanitizeId(header.id ?? sessionIdFromPath(sourcePath));
   if (!threadId) return undefined;
   return {
@@ -132,14 +145,14 @@ function sessionSourceFromFile(sourcePath) {
 }
 
 function sessionSnapshotFromFile(sourcePath, options = {}) {
-  const source = sessionSourceFromFile(sourcePath);
+  const snapshot = readSession(sourcePath);
+  const source = sessionSourceFromFile(sourcePath, snapshot.header);
   if (!source) return undefined;
   return {
     sessionId: source.threadId,
     sessionFile: source.sourcePath,
     cwd: options.cwd ?? source.cwd,
-    header: readSessionHeader(source.sourcePath),
-    entries: readSessionEntries(source.sourcePath),
+    ...snapshot,
     sourceUpdatedAt: source.sourceUpdatedAt,
   };
 }
@@ -147,9 +160,8 @@ function sessionSnapshotFromFile(sourcePath, options = {}) {
 function runtimeSessionSnapshot(runtime) {
   const sessionManager = runtime?.session?.sessionManager;
   const sessionFile = sessionManager?.getSessionFile?.();
-  const header = sessionFile ? readSessionHeader(sessionFile) : {};
-  const fileEntries = sessionFile && existsSync(sessionFile) ? readSessionEntries(sessionFile) : [];
-  const managerEntries = sessionManager?.getEntries?.();
+  const { header, entries: fileEntries, incomplete } = readSession(sessionFile);
+  const managerEntries = !fileEntries.length && sessionManager?.getEntries?.();
   const entries = fileEntries.length > 0 ? fileEntries : Array.isArray(managerEntries) ? managerEntries : [];
   const sessionId = sessionManager?.getSessionId?.() ?? header.id ?? sessionIdFromPath(sessionFile);
   const sourceUpdatedAt = sessionFile && existsSync(sessionFile) ? statSync(sessionFile).mtime.toISOString() : new Date().toISOString();
@@ -159,6 +171,7 @@ function runtimeSessionSnapshot(runtime) {
     cwd: sessionManager?.getCwd?.() ?? header.cwd ?? runtime?.project,
     header,
     entries,
+    incomplete,
     sourceUpdatedAt,
   };
 }
@@ -175,20 +188,22 @@ function readSessionHeader(file) {
   }
 }
 
-function readSessionEntries(file) {
-  if (!file || !existsSync(file)) return [];
-  return readText(file)
-    .split(/\r?\n/)
-    .filter(Boolean)
-    .slice(1)
-    .map((line) => {
-      try {
-        return JSON.parse(line);
-      } catch {
-        return undefined;
-      }
-    })
-    .filter(Boolean);
+function readSession(file) {
+  const snapshot = { header: {}, entries: [], incomplete: false };
+  if (!file || !existsSync(file)) return snapshot;
+  // Read once: the first record can itself be a tool event in a legacy log.
+  // A damaged row might also have been a tool event; err on the private side.
+  for (const line of readText(file).split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try {
+      const entry = JSON.parse(line);
+      if (entry?.type === "session" && !snapshot.entries.length) snapshot.header = entry;
+      else if (entry) snapshot.entries.push(entry);
+    } catch {
+      snapshot.incomplete = true;
+    }
+  }
+  return snapshot;
 }
 
 function sessionIdFromPath(file) {

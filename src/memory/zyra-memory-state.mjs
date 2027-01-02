@@ -213,7 +213,11 @@ export function createMemoryStateRuntime(stateFile) {
           claim = { status: "skipped_running", threadId };
           return state;
         }
-        if (existing?.retryRemaining === 0) {
+        // Exhaustion belongs to a source revision, not to the lifetime of a chat.
+        const newerInput = Date.parse(source?.sourceUpdatedAt) > Date.parse(existing?.sourceUpdatedAt);
+        const retryRemaining = !newerInput && Number.isFinite(existing?.retryRemaining)
+          ? existing.retryRemaining : Number(options.retryRemaining ?? 3);
+        if (retryRemaining === 0) {
           claim = { status: "skipped_retry_exhausted", threadId };
           return state;
         }
@@ -231,7 +235,7 @@ export function createMemoryStateRuntime(stateFile) {
           ownershipToken,
           startedAt: now,
           leaseUntil: new Date(nowMs + Math.max(1, Number(options.leaseSeconds ?? 3600)) * 1000).toISOString(),
-          retryRemaining: Number.isFinite(existing?.retryRemaining) ? existing.retryRemaining : Number(options.retryRemaining ?? 3),
+          retryRemaining,
           sourcePath: source?.sourcePath ? path.resolve(source.sourcePath) : "",
           sourceUpdatedAt: normalizeIso(source?.sourceUpdatedAt) ?? now,
           cwd: source?.cwd ? path.resolve(source.cwd) : "",
@@ -272,14 +276,17 @@ export function createMemoryStateRuntime(stateFile) {
       return mutateMemoryStateFile(stateFile, (state) => {
         const jobs = state.jobs[JOB_KIND_PHASE2] ?? {};
         const existing = jobs[GLOBAL_PHASE2_JOB_KEY] ?? {};
-        const watermark = Math.max(Number(existing.inputWatermark ?? 0), Date.parse(inputUpdatedAt ?? 0) || Date.now());
+        const previousWatermark = Number(existing.inputWatermark ?? 0);
+        const watermark = Math.max(previousWatermark, Date.parse(inputUpdatedAt ?? 0) || Date.now());
+        const newerInput = watermark > previousWatermark;
         state.jobs[JOB_KIND_PHASE2] = {
           ...jobs,
           [GLOBAL_PHASE2_JOB_KEY]: {
             kind: JOB_KIND_PHASE2,
             jobKey: GLOBAL_PHASE2_JOB_KEY,
             status: existing.status === "running" ? existing.status : "queued",
-            retryRemaining: Number.isFinite(existing.retryRemaining) ? existing.retryRemaining : 3,
+            retryRemaining: !newerInput && Number.isFinite(existing.retryRemaining) ? existing.retryRemaining : 3,
+            ...(!newerInput && existing.retryAt ? { retryAt: existing.retryAt } : {}),
             inputWatermark: watermark,
             lastSuccessWatermark: existing.lastSuccessWatermark,
             queuedAt: new Date().toISOString(),

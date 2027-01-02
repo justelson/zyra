@@ -300,7 +300,7 @@ export function useAccessoryBrowserTabSync({
         }
         controller.reorderTabs(application.target.tabs.map(tab => tab.id))
         if (application.target.activeTabId && targetIds.has(application.target.activeTabId)) {
-            controller.activateTab(application.target.activeTabId)
+            controller.activateTab(application.target.activeTabId, { focus: false })
         }
     }, [applicationVersion, controller, workspaceId])
 

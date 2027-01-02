@@ -30,4 +30,15 @@ assert.equal(focusCalls, 1, 'an inactive app cannot consume the user’s keyboar
 owner.window.isFocused = () => true
 manager.present(owner, slot)
 assert.equal(focusCalls, 1, 'returning to the app cannot revive that stale focus request')
+// A passive notification must not become a window-wide input shield just
+// because it has interactive buttons. Exercise the actual Browser caller.
+let notice: any
+mock.module('@/components/ui/AnchoredNativeOverlay', () => ({ AnchoredNativeOverlay: (props: unknown) => { notice = props; return null } }))
+mock.module('lucide-react', () => ({ LoaderCircle: noop, ShieldCheck: noop, X: noop }))
+const { AssistantBrowserAdBlockPrompt } = await import('../src/renderer/src/pages/assistant/AssistantBrowserAdBlockPrompt')
+const { createElement } = await import('react')
+const { renderToStaticMarkup } = await import('react-dom/server')
+renderToStaticMarkup(createElement(AssistantBrowserAdBlockPrompt, {origin:'https://fixture.invalid', enabling:false, error:null, onEnable:noop, onKeepOff:noop}))
+assert.equal(notice.autoFocus, false, 'ad detection must not select a button during page input')
+assert.ok(notice.inputRegionRef && notice.inputRegionRef === notice.children.props.ref, 'native hit area must follow just the visible notice')
 console.log('Native overlay focus: explicit opening only; bounds and owner updates preserve Browser/composer ownership')

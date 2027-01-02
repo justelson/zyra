@@ -183,6 +183,15 @@ if (platform === 'macos') {
 const runtimeRoot = path.join(resources, 'zyra-runtime')
 validateRendererPayload(path.join(resources, 'app.asar'))
 await validateRuntimeStage(runtimeRoot, { expectedVersion: version, requireDependencies: true })
+// The SDK connects to a separately installed native CLI. Do not redistribute
+// its optional platform executables in the Desktop payload.
+const anthropicScope = path.join(runtimeRoot, 'node_modules', '@anthropic-ai')
+await requireNonempty(path.join(anthropicScope, 'claude-agent-sdk', 'sdk.mjs'), 'Claude Agent SDK')
+for (const name of await readdir(anthropicScope)) {
+    if (name.startsWith('claude-agent-sdk-') && (await readdir(path.join(anthropicScope, name))).length) {
+        throw new Error(`Unexpected platform-specific Claude CLI package: ${name}`)
+    }
+}
 for (const arch of platform === 'macos' ? ['arm64', 'x64'] : ['x64']) {
     await readDesktopTuiPackage(path.join(resources, 'zyra-tui'), { version, platform: platform === 'windows' ? 'win32' : platform === 'macos' ? 'darwin' : 'linux', arch, channel: arg('expected-distribution', 'stable') === 'preview' ? 'preview' : 'stable' })
 }

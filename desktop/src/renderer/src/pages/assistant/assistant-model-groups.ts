@@ -3,24 +3,28 @@ import type { AssistantModelInfo } from '@shared/assistant/contracts'
 const providerLabels: Record<string, string> = {
     'openai-codex': 'ChatGPT',
     openai: 'OpenAI API',
+    'claude-code': 'Claude subscription',
     anthropic: 'Claude API',
+    'grok-build': 'Grok Build',
+    antigravity: 'Google Antigravity',
+    muse: 'Meta Muse Code',
     'opencode-harness': 'OpenCode',
     opencode: 'OpenCode Zen'
 }
 
-export function groupAssistantModels<T extends Pick<AssistantModelInfo, 'id'>>(models: readonly T[]) {
+export function groupAssistantModels<T extends Pick<AssistantModelInfo, 'id'> & { providerLabel?: string }>(models: readonly T[]) {
     const groups = new Map<string, { id: string; label: string; models: Array<{ model: T; index: number }> }>()
     models.forEach((model, index) => {
         const provider = model.id.split('/')[0] || 'other'
         let group = groups.get(provider)
         if (!group) {
-            group = { id: provider, label: providerLabels[provider] || provider, models: [] }
+            group = { id: provider, label: providerLabels[provider] || model.providerLabel?.trim() || provider, models: [] }
             groups.set(provider, group)
         }
         group.models.push({ model, index })
     })
     return [...groups.values()].sort((left, right) => {
-        const order = ['openai-codex', 'openai', 'anthropic', 'opencode-harness', 'opencode']
+        const order = ['openai-codex', 'openai', 'claude-code', 'anthropic', 'opencode-harness', 'opencode']
         const leftIndex = order.indexOf(left.id)
         const rightIndex = order.indexOf(right.id)
         return (leftIndex < 0 ? order.length : leftIndex) - (rightIndex < 0 ? order.length : rightIndex)

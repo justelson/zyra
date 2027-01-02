@@ -15,7 +15,8 @@ import { RouteMark, SpeedBolt } from './RouteMark'
 import type { AssistantRuntimeMode } from '@shared/assistant/contracts'
 import { formatAssistantModelLabel } from './assistant-model-labels'
 import { modelRouteLabel, supportsAssistantFastMode } from './assistant-model-groups'
-import { AssistantModelPicker } from './AssistantModelPicker'
+import { AssistantModelPicker, modelControlsPanelClass, modelTriggerClass } from './AssistantModelPicker'
+import { AssistantChatMemoryControls } from './AssistantChatMemoryControls'
 import { getContextFileMeta } from './assistant-composer-utils'
 import { useNonPassiveWheel } from '@/lib/useNonPassiveWheel'
 import type { ComposerContextFile } from './assistant-composer-types'
@@ -275,11 +276,14 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
     controlsLocked = false,
     permissionLocked = controlsLocked,
     permissionContext,
+    chatMemory,
     configurationLoading = false,
     lockedModelSummary,
     modelDropdownRef,
     setShowModelDropdown,
     modelsError,
+    modelsLoading = false,
+    onManageProviders,
     modelListRef,
     filteredModelOptions,
     selectedModel,
@@ -310,12 +314,15 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
     controlsLocked?: boolean
     permissionLocked?: boolean
     permissionContext?: string | null
+    chatMemory?: import('@shared/assistant/contracts').AssistantUpdateChatMemoryInput
     configurationLoading?: boolean
     lockedModelSummary?: string
     modelDropdownRef: RefObject<HTMLDivElement | null>
     showModelDropdown: boolean
     setShowModelDropdown: Dispatch<SetStateAction<boolean>>
     modelsError: string | null
+    modelsLoading?: boolean
+    onManageProviders?: () => void
     modelQuery: string
     setModelQuery: Dispatch<SetStateAction<string>>
     setActiveModelIndex: Dispatch<SetStateAction<number>>
@@ -393,7 +400,6 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
         : 'var(--accent-primary)'
     const traitsMenuOpensDown = placement === 'center'
 
-    const menuPanelClass = 'overflow-hidden rounded-xl border border-[color-mix(in_srgb,var(--color-text)_16%,transparent)] bg-[var(--surface-floating)] p-1.5 text-[13px] text-sparkle-text shadow-[0_18px_48px_rgba(0,0,0,0.22),inset_0_1px_0_color-mix(in_srgb,var(--color-text)_5%,transparent)] backdrop-blur-xl'
     const connectionPillState = isConnected || reconnectPending || isConnecting
         ? null
         : {
@@ -413,7 +419,9 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
         requestAnimationFrame(() => modelRouteRef.current?.focus({ preventScroll: true }))
     }
     const chooseModel = (id: string) => {
-        if (id !== pickerId) setSelectedModel(id)
+        // Re-selecting the checked row also chooses it for New Chat. Preserve
+        // the exact OpenCode speed route represented by that row.
+        setSelectedModel(id === pickerId ? selectedModel : id)
         setShowModelDropdown(false)
         returnToEffort()
     }
@@ -442,6 +450,7 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
         const right = Math.min(viewport.innerWidth - 16, Math.max(panel.offsetWidth + 16, rect.right))
         panel.style.left = `${right - rect.right}px`
         const room = traitsMenuOpensDown ? viewport.innerHeight - rect.top - 36 : rect.bottom - 36
+        panel.style.setProperty('--chat-controls-room', `${Math.max(64, Math.floor(room) - 22)}px`)
         // Header, tab strip, padding and border take 95px; leave an 8px viewport gutter.
         panel.style.setProperty('--picker-list-room', `${Math.max(84, Math.floor(room) - 103)}px`)
     }, [traitsDropdownRef, traitsMenuOpensDown])
@@ -464,7 +473,8 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
     const modelSummary = [
         provider && selectedModelText ? `${selectedModelText} (${provider})` : selectedModelText || 'Select model',
         canChooseEffort && `${selectedEffortText} reasoning${effortUnavailable ? ' (unavailable)' : ''}`,
-        canChooseSpeed && speeds.includes(fastModeEnabled) && `${speedLabel(fastModeEnabled)} speed`
+        canChooseSpeed && speeds.includes(fastModeEnabled) && `${speedLabel(fastModeEnabled)} speed`,
+        chatMemory && !controlsLocked && 'Chat memory'
     ].filter(Boolean).join(', ')
     return (
         <div className={cn('flex min-w-0 flex-1 flex-nowrap items-center justify-start text-[14px]', forceSingleRow ? 'gap-1' : 'gap-1.5 max-[520px]:gap-1', 'overflow-visible')}>
@@ -488,7 +498,7 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
                         controlsVisible ? 'pointer-events-auto translate-y-0 opacity-100' : cn('pointer-events-none opacity-0', traitsMenuOpensDown ? '-translate-y-1' : 'translate-y-1')
                     )}
                 >
-                        <div ref={modelPanelRef} data-model-controls-panel className={cn('relative max-w-[calc(100vw-32px)]', menuPanelClass, activeSubmenu === 'model' ? 'w-[304px] rounded-[14px] p-[7px]' : 'w-[256px]')} role="dialog" aria-label="Model controls" onKeyDown={(event) => {
+                        <div ref={modelPanelRef} data-model-controls-panel className={cn('relative', modelControlsPanelClass(activeSubmenu === 'model'))} role="dialog" aria-label="Model controls" onKeyDown={(event) => {
                             if (!activeSubmenu && event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey) {
                                 event.preventDefault()
                                 event.stopPropagation()
@@ -505,7 +515,7 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
                             }
                         }}>
                             <ComposerControlsTransition sectionKey={activeSubmenu || 'effort'}>
-                            <div hidden={activeSubmenu === 'model'} data-effort-card className="w-full">
+                            <div hidden={activeSubmenu === 'model'} data-effort-card className={cn('w-full', chatMemory && 'max-h-[var(--chat-controls-room)] overflow-y-auto overscroll-contain')}>
                                 <div className="px-1.5 pb-1 pt-1">
                                     <div className="relative px-7">
                                         {canChooseSpeed ? <button
@@ -560,6 +570,12 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
                                     </div> : null}
                                 </div>
                                 {modelsError ? <p className="px-3 py-1 text-[12px] font-medium text-rose-300">{modelsError}</p> : null}
+                                {!modelsLoading && !filteredModelOptions.length && onManageProviders && <button type="button"
+                                    onClick={() => { setShowTraitsDropdown(false); onManageProviders() }}
+                                    className="mt-1 w-full rounded-md px-2 py-2 text-[12px] font-medium text-[var(--accent-primary)] hover:bg-[var(--surface-hover)]">
+                                    Manage providers
+                                </button>}
+                                {chatMemory && <AssistantChatMemoryControls key={chatMemory.threadId} chat={chatMemory} />}
                             </div>
 
                             <div
@@ -570,6 +586,7 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
                             >
                                 {activeSubmenu === 'model' && <AssistantModelPicker
                                     models={filteredModelOptions}
+                                    onManageProviders={!modelsLoading && onManageProviders ? () => { setShowTraitsDropdown(false); onManageProviders() } : undefined}
                                     selectedId={pickerId}
                                     latestModelId={latestModelId}
                                     speed={canChooseSpeed && fastModeEnabled}
@@ -596,10 +613,7 @@ export const ComposerFooterControls = memo(function ComposerFooterControls({
                         openSubmenu(true)
                     }}
                     aria-expanded={showTraitsDropdown}
-                    className={cn(
-                        'relative inline-flex h-7 w-fit min-w-0 max-w-full items-center overflow-hidden whitespace-nowrap rounded-md px-1 text-[12px] font-medium text-sparkle-text transition-colors duration-150 motion-reduce:transition-none sm:px-1.5',
-                        controlsLocked ? 'cursor-not-allowed opacity-45' : 'hover:bg-[var(--surface-hover)] focus-visible:bg-[var(--surface-hover)] aria-expanded:bg-[var(--surface-hover)]'
-                    )}
+                    className={modelTriggerClass(controlsLocked)}
                     aria-label={controlsLocked && lockedModelSummary ? `${lockedModelSummary}: ${[selectedModelText, selectedEffortText, speedLabel(fastModeEnabled)].filter(Boolean).join(', ')}` : modelSummary}
                     title={controlsLocked && lockedModelSummary || modelSummary}
                 >

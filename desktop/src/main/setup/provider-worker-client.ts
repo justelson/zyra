@@ -3,7 +3,22 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { desktopTerminalEnvironment } from '../assistant/agent-server-namespace'
 import { resolveZyraRoot } from '../zyra/zyra-root'
-import type { ChatGptAccountsUpdate } from '../../shared/onboarding/contracts'
+import { CLAUDE_CODE_PROVIDER_ID, type ChatGptAccountsUpdate, type ClaudeCodeConnectInput, type ClaudeCodeDetection, type LocalAgentId, type ModelProviderConnection } from '../../shared/onboarding/contracts'
+
+// The CLI has a five-minute browser login deadline followed by a status check.
+const CLAUDE_CODE_LOGIN_TIMEOUT_MS = 6 * 60_000
+
+function requestTimeout(operation: string): number {
+    switch (operation) {
+        // The login owners handle deadlines and send a targeted cancel before releasing the slot.
+        case 'loginZyraAuth': case 'connectClaudeCode': case 'connectLocalAgent': return 0
+        case 'connectModelProvider': case 'connectHarness': return 60_000
+        // Version and status checks each have their own 15-second CLI deadline.
+        case 'detectClaudeCode': case 'listModelProviders': return 45_000
+        case 'warm': return 30_000
+        default: return 20_000
+    }
+}
 
 type WorkerCallbacks = {
     onAuth?: (info: unknown) => unknown
@@ -49,6 +64,7 @@ export class ProviderWorkerClient {
     private nextRequestId = 1
     private readonly pending = new Map<number, PendingRequest>()
     private warmPromise: Promise<void> | null = null
+    private readonly cliConnections = new Map<LocalAgentId | typeof CLAUDE_CODE_PROVIDER_ID, { controller: AbortController; settled: Promise<void> }>()
 
     constructor(private readonly createWorker: () => Worker = () => createDesktopProviderWorker()) {}
 
@@ -81,7 +97,13 @@ export class ProviderWorkerClient {
         connect: (input: unknown) => this.request({ operation: 'connectModelProvider', input }),
         list: () => this.request({ operation: 'listModelProviders' }),
         detectHarness: () => this.request({ operation: 'detectHarness' }),
-        connectHarness: (input: unknown) => this.request({ operation: 'connectHarness', input })
+        connectHarness: (input: unknown) => this.request({ operation: 'connectHarness', input }),
+        detectClaudeCode: (): Promise<ClaudeCodeDetection> => this.request({ operation: 'detectClaudeCode' }),
+        connectLocalAgent: (provider: LocalAgentId, signal: AbortSignal) => this.connectCli(provider, { operation: 'connectLocalAgent', provider }, signal),
+        connectClaudeCode: (input: ClaudeCodeConnectInput) => this.connectCli(CLAUDE_CODE_PROVIDER_ID, { operation: 'connectClaudeCode', input }),
+        cancelClaudeCode: () => this.cliConnections.get(CLAUDE_CODE_PROVIDER_ID)?.controller.abort(Object.assign(
+            new Error('Claude Code authentication was cancelled.'), { name: 'AbortError', code: 'ABORT_ERR' }
+        ))
     }
 
     readonly account = {
@@ -106,7 +128,48 @@ export class ProviderWorkerClient {
         return this.warmPromise
     }
 
-    dispose(): Promise<number> {
+    private async connectCli(
+        provider: LocalAgentId | typeof CLAUDE_CODE_PROVIDER_ID,
+        message: Record<string, unknown>,
+        owner?: AbortSignal
+    ): Promise<ModelProviderConnection> {
+        const claude = provider === CLAUDE_CODE_PROVIDER_ID
+        if (this.cliConnections.has(provider)) throw new Error(claude ? 'A Claude Code connection is already in progress.' : 'This agent is already connecting.')
+        owner?.throwIfAborted()
+        const controller = new AbortController()
+        const signal = owner ? AbortSignal.any([owner, controller.signal]) : controller.signal
+        const request = this.request(message, { signal })
+        const timeout = setTimeout(() => controller.abort(Object.assign(
+            new Error(claude ? 'Claude Code sign-in timed out. Try again.' : 'Local agent connection timed out. Try again.'),
+            { code: claude ? 'CLAUDE_CODE_LOGIN_TIMEOUT' : 'LOCAL_AGENT_TIMEOUT' }
+        )), claude ? CLAUDE_CODE_LOGIN_TIMEOUT_MS : 60_000)
+        // Settle the caller promptly, but keep the slot until the worker has actually stopped.
+        const cancelled = new Promise<never>((_, reject) => {
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+        })
+        const clear = () => {
+            clearTimeout(timeout)
+            this.cliConnections.delete(provider)
+        }
+        this.cliConnections.set(provider, { controller, settled: request.then(clear, clear) })
+        const connection = await Promise.race([request, cancelled])
+        signal.throwIfAborted()
+        return connection
+    }
+
+    async dispose(): Promise<number> {
+        if (this.cliConnections.size) {
+            const pending = [...this.cliConnections.values()]
+            for (const [provider, { controller }] of this.cliConnections) {
+                if (provider === CLAUDE_CODE_PROVIDER_ID) this.providers.cancelClaudeCode()
+                else controller.abort(Object.assign(new Error('Local agent connection was cancelled.'), { name: 'AbortError', code: 'ABORT_ERR' }))
+            }
+            // Give the worker's abort handlers time to stop their CLIs before terminating the thread.
+            await new Promise<void>(resolve => {
+                const timeout = setTimeout(resolve, 2_000)
+                void Promise.all(pending.map(entry => entry.settled)).then(() => { clearTimeout(timeout); resolve() })
+            })
+        }
         const worker = this.worker
         this.worker = null
         this.warmPromise = null
@@ -119,7 +182,7 @@ export class ProviderWorkerClient {
         const worker = this.ensureWorker()
         const id = this.nextRequestId++
         const operation = String(message.operation || '')
-        const timeoutMs = operation === 'connectModelProvider' || operation === 'connectHarness' ? 60_000 : operation === 'loginZyraAuth' ? 0 : operation === 'warm' ? 30_000 : 20_000
+        const timeoutMs = requestTimeout(operation)
         return new Promise((resolve, reject) => {
             const timeout = timeoutMs > 0
                 ? setTimeout(() => {

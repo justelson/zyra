@@ -1,4 +1,5 @@
 import { stripSidebarBrowserContext } from '../../shared/assistant/browser-context'
+import { CLAUDE_CODE_PROVIDER_ID, isLocalAgentId } from '../../shared/onboarding/contracts'
 import log from 'electron-log'
 import type { AssistantDomainEvent, AssistantReviewTurnIndexEntry, AssistantSession } from '../../shared/assistant/contracts'
 import {
@@ -176,8 +177,14 @@ function normalizeTitleModel(model?: string | null): string | null {
 }
 
 export function getTitleGenerationModelCandidates(preferredModel?: string | null): string[] {
+    const selected = normalizeTitleModel(preferredModel)
+    const provider = selected?.split('/', 1)[0]
+    // Never run a coding CLI for tool-free title generation, or redirect a saved
+    // subscription preference to a different provider after a failed request.
+    if (isLocalAgentId(provider)) return []
+    if (selected && provider === CLAUDE_CODE_PROVIDER_ID) return [selected]
     return [...new Set([
-        normalizeTitleModel(preferredModel) || DEFAULT_ASSISTANT_TITLE_MODEL,
+        selected || DEFAULT_ASSISTANT_TITLE_MODEL,
         DEFAULT_ASSISTANT_TITLE_MODEL,
         TITLE_GENERATION_FALLBACK_MODEL
     ])]
@@ -199,6 +206,7 @@ async function generateSessionTitleText(args: {
     isCurrent: () => boolean
 }): Promise<string | null> {
     const modelCandidates = getTitleGenerationModelCandidates(args.preferredModel)
+    if (!modelCandidates.length) return null
     let lastError: string | null = null
 
     // A utility transport failure is independent of the foreground turn. Try

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import type { BrowserWindow, IpcMainInvokeEvent, WebContents } from 'electron'
+import { app, type BrowserWindow, type IpcMainInvokeEvent, type WebContents } from 'electron'
+import { localBrowserDisplayName } from './browser-profile-store'
 import { BROWSER_EXTENSIONS_IPC, type ExtensionPrompt } from '../shared/browser-extensions'
 import { ownerBrowserScope } from './browser-profile-scope'
 
@@ -36,7 +37,11 @@ export function promptExtension(owner: BrowserWindow, data: Omit<ExtensionPrompt
         prompts.set(sender, { request, settle })
         sender.once('destroyed', cancel).once('render-process-gone', cancel).once('did-start-navigation', cancel)
         owner.once('blur', cancel).once('hide', cancel).once('minimize', cancel)
-        try { sender.send(BROWSER_EXTENSIONS_IPC.review, { ...data, request }) } catch { cancel() }
+        void localBrowserDisplayName(app.getPath('userData')).then(profileName => {
+            if (prompts.get(sender)?.request !== request) return
+            if (!current()) return cancel()
+            sender.send(BROWSER_EXTENSIONS_IPC.review, { ...data, request, profileName })
+        }).catch(cancel)
     })
 }
 

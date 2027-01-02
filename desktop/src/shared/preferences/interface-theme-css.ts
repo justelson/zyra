@@ -10,7 +10,7 @@ const rules = {
     'letter-spacing': /^(?:0|0?\.[0-9]{1,2}|1)px$/
 }
 const permitted = new Map(UI_PARTS.filter(part => part.protection === 'normal' &&
-    (Object.keys(part.properties).length || part.id === 'sidebar.chatRow.title' || part.id === 'sidebar.chatRow.context'))
+    (part.properties.background || part.id === 'sidebar.chatRow.title' || part.id === 'sidebar.chatRow.context'))
     .map(part => [part.id, part]))
 export const STYLE_GUIDE = {
     selectors: [...permitted.keys()].map(id => '[data-zyra-part="' + id + '"]'),

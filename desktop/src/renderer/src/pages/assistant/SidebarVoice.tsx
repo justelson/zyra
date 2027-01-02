@@ -42,7 +42,7 @@ export function InboxModelLabel({ info, compact = false }: { info: ReturnType<ty
     return <>
         {info.model ? <RouteMark id={info.model} speed={info.speed} /> : null}
         <span className="inline-flex min-w-0 flex-1 items-center gap-1.5">
-            <span className="min-w-0 truncate">{info.modelName || 'Assistant'}</span>
+            <span data-model-name title={info.modelName || undefined} className="min-w-0 truncate">{info.modelName || 'Assistant'}</span>
             {info.active && <span className="shrink-0 text-[var(--accent-primary)]" data-voice-presence><span aria-hidden="true">· </span>In voice</span>}
         </span>
     </>

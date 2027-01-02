@@ -17,6 +17,11 @@ export const DEFAULT_ROW_LAYOUT: SidebarRowLayout = {
 }
 export const ROW_LAYOUT_PRESETS: Record<string, SidebarRowLayout> = {
     Standard: DEFAULT_ROW_LAYOUT,
+    'Two lines': {
+        top: ['title', 'pin', 'spacer', 'time'],
+        middle: ['projectIcon', 'projectName', 'spacer', 'model:wide', 'agents', 'terminals', 'phone'],
+        bottom: [], hidden: ['workspace']
+    },
     'Title first': {
         top: ['title:wrap', 'spacer', 'time'], middle: ['projectIcon', 'projectName', 'spacer', 'pin'],
         bottom: ['model', 'spacer', 'agents', 'terminals', 'phone'], hidden: ['workspace']

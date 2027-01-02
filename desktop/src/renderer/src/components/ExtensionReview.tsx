@@ -31,7 +31,7 @@ export function ExtensionReview({ prompt, respond }: { prompt: ExtensionPrompt; 
             event.preventDefault()
             elements[(index + (event.shiftKey ? -1 : 1) + elements.length) % elements.length].focus()
         }}>
-            <header><strong id="extension-title">{extension ? 'Review extension' : 'Extension not installed'}</strong><div>Zyra Browser · Local profile</div></header>
+            <header><strong id="extension-title">{extension ? 'Review extension' : 'Extension not installed'}</strong><div>Zyra Browser · <bdi>{prompt.profileName || 'Local'}</bdi> profile</div></header>
             <div className="extension-review-content" tabIndex={0}>
                 {extension ? <>
                     <strong><bdi>{extension.name}</bdi> · v<bdi>{extension.version}</bdi></strong>

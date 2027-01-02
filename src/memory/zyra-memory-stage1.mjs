@@ -1,9 +1,11 @@
 import path from "node:path";
+import { contributionFence } from './memory-privacy.mjs';
+import { isMixedThread, readMemoryPolicy } from './memory-policy.mjs';
 
 export function createMemoryStage1Path(deps) {
   const api = {
     claimStage1JobsForStartup(root, params = {}) {
-      deps.ensureMemoryWorkspace(root);
+      const state = deps.ensureMemoryWorkspace(root);
       const nowMs = Date.parse(params.now ?? new Date().toISOString());
       const scanLimit = clamp(params.scanLimit ?? 50, 1, 500);
       const maxClaimed = clamp(params.maxClaimed ?? 3, 0, 50);
@@ -15,6 +17,7 @@ export function createMemoryStage1Path(deps) {
       const sources = (params.sources ?? deps.scanMemorySessionSources(params.project ?? root, { sessionsDir: params.sessionsDir }))
         .slice(0, scanLimit);
       const claims = [];
+      const checked = state.jobs.memory_stage1;
 
       for (const source of sources) {
         if (claims.length >= maxClaimed) break;
@@ -26,7 +29,12 @@ export function createMemoryStage1Path(deps) {
         if (minIdleMs && nowMs - sourceUpdatedAtMs < minIdleMs) continue;
 
         const threadId = sanitizeId(source.threadId);
-        if (deps.memoryState(root).getThreadMemoryMode(threadId) !== "enabled") continue;
+        if (blockedMode(state, threadId) || privateSource(root, threadId, source.sourceUpdatedAt)) continue;
+        // Empty extractions have no output file. Don't spend the single idle
+        // slot on the same source forever when there are older chats to scan.
+        const previous = checked?.[threadId];
+        if (previous?.status === 'succeeded_no_output' && previous.sourcePath === sourcePath
+          && Date.parse(previous.sourceUpdatedAt) === sourceUpdatedAtMs) continue;
         const existing = deps.readStage1Output(root, threadId);
         if (existing && Date.parse(existing.sourceUpdatedAt) >= sourceUpdatedAtMs) continue;
 
@@ -41,7 +49,10 @@ export function createMemoryStage1Path(deps) {
     },
 
     tryClaimStage1Job(root, source, options = {}) {
-      deps.ensureMemoryWorkspace(root);
+      const state = deps.ensureMemoryWorkspace(root);
+      const threadId = sanitizeId(source.threadId);
+      const memoryMode = blockedMode(state, threadId) || privateSource(root, threadId, source.sourceUpdatedAt);
+      if (memoryMode) return { status: `skipped_memory_${memoryMode}`, threadId, memoryMode };
       return deps.memoryState(root).tryClaimStage1Job(source, {
         ...options,
         leaseSeconds: options.leaseSeconds ?? deps.defaultStage1LeaseSeconds,
@@ -50,8 +61,10 @@ export function createMemoryStage1Path(deps) {
     },
 
     markStage1JobSucceeded(root, claim, output) {
-      const job = api.getStage1JobForToken(root, claim.threadId, claim.ownershipToken);
-      if (!job) return false;
+      const state = deps.memoryState(root).read();
+      const job = state.jobs.memory_stage1?.[claim.threadId];
+      if (!job || !claim.ownershipToken || job.ownershipToken !== claim.ownershipToken || blockedMode(state, claim.threadId)
+        || privateSource(root, claim.threadId, job.sourceUpdatedAt)) return false;
       const record = deps.upsertStage1Output(root, {
         ...output,
         threadId: claim.threadId,
@@ -141,6 +154,19 @@ export function createMemoryStage1Path(deps) {
     },
   };
   return api;
+}
+
+// Forget disables the source independently of the thread. A later idle pass
+// (or a worker already sampling it) must not overwrite it as enabled.
+function privateSource(root, id, updated) {
+  const { blocked, after } = contributionFence(root, id);
+  if (blocked || (after && !(Date.parse(updated) > after))) return 'disabled';
+  if (isMixedThread(root, id) && !readMemoryPolicy(root).allowToolChats) return 'polluted';
+}
+
+function blockedMode(state, threadId) {
+  return [state.threadMemoryModes?.[threadId], state.stage1Outputs?.[threadId]?.memoryMode]
+    .find(mode => mode === "disabled" || mode === "polluted");
 }
 
 function sanitizeId(value) {

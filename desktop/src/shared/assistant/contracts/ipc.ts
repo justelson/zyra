@@ -98,6 +98,7 @@ export const ASSISTANT_IPC = {
     deleteMessage: 'devscope:assistant:deleteMessage',
     clearLogs: 'devscope:assistant:clearLogs',
     updateSessionConfiguration: 'devscope:assistant:updateSessionConfiguration',
+    updateChatMemory: 'devscope:assistant:updateChatMemory',
     setSessionProject: 'devscope:assistant:setSessionProject',
     setSessionProjectPath: 'devscope:assistant:setSessionProjectPath',
     setPlaygroundRoot: 'devscope:assistant:setPlaygroundRoot',
@@ -310,6 +311,13 @@ export interface AssistantPromptImageInput {
     path: string
     name?: string
     mimeType?: string
+}
+
+export interface AssistantUpdateChatMemoryInput {
+    sessionId: string
+    threadId: string
+    memoryUse?: boolean
+    memoryContribute?: boolean
 }
 
 export interface AssistantUpdateSessionConfigurationInput {

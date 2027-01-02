@@ -101,12 +101,12 @@ export default function PreviewModalHeader(props: Props) {
                         canCreateSiblingFile={false} onSelectTab={onSelectPreviewTab} onCloseTab={onClosePreviewTab}/>
                 </div>
             ) : (
-                <div className="group/file flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden" title={file.path}>
+                <div data-zyra-part="workspace.fileHeader" className="group/file flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden" title={file.path}>
                     <FileEntryIcon pathValue={file.path || file.name} kind={file.type === 'directory' ? 'directory' : 'file'} theme={iconTheme} className="size-4 shrink-0"/>
                     <h3 className="truncate text-xs font-semibold" title={fileName}>{fileName}</h3>
                     <PreviewFileStatus file={file} dirty={isDirty}/>
                     {markdownAction}
-                    <button type="button" onClick={() => void copyPath()} className={cn('viewer-icon viewer-path-copy opacity-0 group-hover/file:opacity-100 focus-visible:opacity-100', copied && 'opacity-100')}
+                    <button data-hover-actions="workspace.fileHeader" type="button" onClick={() => void copyPath()} className={cn('viewer-icon viewer-path-copy opacity-0 group-hover/file:opacity-100 focus-visible:opacity-100', copied && 'opacity-100')}
                         title={copyFailed ? 'Could not copy path' : copied ? 'Copied!' : `Copy path: ${file.path}`}
                         aria-label={copyFailed ? 'Could not copy path' : copied ? 'Path copied' : 'Copy path'}>
                         {copied ? <Check size={13}/> : <Copy size={13}/>}

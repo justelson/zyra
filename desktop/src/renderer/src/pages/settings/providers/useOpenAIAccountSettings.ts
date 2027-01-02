@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { AssistantAccountOverview, AssistantAccountPlanType, AssistantModelInfo } from '@shared/assistant/contracts'
+import type { AssistantAccountOverview, AssistantAccountPlanType } from '@shared/assistant/contracts'
 import type { ChatGptDeviceCode, ChatGptSignInMethod, OnboardingAuthMethod, OpenAIConnectionMethodStatus, OpenAIConnectionsStatus } from '@shared/onboarding/contracts'
 import { useSettings } from '@/lib/settings'
 import { isElectronRendererRuntime } from '@/lib/browser-file-url'
 import { registerSettingsCacheClearer } from '@/lib/settings-cache-registry'
 import { buildRateLimitCards, formatPlan } from '../assistant-account-rate-limits'
 import { startAccountOverviewPolling } from '../account-overview-polling'
-import { invalidateSettingsModels, loadSettingsModels } from '../settings-model-catalog-cache'
+import { invalidateSettingsModels } from '../settings-model-catalog-cache'
 
 const ACCOUNT_POLL_INTERVAL_MS = 60_000
 const ACCOUNT_CACHE_TTL_MS = 45_000
@@ -119,14 +119,6 @@ export function connectionStatusTone(status: OpenAIConnectionMethodStatus | null
     return status?.configured ? 'warning' : 'muted'
 }
 
-function methodOwnsModel(method: OnboardingAuthMethod, model: string): boolean {
-    return method === 'chatgpt' ? model.startsWith('openai-codex/') : model.startsWith('openai/')
-}
-
-function firstModelForMethod(method: OnboardingAuthMethod, models: AssistantModelInfo[]): AssistantModelInfo | null {
-    return models.find((model) => methodOwnsModel(method, model.id)) || null
-}
-
 export function useOpenAIAccountSettings({ usageActive = false, connectionsActive = false }: { usageActive?: boolean; connectionsActive?: boolean }) {
     const { settings, updateSettings } = useSettings()
     const [overview, setOverview] = useState<AssistantAccountOverview | null>(() => accountSettingsCache.overview)
@@ -136,9 +128,10 @@ export function useOpenAIAccountSettings({ usageActive = false, connectionsActiv
     const desktopHost = isElectronRendererRuntime()
     const [connections, setConnections] = useState<OpenAIConnectionsStatus | null>(() => accountSettingsCache.connections)
     const [connectionError, setConnectionError] = useState<string | null>(null)
-    const [connectionAction, setConnectionAction] = useState<'refresh' | 'chatgpt' | 'api-key' | 'switch' | 'disconnect' | null>(null)
-    const [apiKeyDialogOpen, setApiKeyDialogOpen] = useState(false)
+    const [connectionAction, setConnectionAction] = useState<'refresh' | 'chatgpt' | 'api-key' | 'disconnect' | null>(null)
+    const [replacingApiKey, setReplacingApiKey] = useState(false)
     const [apiKeyDraft, setApiKeyDraft] = useState('')
+    const resetApiKeyDraft = (replace = false) => { setApiKeyDraft(''); setReplacingApiKey(replace) }
     const [disconnectMethod, setDisconnectMethod] = useState<OnboardingAuthMethod | null>(null)
     const [chatGptAuthenticationSuccessOpen, setChatGptAuthenticationSuccessOpen] = useState(false)
     const [chatGptDeviceCode, setChatGptDeviceCode] = useState<ChatGptDeviceCode | null>(null)
@@ -226,10 +219,11 @@ export function useOpenAIAccountSettings({ usageActive = false, connectionsActiv
         setChatGptDeviceCode(null)
         setChatGptDeviceCodeOpen(false)
         chatGptDeviceCodeDismissedRef.current = false
-        const deviceCodePolling = signInMethod === 'device-code'
+        let waitingForCode = signInMethod === 'device-code'
+        const deviceCodePolling = waitingForCode
             ? window.setInterval(() => {
                 void window.devscope.onboarding.getChatGptDeviceCode().then((result) => {
-                    if (result.success && result.deviceCode && !chatGptDeviceCodeDismissedRef.current) {
+                    if (waitingForCode && result.success && result.deviceCode && !chatGptDeviceCodeDismissedRef.current) {
                         setChatGptDeviceCode(result.deviceCode)
                         setChatGptDeviceCodeOpen(true)
                     }
@@ -249,15 +243,18 @@ export function useOpenAIAccountSettings({ usageActive = false, connectionsActiv
             // error states and must not keep authentication pending.
             void loadConnectionState(true)
             if (usageActive) void loadOverview(true)
-            setChatGptDeviceCode(null)
-            setChatGptDeviceCodeOpen(false)
             setChatGptAuthenticationSuccessOpen(true)
+            return true
         } catch (error) {
             if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ZYRA_OAUTH_CANCELLED')) {
                 setConnectionError(error instanceof Error ? error.message : 'ChatGPT connection failed.')
             }
+            return false
         } finally {
+            waitingForCode = false
             if (deviceCodePolling !== null) window.clearInterval(deviceCodePolling)
+            setChatGptDeviceCode(null)
+            setChatGptDeviceCodeOpen(false)
             setConnectionAction(null)
         }
     }, [connections?.chatgpt?.configured, loadConnectionState, loadOverview, usageActive])
@@ -281,6 +278,10 @@ export function useOpenAIAccountSettings({ usageActive = false, connectionsActiv
         setChatGptDeviceCodeOpen(false)
     }, [])
 
+    const showChatGptDeviceCode = () => {
+        if (connectionAction === 'chatgpt' && chatGptDeviceCode) setChatGptDeviceCodeOpen(true)
+    }
+
     const connectApiKey = useCallback(async () => {
         const key = apiKeyDraft.trim()
         if (!key) return
@@ -293,7 +294,7 @@ export function useOpenAIAccountSettings({ usageActive = false, connectionsActiv
             invalidateSettingsModels()
             invalidateAccountRuntimeCache({ overview: false, clearConnections: true })
             setConnections(null)
-            setApiKeyDialogOpen(false)
+            setReplacingApiKey(false)
             await loadConnectionState(true)
         } catch (error) {
             setConnectionError(error instanceof Error ? error.message : 'OpenAI API connection failed.')
@@ -301,22 +302,6 @@ export function useOpenAIAccountSettings({ usageActive = false, connectionsActiv
             setConnectionAction(null)
         }
     }, [connections?.apiKey?.configured, apiKeyDraft, loadConnectionState])
-
-    const switchDefaultConnection = useCallback(async (method: OnboardingAuthMethod) => {
-        setConnectionAction('switch')
-        setConnectionError(null)
-        try {
-            const target = firstModelForMethod(method, await loadSettingsModels(true))
-            if (!target) throw new Error(method === 'chatgpt'
-                ? 'No supported ChatGPT subscription model is available.'
-                : 'This API key did not report a supported OpenAI API model.')
-            await updateSettings({ assistantDefaultModel: target.id })
-        } catch (error) {
-            setConnectionError(error instanceof Error ? error.message : 'Could not switch the new-chat connection.')
-        } finally {
-            setConnectionAction(null)
-        }
-    }, [updateSettings])
 
     const disconnect = useCallback(async () => {
         if (!disconnectMethod || connectionAction === 'disconnect') return
@@ -372,10 +357,7 @@ export function useOpenAIAccountSettings({ usageActive = false, connectionsActiv
         : formatPlan(resolvePreferredPlanType(overview))
     const chatGptConnection = connections?.chatgpt || null
     const apiKeyConnection = connections?.apiKey || null
-    const activeDefaultMethod: OnboardingAuthMethod | null = settings.assistantDefaultModel.startsWith('openai-codex/')
-        ? 'chatgpt'
-        : settings.assistantDefaultModel.startsWith('openai/') ? 'api-key' : null
     const connectionBusy = connectionAction !== null
 
-    return { settings, updateSettings, overview, overviewLoading, overviewError, desktopHost, connectionError, connectionAction, apiKeyDialogOpen, setApiKeyDialogOpen, apiKeyDraft, setApiKeyDraft, disconnectMethod, setDisconnectMethod, chatGptAuthenticationSuccessOpen, setChatGptAuthenticationSuccessOpen, chatGptDeviceCode, chatGptDeviceCodeOpen, dismissChatGptDeviceCode, loadOverview, refreshAll, connectChatGpt, cancelChatGpt, connectApiKey, switchDefaultConnection, disconnect, applyAccountOverview, usageCards, initialAccountLoading, displayAccountValue, connectionLabel, accountPlan, chatGptConnection, apiKeyConnection, activeDefaultMethod, connectionBusy }
+    return { settings, updateSettings, overview, overviewLoading, overviewError, desktopHost, connectionError, connectionAction, replacingApiKey, resetApiKeyDraft, apiKeyDraft, setApiKeyDraft, disconnectMethod, setDisconnectMethod, chatGptAuthenticationSuccessOpen, setChatGptAuthenticationSuccessOpen, chatGptDeviceCode, chatGptDeviceCodeOpen, dismissChatGptDeviceCode, showChatGptDeviceCode, loadOverview, refreshAll, connectChatGpt, cancelChatGpt, connectApiKey, disconnect, applyAccountOverview, usageCards, initialAccountLoading, displayAccountValue, connectionLabel, accountPlan, chatGptConnection, apiKeyConnection, connectionBusy }
 }

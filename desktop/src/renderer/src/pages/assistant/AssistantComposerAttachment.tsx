@@ -76,7 +76,7 @@ export const AssistantComposerAttachment = memo(function AssistantComposerAttach
                 <span className="truncate text-[10px] text-sparkle-text-muted">{file.selection ? `L${file.selection.startLine}–${file.selection.endLine}` : size || name}</span>
             </span>}
         </button>
-        {onRemove && <button type="button" title={`Remove ${label}`} aria-label={`Remove ${label}`} disabled={removing} onClick={onRemove}
+        {onRemove && <button data-hover-actions="chat.composer" type="button" title={`Remove ${label}`} aria-label={`Remove ${label}`} disabled={removing} onClick={onRemove}
             className="absolute right-1 top-1 grid size-5 place-items-center rounded-full bg-black/65 text-white opacity-0 transition-opacity hover:bg-black/90 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"><X size={13} /></button>}
     </article>
 })

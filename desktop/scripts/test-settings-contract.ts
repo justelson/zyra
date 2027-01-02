@@ -324,6 +324,10 @@ assert.doesNotMatch(settingsLayoutSource, /\{status \? <div className="pt-0\.5/,
 assert.match(settingsLayoutSource, /data-settings-search-target=\{searchTargetId\}/, 'Settings sections must expose stable search targets')
 assert.match(settingsLayoutSource, /data-settings-search-target=\{searchTargetId \|\| undefined\}/, 'Settings rows must expose stable search targets')
 
+for (const label of ['Grok Build', 'Google Antigravity', 'Meta Muse Code']) {
+    assert.equal(findSettingsSearchTargets('providers', label)[0]?.targetId, createSettingsRowTargetId('Connections', label))
+}
+assert.equal(findAllSettingsSearchMatches('default model').length, 0, 'Composer owns the model selection')
 const appearanceFontTargets = findSettingsSearchTargets('appearance-typography', 'font').map((target) => target.label)
 assert.deepEqual(appearanceFontTargets.slice(0, 2), ['UI font', 'Code font'], 'Settings search must return matching sub-options within a page')
 assert.equal(findSettingsSearchTargets('appearance', 'paper')[0]?.label, 'Light and dark themes', 'light palette search must reach the stable paired selector')

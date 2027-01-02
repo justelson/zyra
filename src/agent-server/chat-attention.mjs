@@ -59,7 +59,14 @@ export class CanonicalChatAttention {
     if (!content) { content = new ChatNotificationContent(); this.content.set(session, content); }
     let update;
     try { update = content.observe(session.latestTurn?.id, event, this.now()); } catch { return; }
-    if (event?.type === 'agent_start' && this.server.catalog.markSettlementActive?.(id)) this.server.broadcastCatalogChanged({ canonicalChatId: id, metadata: true });
+    if (event?.type === 'agent_start') {
+      // A failed display checkpoint cannot interrupt turn delivery or cleanup.
+      // The catalog retains its pending write for the next registration.
+      let revived = false;
+      try { revived = this.server.catalog.markSettlementActive?.(id); }
+      catch (error) { this.server.emit('catalog-write-error', error); }
+      if (revived) this.server.broadcastCatalogChanged({ canonicalChatId: id, metadata: true });
+    }
     const turn = session.latestTurn;
     const ended = ['agent_end', 'zyra_server_turn_completed'].includes(event?.type) && event.willRetry !== true;
     if (ended && turn && ['completed', 'interrupted'].includes(turn.state) && this.isViewed(id)) this.acknowledge(id, turn.id, turn.completedAt);

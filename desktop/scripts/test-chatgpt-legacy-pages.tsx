@@ -38,7 +38,9 @@ for (const error of [null, 'Account pool unavailable']) {
 pool = {...pool, error:null, snapshot:{accounts:[],policy:{strategy:'balanced',accountMode:'all',accountIds:[]}}}
 assert.doesNotMatch(render(<ProviderConnections/>), /Manage ChatGPT connection/, 'An authoritative pool snapshot disables the legacy row')
 const limits = render(<AccountSettings/>)
-assert.match(limits, /Connect a ChatGPT account/, 'An authoritative empty pool uses the new empty state')
+assert.match(limits, /Connect to your provider/, 'The empty account state offers all providers equally')
+assert.doesNotMatch(limits, /Connect a ChatGPT account/)
+for (const brand of ['openai','claude','opencode','grok-build','antigravity','muse','custom']) assert.ok(limits.includes(`data-family="${brand}"`), brand)
 assert.doesNotMatch(limits, /64% remaining/, 'Legacy limits never duplicate an authoritative pool')
 console.log('PASS: real Providers and Limits pages preserve legacy accounts/data only without an authoritative pool snapshot')
 

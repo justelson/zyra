@@ -27,6 +27,26 @@ async function readRows(file: string): Promise<unknown> {
     }))
 }
 
+const localDisplayFile = (userData: string) => join(userData, 'browser-preview', 'local-display-v1.json')
+
+function displayProfile(row: BrowserProfile): BrowserProfile {
+    return { id: row.id, name: profileName(row.name), ...(validAvatar(row.avatar) ? { avatar: row.avatar } : {}) }
+}
+
+async function readLocalProfile(file: string): Promise<BrowserProfile> {
+    const rows = await readRows(file)
+    if (!Array.isArray(rows) || rows.length > 1) throw new Error('Could not read the Browser profile list.')
+    const row = rows[0] ?? localBrowserProfile
+    if (row.id !== 'local') throw new Error('Invalid Browser profile.')
+    return displayProfile(row)
+}
+
+// Display metadata is optional for older profiles and never determines extension access.
+export async function localBrowserDisplayName(userData: string): Promise<string> {
+    try { return (await readLocalProfile(localDisplayFile(userData))).name }
+    catch { return localBrowserProfile.name }
+}
+
 /** Read only on an explicit profile request. Names never become directory names or partition keys. */
 export class BrowserProfileStore {
     private profiles: BrowserProfile[] | undefined
@@ -34,7 +54,7 @@ export class BrowserProfileStore {
     private readonly file: string
     private pending: Promise<unknown> = Promise.resolve()
     constructor(userData: string) {
-        this.localFile = join(userData, 'browser-preview', 'local-display-v1.json')
+        this.localFile = localDisplayFile(userData)
         this.file = join(userData, 'browser-preview', 'profiles-v1.json')
     }
 
@@ -46,16 +66,14 @@ export class BrowserProfileStore {
 
     private async load() {
         if (this.profiles) return this.profiles
-        const [rows, local] = await Promise.all([readRows(this.file), readRows(this.localFile)])
-        if (!Array.isArray(rows) || rows.length > 48 || !Array.isArray(local) || local.length > 1) {
-            throw new Error('Could not read the Browser profile list.')
-        }
+        const [rows, local] = await Promise.all([readRows(this.file), readLocalProfile(this.localFile)])
+        if (!Array.isArray(rows) || rows.length > 48) throw new Error('Could not read the Browser profile list.')
         const seen = new Set<string>()
-        this.profiles = [local[0] ?? localBrowserProfile, ...rows].map((row, index) => {
-            if ((index ? !namedBrowserId(row?.id) : row?.id !== 'local') || seen.has(row.id)) throw new Error('Invalid Browser profile.')
+        this.profiles = [local, ...rows.map(row => {
+            if (!namedBrowserId(row?.id) || seen.has(row.id)) throw new Error('Invalid Browser profile.')
             seen.add(row.id)
-            return { id: row.id, name: profileName(row.name), ...(validAvatar(row.avatar) ? { avatar: row.avatar } : {}) }
-        })
+            return displayProfile(row)
+        })]
         return this.profiles
     }
 

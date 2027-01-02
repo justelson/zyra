@@ -203,7 +203,7 @@ export function PreviewExpandedHeaderBar({
                         />
                     </div>
                 ) : (
-                    <div className="group/file flex min-w-0 flex-1 items-center gap-2 px-2" title={file.path}>
+                    <div data-zyra-part="workspace.fileHeader" className="group/file flex min-w-0 flex-1 items-center gap-2 px-2" title={file.path}>
                         <FileEntryIcon
                             pathValue={file.path || file.name}
                             kind={file.type === 'directory' ? 'directory' : 'file'}
@@ -215,6 +215,7 @@ export function PreviewExpandedHeaderBar({
                         {markdownAction}
                         <button
                             type="button"
+                            data-hover-actions="workspace.fileHeader"
                             onClick={() => void copyPath()}
                             className={cn(
                                 'no-drag inline-flex size-5 shrink-0 items-center justify-center rounded-[4px] opacity-0 transition-[opacity,color,background-color] group-hover/file:opacity-100 focus-visible:opacity-100',

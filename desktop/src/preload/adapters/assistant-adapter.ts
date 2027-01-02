@@ -47,6 +47,7 @@ import type {
     AssistantReadPluginAppViewInput,
     AssistantCallPluginAppViewToolInput,
     AssistantSetSessionProjectInput,
+    AssistantUpdateChatMemoryInput,
     AssistantUpdateSessionConfigurationInput,
     AssistantTranscribeVoiceInput,
     AssistantSaveVoiceHistoryInput,
@@ -151,6 +152,7 @@ export function createAssistantAdapter() {
             deleteMessage: (input: AssistantDeleteMessageInput) => ipcRenderer.invoke(ASSISTANT_IPC.deleteMessage, input),
             clearLogs: (input?: AssistantClearLogsInput) => ipcRenderer.invoke(ASSISTANT_IPC.clearLogs, input),
             updateSessionConfiguration: (input: AssistantUpdateSessionConfigurationInput) => ipcRenderer.invoke(ASSISTANT_IPC.updateSessionConfiguration, input),
+            updateChatMemory: (input: AssistantUpdateChatMemoryInput) => ipcRenderer.invoke(ASSISTANT_IPC.updateChatMemory, input),
             setSessionProject: (sessionId: string, input: AssistantSetSessionProjectInput) =>
                 ipcRenderer.invoke(ASSISTANT_IPC.setSessionProject, sessionId, input),
             setSessionProjectPath: (sessionId: string, projectPath: string | null) =>

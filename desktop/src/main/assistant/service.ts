@@ -16,6 +16,7 @@ import { resolveAgentThreadOwner } from '../../shared/assistant/thread-owner'
 import { buildUsageSummary, mergeUsageSummaries, usageWindow, type UsageSummaryInput } from '../../shared/assistant/usage-summary'
 import { isAssistantSessionProjectLocked } from '../../shared/assistant/session-project'
 import { validateAssistantSessionConfiguration } from '../../shared/assistant/session-configuration'
+import { validateChatMemoryUpdate } from '../../shared/assistant/chat-memory'
 import { isAssistantModelCatalogRefreshDue, mergeAttachedModel } from './model-catalog-refresh-policy'
 import { withCanonicalAssistantHistoryAvailability } from './canonical-history-availability'
 import { MobileVoicePresence, clearRestoredMobileVoice } from './mobile-voice-presence'
@@ -76,6 +77,7 @@ import type {
     AssistantRuntimeStatus,
     AssistantSearchChatsInput,
     AssistantSetSessionProjectInput,
+    AssistantUpdateChatMemoryInput,
     AssistantUpdateSessionConfigurationInput,
     AssistantSendPromptOptions,
     AssistantSendRealtimeVoiceMessageInput,
@@ -523,7 +525,11 @@ export class AssistantService {
                 && catalog.plugins.some((plugin) => plugin.id === pluginId && plugin.state === 'active')
             return { enabled, displayMode: catalog.appViews.displayMode }
         })
-        this.runtime.setMemoryEnabledResolver(options.getAssistantMemoryEnabled || (async () => true))
+        this.runtime.setMemoryEnabledResolver(options.getAssistantMemoryEnabled || (async () => false), (localId, canonicalId) => {
+            const record = findThreadRecord(this.state.snapshot, localId)
+                ?? (canonicalId && findThreadRecord(this.state.snapshot, canonicalId))
+            return record ? record.thread : { memoryUse: false, memoryContribute: false }
+        })
         this.runtime.setAppOperationHandler(options.handleAppOperation || null)
         this.runtime.setDesktopWorkspaceHandler(options.openDesktopWorkspace || null, options.cancelDesktopWorkspace || null, options.handleDesktopWorkspaceTurn || null, options.handleDetachedControl || null, options.handleDesktopWorkspaceTurnEnded || null)
         this.readyPromise = this.initialize()
@@ -1268,10 +1274,10 @@ export class AssistantService {
         return {success:true as const,summary:{...mergeUsageSummaries(zyra,external.summary), predictions}}
     }
 
-    async getSessionTurnUsage(input?: AssistantGetSessionTurnUsageInput) {
+    async getSessionTurnUsage(input?: AssistantGetSessionTurnUsageInput, options?: { includeMemorySources: boolean }) {
         const result = await getAssistantSessionTurnUsageAction(
             this.actionDeps,
-            (sessionId) => this.persistence.readSessionTurnUsage(sessionId),
+            (sessionId) => this.persistence.readSessionTurnUsage(sessionId, options?.includeMemorySources),
             input
         )
         const session = requireSession(this.state.snapshot, result.usage.sessionId)
@@ -1895,6 +1901,22 @@ export class AssistantService {
         return this.runtime.permissionCommands(runtimeId, forgetId)
     }
 
+    async updateChatMemory(input: AssistantUpdateChatMemoryInput) {
+        const patch = validateChatMemoryUpdate(input)
+        await this.ensureReady()
+        const record = findThreadRecord(this.state.snapshot, input.threadId)
+        if (!record || record.session.id !== input.sessionId || record.thread.source === 'subagent') {
+            throw new Error('This memory choice belongs to a different chat.')
+        }
+        // Project the single changed field before any I/O. A first Send, queue delivery or
+        // pending attachment must see it even if the worker has not been created yet.
+        const { session, thread } = record
+        this.appendEvent('thread.updated', nowIso(), { threadId: thread.id, patch }, session.id, thread.id)
+        this.flushBroadcastEvents()
+        await Promise.all([this.persistence.flush(), this.runtime.refreshChatMemory(thread.id, getAssistantCanonicalThreadId(thread), patch.memoryContribute !== undefined)])
+        return { success: true as const }
+    }
+
     async updateSessionConfiguration(value: AssistantUpdateSessionConfigurationInput) {
         const input = validateAssistantSessionConfiguration(value)
         await this.ensureReady()
@@ -2021,6 +2043,17 @@ export class AssistantService {
 
     refreshAuthProvider(provider: string): Promise<void> {
         return this.runtime.refreshAuthProvider(provider)
+    }
+
+    async refreshProviderCatalog(provider: string): Promise<void> {
+        // A discovery started before the provider mutation cannot satisfy this refresh.
+        await Promise.all([
+            this.modelCatalogRefreshPromise?.catch(() => undefined),
+            this.refreshAuthProvider(provider).catch(() => log.warn('[Assistant] Live provider refresh failed.'))
+        ])
+        if (this.disposeRequested) return
+        this.modelCatalogLastAttemptAt = 0
+        await this.listModels(false)
     }
 
     async newThread(sessionId?: string) {
@@ -3691,6 +3724,7 @@ export class AssistantService {
                 if (typeof config.runtimeMode === 'string' && ['approval-required', 'auto-review', 'edits-only', 'full-access'].includes(config.runtimeMode)) thread.runtimeMode = config.runtimeMode as AssistantThread['runtimeMode']
             }
             session.forkOrigin = chat.forkOrigin || null
+            if (chat.titleSource) session.titleManuallySet = chat.titleSource === 'manual'
             session.workContext = readChatWorkContext(chat.workContext)
             session.archived = chat.archived === true
             session.settled = chat.settled
@@ -3717,8 +3751,8 @@ export class AssistantService {
                     projectId: project.id,
                     projectPath: chatScope.workingRoot,
                     workingRoot: chatScope.workingRoot,
-                    chatScope,
-                    updatedAt: occurredAt
+                    // Discovering an existing project is not new chat activity.
+                    chatScope
                 }
             }, session.id)
         }

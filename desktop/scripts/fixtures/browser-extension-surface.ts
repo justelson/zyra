@@ -3,13 +3,14 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { readdir, writeFile } from 'node:fs/promises'
 import { app, BrowserWindow } from 'electron'
+import { BrowserProfileStore } from '../../src/main/browser-profile-store'
 import { getBrowserExtensionManager } from '../../src/main/browser-extension-manager'
 import { registerBrowserScope } from '../../src/main/browser-profile-scope'
 import { BrowserViewManager, type BrowserViewPresentation } from '../../src/main/browser-view-manager'
 import { NativeOverlayManager } from '../../src/main/native-overlay-manager'
 import { registerTrustedIpcSender, ipcMain } from '../../src/main/ipc/trusted-ipc'
 import { handleApproveBrowserExtensionFromWebStore, handleDiscardBrowserExtensionFromWebStore,
-    handleInspectBrowserExtensionFromWebStore } from '../../src/main/ipc/handlers/browser-extension-handlers'
+    handleInspectBrowserExtensionFromWebStore, listBrowserExtensionsForWindow } from '../../src/main/ipc/handlers/browser-extension-handlers'
 import { BROWSER_EXTENSIONS_IPC as IPC } from '../../src/shared/browser-extensions'
 import { getGlobalBrowserSession } from './accessory-browser-native-services'
 import { fixtureExtension } from './signed-extension'
@@ -17,14 +18,21 @@ import { fixtureExtension } from './signed-extension'
 const root = process.env.ZYRA_SURFACE_ROOT!
 app.setPath('userData', join(root, 'profile'))
 app.commandLine.appendSwitch('disable-background-networking')
+app.commandLine.appendSwitch('disable-component-update')
+app.commandLine.appendSwitch('host-resolver-rules', 'MAP * ~NOTFOUND')
 app.on('window-all-closed', () => {})
 async function until(check: () => unknown, step: string) {
+    console.log('Checking:', step)
     for (let i=0;i<160;i++) { if (await check()) return; await delay(30) }
     throw Error('Surface timed out: ' + step)
 }
 async function run() {
     await app.whenReady()
     const restart = process.argv.includes('restart')
+    console.log('Hidden extension surface ready:', restart ? 'restart' : 'listing')
+    const profiles = new BrowserProfileStore(app.getPath('userData'))
+    const [local] = await profiles.list()
+    assert.equal(local.name, restart ? 'Office' : 'Local')
     const manager = getBrowserExtensionManager()
     const session = getGlobalBrowserSession()
     const pack = fixtureExtension()
@@ -42,6 +50,10 @@ async function run() {
         popupManager: { registerGuest() {}, transferGuestOwner() {} }, canUseBrowser: () => true })
     views.registerIpc()
     views.observePresentation(p => pages.set(p.tabId,p))
+    ipcMain.handle(IPC.list, event => listBrowserExtensionsForWindow(event, () => {
+        const owner = BrowserWindow.fromWebContents(event.sender)
+        return !!owner && owner.webContents === event.sender && views.canOpenExtensionPopup(owner)
+    }))
     ipcMain.handle(IPC.approveWebStore, handleApproveBrowserExtensionFromWebStore)
     ipcMain.handle(IPC.discardWebStore, handleDiscardBrowserExtensionFromWebStore)
     ipcMain.handle(IPC.inspectWebStore, handleInspectBrowserExtensionFromWebStore)
@@ -64,7 +76,7 @@ async function run() {
         const threadId = `accessory:${kind}`, tabId = `browser:${kind}`
         owners.set(owner,threadId)
         const sessionMode = kind === 'private' ? 'incognito' : 'normal'
-        registerBrowserScope(shell.id, { sessionMode, profile: kind === 'named' ? {id:'00000000-0000-4000-8000-000000000001',name:'Work'} : undefined } as never)
+        registerBrowserScope(shell.id, { sessionMode, profile: kind === 'named' ? {id:'00000000-0000-4000-8000-000000000001',name:'Work'} : kind === 'local' ? local : undefined } as never)
         registerTrustedIpcSender(shell,url=>url.startsWith('file:'))
         overlays.registerOwner(owner)
         shell.setWindowOpenHandler(details => overlays.handleWindowOpen(owner,details) || { action:'deny' })
@@ -81,13 +93,30 @@ async function run() {
     }
     const {owner,shell,ui,guest,request} = await create('local', restart ? target : listing)
     assert.equal(guest.session,session)
+    const slot = () => (overlays as any).owners.get(shell.id)?.slots.interactive
+    const checkList = async (id: string) => {
+        const result = await ui('devscope.listBrowserExtensions()')
+        assert.ok(result.success, result.error)
+        assert.equal(result.profileName, 'Office')
+        assert.deepEqual(result.extensions.map(item => [item.id, item.enabled, item.hasPopup]), [[id,true,true]])
+        assert.equal(manager.actionPopup(id)?.session, guest.session)
+    }
     if (restart) {
         const [entry] = await manager.list()
         await until(async () => await guest.executeJavaScript('document.documentElement.dataset.zyraInstalled') === entry.id,'content script on first cold Local navigation')
         assert.ok(views.canOpenExtensionPopup(owner))
+        await checkList(entry.id)
+        assert.ok((await ui(`devscope.browserView.command({type:'new-tab',tabId:'browser:local'})`)).success)
+        await ui(`devscope.browserView.reportSlot({tabId:'browser:local',revision:2,active:true,visible:false,bounds:{x:0,y:60,width:420,height:440}})`)
+        await until(()=>!pages.get('browser:local')?.visible && guest.getURL()==='about:blank','shell New Tab')
+        await checkList(entry.id)
+        await ui(`document.querySelector('[aria-label="Extensions"]').click()`)
+        await until(()=>slot()?.visible && slot().contents.executeJavaScript(`Array.from(document.querySelectorAll('button')).some(b=>!b.disabled && b.textContent==='Zyra install check')`),'enabled extension in New Tab toolbar menu')
+        console.log('PASS: renamed Local extension on New Tab after restart, enabled toolbar action in original session')
         for (const kind of ['named','private'] as const) {
             const other = await create(kind)
             assert.notEqual(other.guest.session,session)
+            assert.equal((await other.ui('devscope.listBrowserExtensions()')).success, false)
             await other.guest.loadURL(listing)
             assert.equal(await other.request(),false)
             assert.equal(views.canOpenExtensionPopup(other.owner),false)
@@ -95,11 +124,12 @@ async function run() {
             await other.guest.loadURL(target)
             assert.equal(await other.guest.executeJavaScript('document.documentElement.dataset.zyraInstalled'),undefined)
             assert.equal(other.guest.session.extensions.getAllExtensions().length,0)
+            other.owner.destroy()
         }
         await manager.remove(entry.id)
         console.log('PASS: cold first Local BrowserViewManager navigation, named and Incognito content, review and action isolation')
     } else {
-        const slot = () => (overlays as any).owners.get(shell.id)?.slots.interactive
+        await profiles.save({ id: local.id, name: 'Studio' })
         const waitListing = () => until(()=>guest.executeJavaScript('!!document.querySelector("[data-zyra-web-store-install]")'),'listing request button')
         const review = async (via: string) => {
             await until(()=>slot()?.visible && slot().contents.executeJavaScript('!!document.querySelector(".extension-review footer button")'),'trusted native extension review from ' + via)
@@ -109,6 +139,7 @@ async function run() {
             assert.equal(await guest.executeJavaScript('typeof window.devscope'),'undefined')
             assert.equal(await guest.executeJavaScript('!!document.querySelector(".extension-review")'),false)
             assert.match(await overlay.executeJavaScript('document.body.innerText'),/127\.0\.0\.1/)
+            assert.match(await overlay.executeJavaScript('document.querySelector(".extension-review header").innerText'), /Studio profile/)
             assert.equal(session.extensions.getAllExtensions().length,0,'must not execute before approval')
             assert.equal(await overlay.executeJavaScript('document.querySelector("footer").getBoundingClientRect().bottom <= innerHeight'),true)
             return overlay
@@ -167,12 +198,14 @@ async function run() {
         }
         await native.executeJavaScript('document.querySelector("footer button+button").click()')
         await until(async ()=>(await manager.list())[0]?.id===pack.id,'approved package registration')
+        await profiles.save({ id: local.id, name: 'Office' })
+        await checkList(pack.id)
         await guest.loadURL(target)
         await until(()=>guest.executeJavaScript('!!document.documentElement.dataset.zyraInstalled'),'extension content operation')
         console.log('PASS: listing click, native overlay above Browser, Settings cancellation, stale navigation cleanup and signed operation')
     }
     views.dispose()
     overlays.dispose()
-    for (const owner of owners.keys()) owner.destroy()
+    for (const owner of owners.keys()) if (!owner.isDestroyed()) owner.destroy()
 }
 run().then(()=>app.exit(0),error=>{ console.error(error); app.exit(1) })

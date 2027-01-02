@@ -113,6 +113,7 @@ export interface AssistantRuntimeEventBase {
 }
 
 export type AssistantRuntimeEvent =
+    | (AssistantRuntimeEventBase & { type: 'memory.sources'; turnId: string; payload: { sources: import('../chat-memory').MemorySource[] } })
     | (AssistantRuntimeEventBase & { type: 'turn.accepted'; payload: Record<string, never> })
     | (AssistantRuntimeEventBase & {
         type: 'model.progress'

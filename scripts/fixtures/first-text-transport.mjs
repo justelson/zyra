@@ -47,7 +47,8 @@ globalThis.WebSocket = class FixtureSocket extends EventTarget {
     assert.equal(this.readyState, 1);
     const payload = JSON.parse(raw);
     record({ kind: 'send', model: payload.model, tier: payload.service_tier, bytes: Buffer.byteLength(raw),
-      effort: payload.reasoning?.effort, continuation: !!payload.previous_response_id });
+      effort: payload.reasoning?.effort, continuation: !!payload.previous_response_id,
+      persistent: payload.instructions?.includes('Persistent mode. Deadline ') === true });
     const id = ++sequence;
     // Only this isolated fixture can request the two fixed local checks.
     const input = payload.input ?? [];

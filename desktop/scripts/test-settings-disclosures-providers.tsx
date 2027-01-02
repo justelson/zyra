@@ -22,6 +22,11 @@ assert.deepEqual(availableProviderAddChoices([], false, false).map(option => opt
 assert.deepEqual(availableProviderAddChoices(['opencode', 'custom-example'], true, false).map(option => option.id), ['openai-codex', 'openai', 'opencode-harness', 'anthropic', 'custom'])
 assert.deepEqual(availableProviderAddChoices(['opencode', 'opencode-harness', 'anthropic'], true, true).map(option => option.id), ['openai-codex', 'custom'], 'another ChatGPT account and custom endpoint stay available')
 assert.deepEqual(availableProviderAddChoices(['opencode-harness'], false, false).map(option => option.id), ['openai-codex', 'openai', 'opencode', 'anthropic', 'custom'], 'a connected harness is not offered again')
+for (const apiKey of [true, false]) {
+    const methods = availableProviderAddChoices(['openai-codex'], true, apiKey)
+    assert.equal(methods.find(option => option.id === 'openai-codex')?.label, 'Add another ChatGPT account')
+    assert.equal(methods.some(option => option.id === 'openai'), !apiKey)
+}
 const { groupProviderAddChoices } = await import('../src/renderer/src/pages/settings/providers/provider-add-options')
 const topRows = groupProviderAddChoices(availableProviderAddChoices([], false, false))
 assert.deepEqual(topRows.map(row => row.kind === 'group' ? `group:${row.group.id}` : `leaf:${row.choice.id}`), ['group:openai', 'group:opencode', 'leaf:anthropic', 'leaf:custom'])
@@ -48,13 +53,13 @@ const openCodePage = renderToStaticMarkup(<ProviderAddPicker choices={choices} o
 assert.match(openCodePage, /OpenCode Zen/)
 assert.match(openCodePage, /OpenCode harness/)
 assert.match(openCodePage, /No API key/)
-const { OpenAIConnectionRows } = await import('../src/renderer/src/pages/settings/providers/OpenAIConnectionRows')
+const { OpenAIConnectionRows, OpenAIKeySetup } = await import('../src/renderer/src/pages/settings/providers/OpenAIConnectionRows')
 const noop = () => {}
 const connection = {
     desktopHost: true, connectionError: null, connectionAction: null, connectionBusy: false,
     chatGptConnection: { configured: true, verified: true }, apiKeyConnection: { configured: false, verified: false },
-    activeDefaultMethod: 'chatgpt', apiKeyDialogOpen: false, apiKeyDraft: '', disconnectMethod: null,
-    setApiKeyDialogOpen: noop, setApiKeyDraft: noop, setDisconnectMethod: noop, refreshAll: noop, connectChatGpt: noop, connectApiKey: noop, switchDefaultConnection: noop, disconnect: noop
+    activeDefaultMethod: 'chatgpt', replacingApiKey: false, apiKeyDraft: '', disconnectMethod: null,
+    resetApiKeyDraft: noop, setApiKeyDraft: noop, setDisconnectMethod: noop, refreshAll: noop, connectChatGpt: noop, connectApiKey: noop, switchDefaultConnection: noop, disconnect: noop
 } as unknown as Parameters<typeof OpenAIConnectionRows>[0]['connection']
 const visibleRows = renderToStaticMarkup(<OpenAIConnectionRows connection={connection} />)
 assert.match(visibleRows, /ChatGPT subscription/)
@@ -65,12 +70,17 @@ const needsAttention = renderToStaticMarkup(<OpenAIConnectionRows connection={{ 
 assert.match(needsAttention, /Needs attention/, 'saved connections remain recoverable after a failed health check')
 const rows = read('pages/settings/providers/OpenAIConnectionRows.tsx')
 assert.match(rows, /chatGptConnection\?\.configured \? \(/)
-assert.match(rows, /apiKeyConnection\?\.configured \? \(/)
-assert.match(rows, /<SettingsDialog\s+open=\{apiKeyDialogOpen\}/, 'the key dialog survives while its absent row is hidden')
+const configured = { ...connection, apiKeyConnection: { ...connection.apiKeyConnection!, configured: true, verified: true } }
+const actions = renderToStaticMarkup(<OpenAIKeySetup connection={configured} disabled={false} />)
+assert.match(actions, /Replace key/)
+assert.doesNotMatch(actions, /type="password"/, 'the saved OpenAI key stays out of the management row')
+const replace = renderToStaticMarkup(<OpenAIKeySetup connection={{ ...configured, replacingApiKey: true }} disabled={false} />)
+assert.match(replace, /New API key[\s\S]*type="password"[\s\S]*Cancel[\s\S]*Verify and save/)
+assert.doesNotMatch(replace, /role="dialog"/, 'the replacement form is inline')
 const providers = read('pages/settings/ModelProviderConnections.tsx')
 assert.match(providers, /data-add-provider-row="true"/)
 assert.match(providers, /<ProviderAddPicker/)
-assert.match(providers, /initialProvider=\{addProvider\}/)
+assert.match(providers, /<ModelProviderForm provider=\{addProvider\}/, 'the disclosure selects the exact provider without an inner picker')
 assert.match(providers, /<HarnessConnectPanel/, 'the harness connects through its own explicit opt-in panel, never the key form')
 assert.match(providers, /addProvider === 'opencode-harness'/)
 assert.match(providers, /<ProviderConnectionRow [^>]*description=\{null\}/, 'connection rows omit the raw model address and empty second line')
@@ -82,5 +92,5 @@ assert.match(panel, /connectHarness/, 'connecting requires the explicit confirm 
 assert.match(panel, /opencode auth login/)
 const owner = read('pages/settings/providers/ProviderConnections.tsx')
 assert.match(owner, /await connection\.connectChatGpt\(method\)/)
-assert.match(owner, /connection\.setApiKeyDialogOpen\(true\)/)
+assert.match(owner, /clearOpenAiDraft=\{connection\.resetApiKeyDraft\}/)
 console.log('Settings disclosure/provider flow: native motion, reduced motion, safe closed state, missing-provider choices and existing auth wiring: ok')

@@ -1,11 +1,16 @@
-import { useRef, useState } from 'react'
-import { Check, Copy } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { ArrowUpRight, Check, Copy } from 'lucide-react'
 import type { ChatGptDeviceCode } from '@shared/onboarding/contracts'
 import { SettingsButton, SettingsDialog } from '../settings-layout'
+import { SettingsProviderIcon } from '../SettingsProviderIcon'
 
 export function ChatGptDeviceCodeDialog({ open, deviceCode, onClose, onCancel }: { open: boolean; deviceCode: ChatGptDeviceCode | null; onClose: () => void; onCancel: () => void }) {
     const [copyState, setCopyState] = useState<'idle' | 'copied' | 'error'>('idle')
     const copyTimerRef = useRef<number | null>(null)
+    useEffect(() => {
+        setCopyState('idle')
+        return () => { if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current) }
+    }, [deviceCode?.userCode, open])
     const copyCode = async () => {
         const code = deviceCode?.userCode || ''
         if (!code) return
@@ -25,16 +30,21 @@ export function ChatGptDeviceCodeDialog({ open, deviceCode, onClose, onCancel }:
     }
     return <SettingsDialog
         open={open && deviceCode !== null}
-        title="Sign in with device code"
-        description="Sign in to ChatGPT in the browser that opened, then enter this one-time code."
+        title="ChatGPT device code" titleIcon={<SettingsProviderIcon provider="chatgpt" size={17} />}
+        className="provider-setup-dialog" contentClassName="provider-setup-body"
         onClose={onClose}
-        footer={<><SettingsButton variant="ghost" onClick={onClose}>Hide</SettingsButton><SettingsButton variant="ghost" onClick={onCancel}>Cancel sign-in</SettingsButton></>}
     >
-        <div className="space-y-3">
-            <a href={deviceCode?.verificationUrl} target="_blank" rel="noreferrer" className="block truncate text-xs text-[var(--accent-primary)] underline underline-offset-4">{deviceCode?.verificationUrl}</a>
-            <div className="flex items-center justify-between gap-3 rounded-md border border-[var(--settings-border)] bg-[var(--settings-control)] px-3 py-2.5">
-                <code className="text-base font-semibold tracking-[0.16em] text-[var(--settings-text)]">{deviceCode?.userCode}</code>
-                <SettingsButton variant="ghost" onClick={() => void copyCode()} aria-label="Copy device code">{copyState === 'copied' ? <Check size={13} /> : <Copy size={13} />}{copyState === 'copied' ? 'Copied' : copyState === 'error' ? 'Try again' : 'Copy'}</SettingsButton>
+        <div className="provider-setup-fields">
+            <p>Enter this one-time code in your browser to sign in.</p>
+            <div className="provider-actions justify-between">
+                <code className="text-lg font-semibold tracking-[0.12em] text-[var(--settings-text)]">{deviceCode?.userCode}</code>
+                <SettingsButton variant="accent" autoFocus onClick={() => void copyCode()} aria-label="Copy device code">
+                    {copyState === 'copied' ? <Check size={13} /> : <Copy size={13} />}<span role="status">{copyState === 'copied' ? 'Copied' : copyState === 'error' ? 'Try again' : 'Copy'}</span>
+                </SettingsButton>
+            </div>
+            <div className="provider-actions justify-between">
+                <a href={deviceCode?.verificationUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 underline underline-offset-4">Open sign-in page<ArrowUpRight size={13} aria-hidden="true" /></a>
+                <SettingsButton variant="ghost" onClick={onCancel}>Cancel sign-in</SettingsButton>
             </div>
         </div>
     </SettingsDialog>

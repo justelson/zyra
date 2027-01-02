@@ -4,19 +4,20 @@ import { once } from 'node:events'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { app, BrowserWindow, WebContentsView, systemPreferences } from 'electron'
+import { app, BrowserWindow, WebContentsView, session, systemPreferences } from 'electron'
 import { NativeOverlayManager } from '../../src/main/native-overlay-manager'
 import { addNativeWindowView } from '../../src/main/native-view-layers'
 import { ipcMain, registerTrustedIpcSender } from '../../src/main/ipc/trusted-ipc'
 import {
     getGlobalBrowserSession, registerBrowserPermissionTarget, transferBrowserPermissionTargetOwner, getNamedBrowserSession,
-    createIncognitoBrowserSession, disposeIncognitoBrowserSession
+    createIncognitoBrowserSession, disposeIncognitoBrowserSession, ZYRA_BROWSER_GLOBAL_PARTITION
 } from '../../src/main/ipc/handlers/browser-preview-handlers'
 import { browserSiteAccess as site } from '../../src/main/browser-site-access'
 import { BrowserSiteRules } from '../../src/main/browser-site-rules'
 import { BrowserPopupManager } from '../../src/main/browser-popup-manager'
 import { BROWSER_SITE_IPC as IPC } from '../../src/shared/browser-site-access'
 import { verifyTestPasskeys } from './browser-test-passkeys'
+import { observeDisplayRegistration, verifyPermissionCoverage } from './browser-permission-coverage'
 
 const root = process.env.ZYRA_PERMISSION_FIXTURE!
 app.setPath('userData', join(root, 'profile'))
@@ -86,7 +87,8 @@ async function run() {
     ipcMain.handle(IPC.reset, (event, id, rule) => site.reset(event.sender, id, rule))
     ipcMain.handle(IPC.handoff, (event, id, epoch, pause) => site.handoff(event.sender, id, epoch, pause))
     await owner.loadFile(join(root, 'index.html'), { search: restart ? 'native' : '' })
-    const local = getGlobalBrowserSession()
+    const local = session.fromPartition(ZYRA_BROWSER_GLOBAL_PARTITION, { cache: true })
+    const displayHandler = observeDisplayRegistration(local, getGlobalBrowserSession)
     const named = getNamedBrowserSession('00000000-0000-4000-8000-000000000001')
     const named2 = getNamedBrowserSession('00000000-0000-4000-8000-000000000002')
     let active: Electron.WebContents | undefined
@@ -111,7 +113,7 @@ async function run() {
     }
     async function shot(name: string) {
         if (!process.env.ZYRA_PERMISSION_IMAGES) return
-        await until(() => ui(`!!document.querySelector('.zyra-site-actions button:not(:disabled)')`), 'rendered dialog ready')
+        await until(() => ui(`!!document.querySelector('.zyra-site-panel button:not(:disabled)')`), 'rendered dialog ready')
         await ui(`new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))`)
         // First read wakes the hidden compositor; do not save a stale pre-wake image.
         await shell.capturePage(undefined, {stayAwake:true})
@@ -320,6 +322,7 @@ async function run() {
             assert.equal(await camera,'NotAllowedError')
             await until(() => prompt()?.kind === 'notice','OS denied between request and reply')
             await until(async () => (await text()).includes('system privacy settings'),'OS explanation')
+            assert.equal(await ui(`document.querySelectorAll('.zyra-site-panel header').length`), 1, 'only one close action survives prompt replacement')
             assert.ok(!site.settings(local).some(r => r.capability==='camera'))
             await click('Close')
             await until(() => !prompt(),'dismiss OS notice')
@@ -357,12 +360,30 @@ async function run() {
         assert.equal(site.settings(local).some(r=>r.capability === 'clipboard-read'),false)
     } finally { secondary.isFocused = focusedPage }
     console.log('PASS: real notification/location denials; simulated clipboard-read is document-only')
-    const login = await open(local, origin + '/login?code=fixture')
+    await verifyPermissionCoverage(() => open(local), shell, click, shot, displayHandler)
+    const login = await open(local, other + '/login?code=fixture')
     assert.ok(state()?.handoff.paused)
+    site.request(local, login, 'media', { isMainFrame: true, requestingUrl: login.getURL(), securityOrigin: other, mediaTypes: [] }, ok => assert.equal(ok, false))
+    await until(async () => (await text()).includes('Screen sharing is paused'), 'no screen picker during manual sign-in')
+    await click('Close'); await until(() => !prompt(), 'dismiss paused sharing notice')
     const old = state()!.handoff.epoch
-    await login.loadURL(origin+'/after')
+    await login.loadURL(other+'/after')
+    await ui(`document.body.classList.remove('light')`)
     assert.equal(site.handoff(shell,'tab',old,false),false)
-    assert.ok(site.handoff(shell,'tab',state()!.handoff.epoch,false))
+    const microphone = ask(login)
+    await waitPrompt(); await click('Allow once'); assert.equal(await microphone,'audio:live')
+    await click('Manual')
+    await until(async () => (await text()).includes('Return control'), 'manual control')
+    assert.ok(!(await text()).includes('Finish signing in'))
+    assert.ok((await text()).includes('Allowed on this page'))
+    await shot('manual')
+    await click('About site controls')
+    await until(async () => (await text()).includes('Finish signing in'), 'manual help')
+    await shot('manual-help')
+    await click('About site controls')
+    await until(async () => !(await text()).includes('Finish signing in'), 'manual help closes')
+    await click('Return control')
+    await until(() => !state()!.handoff.paused, 'manual return control')
     console.log('PASS: competing and coalesced requests, callback loss, camera block, platform denial, identical frames and manual handback')
     const rp = await open(local, other)
     assert.equal(local.listenerCount('select-webauthn-account'), 1)

@@ -400,10 +400,19 @@ export class DevicePreferencesService {
         })
     }
 
-    async updateSharedFromMain(patch: Record<string, unknown>): Promise<DevicePreferencesSnapshot> {
+    updateSharedFromMain(patch: Record<string, unknown>): Promise<DevicePreferencesSnapshot> {
+        return this.writeSharedFromMain(() => patch)
+    }
+
+    seedAssistantDefaultModel(model: string): Promise<DevicePreferencesSnapshot> {
+        // Check inside the write queue so a pending composer or host choice always wins.
+        return this.writeSharedFromMain(shared => shared.assistantDefaultModel ? {} : { assistantDefaultModel: model })
+    }
+
+    private writeSharedFromMain(patch: (shared: PreferenceBucket) => Record<string, unknown>): Promise<DevicePreferencesSnapshot> {
         return this.enqueue(async () => {
             const record = await this.requireReadyRecord()
-            const partitioned = partitionDevicePreferencePatch(patch, 'desktop')
+            const partitioned = partitionDevicePreferencePatch(patch(record.shared), 'desktop')
             const changedKeys = partitioned.changedKeys.filter((key) => getDevicePreferenceOwnership(key) === 'shared')
             if (changedKeys.length === 0) return this.snapshot(record, 'desktop')
             const next = this.withPatch(record, 'desktop', partitioned.shared, {})

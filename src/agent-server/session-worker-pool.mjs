@@ -2,7 +2,8 @@ import { AgentBridgeWorker } from './bridge-worker.mjs';
 
 /** One unbound worker amortizes module loading without sharing chat state. */
 export class SessionWorkerPool {
-  constructor(root, createWorker = input => new AgentBridgeWorker(input)) {
+  constructor(root, createWorker = input => new AgentBridgeWorker(input), canPrepare = () => true) {
+    this.canPrepare = canPrepare;
     this.root = root;
     this.createWorker = createWorker;
     this.spare = null;
@@ -10,7 +11,7 @@ export class SessionWorkerPool {
   }
 
   prepare() {
-    if (this.disposed || this.paused || this.spare) return;
+    if (this.disposed || this.paused || this.spare || !this.canPrepare()) return;
     const worker = this.createWorker({ root: this.root, cwd: this.root });
     this.spare = worker;
     // Never make acquisition await discovery or a separate warmup deadline.

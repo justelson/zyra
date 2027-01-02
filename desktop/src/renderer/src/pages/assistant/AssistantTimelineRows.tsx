@@ -14,6 +14,7 @@ import { ZyraLogoASCII } from '@/components/ui/ZyraLogo'
 import { cn } from '@/lib/utils'
 import { formatAssistantDateTime } from '@/lib/assistant/selectors'
 import { AssistantPeerReplyReceipt } from './AssistantPeerReplyReceipt'
+import { AssistantMemorySources } from './AssistantMemorySources'
 import { AssistantCitationSelection } from './AssistantCitationSelection'
 import { citationContextFile } from './assistant-citations'
 import { areAssistantPeerRepliesEqual, type AssistantPeerReply } from './assistant-peer-replies'
@@ -622,7 +623,10 @@ export const TimelineMessage = memo(({
                 {showTimestamp ? timestamp : null}
                 {peerReply?.fallback ? <AssistantPeerReplyReceipt reply={peerReply} /> : null}
                 {showElapsed ? <span className="text-sparkle-text">{showTimestamp ? '| ' : ''}{assistantElapsed}</span> : null}
+                {isLastAssistantInTurn && !peerReply && !message.streaming && message.phase !== 'commentary'
+                    ? <AssistantMemorySources key={message.id} messageId={message.id} /> : null}
                 {showCopy ? <button
+                    data-hover-actions="chat.assistantMessage"
                     type="button"
                     onClick={async () => {
                         try {
@@ -812,9 +816,10 @@ export const TimelineMessage = memo(({
                         <CollapsibleUserMessageBody content={parsedUserMessage.body} />
                     ) : null}
                 </div>
-                <div className={cn(
+                <div data-hover-actions="chat.userMessage" className={cn(
                     'mt-2 flex items-center justify-between gap-3 px-1 transition-opacity',
-                    minimal ? 'opacity-0 focus-within:opacity-100 group-hover/user-message:opacity-100' : 'opacity-100'
+                    'focus-within:opacity-100 group-hover/user-message:opacity-100',
+                    minimal ? 'opacity-0' : 'opacity-100'
                 )}>
                     <time dateTime={message.updatedAt} title={sentDuringCompaction ? "Sent during compaction. The agent reads this when it resumes." : undefined} className="text-[10px] text-sparkle-text-muted">{formatAssistantDateTime(message.updatedAt)}</time>
                     <div className="flex items-center gap-1">

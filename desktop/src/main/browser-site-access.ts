@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { BrowserWindow, systemPreferences, webContents, type Session, type WebContents, type WebFrameMain } from 'electron'
 import {
-    BROWSER_SITE_IPC, type BrowserSiteState, type SiteCapability, type SitePair, type SitePrompt, type SiteReply, type SiteRule
+    BROWSER_SITE_IPC, type BrowserSiteState, type DeviceKind, type SiteCapability, type SitePair, type SitePrompt, type SiteReply, type SiteRule
 } from '../shared/browser-site-access'
-import { BrowserSiteRules, requestedCapabilities, secureSite, siteRuleKey } from './browser-site-rules'
+import { BrowserSiteRules, canRememberAllow, policyFeature, requestedCapabilities, secureSite, siteRuleKey } from './browser-site-rules'
+import { canRequestDevice, fileRequest, installSiteChoosers, registerBluetoothChooser, type ChoiceHost, type ChoiceRequest } from './browser-site-choosers'
+import { isBackgroundBrowserInput } from './browser-input-ownership'
 import { isBrowserSignInStep } from '../shared/browser-url-sanitization'
 import { BrowserServerAuth } from './browser-server-auth'
 import { handBackSensitiveBrowser, onSensitiveBrowserChange, pauseSensitiveBrowser, sensitiveBrowserState } from './browser-sensitive-handoff'
@@ -12,7 +14,7 @@ export interface SitePresentation {
     tabId: string
     visible: () => boolean
 }
-type Profile = { rules: BrowserSiteRules; dispose: () => void }
+type Profile = { rules: BrowserSiteRules; choices: ChoiceHost; dispose: () => void }
 type Target = SitePresentation & {
     page: WebContents; owner: WebContents; profile: Profile
     grants: Map<WebFrameMain, Map<string, SiteRule>>
@@ -25,6 +27,7 @@ type Pending = {
     document: Document; prompt: SitePrompt; timer: NodeJS.Timeout; opened: number; ready: boolean
     permissions?: { capabilities: SiteCapability[]; callbacks: PermissionCallback[] }
     passkey?: { choices: Map<string, string>; callback: (id?: string) => void }
+    chooser?: { choices: Map<string, string>; select: ChoiceRequest['select'] }
 }
 
 function visible(target: Target, requireFocus: boolean) {
@@ -93,6 +96,8 @@ export class BrowserSiteAccess {
     private owners = new WeakSet<WebContents>()
     private presented = new WeakSet<WebContents>()
     private server = new BrowserServerAuth()
+    // Device IDs never leave main. Replacing or deleting a document grant drops its device authority.
+    private devices = new WeakMap<SiteRule, Set<string>>()
 
     constructor() {
         onSensitiveBrowserChange(page => {
@@ -101,9 +106,13 @@ export class BrowserSiteAccess {
         })
     }
 
+    hasPrompt(owner: WebContents): boolean {
+        return this.pending.has(owner) || this.server.has(owner)
+    }
+
     handoff(owner: WebContents, tabId: string, epoch: number, pause: boolean) {
         const target = this.find(owner, tabId)
-        if (!target || !visible(target, true) || this.pending.has(owner) || this.server.has(owner) || typeof pause !== 'boolean') return false
+        if (!target || !visible(target, true) || this.hasPrompt(owner) || typeof pause !== 'boolean') return false
         const state = sensitiveBrowserState(target.page)
         if (state.epoch !== epoch || state.paused === pause || !state.origin || secureSite(target.page.mainFrame.origin) !== state.origin) return false
         if (!pause) return handBackSensitiveBrowser(target.page, epoch)
@@ -123,9 +132,11 @@ export class BrowserSiteAccess {
         const select = (_event: Electron.Event, details: Electron.SelectWebauthnAccountDetails, callback: (id?: string) => void) => {
             this.selectAccount(session, details, callback)
         }
+        const choices = this.choiceHost(session)
+        const disposeChoosers = installSiteChoosers(session, choices)
         this.profiles.set(session, {
-            rules: new BrowserSiteRules(session.isPersistent() ? session.storagePath : null),
-            dispose: () => session.removeListener('select-webauthn-account', select)
+            rules: new BrowserSiteRules(session.isPersistent() ? session.storagePath : null), choices,
+            dispose: () => { session.removeListener('select-webauthn-account', select); disposeChoosers() }
         })
         session.on('select-webauthn-account', select)
     }
@@ -135,6 +146,7 @@ export class BrowserSiteAccess {
         if (!profile || this.targets.has(page)) return
         const target: Target = { ...presentation, page, owner, profile, grants: new Map(), prompts: [] }
         this.targets.set(page, target)
+        registerBluetoothChooser(page, profile.choices)
         this.watchOwner(owner)
         this.server.register(page, () => target.owner, () => this.targets.get(page) === target && this.profiles.get(page.session) === profile
             && !this.pending.has(target.owner) && visible(target,true))
@@ -229,6 +241,81 @@ export class BrowserSiteAccess {
             ?? doc.target.grants.get(doc.frame)?.get(siteRuleKey(doc, capability))?.decision
     }
 
+    private *foregroundPages() {
+        for (const target of this.targets.values()) if (visible(target, true) && !isBackgroundBrowserInput(target.page)) yield target.page
+    }
+
+    deviceCheck(session: Session, page: WebContents | null, origin: string, details: Electron.PermissionCheckHandlerHandlerDetails) {
+        return canRequestDevice(session, origin, details, this.foregroundPages(), page)
+    }
+
+    private choiceHost(session: Session): ChoiceHost {
+        const resolve = (frame: WebFrameMain | null, origin?: string) => {
+            try {
+                const page = frame && webContents.fromFrame(frame)
+                if (!page || page.session !== session || page.mainFrame !== frame || isBackgroundBrowserInput(page)) return null
+                const target = this.targets.get(page)
+                const doc = target && visible(target, true) && liveFrame(target, frame)
+                if (!doc || (origin !== undefined && secureSite(origin) !== doc.origin)) return null
+                return doc
+            } catch { return null }
+        }
+        return {
+            eligible: (frame, origin) => {
+                const doc = resolve(frame, origin)
+                return !!doc && (origin === undefined || !sensitiveBrowserState(doc.target.page).paused)
+            },
+            choose: (frame, request) => {
+                const doc = resolve(frame)
+                if (!doc) return false
+                if (request.capability === 'display-capture' && sensitiveBrowserState(doc.target.page).paused) {
+                    this.notice(doc, 'Screen sharing is paused during manual sign-in.')
+                    return false
+                }
+                const current = this.pending.get(doc.owner)
+                const prior = new Map<string, string>()
+                if (request.capability === 'bluetooth' && current?.chooser && current.document.frame === frame && current.document.token === doc.token) {
+                    for (const [choice, id] of current.chooser.choices) prior.set(id, choice)
+                }
+                const choices = new Map<string, string>()
+                const options = request.options.slice(0, 100).filter(option => !!option.id).map(option => {
+                    const choice = prior.get(option.id) ?? randomUUID()
+                    choices.set(choice, option.id)
+                    return { choice, label: option.label }
+                })
+                // Bluetooth discovery sends successive snapshots for one outstanding picker.
+                if (request.capability === 'bluetooth' && current?.chooser && current.prompt.kind === 'chooser'
+                    && current.prompt.capability === 'bluetooth' && current.document.frame === frame && current.document.token === doc.token) {
+                    current.chooser = { choices, select: request.select }
+                    current.prompt.options = options
+                    notify(doc.owner)
+                    return true
+                }
+                return this.offer(doc, { id: randomUUID(), origin: doc.origin, embedding: doc.embedding,
+                    kind: 'chooser', capability: request.capability, options }, { chooser: { choices, select: request.select } })
+            },
+            permitted: (kind, origin, id) => this.deviceAllowed(session, kind, origin, id)
+        }
+    }
+
+    private deviceAllowed(session: Session, kind: DeviceKind, origin: string, id: string) {
+        // Electron supplies an origin but no requesting frame here. Deny ambiguous same-origin targets.
+        const site = secureSite(origin)
+        if (!site) return false
+        let found = false
+        for (const target of this.targets.values()) {
+            if (target.page.isDestroyed() || target.page.session !== session) continue
+            const frame = target.page.mainFrame
+            if (frame.framesInSubtree.some(child => child !== frame && secureSite(child.origin) === site)) return false
+            if (secureSite(frame.origin) !== site) continue
+            if (found || !visible(target, true) || !liveFrame(target, frame)) return false
+            const rule = target.grants.get(frame)?.get(siteRuleKey({ origin: site, embedding: site }, kind))
+            if (!rule || !this.devices.get(rule)?.has(id)) return false
+            found = true
+        }
+        return found
+    }
+
     check(session: Session, page: WebContents, permission: string, origin: string, details: Electron.PermissionCheckHandlerHandlerDetails) {
         const target = this.targets.get(page)
         if (!target || page.session !== session || !visible(target, false)) return false
@@ -242,7 +329,22 @@ export class BrowserSiteAccess {
     request(session: Session, page: WebContents, permission: string, details: RequestDetails, callback: PermissionCallback) {
         const target = this.targets.get(page)
         if (!target || page.session !== session || !visible(target, true)) return callback(false)
+        if (permission === 'fileSystem') {
+            const request = fileRequest(page, details, callback)
+            if (!request || !target.profile.choices.choose(page.mainFrame, request)) callback(false)
+            return
+        }
         const doc = resolveFrame(target, details)
+        // In Electron 43 a display request first arrives as media with no camera/mic types.
+        // Only admit it to the separate, gesture-bound source picker. No source is granted here.
+        if (doc && (permission === 'display-capture' || permission === 'media' && Array.isArray(details.mediaTypes)
+            && details.mediaTypes.length === 0 && !!details.securityOrigin)) {
+            if (sensitiveBrowserState(page).paused) {
+                this.notice(doc, 'Screen sharing is paused during manual sign-in.')
+                return callback(false)
+            }
+            return callback(!this.pending.has(doc.owner) && !this.server.has(doc.owner) && target.profile.choices.eligible(doc.frame, doc.origin))
+        }
         const capabilities = requestedCapabilities(permission, details.mediaTypes)
         if (!doc || !capabilities.length || (permission === 'media' && !details.securityOrigin)
             || (permission === 'clipboard-read' && !page.isFocused())
@@ -263,7 +365,7 @@ export class BrowserSiteAccess {
         }
         const prompt: SitePrompt = {
             id: randomUUID(), origin: doc.origin, embedding: doc.embedding, kind: 'permission', capabilities: needs,
-            remember: session.isPersistent() && !needs.includes('clipboard-read')
+            remember: session.isPersistent() && needs.every(canRememberAllow)
         }
         if (!this.offer(doc, prompt, { permissions: { capabilities, callbacks: [callback] } })) callback(false)
     }
@@ -299,7 +401,7 @@ export class BrowserSiteAccess {
         this.offer(doc, { id: randomUUID(), origin: doc.origin, embedding: doc.embedding, kind: 'notice', message }, {})
     }
 
-    private offer(document: Document, prompt: SitePrompt, request: Pick<Pending, 'permissions' | 'passkey'>) {
+    private offer(document: Document, prompt: SitePrompt, request: Pick<Pending, 'permissions' | 'passkey' | 'chooser'>) {
         const { target, owner } = document
         if (this.pending.has(owner) || this.server.has(owner)) return false
         const opened = Date.now()
@@ -320,8 +422,9 @@ export class BrowserSiteAccess {
         }
         // Chromium still enforces the frame's policy at device creation. Electron can ask even
         // for a disabled feature; suppress unnecessary prompts using a read-only, isolated probe.
-        if (prompt.kind === 'permission' && document.frame === document.top && !prompt.capabilities.includes('notifications')) {
-            const code = `${JSON.stringify(prompt.capabilities)}.every(feature => document.featurePolicy?.allowsFeature(feature) === true)`
+        const features = prompt.kind === 'permission' ? prompt.capabilities.map(policyFeature).filter(Boolean) : []
+        if (features.length && document.frame === document.top) {
+            const code = `${JSON.stringify(features)}.every(feature => document.featurePolicy?.allowsFeature(feature) === true)`
             void target.page.executeJavaScriptInIsolatedWorld(996, [{ code }], false).then(
                 supported => supported === true ? show() : this.finish(pending), () => this.finish(pending))
         } else show()
@@ -343,13 +446,33 @@ export class BrowserSiteAccess {
     }
 
     private finish(pending: Pending, reply?: SiteReply) {
-        const { document: doc, prompt, permissions, passkey } = pending
+        const { document: doc, prompt, permissions, passkey, chooser } = pending
         if (this.pending.get(doc.owner) !== pending) return false
         this.pending.delete(doc.owner)
         clearInterval(pending.timer)
         const valid = !!reply && Date.now() - pending.opened <= 45_000 && this.valid(doc)
         let allowed = false
         let failure: string | undefined
+        if (chooser && prompt.kind === 'chooser') {
+            const { capability } = prompt
+            const choice = valid && reply?.action === 'select' && !isBackgroundBrowserInput(doc.target.page)
+                && (capability !== 'display-capture' || !sensitiveBrowserState(doc.target.page).paused)
+                && (!['serial', 'bluetooth', 'file-read', 'file-write'].includes(capability) || !doc.top.frames.length)
+                ? chooser.choices.get(reply.choice) : undefined
+            if (choice) {
+                const grants = doc.target.grants.get(doc.frame) ?? new Map<string, SiteRule>()
+                const key = siteRuleKey(doc, capability)
+                const rule = grants.get(key) ?? { id: randomUUID(), origin: doc.origin, embedding: doc.embedding, decision: 'once', capability }
+                if (['usb', 'serial', 'hid'].includes(capability)) {
+                    const ids = this.devices.get(rule) ?? new Set<string>()
+                    ids.add(choice)
+                    this.devices.set(rule, ids)
+                }
+                grants.set(key, rule)
+                doc.target.grants.set(doc.frame, grants)
+            }
+            deliver(() => chooser.select(choice))
+        }
         if (passkey) {
             const selected = valid && reply?.action === 'select' && passkey.choices.get(reply.choice)
             deliver(() => selected ? passkey.callback(selected) : passkey.callback())

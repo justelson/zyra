@@ -1,12 +1,16 @@
 import type { ModelProviderInput, ModelHarnessConnectInput, AgentRoleModelInput, DelegationPreferencesUpdate } from '../../shared/onboarding/contracts'
+import type { DevScopeApi } from '../../shared/contracts/devscope-api'
 import { ipcRenderer } from 'electron'
 import {
     ONBOARDING_IPC,
+    isLocalAgentId,
+    type LocalAgentId,
     type AccountConnectionAnalyticsInput,
     type ChatGptAccountsUpdate,
     type AccountConnectionStatusInput,
     type BeginOnboardingReviewInput,
     type CancelOnboardingReviewInput,
+    type ClaudeCodeConnectInput,
     type CommitOnboardingStepInput,
     type DisconnectOpenAIInput,
     type NavigateOnboardingInput,
@@ -25,7 +29,7 @@ import {
     type UpdateHostedAiSecretsInput
 } from '../../shared/preferences/secrets-contracts'
 
-export function createSetupAdapter() {
+export function createSetupAdapter(): Pick<DevScopeApi, 'preferences' | 'secrets' | 'onboarding'> {
     return {
         preferences: {
             get: (input: GetDevicePreferencesInput) => ipcRenderer.invoke(DEVICE_PREFERENCES_IPC.get, input),
@@ -45,6 +49,10 @@ export function createSetupAdapter() {
             getChatGptAccounts: (input?: { refreshUsage?: boolean }) => ipcRenderer.invoke(ONBOARDING_IPC.getChatGptAccounts, input),
             updateChatGptAccounts: (input: ChatGptAccountsUpdate) => ipcRenderer.invoke(ONBOARDING_IPC.updateChatGptAccounts, input),
             connectModelProvider: (input: ModelProviderInput) => ipcRenderer.invoke(ONBOARDING_IPC.connectModelProvider, input),
+            connectLocalAgent: async (...args: [LocalAgentId]) => {
+                if (args.length !== 1 || !isLocalAgentId(args[0])) return { success: false, error: 'Choose a supported local agent.' }
+                return ipcRenderer.invoke(ONBOARDING_IPC.connectLocalAgent, args[0])
+            },
             disconnectModelProvider: (provider: string) => ipcRenderer.invoke(ONBOARDING_IPC.disconnectModelProvider, provider),
             getDelegationPreferences: () => ipcRenderer.invoke(ONBOARDING_IPC.getDelegationPreferences),
             saveDelegationPreferences: (input: DelegationPreferencesUpdate) => ipcRenderer.invoke(ONBOARDING_IPC.saveDelegationPreferences, input),
@@ -53,6 +61,9 @@ export function createSetupAdapter() {
             listModelProviders: () => ipcRenderer.invoke(ONBOARDING_IPC.listModelProviders),
             detectHarness: () => ipcRenderer.invoke(ONBOARDING_IPC.detectHarness),
             connectHarness: (input: ModelHarnessConnectInput) => ipcRenderer.invoke(ONBOARDING_IPC.connectHarness, input),
+            detectClaudeCode: () => ipcRenderer.invoke(ONBOARDING_IPC.detectClaudeCode),
+            connectClaudeCode: (input: ClaudeCodeConnectInput) => ipcRenderer.invoke(ONBOARDING_IPC.connectClaudeCode, input),
+            cancelClaudeCode: () => ipcRenderer.invoke(ONBOARDING_IPC.cancelClaudeCode),
             getState: () => ipcRenderer.invoke(ONBOARDING_IPC.getState),
             getAuthStatus: () => ipcRenderer.invoke(ONBOARDING_IPC.getAuthStatus),
             getConnectionsStatus: (input?: AccountConnectionStatusInput) => ipcRenderer.invoke(ONBOARDING_IPC.getConnectionsStatus, input),

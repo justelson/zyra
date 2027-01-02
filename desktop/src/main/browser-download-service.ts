@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { lstat, readdir, unlink, writeFile } from 'node:fs/promises'
 import { basename, extname, join, resolve } from 'node:path'
-import { app, shell, webContents, type DownloadItem, type Session, type WebContents } from 'electron'
+import { app, shell, webContents, type BrowserWindow, type DownloadItem, type Session, type WebContents } from 'electron'
 import log from 'electron-log'
 import {
     browserDownloadNeedsInternetZone,
@@ -20,6 +20,7 @@ import {
     type BrowserDownloadsFolderEntry,
     type BrowserDownloadsFolderOpenConfirmation
 } from '../shared/browser-downloads'
+import { BrowserImageSaves } from './browser-image-save'
 import { writeJsonAtomically } from './setup/atomic-json'
 
 const DOWNLOAD_HISTORY_LIMIT = 200
@@ -68,6 +69,17 @@ function safeFilename(value: string): string {
 function safeProtectionStatus(value: unknown, sourceOrigin: string): BrowserDownloadProtectionStatus {
     if (process.platform !== 'win32' || !browserDownloadNeedsInternetZone(sourceOrigin)) return 'not-required'
     return value === 'applied' || value === 'failed' ? value : 'pending'
+}
+
+async function applyInternetZoneMark(record: Pick<StoredDownload, 'savePath' | 'sourceOrigin'>): Promise<BrowserDownloadProtectionStatus> {
+    if (process.platform !== 'win32' || !browserDownloadNeedsInternetZone(record.sourceOrigin)) return 'not-required'
+    try {
+        await writeFile(`${record.savePath}:Zone.Identifier`, WINDOWS_INTERNET_ZONE_MARK, { encoding: 'utf8' })
+        return 'applied'
+    } catch {
+        log.warn('[BrowserDownloads] Could not apply Windows internet-zone metadata.')
+        return 'failed'
+    }
 }
 
 function shouldLoadSystemIcon(record: StoredDownload): boolean {
@@ -152,6 +164,7 @@ export class BrowserDownloadService {
     private readonly ownerContents = new Map<number, WebContents>()
     private readonly attachedSessions = new WeakSet<Session>()
     private readonly reservedPaths = new Set<string>()
+    private readonly imageSaves = new BrowserImageSaves()
     private readonly systemIcons = new Map<string, string>()
     private readonly pendingSystemIcons = new Set<string>()
     private readonly pendingOpenConfirmations = new Map<string, { token: string; expiresAt: number }>()
@@ -193,17 +206,34 @@ export class BrowserDownloadService {
         this.publish()
     }
 
+    saveImageAs(page: WebContents, parent: BrowserWindow, url: string, frameOrigin: string, isCurrent: () => boolean): void {
+        if (page.isDestroyed() || !this.attachedSessions.has(page.session)) return
+        this.imageSaves.request(page, parent, url, frameOrigin, () => isCurrent() && !parent.isDestroyed()
+            && this.ownersByTarget.get(page.id) === parent.webContents)
+    }
+
     attachSession(browserSession: Session, isAuthorizedTarget: (contents: WebContents | null) => boolean): void {
         if (this.attachedSessions.has(browserSession)) return
         this.attachedSessions.add(browserSession)
         browserSession.on('will-download', (event, item, sourceContents) => {
+            if (event.defaultPrevented) return
             const analyticsAllowed = browserSession.isPersistent()
             if (!isAuthorizedTarget(sourceContents)) {
                 event.preventDefault()
                 if (analyticsAllowed) captureBrowserDownloadAnalytics?.({ action: 'download', outcome: 'blocked', error_code: 'permission_denied' })
                 return
             }
-            this.startDownload(item, sourceContents, analyticsAllowed)
+            try {
+                const destination = this.imageSaves.choosePath(sourceContents, item, this.downloadsRoot)
+                if (destination === null || (destination && this.reservedPaths.has(pathKey(destination)))) {
+                    event.preventDefault()
+                    return
+                }
+                this.startDownload(item, sourceContents, analyticsAllowed, destination)
+            } catch {
+                event.preventDefault()
+                log.warn('[BrowserDownloads] Could not start the download.')
+            }
         })
     }
 
@@ -426,13 +456,24 @@ export class BrowserDownloadService {
         this.commit()
     }
 
-    private startDownload(item: DownloadItem, sourceContents: WebContents, analyticsAllowed: boolean): void {
-        const id = randomUUID()
-        const now = new Date().toISOString()
-        const filename = safeFilename(item.getFilename())
-        const savePath = this.reserveSavePath(filename)
+    private startDownload(item: DownloadItem, sourceContents: WebContents, analyticsAllowed: boolean, imagePath?: string): void {
+        const savePath = imagePath || this.reserveSavePath(safeFilename(item.getFilename()))
         const sourceOrigin = safeSourceOrigin(item.getURL())
         item.setSavePath(savePath)
+        if (imagePath) {
+            this.reservedPaths.add(pathKey(savePath))
+            // A picker grants this write only. Never make an external path or a private
+            // save available to the shared history, retry, preview, open or delete APIs.
+            if (!analyticsAllowed || !isPathInside(this.downloadsRoot, savePath)) {
+                item.once('done', (_event, state) => {
+                    this.reservedPaths.delete(pathKey(savePath))
+                    if (state === 'completed') void applyInternetZoneMark({ savePath, sourceOrigin })
+                })
+                return
+            }
+        }
+        const id = randomUUID()
+        const now = new Date().toISOString()
         const record: StoredDownload = {
             id,
             filename: basename(savePath),
@@ -446,7 +487,7 @@ export class BrowserDownloadService {
             updatedAt: now,
             completedAt: null,
             canResume: item.canResume(),
-            canRetry: true,
+            canRetry: !imagePath,
             exists: false,
             risk: classifyBrowserDownload(basename(savePath), sourceOrigin),
             protectionStatus: safeProtectionStatus(undefined, sourceOrigin),
@@ -454,8 +495,8 @@ export class BrowserDownloadService {
         }
         this.records.set(id, record)
         if (analyticsAllowed) captureBrowserDownloadAnalytics?.({ action: 'download', outcome: 'started' })
-        this.live.set(id, { item, sourceWebContentsId: sourceContents.id, retryUrl: item.getURL(), lastBroadcastAt: 0 })
-        this.retrySources.set(id, { sourceWebContentsId: sourceContents.id, url: item.getURL() })
+        this.live.set(id, { item, sourceWebContentsId: sourceContents.id, retryUrl: imagePath ? '' : item.getURL(), lastBroadcastAt: 0 })
+        if (!imagePath) this.retrySources.set(id, { sourceWebContentsId: sourceContents.id, url: item.getURL() })
         this.trimHistory()
         this.commit()
 
@@ -485,7 +526,7 @@ export class BrowserDownloadService {
             current.bytesPerSecond = 0
             current.status = state === 'completed' ? 'completed' : state === 'cancelled' ? 'cancelled' : 'interrupted'
             current.canResume = false
-            current.canRetry = state !== 'completed'
+            current.canRetry = !imagePath && state !== 'completed'
             current.exists = state === 'completed' && existsSync(savePath)
             current.updatedAt = new Date().toISOString()
             current.completedAt = current.updatedAt
@@ -505,21 +546,11 @@ export class BrowserDownloadService {
     }
 
     private async ensureInternetZoneMark(record: StoredDownload): Promise<void> {
-        if (process.platform !== 'win32' || !browserDownloadNeedsInternetZone(record.sourceOrigin)) {
-            if (record.protectionStatus !== 'not-required') {
-                record.protectionStatus = 'not-required'
-                this.touch(record)
-            }
-            return
+        const status = await applyInternetZoneMark(record)
+        if (record.protectionStatus !== status) {
+            record.protectionStatus = status
+            this.touch(record)
         }
-        try {
-            await writeFile(`${record.savePath}:Zone.Identifier`, WINDOWS_INTERNET_ZONE_MARK, { encoding: 'utf8' })
-            record.protectionStatus = 'applied'
-        } catch (error) {
-            record.protectionStatus = 'failed'
-            log.warn('[BrowserDownloads] Could not apply Windows internet-zone metadata.', error)
-        }
-        this.touch(record)
     }
 
     private async loadSystemIcon(record: StoredDownload): Promise<void> {

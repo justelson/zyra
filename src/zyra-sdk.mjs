@@ -10,6 +10,9 @@ import { taskUsageBaseline, summarizeTaskUsage } from './task-usage.mjs';
 import { createMediaAwareRead } from './media-read.mjs';
 import { runtimeTurnContext, hiddenTurnContext, skillTurnContext, estimateContextContributions } from './turn-context.mjs';
 import { createContextManagementTool } from './context-management.mjs';
+import { createMemoryLookup, projectMemoryHistory, reportMemorySources, turnMemory } from './memory/memory-turn.mjs';
+import { isMixedThread, markMixedThread, readMemoryPolicy } from './memory/memory-policy.mjs';
+import { contributionFence, setContribution } from './memory/memory-privacy.mjs';
 import { refreshSavedProviderModels, registerSavedProviders, resolveHarnessModelSelection } from "./provider-connections.mjs";
 import { withZyraModelInstructions } from "./zyra-model-instructions.mjs";
 import { spawn } from "node:child_process";
@@ -55,6 +58,8 @@ import {
 } from "./memory/zyra-memory-harness-worker.mjs";
 import { HARNESS_PROVIDER_ID, prepareHarnessServe } from "./opencode-harness.mjs";
 import { HarnessConversation } from './harness-conversation.mjs';
+import { CLAUDE_CODE_ID, CLAUDE_CODE_LABEL } from './claude-code/sdk.mjs';
+import { isLocalAgent, isLocalAgentModel, localAgentDefinitions } from './local-agents/launch.mjs';
 import { createRuntimeLatencyTrace } from './runtime-latency.mjs';
 import { runZyraHarnessTextPrompt } from "./zyra-harness-text-runtime.mjs";
 import { ZyraSessionManager } from "./agent-server/zyra-session-manager.mjs";
@@ -64,7 +69,8 @@ import {
 } from "./memory/zyra-memory-model-preferences.mjs";
 import {
   buildConsolidationPrompt,
-  buildLayeredMemoryContext,
+  getZyraThreadMemoryMode,
+  setZyraThreadMemoryMode,
   buildRecommendedPrompts,
   ensureZyraMemory,
   markZyraThreadMemoryPolluted,
@@ -147,6 +153,7 @@ const ZYRA_THEME_CUSTOM_TYPE = "zyra.theme.v1";
 const ZYRA_EXIT_CUSTOM_TYPE = "zyra.exit.v1";
 const ZYRA_PROJECT_MEMORY_MARKER = "ZYRA_PROJECT_MEMORY";
 const ZYRA_LAYERED_MEMORY_MARKER = "ZYRA_LAYERED_MEMORY";
+const ZYRA_LAYERED_MEMORY_CONTEXT = 'zyra_layered_memory_context';
 const ZYRA_PROFILE_CUSTOM_TYPE = "zyra.profile.v1";
 const ZYRA_TERMINAL_THEME_CUSTOM_TYPE = "zyra.terminal-theme.v1";
 const ZYRA_WEB_SEARCH_CUSTOM_TYPE = "zyra.web-search.v1";
@@ -735,9 +742,9 @@ function refreshZyraPromptContext(runtime, options = {}) {
   if (runtime.surface === "tui-client") return;
   injectZyraGuide(runtime.session, readPrompt(defaults.prompt));
   injectSurfaceGuide(runtime.session, runtime.surface);
-  runtime.session._zyraMemoryEnabled = runtime.memoryEnabled !== false;
-  if (runtime.memoryEnabled !== false) {
-    if (options.runMemoryStartup) {
+  runtime.session._zyraMemoryEnabled = runtime.memoryEnabled !== false && runtime.memoryUse !== false;
+  if (runtime.session._zyraMemoryEnabled) {
+    if (options.runMemoryStartup && runtime.memoryContribute !== false) {
       runtime.memoryStartup = runZyraMemoryStartup(defaults.dataRoot, runtime, { maxClaimed: 2 });
     }
     injectLayeredMemory(runtime.session, defaults.dataRoot);
@@ -854,7 +861,7 @@ export function prepareZyraComputerToolsForPrompt(runtime, promptValue) {
 }
 
 function installZyraSessionModelRegistry(session, piRuntime) {
-  const attachAuthStorage = (registry) => {
+  const attachRegistry = (registry) => {
     if (!registry) throw new Error("Zyra did not expose a model registry for the Zyra session.");
     if (!registry.authStorage) {
       Object.defineProperty(registry, "authStorage", {
@@ -863,11 +870,23 @@ function installZyraSessionModelRegistry(session, piRuntime) {
         value: piRuntime.authStorage,
       });
     }
+    // The engine creates a second ModelRegistry around the same ModelRuntime
+    // for extensions (including after reload). Share Zyra's account catalog
+    // across those views, including replacements after model discovery.
+    if (registry !== piRuntime.modelRegistry && session.modelRuntime === piRuntime.modelRuntime
+      && !Object.hasOwn(registry, "zyraOpenAIModelCatalog")) {
+      Object.defineProperty(registry, "zyraOpenAIModelCatalog", {
+        configurable: true,
+        get: () => piRuntime.modelRegistry.zyraOpenAIModelCatalog,
+        set: catalog => { piRuntime.modelRegistry.zyraOpenAIModelCatalog = catalog; },
+      });
+      registry.zyraOpenAIModelCatalogOptions = piRuntime.modelRegistry.zyraOpenAIModelCatalogOptions;
+    }
     return registry;
   };
 
   if (session.modelRegistry) {
-    attachAuthStorage(session.modelRegistry);
+    attachRegistry(session.modelRegistry);
     return;
   }
 
@@ -875,7 +894,7 @@ function installZyraSessionModelRegistry(session, piRuntime) {
     configurable: true,
     enumerable: false,
     get() {
-      return attachAuthStorage(session.extensionRunner?.getModelRegistry?.() ?? piRuntime.modelRegistry);
+      return attachRegistry(session.extensionRunner?.getModelRegistry?.() ?? piRuntime.modelRegistry);
     },
   });
   void session.modelRegistry;
@@ -939,6 +958,12 @@ export async function createZyraSession(options = {}) {
   });
   const harnessHooks = {
     conversation: new HarnessConversation(),
+    claudeTurns: new Map(),
+    // The external CLI has its own tools. It cannot run as a tool-free utility,
+    // a memory worker, or in a read-only chat with native write access.
+    allowLocalAgent: () => !options.noTools && options.surface !== 'memory-worker'
+      && options.getPermissionMode?.() !== 'read-only'
+      && !options.filesystemScope?.roots?.some(root => root.access === 'read-only'),
     resolveCwd: () => project,
     onMetric: ({ phase, ...values }) => traceHarness(phase, values),
     ...harnessTransportHooks(options.harnessTransport),
@@ -1051,7 +1076,10 @@ export async function createZyraSession(options = {}) {
     ...(options.noTools ? { noTools: options.noTools } : {}),
     sessionStartEvent: { type: "session_start", reason: options.sessionMode === "continue" || options.session ? "resume" : "new" },
     customTools: [
-      ...(!options.noTools && options.surface !== 'memory-worker' ? [createMediaAwareRead(cwd, () => contextSessionRef.current, settingsManager?.getImageAutoResize?.())] : []),
+      ...(!options.noTools && options.surface !== 'memory-worker' ? [
+        createMediaAwareRead(cwd, () => contextSessionRef.current, settingsManager?.getImageAutoResize?.()),
+        createMemoryLookup(defaults.dataRoot, () => contextSessionRef.runtime),
+      ] : []),
       createManagedBashTool({
         cwd,
         state: managedBash,
@@ -1116,8 +1144,14 @@ export async function createZyraSession(options = {}) {
   });
 
   installZyraSessionModelRegistry(result.session, piRuntime);
+  result.session._zyraMemoryEnabled = memoryEnabled && options.memoryUse !== false && options.surface !== 'memory-worker';
+  result.session._zyraOnMemorySources = options.onMemorySources;
   if (options.surface !== 'memory-worker') {
     const agent = result.session.agent;
+    // Hidden turn attachments persist across prompts and reopen. Filter at the
+    // last typed boundary, before the engine converts custom messages to users.
+    const convert = agent.convertToLlm.bind(agent);
+    agent.convertToLlm = messages => convert(projectMemoryHistory(messages, result.session, ZYRA_LAYERED_MEMORY_CONTEXT));
     agent.streamFunction = withZyraModelInstructions(agent.streamFunction, {
       dataRoot: defaults.dataRoot,
       guideMarker: ZYRA_GUIDE_MARKER,
@@ -1126,6 +1160,7 @@ export async function createZyraSession(options = {}) {
   traceStartup('agent-session');
   const disposeHarnessSession = result.session.dispose.bind(result.session);
   result.session.dispose = () => {
+    for (const turn of harnessHooks.claudeTurns.values()) turn.close();
     void harnessHooks.conversation.dispose();
     return disposeHarnessSession();
   };
@@ -1183,17 +1218,25 @@ export async function createZyraSession(options = {}) {
     injectZyraGuide(result.session, readPrompt(defaults.prompt));
   }
   injectSurfaceGuide(result.session, options.surface);
-  if (memoryEnabled && options.skipMemoryInjection) ensureZyraMemory(defaults.dataRoot);
-  const memoryStartup = !memoryEnabled || options.skipMemoryStartup
+  let memoryContribute = options.memoryContribute !== false;
+  if (options.surface !== 'memory-worker' && !options.noSession && sessionManager.getSessionFile?.()) {
+    // An older client that cannot express the choice must not silently
+    // reopen a private chat just by attaching it to another surface.
+    const id = sessionManager.getSessionId();
+    if (typeof options.memoryContribute !== 'boolean') memoryContribute = !contributionFence(defaults.dataRoot, id).blocked;
+    setContribution(defaults.dataRoot, id, memoryEnabled && memoryContribute);
+  }
+  if (result.session._zyraMemoryEnabled && options.skipMemoryInjection) ensureZyraMemory(defaults.dataRoot);
+  const memoryStartup = !memoryEnabled || !memoryContribute || options.skipMemoryStartup
     ? { claimed: 0, prepared: 0, pruned: 0, claims: [], preparedJobs: [], prunedThreadIds: [], skipped: true }
     : runZyraMemoryStartup(defaults.dataRoot, {
       project,
       sessions,
       session: result.session,
     }, { maxClaimed: options.memoryStartupMaxClaimed ?? 2 });
-  if (memoryEnabled && !options.skipMemoryInjection) {
-    injectLayeredMemory(result.session, defaults.dataRoot);
-  } else if (!memoryEnabled) {
+  if (result.session._zyraMemoryEnabled && !options.skipMemoryInjection) {
+    injectLayeredMemory(result.session, defaults.dataRoot, '', project);
+  } else if (!result.session._zyraMemoryEnabled) {
     removeSystemPromptBlock(result.session, ZYRA_LAYERED_MEMORY_MARKER);
     result.session._zyraMemoryContext = null;
     result.session._zyraMemoryCitation = null;
@@ -1207,6 +1250,14 @@ export async function createZyraSession(options = {}) {
 
   const preferredModelOptions = { skipAvailabilityCheck: Boolean(options.skipModelAvailability) };
   let selectedModel = await preferDefaultModel(result.session, startupPreferences.model, preferredModelOptions);
+  if (!selectedModel && isLocalAgentModel(startupPreferences.model)) {
+    await result.session.dispose?.();
+    throw new Error('The selected agent model is unavailable. Reconnect the agent or choose another model.');
+  }
+  if (!selectedModel && String(startupPreferences.model).startsWith(`${CLAUDE_CODE_ID}/`)) {
+    await result.session.dispose?.();
+    throw new Error('The selected Claude subscription model is unavailable. Reconnect in Providers or choose another model.');
+  }
   if (!selectedModel && startupPreferences.model !== defaults.model && options.requireSelectedModel !== true) {
     selectedModel = await preferDefaultModel(result.session, defaults.model, preferredModelOptions);
   }
@@ -1301,6 +1352,8 @@ export async function createZyraSession(options = {}) {
     workContext,
     harnessHooks,
     memoryEnabled,
+    memoryUse: options.memoryUse !== false,
+    memoryContribute,
     resourceLoader: startupResources.resourceLoader,
     root: ROOT,
     project,
@@ -1522,8 +1575,8 @@ export async function listAvailableModels(options = {}) {
       : String(model.id).split("/").pop();
     return {
       id: `${model.provider}/${model.id}`,
-      label: isHarness ? harnessLabel : model.id,
-      description: isHarness
+      label: isHarness || model.provider === CLAUDE_CODE_ID || isLocalAgent(model.provider) ? harnessLabel : model.id,
+      description: isLocalAgent(model.provider) ? localAgentDefinitions[model.provider].label : model.provider === CLAUDE_CODE_ID ? CLAUDE_CODE_LABEL : isHarness
         ? "OpenCode harness"
         : getModelCompatibilityLabel(model)
           ?? (model.name && model.name !== model.id ? model.name : model.provider),
@@ -1875,6 +1928,9 @@ async function createZyraMemoryWorkerSession({ model, thinking } = {}) {
     model: model ?? defaults.model,
     thinking,
     requireSelectedModel: true,
+    skipModelAvailability: true,
+    // The SDK requires "all" to exclude custom tools as well as built-ins.
+    noTools: "all",
     reasoningSummary: "auto",
     surface: "memory-worker",
   });
@@ -1917,8 +1973,9 @@ function prepareZyraTurnContext(runtime, prompt, promptResource, options = {}) {
     if (JSON.stringify(previous?.content) !== JSON.stringify(context.content)) add(context);
   }
   add(skillTurnContext(prompt, promptResource));
-  const memory = runtime.memoryEnabled === false ? '' : injectLayeredMemory(runtime.session, defaults.dataRoot, promptResource);
-  add(hiddenTurnContext('zyra_layered_memory_context', memory));
+  const memory = runtime.memoryEnabled === false || runtime.memoryUse === false ? ''
+    : injectLayeredMemory(runtime.session, defaults.dataRoot, prompt, runtime.project);
+  add(hiddenTurnContext(ZYRA_LAYERED_MEMORY_CONTEXT, memory, { memoryRevision: runtime.session._zyraMemoryContext?.revision }));
   if (options.startInNewWorktree !== undefined && typeof options.startInNewWorktree !== 'boolean') throw new Error('Invalid worktree choice.');
   if (options.startInNewWorktree) add(hiddenTurnContext('zyra_new_worktree_context', [
     'The user selected Start in a new worktree for this new chat.',
@@ -1958,6 +2015,9 @@ export async function runZyraPrompt(runtime, prompt, options = {}) {
     turn?.signal.throwIfAborted();
     if (options.isCancelled?.()) throw new Error('Turn stopped before dispatch.');
     const beforeEntryCount = sessionEntries(runtime).length;
+    if (contextMessages.some(item => item.customType === ZYRA_LAYERED_MEMORY_CONTEXT)) {
+      reportMemorySources(runtime.session, runtime.session._zyraMemoryContext);
+    }
     try {
       await runtime.session.prompt(expanded.text, { source: "interactive", images: options.images, contextMessages, ...(hasSkillContext ? { expandPromptTemplates: false } : {}) });
     } finally {
@@ -1972,25 +2032,31 @@ export async function runZyraPrompt(runtime, prompt, options = {}) {
     runtime.chatTitle?.prepare(null);
     // A stopped turn or structured question can end at a native tool boundary.
     // Never leave the private native executor waiting after Zyra has settled.
+    for (const turn of runtime.harnessHooks?.claudeTurns?.values() ?? []) turn.close();
     if (runtime.harnessHooks?.conversation?.tools?.record?.active) await runtime.harnessHooks.conversation.tools.clear();
     removeSystemPromptBlock(runtime.session, 'ZYRA_CHAT_TITLE');
     removeSystemPromptBlock(runtime.session, 'ZYRA_NEW_WORKTREE');
   }
 }
 
-export function setZyraMemoryEnabled(runtime, enabled, { deferRetrieval = false } = {}) {
+export function setZyraMemoryEnabled(runtime, enabled, { deferRetrieval = false, memoryUse, memoryContribute } = {}) {
   const memoryEnabled = enabled === true;
   runtime.memoryEnabled = memoryEnabled;
+  if (memoryEnabled && typeof memoryUse === 'boolean') runtime.memoryUse = memoryUse;
+  if (memoryEnabled && typeof memoryContribute === 'boolean') runtime.memoryContribute = memoryContribute;
   if (!runtime.session) return memoryEnabled;
-  runtime.session._zyraMemoryEnabled = memoryEnabled;
-  if (!memoryEnabled) {
+  if (runtime.session.sessionManager?.getSessionFile?.()) {
+    setContribution(defaults.dataRoot, getZyraThreadId(runtime), memoryEnabled && runtime.memoryContribute !== false);
+  }
+  runtime.session._zyraMemoryEnabled = memoryEnabled && runtime.memoryUse !== false;
+  if (!runtime.session._zyraMemoryEnabled) {
     clearMemoryInputs(runtime.session);
     removeSystemPromptBlock(runtime.session, ZYRA_LAYERED_MEMORY_MARKER);
     runtime.session._zyraMemoryContext = null;
     runtime.session._zyraMemoryCitation = null;
     return memoryEnabled;
   }
-  if (!deferRetrieval) injectLayeredMemory(runtime.session, defaults.dataRoot);
+  if (!deferRetrieval) injectLayeredMemory(runtime.session, defaults.dataRoot, '', runtime.project);
   return memoryEnabled;
 }
 
@@ -2078,17 +2144,25 @@ export function getZyraThreadId(runtime) {
 
 export function markRuntimeMemoryPollutedFromTurn(runtime, expanded = {}, options = {}, beforeEntryCount = 0) {
   const reasons = externalContextReasons(runtime, expanded, options, beforeEntryCount);
-  if (!reasons.length) return { changed: false, reason: "no external context" };
   const threadId = getZyraThreadId(runtime);
   const sessionFile = runtime?.session?.sessionManager?.getSessionFile?.();
   if (!threadId || !sessionFile) {
     return { changed: false, reason: "no persisted thread" };
   }
-  return markZyraThreadMemoryPolluted(defaults.dataRoot, threadId, [...new Set(reasons)].join(", "));
+  const root = defaults.dataRoot;
+  if (reasons.length) markMixedThread(root, threadId);
+  else if (!isMixedThread(root, threadId)) return { changed: false, reason: 'no external context' };
+  const current = getZyraThreadMemoryMode(root, threadId);
+  if (current === 'disabled') return { changed: false, mode: current };
+  if (readMemoryPolicy(root).allowToolChats) {
+    return current === 'polluted' ? setZyraThreadMemoryMode(root, threadId, 'enabled') : { changed: false, mode: current };
+  }
+  return markZyraThreadMemoryPolluted(root, threadId, [...new Set(reasons)].join(', ') || 'external context');
 }
 
 function externalContextReasons(runtime, expanded = {}, options = {}, beforeEntryCount = 0) {
   const reasons = [];
+  if (/^(?:Attached files\s*\(|<browser-context>|<attached_files>)/im.test(expanded.text ?? '')) reasons.push('attached context');
   if (Array.isArray(expanded.attachedFiles) && expanded.attachedFiles.length > 0) {
     reasons.push("attached files");
   }
@@ -2112,7 +2186,7 @@ function newEntriesIncludeToolContext(entries = []) {
       return true;
     }
     const message = entry?.message;
-    if (message?.role === "bashExecution" || message?.role === "tool") return true;
+    if (['bashExecution', 'tool', 'toolResult'].includes(message?.role)) return true;
     const content = Array.isArray(message?.content) ? message.content : [];
     return content.some((part) => ["toolCall", "toolResult", "function_call", "function_call_output"].includes(part?.type));
   });
@@ -2559,7 +2633,7 @@ export function buildZyraConsolidationPrompt(runtime) {
 }
 
 export async function runZyraMemoryConsolidation(runtime, options = {}) {
-  if (runtime?.memoryEnabled === false) return { skipped: true };
+  if (runtime?.memoryEnabled === false || runtime?.memoryContribute === false) return { skipped: true };
   const root = path.resolve(options.root ?? defaults.dataRoot);
   return memoryRunner(root).runConsolidation(runtime, { ...options, root });
 }
@@ -2938,12 +3012,13 @@ export function getZyraThinkingLevel(runtime) {
 export function syncZyraThinkingLevel(runtime, value = getZyraThinkingLevel(runtime)) {
   const session = runtime?.session;
   const piLevels = session?.getAvailableThinkingLevels?.();
-  const effective = coerceThinkingLevelForModel(value, resolveSessionThinkingModel(session), piLevels);
+  const model = resolveSessionThinkingModel(session);
+  const effective = coerceThinkingLevelForModel(value, model, piLevels);
   const sessionLevel = session?.acceptsZyraThinkingLevels ? effective : toRuntimeThinkingLevel(effective);
   session?.setThinkingLevel?.(sessionLevel);
   if (!runtime.thinkingState) runtime.thinkingState = { value: effective };
   else runtime.thinkingState.value = effective;
-  runtime.thinkingState.model = session?.model;
+  runtime.thinkingState.model = model;
   runtime.thinking = effective;
   return effective;
 }
@@ -2988,7 +3063,10 @@ function describeModelLookupFailure(selector, available) {
 }
 
 export async function setModel(runtime, selector, options = {}) {
-  const query = String(selector ?? "").trim().toLowerCase();
+  const requested = String(selector ?? '').trim();
+  const query = requested.toLowerCase();
+  const exactRoute = isLocalAgentModel(query) || /^claude-code[/:]/.test(query);
+  const matchesRoute = model => `${model.provider}/${model.id}` === requested || `${model.provider}:${model.id}` === requested;
   if (!query) {
     throw new Error("Choose a model from /models.");
   }
@@ -2997,6 +3075,7 @@ export async function setModel(runtime, selector, options = {}) {
     const registry = runtime.session.modelRegistry;
     const find = () => {
       const available = registry.getAvailable();
+      if (exactRoute) return available.find(matchesRoute);
       return available.find(model => [`${model.provider}/${model.id}`, `${model.provider}:${model.id}`, model.id].some(id => id.toLowerCase() === query))
         ?? available.find(model => `${model.provider}/${model.id} ${model.name || ''}`.toLowerCase().includes(query));
     };
@@ -3010,6 +3089,17 @@ export async function setModel(runtime, selector, options = {}) {
     // files, provider caches or project defaults. No local availability probes.
     await runtime.session.setModel(model);
     return runtime.session.model;
+  }
+
+  // Provider-qualified CLI routes are opaque and case-sensitive. Another
+  // provider may expose the full selector as its own *bare* model ID.
+  if (exactRoute) {
+    const registry = runtime.session.modelRegistry;
+    registerSavedProviders(registry, undefined, { harness: runtime.harnessHooks });
+    const available = getZyraAvailableModels(registry);
+    const model = available.find(matchesRoute);
+    if (!model) throw new Error(describeModelLookupFailure(selector, available));
+    return selectRegisteredModel(runtime, model);
   }
 
   const currentModel = runtime.session?.model;
@@ -3026,23 +3116,30 @@ export async function setModel(runtime, selector, options = {}) {
     }
   }
 
-  // An attached worker can have a different default from the composer. For
-  // an exact, unchanged subscription model avoid discovering unrelated
-  // providers and pricing on the first Send. Keep normal discovery on misses.
-  if (options.forPrompt && options.skipAvailabilityCheck && query.startsWith('openai-codex/')) {
+  // Picker changes and Send can reuse an exact account-matched subscription
+  // model. Pricing is added locally and is absent from the capability cache.
+  if (options.skipAvailabilityCheck && query.startsWith('openai-codex/')) {
     const registry = runtime.session.modelRegistry;
     const id = query.slice('openai-codex/'.length);
     const registered = registry.zyraOpenAIModelCatalog?.get('openai-codex')?.find(entry => entry.id === id);
     const model = registered && registry.find('openai-codex', id);
     if (model && registry.zyraOpenAIModelCatalogOptions && registry.hasConfiguredAuth(model) && !getModelCompatibilityError(model)) {
-      const latest = await readRecentCodexModel({ ...registry.zyraOpenAIModelCatalogOptions, authStorage: registry.authStorage }, id);
-      const { pricing, ...metadata } = registered;
+      const latest = await readRecentCodexModel({
+        ...registry.zyraOpenAIModelCatalogOptions, authStorage: registry.authStorage, cacheOnly: !options.forPrompt,
+      }, id);
+      const { pricing, pricingFetchedAt, pricingSource, ...metadata } = registered;
       if (latest && JSON.stringify(latest) === JSON.stringify(metadata)) return selectRegisteredModel(runtime, model);
     }
   }
 
   registerSavedProviders(runtime.session.modelRegistry, undefined, { harness: runtime.harnessHooks });
-  if (runtime.session.modelRegistry.zyraOpenAIModelCatalogOptions) await applyOpenAIModelCatalog(runtime.session.modelRegistry, await syncOpenAIModelCatalog({ ...runtime.session.modelRegistry.zyraOpenAIModelCatalogOptions, authStorage: runtime.session.modelRegistry.authStorage, allowStale: true }));
+  const openAiSelector = /^(?:openai(?:-codex)?[/:]|gpt-|codex-|o\d)/.test(query);
+  const registry = runtime.session.modelRegistry;
+  if (registry.zyraOpenAIModelCatalogOptions && (openAiSelector || !query.includes('/'))) {
+    await applyOpenAIModelCatalog(registry, await syncOpenAIModelCatalog({
+      ...registry.zyraOpenAIModelCatalogOptions, authStorage: registry.authStorage, allowStale: true,
+    }));
+  }
   await refreshDirectApiModelCatalog(runtime.session.modelRegistry);
   await runtime.session.modelRegistry.refresh?.({ allowNetwork: false });
   const available = getZyraAvailableModels(runtime.session.modelRegistry);
@@ -3056,8 +3153,7 @@ export async function setModel(runtime, selector, options = {}) {
     return label.includes(query);
   });
 
-  if (!fuzzy && runtime.session.modelRegistry.zyraOpenAIModelCatalogOptions && /^(?:openai(?:-codex)?[/:]|gpt-|codex-|o\d)/.test(query)) {
-    const registry = runtime.session.modelRegistry;
+  if (!fuzzy && registry.zyraOpenAIModelCatalogOptions && openAiSelector) {
     await applyOpenAIModelCatalog(registry, await syncOpenAIModelCatalog({ ...registry.zyraOpenAIModelCatalogOptions, authStorage: registry.authStorage, forceRefresh: true }));
     fuzzy = getZyraAvailableModels(registry).find(model => [`${model.provider}/${model.id}`, `${model.provider}:${model.id}`, model.id].some(id => id.toLowerCase() === query));
   }
@@ -3154,7 +3250,7 @@ function injectProjectMemory(session, project, projectHome = null, filesystemSco
   return files.map((file) => formatRelative(project, file));
 }
 
-function injectLayeredMemory(session, root, query = "") {
+function injectLayeredMemory(session, root, query = "", project = session.sessionManager?.getCwd?.()) {
   if (session?._zyraMemoryEnabled === false) {
     clearMemoryInputs(session);
     removeSystemPromptBlock(session, ZYRA_LAYERED_MEMORY_MARKER);
@@ -3162,10 +3258,10 @@ function injectLayeredMemory(session, root, query = "") {
     session._zyraMemoryCitation = null;
     return "";
   }
-  const memory = buildLayeredMemoryContext(root, { query, session });
-  if (!memory.prompt) return "";
+  const memory = turnMemory(root, session, query, project);
   session._zyraMemoryContext = memory;
-  session._zyraMemoryCitation = memory.citation;
+  session._zyraMemoryCitation = memory?.citation ?? null;
+  if (!memory?.prompt) return '';
   // Retrieval depends on the current query. Deliver it atomically with this turn
   // instead of replacing instructions before the reusable conversation prefix.
   removeSystemPromptBlock(session, ZYRA_LAYERED_MEMORY_MARKER);

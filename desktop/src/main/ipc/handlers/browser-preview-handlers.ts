@@ -250,6 +250,10 @@ function configureBrowserSession(browserSession: Session, partition: string): vo
     browserSession.setUserAgent(userAgent)
     browserSiteAccess.attach(browserSession)
     browserSession.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
+        // HID and USB chooser preflights have no WebContents in Electron 43. The chooser itself must supply a live frame.
+        if (permission === 'usb' || permission === 'hid' || permission === 'serial') {
+            return browserSiteAccess.deviceCheck(browserSession, webContents, requestingOrigin, details)
+        }
         if (!isAuthorizedBrowserPermissionTarget(webContents) || webContents.session !== browserSession) return false
         if (!AUTOMATIC_BROWSER_PERMISSIONS.has(permission)) return browserSiteAccess.check(browserSession, webContents, permission, requestingOrigin, details)
         const requestingUrl = details.requestingUrl || requestingOrigin
@@ -280,7 +284,6 @@ function configureBrowserSession(browserSession: Session, partition: string): vo
         callback(allowed)
         if (analyticsAllowed) captureBrowserPermissionAnalytics?.(allowed ? 'allowed' : 'denied')
     })
-    browserSession.setDevicePermissionHandler(() => false)
     getBrowserDownloadService().attachSession(browserSession, isAuthorizedBrowserPermissionTarget)
     if (browserSession.isPersistent()) {
         browserSession.cookies.on('changed', () => scheduleGlobalBrowserProfileFlush())

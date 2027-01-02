@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, rename, rm } from 'node:fs/promises';
+import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -108,18 +108,21 @@ export function prepareWindowsShellSupervisor() {
 }
 
 async function prepare() {
-  const hash = createHash('sha256').update(source).digest('hex').slice(0, 20);
+  const hash = createHash('sha256').update('framework-csc-v1\0').update(source).digest('hex').slice(0, 20);
   const directory = path.join(os.tmpdir(), 'zyra-shell-runtime');
   const executable = path.join(directory, `supervisor-${hash}.exe`);
   if (existsSync(executable)) return executable;
   await mkdir(directory, { recursive: true });
   const temporary = path.join(directory, `compile-${randomUUID()}.exe`);
-  const quote = value => `'${value.replaceAll("'", "''")}'`;
-  const script = `$ErrorActionPreference='Stop'; Add-Type -TypeDefinition ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(source).toString('base64')}'))) -OutputAssembly ${quote(temporary)} -OutputType ConsoleApplication`;
+  const input = `${temporary}.cs`;
+  const framework = path.join(process.env.SystemRoot, 'Microsoft.NET', 'Framework', 'v4.0.30319');
+  // Invoke the framework compiler directly; never run an unsupervised command
+  // if preparation fails. Keep compiler lookup independent of PATH and cwd.
   try {
-    await promisify(execFile)('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { windowsHide: true, timeout: 15000 });
+    await writeFile(input, source, { flag: 'wx' });
+    await promisify(execFile)(path.join(framework, 'csc.exe'), ['/nologo', '/target:exe', '/optimize+', `/out:${temporary}`, input], { cwd: framework, windowsHide: true, timeout: 15000 });
     try { await rename(temporary, executable); }
     catch (error) { if (!existsSync(executable)) throw error; }
     return executable;
-  } finally { await rm(temporary, { force: true }); }
+  } finally { await Promise.all([temporary, input].map(file => rm(file, { force: true }))); }
 }

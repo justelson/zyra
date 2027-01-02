@@ -2,6 +2,7 @@ import { mayActivateBrowserShell, setBackgroundBrowserPage } from './browser-inp
 import { handleGuestAppShortcut, isRecordingShortcut } from './keybindings'
 import { observeHiddenPage, wakeBrowserPage } from './browser-page-idle'
 import { browserControlOverlayScript } from './browser-control-overlay'
+import { bindBrowserVideoPip } from './browser-video-pip'
 import { isYouTubeBrowserPageUrl } from './browser-adblock-policy'
 import { captureBrowserTabPreview } from './browser-page-capture'
 import { addNativeWindowView } from './native-view-layers'
@@ -61,7 +62,7 @@ import {
     scheduleGlobalBrowserProfileFlush,
     transferBrowserPermissionTargetOwner
 } from './ipc/handlers/browser-preview-handlers'
-import { assertBrowserScope, browserProfileId } from './browser-profile-scope'
+import { assertBrowserScope, browserProfileId, ownerBrowserScope } from './browser-profile-scope'
 import { assertBrowserPreviewDeveloperTransferable, transferBrowserPreviewDeveloperOwner } from './ipc/handlers/browser-preview-developer-handlers'
 import { registerManagedBrowserPresentation, setManagedBrowserPresentationScale, setManagedBrowserControlViewport, isManagedBrowserRetainedForAgent } from './browser-view-presentation'
 import { classifyAnalyticsErrorCode as browserAnalyticsErrorCode } from '../shared/analytics/error-code'
@@ -102,6 +103,7 @@ type BrowserViewRecord = {
     navigationStartedAt: number
     allowedNavigationUrl: string | null
     controlOverlay: BrowserViewControlOverlay
+    syncVideoPip?: () => void
     agentOwned: boolean
     ready: Promise<void>
     disposed: boolean
@@ -324,8 +326,20 @@ export class BrowserViewManager implements BrowserViewTransferHost {
 
     canOpenExtensionPopup(window: BrowserWindow): boolean {
         if (!localExtensionOwner(window) || !this.options.resolveOwnerId(window)) return false
-        const pages = [...this.records.values()].filter(record => record.ownerWindow === window && this.readPresentation(record).visible)
-        return pages.length > 0 && pages.every(record => record.sessionMode === 'normal' && !this.pendingTransfers.has(record.tabId))
+        const slots = this.slotsByOwner.get(window.webContents.id)
+        if (!slots) return false
+        let active = false
+        for (const [tabId, slot] of slots) {
+            if (!slot.active) continue
+            const record = this.records.get(tabId)
+            if (!slot.bounds || !record || record.ownerWindow !== window || record.disposed || record.view.webContents.isDestroyed()
+                || record.sessionMode !== 'normal' || this.pendingTransfers.has(tabId)) return false
+            // Standalone New Tab is drawn by the shell over an intentionally hidden blank guest.
+            if (!slot.visible && (ownerBrowserScope(window.webContents.id)?.mode !== 'normal'
+                || record.status !== 'idle' || record.url || record.view.webContents.getURL() !== 'about:blank')) return false
+            active = true
+        }
+        return active
     }
 
     isAnalyticsAllowedForOwner(ownerWebContentsId: number): boolean {
@@ -628,6 +642,8 @@ export class BrowserViewManager implements BrowserViewTransferHost {
 
     private installPageLifecycle(record: BrowserViewRecord): void {
         const page = record.view.webContents
+        record.syncVideoPip = bindBrowserVideoPip(page, () =>
+            !record.disposed && record.view.getVisible() && !record.controlOverlay.controlled)
         const unsubscribe = onSensitiveBrowserChange(guest => {
             if (guest !== page || page.isDestroyed()) return
             this.publishEvent(record, { type: 'link-hover', tabId: record.tabId, url: '' })
@@ -649,6 +665,11 @@ export class BrowserViewManager implements BrowserViewTransferHost {
         page.on('before-mouse-event', (_event, mouse) => {
             if (mouse.type === 'mouseUp' && record.fullscreen) this.checkPlayerExit(record)
             if (mouse.type !== 'mouseDown' || !acceptsShellInput()) return
+            const shell = record.ownerWindow.webContents
+            if (browserSiteAccess.hasPrompt(shell)) return
+            // A click can precede Chromium's native focus transfer. Wheel/hover
+            // must never move the keyboard away from an editor in the shell.
+            if (!page.isFocused() && shell.isFocused()) page.focus()
             this.publishEvent(record, { type: 'focus', tabId: record.tabId, guestWebContentsId: page.id })
         })
         page.on('found-in-page', (_event, result) => {
@@ -745,7 +766,7 @@ export class BrowserViewManager implements BrowserViewTransferHost {
         })
         page.on('leave-html-full-screen', () => this.exitPlayer(record, 'page'))
         page.on('before-input-event', (event, input) => {
-            if (!acceptsShellInput()) return
+            if (!acceptsShellInput() || !page.isFocused() || browserSiteAccess.hasPrompt(record.ownerWindow.webContents)) return
             if (isRecordingShortcut(record.ownerWindow.webContents)) return
             const find = resolveShortcut(input, browserShortcutPlatform(), 'app') === 'app.findInChat'
             if (!find && handleGuestAppShortcut(input, record.ownerWindow.webContents)) { event.preventDefault(); return }
@@ -834,7 +855,7 @@ export class BrowserViewManager implements BrowserViewTransferHost {
         const tabId = String(command?.tabId || '')
         const record = this.requireOwnedRecord(tabId, window)
         const page = record.view.webContents
-        if (command.type !== 'blur' && command.type !== 'set-muted' && command.type !== 'find-page' && command.type !== 'stop-find' && command.type !== 'exit-player-fullscreen') await wakeBrowserPage(page)
+        if (command.type !== 'focus' && command.type !== 'blur' && command.type !== 'set-muted' && command.type !== 'find-page' && command.type !== 'stop-find' && command.type !== 'exit-player-fullscreen') await wakeBrowserPage(page)
         let accepted = true
         let snapshotDataUrl: string | undefined
         if (command.type === 'navigate') {
@@ -888,7 +909,9 @@ export class BrowserViewManager implements BrowserViewTransferHost {
         } else if (command.type === 'focus') {
             // Background tab/agent updates must not ask Windows to activate or
             // flash the app. Native focus transfers belong to its active owner.
-            if (record.view.getVisible() && mayActivateBrowserShell(window, page)) page.focus()
+            accepted = this.readPresentation(record).visible && record.view.getVisible() && mayActivateBrowserShell(window, page)
+                && window.webContents.isFocused() && !browserSiteAccess.hasPrompt(window.webContents)
+            if (accepted) page.focus()
         } else if (command.type === 'blur') {
             if (record.view.getVisible() && mayActivateBrowserShell(window, page) && page.isFocused()) window.webContents.focus()
         } else if (command.type === 'capture') {
@@ -906,6 +929,7 @@ export class BrowserViewManager implements BrowserViewTransferHost {
                 : null
             record.controlOverlay = { controlled: command.controlled === true, cursor }
             if (record.controlOverlay.controlled) record.agentOwned = true
+            record.syncVideoPip?.()
             await this.applyControlOverlay(record)
         } else {
             throw new Error('Browser command is invalid.')
@@ -1183,14 +1207,15 @@ export class BrowserViewManager implements BrowserViewTransferHost {
         if (visible) {
             this.unparkView(view)
             if (!ownerWindow.contentView.children.includes(view)) addNativeWindowView(ownerWindow, view, 'browser')
-            view.setVisible(true)
+            if (!view.getVisible()) view.setVisible(true)
         } else {
-            view.setVisible(false)
+            if (view.getVisible()) view.setVisible(false)
             if (record.agentOwned || isManagedBrowserRetainedForAgent(view.webContents)) {
                 if (ownerWindow.contentView.children.includes(view)) ownerWindow.contentView.removeChildView(view)
                 this.parkView(view)
             }
         }
+        record.syncVideoPip?.()
     }
 
     private applyCurrentSlot(record: BrowserViewRecord): void {

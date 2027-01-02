@@ -130,17 +130,21 @@ type AssistantComposerViewProps = {
 }
 
 function AgentControls({ controller, locked = false }: { controller: AssistantComposerController; locked?: boolean }) {
+    const navigate = useNavigate()
     return (
         <ComposerFooterControls
             placement={controller.placement}
             controlsLocked={controller.capabilities.controlsLocked || locked}
             permissionContext={controller.configurationThreadId}
+            chatMemory={controller.chatMemory}
             permissionLocked={controller.capabilities.controlsLocked}
             configurationLoading={controller.configurationLoading}
             modelDropdownRef={controller.modelDropdownRef}
             showModelDropdown={controller.showModelDropdown}
             setShowModelDropdown={controller.setShowModelDropdown}
             modelsError={controller.modelsError}
+            modelsLoading={controller.modelsLoading}
+            onManageProviders={() => navigate('/settings/providers')}
             modelQuery={controller.modelQuery}
             setModelQuery={controller.setModelQuery}
             setActiveModelIndex={controller.setActiveModelIndex}

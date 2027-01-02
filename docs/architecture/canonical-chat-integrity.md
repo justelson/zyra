@@ -19,6 +19,16 @@ These concerns are separate:
 
 `src/agent-server/catalog.mjs` stores aliases, mutable project/title metadata, and known physical session roots. `src/agent-server/chat-index.mjs` indexes JSONL files by canonical ID and physical path.
 
+### Display state across Desktop installations
+
+When Stable, Preview or source Dev open the **same project transcript**, they synchronize its title and title ownership, Settled/Active choice, archive choice and work label. This requires participating servers in both builds. It does not discover another installation's projects. The `desktop` channel recognizes only sibling `Zyra`, `Zyra Preview` and `Zyra-dev[-suffix]` profile layouts. Hosts with other roots or channels retain their own catalogs.
+
+`shared-chat-display.mjs` stores a private display record under `<appData>/Zyra Shared/chat-display-v1/`. The project session directory selects a hashed file. The transcript path, canonical ID and creation time select a row. Display values are ordinary local data; hashes identify rows, not encrypted content. The shared record is outside the project and changes do not edit the transcript. No account, permission, execution directory, worker, alias, receipt, local deletion or running state is copied. A work folder is display information only.
+
+Before contributing older ID-only choices, a profile must have scanned its registered project roots together and persisted a matching transcript key. A scoped scan does not open excluded roots. If two paths claim the same ID, the index reports that collision before reducing them to one row. Unbound metadata for that ID is withheld rather than copied to either transcript. Once ownership is established, the profile contributes its own choices field by field. Manual or unclassified names outrank generated ones, then timestamps break ties; the existing shared value wins an exact tie. Old names and unarchives without field times use the former catalog update time. A later local folder edit cannot advance those legacy times. Settlement applies to the matching message count, and genuinely new activity revives the chat. A busy local chat can still show its own live status.
+
+Writers recheck guarded renames and migrations under an asynchronous per-project lock, encode large updates in chunks, then atomically replace the record. A failed local settlement checkpoint reports a write error without aborting the turn. Batched file changes invalidate the normal catalog view once while still notifying each affected attached session. List/get reread the file revision if a notification is missed. Project registration on first import does not count as new activity. The ordinary `session.updated` path refreshes the sidebar and selected chat even for a work-label-only change.
+
 ## Incremental transcript index
 
 `chat-index-v2.json` stores file size, mtime, scan offset, line offsets, counts, and bounded private inference evidence. Unchanged files are not parsed again. Appended bytes are parsed from the previous offset. History reads use indexed byte ranges and a backward cursor:

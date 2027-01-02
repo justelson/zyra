@@ -4,8 +4,9 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { mock } from 'bun:test'
 import { CanonicalChatIndex } from '../../src/agent-server/chat-index.mjs'
+import { CanonicalChatCatalog } from '../../src/agent-server/catalog.mjs'
 import { getProjectSessionsDir } from '../../src/project-paths.mjs'
-import { getSidebarSettlementActivityKey, isSidebarSettlementCurrent } from '../src/renderer/src/pages/assistant/assistant-sidebar-settlement'
+import { getSidebarSettlementActivityKey, isAssistantChatSettled, isSidebarSettlementCurrent } from '../src/renderer/src/pages/assistant/assistant-sidebar-settlement'
 import { materializeAssistantShellSnapshot } from '../src/renderer/src/lib/assistant/assistant-history-state'
 import { recoverPersistedSnapshot } from '../src/main/assistant/projector'
 import { createRunningLatestTurn } from '../src/main/assistant/service-records'
@@ -181,7 +182,49 @@ try {
         releaseHistory()
         await deferredBootstrap
     }
-    console.log('Canonical catalog, persisted hydration and settlement continuity: ok')
+    // A newly imported manual title must already be protected on the first
+    // shell snapshot, before any background title refresh or second import.
+    const app = (profile: string) => new CanonicalChatCatalog({ channel: 'desktop', stateDirectory: join(root, profile, 'assistant', 'agent-server') })
+    const dev = app('Zyra Preview'), prod = app('Zyra')
+    const id = 'shared-title-and-settlement'
+    writeFileSync(join(sessionDirectory, 'shared.jsonl'), [
+        { type: 'session', id, timestamp: createdAt, cwd: project },
+        entry('shared-user', 'user', [{ type: 'text', text: 'Change the chart.' }], 0)
+    ].map(value => JSON.stringify(value)).join('\n') + '\n')
+    try {
+        await dev.list({ project })
+        await dev.updateChat(id, { title: 'Review charts', settled: false })
+        await dev.setWorkContext(id, { kind: 'design', shortName: 'Weekly chart' })
+        ZyraRuntime.prototype.listCanonicalChats = () => prod.list({ project, includeArchived: true })
+        const imported = async () => {
+            await (service as any).importCanonicalChats()
+            await (service as any).persistence.flush()
+            const snapshot = materializeAssistantShellSnapshot((await (service as any).persistence.load()).snapshot)
+            return snapshot.sessions.find(session => session.threads.some(thread => thread.providerThreadId === id))!
+        }
+        const active = await imported()
+        assert.equal(active.title, 'Review charts')
+        assert.equal(active.titleManuallySet, true, 'cold shared import protects a manual name')
+        assert.equal(active.workContext?.shortName, 'Weekly chart')
+        const settled = (session: typeof active) => isAssistantChatSettled(session, {}, { priority: false, ready: true, activityAt: session.updatedAt })
+        assert.equal(settled(active), false, 'shared explicit Active beats age-based settling')
+        await dev.updateChat(id, { title: 'Chart sign-off', settled: true, archived: true })
+        const done = await imported()
+        assert.equal(done.id, active.id)
+        assert.equal(done.title, 'Chart sign-off')
+        assert.equal(done.archived, true)
+        assert.equal(settled(done), true)
+        await dev.updateChat(id, { archived: false, settled: false })
+        const restored = await imported()
+        assert.equal(restored.archived, false)
+        assert.equal(settled(restored), false)
+        assert.equal(restored.updatedAt, active.updatedAt, 'display edits do not bump conversation activity')
+    } finally {
+        ZyraRuntime.prototype.listCanonicalChats = originalCatalog
+        await dev.index.closeModelBackfill()
+        await prod.index.closeModelBackfill()
+    }
+    console.log('Canonical catalog, shared display, persisted hydration and settlement continuity: ok')
 } finally {
     try {
         await service.dispose()

@@ -30,6 +30,8 @@ import { AssistantTimelineNetworkRecovery } from './AssistantTimelineNetworkReco
 import { AssistantTimelineThreadMessage } from './AssistantTimelineThreadMessage'
 import { getAssistantInterruptionLabel } from '@shared/assistant/interruption'
 import { AssistantVirtualTimeline } from './AssistantVirtualTimeline'
+import { MemorySourcesByMessage } from './AssistantMemorySources'
+import type { MemorySource } from '@shared/assistant/chat-memory'
 import { computeStableAssistantTimelineRows, type StableTimelineRowsState } from './assistant-virtual-timeline-rows'
 import {
     buildTimelineRows,
@@ -308,6 +310,20 @@ function AssistantTimelineImpl({
         }
         return next
     }, [rows])
+    const memorySourcesByMessage = useMemo(() => {
+        if (!turnUsageById || !threadId || typeof window === 'undefined' || !window.devscope?.assistant?.updateChatMemory) return null
+        const sources = new Map<string, MemorySource[]>()
+        for (const [turnId, messageId] of lastAssistantMessageIdByTurn) {
+            // A canonical history import may rename the turn. Only accept the exact
+            // response or turn identity, never a timestamp-only usage reconciliation.
+            const byMessage = turnUsageByAssistantMessageId.get(messageId)
+            const usage = byMessage ?? turnUsageById.get(turnId)
+            if (usage?.threadId !== threadId || usage.state !== 'completed' || !usage.memorySources?.length) continue
+            if (!byMessage && (usage.assistantMessageId || usage.id !== turnId)) continue
+            sources.set(messageId, usage.memorySources)
+        }
+        return sources.size ? sources : null
+    }, [threadId, turnUsageById, turnUsageByAssistantMessageId, lastAssistantMessageIdByTurn])
     const questionResponseByMessageId = useMemo(() => new Map(
         userInputs.flatMap((input) => (
             input.status === 'resolved' && input.responseMessageId
@@ -681,6 +697,7 @@ function AssistantTimelineImpl({
 
     return (
         <VisualizationThreadContext.Provider value={threadId}>
+        <MemorySourcesByMessage.Provider value={memorySourcesByMessage}>
         <AssistantVirtualTimeline
             key={windowKey}
             initialFocusPending={initialFocusPending}
@@ -707,6 +724,7 @@ function AssistantTimelineImpl({
             onInitialLayout={handleInitialLayout}
             renderRow={renderRow}
         />
+        </MemorySourcesByMessage.Provider>
         </VisualizationThreadContext.Provider>
     )
 }

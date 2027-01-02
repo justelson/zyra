@@ -1,6 +1,6 @@
 {
   "name": "zyra",
-  "version": "0.8.7",
+  "version": "0.9.0",
   "private": true,
   "description": "Local Zyra coding assistant CLI.",
   "type": "module",
@@ -23,7 +23,7 @@
     "test:chatgpt-accounts": "node scripts/test-chatgpt-account-aliases.mjs && node scripts/test-chatgpt-account-pool.mjs && node scripts/test-chatgpt-pool-runtime.mjs && npm run test:chatgpt-network-isolation",
     "test:startup-performance": "node scripts/test-agent-server-cold-start.mjs && node scripts/test-session-engine-imports.mjs && node scripts/test-provider-refresh-batching.mjs",
     "test:long-turn-reliability": "node scripts/test-long-turn-reliability.mjs && node desktop/scripts/test-sqlite-contention.mjs",
-    "test:model-reasoning": "node scripts/test-model-reasoning-options.mjs && node scripts/test-reasoning-startup-recovery.mjs && node scripts/test-reasoning-startup-bridge.mjs",
+    "test:model-reasoning": "node scripts/test-model-reasoning-options.mjs && node scripts/test-reasoning-startup-recovery.mjs && node scripts/test-reasoning-startup-bridge.mjs && node scripts/test-session-model-catalog.mjs",
     "test:chat-media": "node scripts/test-turn-awareness.mjs && node scripts/test-media-read.mjs",
     "test:openai-model-catalog": "node scripts/test-openai-model-catalog.mjs",
     "test:bridge-startup-catalog": "node scripts/test-bridge-startup-catalog.mjs && node scripts/test-openai-model-catalog.mjs && node scripts/test-model-provider-connections.mjs && node scripts/test-direct-api-model-catalog.mjs",
@@ -37,6 +37,8 @@
     "test:session-preferences": "node --test scripts/test-session-preferences.mjs",
     "test:delegation-preferences": "node scripts/test-delegation-preferences.mjs && node scripts/test-delegation-tools.mjs",
     "test:provider-connections": "node scripts/test-model-provider-connections.mjs && node scripts/test-provider-transactions.mjs",
+    "test:local-agents": "node scripts/test-acp-agent.mjs && node scripts/test-muse-agent.mjs && node scripts/test-local-agent-providers.mjs && node scripts/test-local-agent-sessions.mjs",
+    "test:claude-code": "node scripts/test-claude-code-auth.mjs && node scripts/test-claude-code-provider.mjs && node scripts/test-claude-code-sdk.mjs",
     "test:runtime-architecture": "node scripts/test-server-memory-queue.mjs && node scripts/test-agent-role-models.mjs && node scripts/test-runtime-activation.mjs && node scripts/test-runtime-revision-coalescing.mjs",
     "test:runtime-revision": "node scripts/test-runtime-revision-coalescing.mjs",
     "benchmark:runtime-revision": "node --expose-gc scripts/benchmark-runtime-revision.mjs",
@@ -53,9 +55,13 @@
     "test:zyra-session-file": "node scripts/test-zyra-session-file.mjs",
     "test:zyra-session-manager": "node scripts/test-zyra-session-manager.mjs",
     "test:memory-idle": "node scripts/test-idle-memory-scheduler.mjs",
+    "test:memory-quality": "node scripts/test-memory-quality.mjs && node scripts/test-memory-policy.mjs && node scripts/test-memory-actions.mjs",
+    "test:memory-quota": "node scripts/test-memory-quota.mjs && node scripts/test-memory-quota-queue.mjs && node scripts/test-memory-quota-runner.mjs",
+    "test:memory-roundtrip": "node scripts/test-memory-session-inputs.mjs && node scripts/test-server-memory-queue.mjs && node scripts/test-memory-roundtrip.mjs",
     "test:prompt-memory": "node scripts/test-prompt-memory.mjs",
     "test:codex-preconnect": "node scripts/test-codex-preconnect.mjs",
     "test:chat-loading": "node scripts/test-chat-loading.mjs",
+    "test:shared-chat-display": "node scripts/test-shared-chat-display.mjs && node scripts/test-chat-settlement.mjs && bun --cwd desktop scripts/test-assistant-canonical-settlement.ts && bun --cwd desktop scripts/test-assistant-settlement-selection.ts",
     "test:side-chats": "node scripts/test-side-chat-settings.mjs && node scripts/test-side-chats.mjs",
     "test:agent-first-text": "node scripts/test-agent-first-text.mjs",
     "test:memory-models": "node scripts/test-zyra-memory-model-preferences.mjs && node scripts/test-zyra-memory.mjs",
@@ -193,10 +199,12 @@
     "node": ">=22.19.0"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "0.91.1",
+    "@anthropic-ai/claude-agent-sdk": "0.3.358",
+    "@anthropic-ai/sdk": "0.93.0",
     "@aws-sdk/client-bedrock-runtime": "3.1048.0",
     "@google/genai": "1.52.0",
     "@modelcontextprotocol/client": "2.2.0",
+    "@modelcontextprotocol/sdk": "1.29.0",
     "@silvia-odwyer/photon-node": "0.3.4",
     "@smithy/node-http-handler": "4.7.3",
     "@xterm/addon-serialize": "0.14.0",
@@ -225,7 +233,8 @@
     "typebox": "1.3.7",
     "undici": "8.9.0",
     "ws": "8.18.3",
-    "yaml": "2.9.0"
+    "yaml": "2.9.0",
+    "zod": "4.4.3"
   },
   "devDependencies": {
     "@types/cross-spawn": "^6.0.6",

@@ -2,10 +2,13 @@ import { readFile, realpath, rename, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, parse, resolve } from 'node:path'
 import {
+    CLAUDE_CODE_PROVIDER_ID,
+    HARNESS_PROVIDER_ID,
     ONBOARDING_FLOW_VERSION,
     ONBOARDING_SCHEMA_VERSION,
     ONBOARDING_STEPS,
     getNextOnboardingStep,
+    isLocalAgentId,
     isOnboardingStep,
     type BeginOnboardingReviewInput,
     type CancelOnboardingReviewInput,
@@ -91,10 +94,13 @@ function parseRecord(value: unknown): OnboardingRecord | null {
     if (!Array.isArray(value.completedSteps) || !value.completedSteps.every(isOnboardingStep)) return null
     const completedSteps = [...new Set(value.completedSteps)] as OnboardingStep[]
     const data = isRecord(value.data) ? value.data : {}
+    const providerSkipped = data.providerSkipped === true
+    if ('providerSkipped' in data && (!providerSkipped || 'auth' in data)) return null
     const auth: OnboardingRecord['data']['auth'] = isRecord(data.auth)
-        && (data.auth.method === 'chatgpt' || data.auth.method === 'api-key')
+        && (data.auth.method === 'chatgpt' || data.auth.method === 'api-key' || data.auth.method === CLAUDE_CODE_PROVIDER_ID
+            || (data.auth.method === 'local-agent' && isLocalAgentId(data.auth.provider)))
         && validTimestamp(data.auth.verifiedAt)
-        ? { method: data.auth.method as 'chatgpt' | 'api-key', verifiedAt: data.auth.verifiedAt, ...(typeof data.auth.provider === 'string' ? { provider: data.auth.provider.slice(0, 160) } : {}), ...(typeof data.auth.label === 'string' ? { label: data.auth.label.slice(0, 160) } : {}) }
+        ? { method: data.auth.method, verifiedAt: data.auth.verifiedAt, ...(typeof data.auth.provider === 'string' ? { provider: data.auth.provider.slice(0, 160) } : {}), ...(typeof data.auth.label === 'string' ? { label: data.auth.label.slice(0, 160) } : {}) }
         : undefined
     const appearance: OnboardingRecord['data']['appearance'] = isRecord(data.appearance)
         && (data.appearance.appearanceThemeMode === 'system' || data.appearance.appearanceThemeMode === 'light' || data.appearance.appearanceThemeMode === 'dark')
@@ -127,7 +133,7 @@ function parseRecord(value: unknown): OnboardingRecord | null {
     if (value.status === 'completed') {
         const reviewing = value.reviewActive === true
         const hasEveryStep = ONBOARDING_STEPS.every((step) => completedSteps.includes(step))
-        if ((!reviewing && !hasEveryStep) || !completedAt || !auth || !appearance || !projects) return null
+        if ((!reviewing && !hasEveryStep) || !completedAt || (!auth && !providerSkipped) || !appearance || !projects) return null
     }
 
     return {
@@ -141,7 +147,11 @@ function parseRecord(value: unknown): OnboardingRecord | null {
         startedAt: value.startedAt,
         updatedAt: value.updatedAt,
         completedAt,
-        data: { auth, appearance, web, projects }
+        data: {
+            ...(auth && { auth }),
+            ...(providerSkipped && { providerSkipped: true as const }),
+            appearance, web, projects
+        }
     }
 }
 
@@ -162,6 +172,8 @@ function migrateFlowV1Record(value: Record<string, unknown>, now: string): Onboa
 
     const legacyCompletedSteps = [...new Set(value.completedSteps)] as FlowV1Step[]
     const data = isRecord(value.data) ? value.data : {}
+    // Flow v1 never offered deferral; a marker cannot legitimize a missing auth checkpoint.
+    if ('providerSkipped' in data) return null
     const validLegacyWebSelection = isRecord(data.web)
         && typeof data.web.webSearch === 'boolean'
         && typeof data.web.webFetch === 'boolean'
@@ -242,6 +254,7 @@ export class OnboardingService {
     private hydrationPromise: Promise<HydratedOnboarding> | null = null
     private operationQueue: Promise<void> = Promise.resolve()
     private recovery: OnboardingRecovery = null
+    private setupProvider: string | undefined
     private readonly listeners = new Set<(snapshot: OnboardingSnapshot) => void>()
 
     constructor(
@@ -288,15 +301,64 @@ export class OnboardingService {
         return this.snapshot(hydrated.record)
     }
 
-    async getAuthStatus(): Promise<OnboardingAuthStatus> {
-        const status = await this.auth.getStatus()
-        if (status.verified) return status
-        const additional = (await this.getAdditionalConnections()).find(connection => connection.verified)
-        return additional ? { checking: false, verified: true, method: 'api-key', provider: additional.provider, label: `${additional.label} connected`, detail: null, checkedAt: this.now().toISOString() } : status
+    async providerConnected(provider: string, model: string): Promise<void> {
+        const record = await this.requireReadyRecord()
+        if (record.currentStep !== 'connect-openai' || (record.status === 'completed' && !record.reviewActive)) return
+        // The setup choice is independent of the full model ID remembered by the composer.
+        this.setupProvider = provider
+        if (record.status === 'in-progress' && !record.data.auth && !record.data.providerSkipped) {
+            await this.preferences.seedAssistantDefaultModel(model)
+        }
     }
 
-    connectChatGpt(signInMethod?: ChatGptSignInMethod, accountId?: string): Promise<OnboardingAuthStatus> {
-        return this.auth.connectChatGpt(signInMethod, accountId)
+    private async activeSetupProvider(): Promise<string | undefined> {
+        const record = await this.requireReadyRecord()
+        if (this.setupProvider) return this.setupProvider
+        // Continue and Review must check the same route, including after a restart.
+        if (record.completedSteps.includes('connect-openai') && (record.status === 'in-progress' || record.reviewActive)) {
+            const auth = record.data.auth
+            if (auth?.provider) return auth.provider
+            // Legacy OpenAI checkpoints stored only the connection method.
+            if (auth?.method === 'chatgpt') return 'openai-codex'
+            if (auth?.method === 'api-key') return 'openai'
+        }
+        const { settings } = await this.preferences.get({ surface: 'desktop' })
+        const model = settings.assistantDefaultModel
+        return typeof model === 'string' && model.includes('/') ? model.split('/', 1)[0] : record.data.auth?.provider
+    }
+
+    async getAuthStatus(): Promise<OnboardingAuthStatus> {
+        const provider = await this.activeSetupProvider()
+        if (provider === 'openai' || provider === 'openai-codex') return this.auth.getStatus(provider)
+        const discover = !provider || provider === HARNESS_PROVIDER_ID
+        const status = discover ? await this.auth.getStatus() : null
+        if (status?.verified) return status
+        const additional = (await this.getAdditionalConnections()).find(connection => connection.verified === true
+            && connection.provider !== HARNESS_PROVIDER_ID && (discover || connection.provider === provider))
+        const checkedAt = this.now().toISOString()
+        if (!additional) return status ?? {
+            checking: false, verified: false, method: null, provider: provider ?? null,
+            label: 'Provider unavailable', detail: 'Reconnect the selected provider or choose another provider in setup.', checkedAt
+        }
+        const method = isLocalAgentId(additional.provider) ? 'local-agent'
+            : additional.provider === CLAUDE_CODE_PROVIDER_ID ? CLAUDE_CODE_PROVIDER_ID : 'api-key'
+        return { checking: false, verified: true, method, provider: additional.provider, label: `${additional.label} connected`, detail: null, checkedAt }
+    }
+
+    private async withVerifiedProvider(data: OnboardingRecord['data'], fallbackError: string): Promise<OnboardingRecord['data']> {
+        const status = await this.getAuthStatus()
+        if (!status.verified || !status.method) throw new Error(status.detail || fallbackError)
+        const { providerSkipped: _skipped, ...choices } = data
+        return {
+            ...choices,
+            auth: { method: status.method, provider: status.provider || undefined, label: status.label, verifiedAt: status.checkedAt }
+        }
+    }
+
+    async connectChatGpt(signInMethod?: ChatGptSignInMethod, accountId?: string): Promise<OnboardingAuthStatus> {
+        const status = await this.auth.connectChatGpt(signInMethod, accountId)
+        if (status.verified && status.provider === 'openai-codex') await this.providerConnected(status.provider, 'openai-codex/gpt-5.6-sol')
+        return status
     }
 
     cancelChatGpt(): Promise<boolean> {
@@ -304,7 +366,7 @@ export class OnboardingService {
     }
 
     connectApiKey(apiKey: string): Promise<OnboardingAuthStatus> {
-        return this.auth.connectApiKey(apiKey)
+        return this.auth.connectApiKey(apiKey, model => this.providerConnected('openai', model))
     }
 
     updateAppearance(input: UpdateOnboardingAppearanceInput): Promise<OnboardingSnapshot> {
@@ -328,6 +390,11 @@ export class OnboardingService {
             const record = await this.requireReadyRecord()
             requireRevision(record, input?.expectedRevision)
             requireCurrentStep(record, input.step)
+            if ('skipProvider' in input && (
+                input.step !== 'connect-openai' || !Number.isSafeInteger(input.expectedRevision)
+                || Object.getOwnPropertyDescriptor(input, 'skipProvider')?.value !== true
+                || Reflect.ownKeys(input).length !== 3
+            )) throw new Error('Only the provider step accepts an explicit skip request.')
             const now = this.now().toISOString()
             let next: OnboardingRecord
 
@@ -340,17 +407,19 @@ export class OnboardingService {
                     break
                 }
                 case 'connect-openai': {
-                    const authStatus = await this.getAuthStatus()
-                    if (!authStatus.verified || !authStatus.method) {
-                        throw new Error(authStatus.detail || 'Connect a model provider before continuing.')
+                    let data = record.data
+                    if (input.skipProvider === true) {
+                        // Back can replace an unfinished choice, including one that failed final verification.
+                        // Skipping during optional review keeps the completed setup's confirmed route.
+                        const { auth, ...choices } = data
+                        if (record.status === 'in-progress' || !auth) data = { ...choices, providerSkipped: true }
+                    } else {
+                        data = await this.withVerifiedProvider(data, 'Connect a model provider before continuing.')
                     }
                     next = withRevision(record, now, {
                         completedSteps: markStepCompleted(record, input.step),
                         currentStep: 'appearance',
-                        data: {
-                            ...record.data,
-                            auth: { method: authStatus.method, provider: authStatus.provider || undefined, label: authStatus.label, verifiedAt: authStatus.checkedAt }
-                        }
+                        data
                     })
                     break
                 }
@@ -387,20 +456,16 @@ export class OnboardingService {
                     if (!record.data.appearance || !record.data.projects) {
                         throw new Error('Setup choices are incomplete. Go back and review them.')
                     }
-                    const authStatus = await this.getAuthStatus()
-                    if (!authStatus.verified || !authStatus.method) {
-                        throw new Error(authStatus.detail || 'A model provider must be connected when setup is completed.')
-                    }
+                    const data = record.data.providerSkipped === true
+                        ? record.data
+                        : await this.withVerifiedProvider(record.data, 'A model provider must be connected when setup is completed.')
                     next = withRevision(record, now, {
                         status: 'completed',
                         currentStep: 'review',
                         completedSteps: markStepCompleted(record, 'review'),
                         reviewActive: false,
                         completedAt: now,
-                        data: {
-                            ...record.data,
-                            auth: { method: authStatus.method, provider: authStatus.provider || undefined, label: authStatus.label, verifiedAt: authStatus.checkedAt }
-                        }
+                        data
                     })
                     break
                 }
@@ -559,6 +624,7 @@ export class OnboardingService {
     private async persist(record: OnboardingRecord): Promise<void> {
         await writeJsonAtomically(this.filePath, record)
         this.hydrated = { kind: 'ready', record }
+        if (record.currentStep !== 'connect-openai') this.setupProvider = undefined
         this.recovery = null
     }
 

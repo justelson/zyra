@@ -91,7 +91,7 @@ const PREVIOUS_SETTINGS_SEARCH_TARGETS: Readonly<Record<string, readonly Setting
         }),
         sectionTarget('Other model providers', 'Other model providers', 'opencode zen claude anthropic custom endpoint api key connect disconnect models'),
         ...rows('OpenAI connections', ['ChatGPT subscription', 'OpenAI API key'], {
-            'ChatGPT subscription': 'connect reconnect disconnect oauth retry use new chats',
+            'ChatGPT subscription': 'connect reconnect disconnect oauth retry',
             'OpenAI API key': 'add replace verify remove disconnect api credential'
         }),
         ...rows('ChatGPT account', ['Connection', 'Email', 'Plan', 'Pi provider', 'Account ID', 'Access refresh', 'Connection source'], {
@@ -116,14 +116,12 @@ const PREVIOUS_SETTINGS_SEARCH_TARGETS: Readonly<Record<string, readonly Setting
         row('Trusted devices', 'Other devices', 'phone computer pair pairing remote lan tailscale revoke')
     ],
     assistant: [
-        ...rows('Assistant defaults', ['Model', 'Chat title model', 'Refresh chat titles', 'Title refresh interval', 'Speaking style', 'Permission mode', 'Reasoning effort', 'Fast service tier', 'Web access', 'Busy send behavior', 'Default prompt'], {
-            Model: 'default ai model chat',
-            'Chat title model': 'name naming generation luna utility',
+        ...rows('Assistant defaults', ['Composer choices', 'Chat title model', 'Refresh chat titles', 'Title refresh interval', 'Speaking style', 'Fast service tier', 'Web access', 'Busy send behavior', 'Default prompt'], {
+            'Composer choices': 'new chats last picked remembered reasoning effort thinking depth high low max permission mode supervised auto review edits only approval full access browser chrome computer security',
+            'Chat title model': 'refresh name naming generation luna utility',
             'Refresh chat titles': 'automatic regenerate rename interval turns cost recent prompts final responses',
             'Title refresh interval': 'automatic regenerate rename completed turns minimum',
             'Speaking style': 'concise friendly direct thoughtful playful tone',
-            'Permission mode': 'supervised auto review edits only approval full access browser chrome computer security',
-            'Reasoning effort': 'thinking depth high low max',
             'Fast service tier': 'priority fast provider',
             'Web access': 'search fetch pages internet tools new chat default',
             'Busy send behavior': 'queue next interrupt active turn',
@@ -335,10 +333,17 @@ function reorganizeSearchTargets(): Record<string, SettingsSearchTarget[]> {
     result.account.unshift(sectionTarget('ChatGPT usage', 'ChatGPT usage', 'accounts quota remaining used rate limits weekly five hour reset credits pause enable'))
     result.skills = result.skills.filter(target => target.section !== 'When changes apply').map(target => target.label === 'Resolution order' ? { ...target, keywords: `${target.keywords} reload new chats apply existing chats` } : target)
     result['skill-conflicts'] = [sectionTarget('Names to review', 'Skill name conflicts', 'overlapping duplicate skills unresolved resolved preferred source automatic priority')]
-    result.providers.push(sectionTarget('Connections', 'Provider connections', 'ChatGPT accounts multiple accounts add provider sign in reconnect disconnect subscription opencode zen anthropic claude custom endpoint connect api key'))
-    move('assistant', 'chat-defaults', labels('Model', 'Reasoning effort', 'Fast service tier'), 'Chat models')
-    move('assistant', 'chat-defaults', labels('Default prompt', 'Permission mode', 'Busy send behavior'), 'New chat setup')
+    result.providers.push(
+        sectionTarget('Connections', 'Provider connections', 'OpenAI ChatGPT accounts add provider sign in reconnect disconnect subscription opencode zen harness anthropic claude custom endpoint connect api key Grok Build xAI Google Gemini Antigravity Meta Muse Code ACP MSP local agents'),
+        row('Connections', 'Claude subscription', 'Claude Code Anthropic sign in link reconnect disconnect plan risk'),
+        row('Connections', 'Claude API', 'Anthropic API key credits billing'),
+        row('Connections', 'Grok Build', 'xAI account ACP grok login'),
+        row('Connections', 'Google Antigravity', 'Google account Gemini agy ACP'),
+        row('Connections', 'Meta Muse Code', 'Meta account Muse login MSP')
+    )
+    move('assistant', 'chat-defaults', labels('Composer choices', 'Fast service tier', 'Default prompt', 'Busy send behavior'), 'New chat setup')
     move('assistant', 'provider-models', labels('Chat title model', 'Refresh chat titles', 'Title refresh interval'), 'Automatic titles')
+    result['provider-models'].unshift(row('Model picker', 'Visible models', 'hide show visibility refresh'))
     result['provider-models'].push(row('Delegated work', 'Approach', 'delegation automatic models reasoning cost quality speed balanced estimated api'), row('Delegated work', 'Your guidance', 'delegation notes preferences instructions agents planning implementation review debugging verification research'))
     move('assistant', 'chat-display', labels('Reasoning summaries'), 'Reasoning')
     move('assistant', 'general', labels('Reconnect on startup'), 'Startup')
@@ -355,7 +360,7 @@ function reorganizeSearchTargets(): Record<string, SettingsSearchTarget[]> {
     move('appearance', 'appearance-layout', target => target.section === 'Preferences', 'Spacing and motion')
     result['appearance-layout'] = result['appearance-layout'].map(target => target.label === 'Animation speed'
         ? { ...target, label: 'Motion feel' } : target)
-    result['appearance-interface'] = [sectionTarget('Interface details', 'Customize chat rows and surfaces', 'inspector pick in chat arrange sidebar layout colors corners radius preview')]
+    result['appearance-interface'] = [sectionTarget('Interface details', 'Customize chat rows and surfaces', 'inspector pick in chat arrange sidebar layout colors corners radius preview hover actions visibility model name fade truncate always visible copy buttons project file terminal attachments')]
     result['appearance-wallpaper'] = [
         row('Conversation wallpaper', 'Background image', 'chat wallpaper photo picture'),
         ...rows('Conversation wallpaper', ['Wallpaper opacity', 'Image fit', 'Horizontal position', 'Vertical position'])
@@ -381,7 +386,16 @@ function reorganizeSearchTargets(): Record<string, SettingsSearchTarget[]> {
     move('source-control', 'git-writing', target => target.section === 'Text generation')
     move('memory', 'memory-inspect', target => ['Layers', 'Recommended prompts'].includes(target.section))
     result.memory.push(row('Memory', 'Remember useful details', 'enable disable optional saved context across conversations'), row('Memory', 'Processing model', 'automatic provider-aware OpenAI GPT-5.6 Luna medium ChatGPT Anthropic Claude Sonnet 5 low OpenCode Big Pickle'), sectionTarget('Memory', 'Memory overview', 'local saved memory paths locations'))
-    result['memory-inspect'].push(row('Layers', 'Memory layer', 'select saved memory file'), sectionTarget('Locations', 'Memory file locations', 'data memory sessions cli path copy'))
+    result.memory.push(
+        row('Memory', 'Learn from tool-assisted chats', 'safe user messages external content'),
+        row('Memory', 'Low quota threshold', 'pause updates remaining percent provider limits'),
+        row('Memory', 'Consolidation model', 'advanced memory settings same processing model')
+    )
+    result['memory-inspect'].push(
+        sectionTarget('Summary', 'Saved memory summary', 'about you preferences projects decisions recent memories delete saved memory'),
+        row('Layers', 'Memory layer', 'select saved memory file'),
+        sectionTarget('Locations', 'Memory file locations', 'data memory sessions cli path copy')
+    )
     move('about', 'terminal-runtime', labels('zyra command'), 'Command-line access')
     result.diagnostics = result.diagnostics.map(target => target.section === 'Diagnostics' ? { ...target, section: 'Git-writing logs', sectionTargetId: createSettingsSectionTargetId('Git-writing logs') } : target)
     result['provider-writing'] = result['provider-writing'].filter(target => !['Git writing defaults', 'Connected account'].includes(target.label))
@@ -444,7 +458,11 @@ export function resolveSettingsSearchLocation(pageId: string | null, targetId: s
         ['Diagnostics', 'diagnostics', 'Git-writing logs'], ['Trusted devices', 'device-mobile', 'Zyra on your phone']
     ]
     if (targetId === createSettingsSectionTargetId('When changes apply') || targetId === createSettingsRowTargetId('When changes apply', 'New chats')) return at('skills', createSettingsRowTargetId('Skill sources', 'Resolution order'))
-    for (const [oldSection, label] of [['Chat behavior', 'Default prompt'], ['Tools & approvals', 'Permission mode'], ['Chat behavior', 'Busy send behavior']]) {
+    if (['Model', 'Reasoning effort', 'Permission mode'].some(label => targetId === createSettingsRowTargetId('Assistant defaults', label))
+        || targetId === createSettingsRowTargetId('Tools & approvals', 'Permission mode')) {
+        return at('chat-defaults', createSettingsRowTargetId('Assistant defaults', 'Composer choices'))
+    }
+    for (const [oldSection, label] of [['Chat behavior', 'Default prompt'], ['Chat behavior', 'Busy send behavior']]) {
         if (targetId === createSettingsRowTargetId(oldSection, label)) return at('chat-defaults', createSettingsRowTargetId('New chat setup', label))
     }
     if (['ChatGPT account', 'ChatGPT accounts'].some(section => targetId === createSettingsSectionTargetId(section)) || ['Connection', 'Email', 'Plan', 'Pi provider', 'Account ID', 'Access refresh', 'Connection source'].some(label => targetId === createSettingsRowTargetId('ChatGPT account', label))) return at('providers', createSettingsSectionTargetId('Connections'))

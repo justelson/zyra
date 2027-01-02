@@ -14,7 +14,8 @@ const primary: SettingsDestination[] = [
     { id: 'beta', categoryId: 'app', label: 'Beta', description: 'Try optional features', keywords: 'experimental opt in preview', to: '/settings/beta', icon: Beaker },
     { id: 'assistant', categoryId: 'assistant', label: 'Chats', description: 'Conversation behavior and display', keywords: 'assistant defaults speaking style prompt send queue history output', to: '/settings/assistant/defaults', icon: SlidersHorizontal, legacyPaths: ['/settings/chat', '/settings/assistant/permissions'] },
     { id: 'archived', categoryId: 'assistant', label: 'Archived chats', description: 'Restore or delete archived conversations', keywords: 'archive chats history recover restore remove', to: '/settings/assistant/archived', icon: Archive, legacyPaths: ['/settings/data/archived', '/settings/archived'] },
-    { id: 'providers', categoryId: 'assistant', label: 'Providers', description: 'Connections, models and subscription limits', keywords: 'openai chatgpt claude anthropic opencode zen custom api endpoint account oauth credentials', to: '/settings/providers', icon: KeyRound },
+    { id: 'providers', categoryId: 'assistant', label: 'Providers', description: 'Connections, models and subscription limits', to: '/settings/providers', icon: KeyRound,
+        keywords: 'openai chatgpt claude anthropic opencode zen grok build xai google antigravity meta muse code custom api endpoint account oauth credentials' },
     { id: 'plugins', categoryId: 'assistant', label: 'Plugins', description: 'Installed plugins, availability and MCP connections', keywords: 'plugins mcp servers oauth connect disconnect skills tools', to: '/settings/assistant/plugins', icon: Plug },
     { id: 'skills', categoryId: 'assistant', label: 'Skills', description: 'Sources, priority and name conflicts', keywords: 'agents codex claude pi folders imports overrides', to: '/settings/assistant/skills', icon: Puzzle, legacyPaths: ['/settings/skills'] },
     { id: 'voice', categoryId: 'assistant', label: 'Voice', description: 'Dictation and voice conversations', keywords: 'audio microphone speech text transcription realtime instructor', to: '/settings/assistant/voice', icon: AudioLines, legacyPaths: ['/settings/voice'] },
@@ -33,9 +34,9 @@ const primary: SettingsDestination[] = [
 const families: Record<SettingsPageFamily, string> = { appearance: 'appearance', providers: 'providers', chats: 'assistant', voice: 'voice', projects: 'projects', files: 'files-editor', browser: 'browser-control', git: 'source-control', devices: 'connections', memory: 'memory' }
 const innerMetadata: Record<string, Partial<SettingsDestination>> = {
     usage: { description: 'Token activity and reported model costs', keywords: 'usage tokens input output cache hits cost history daily provider model prompt prediction', legacyPaths: ['/settings/usage'] },
-    account: { label: 'Subscription limits', description: 'ChatGPT identity, usage windows and banked resets', keywords: 'chatgpt account email plan quota remaining used reset credits', legacyPaths: ['/settings/account/openai'] },
-    'provider-models': { description: 'Chat titles and delegated work', keywords: 'title refresh interval agent role planner implementer reviewer debugger verifier researcher specialist' },
-    'chat-defaults': { description: 'Default model, reasoning and service tier for new chats', keywords: 'default model reasoning effort fast priority new chat' },
+    account: { label: 'Subscription limits', description: 'Provider usage windows, limits and resets', keywords: 'chatgpt claude account email plan quota remaining used reset credits', legacyPaths: ['/settings/account/openai'] },
+    'provider-models': { description: 'Model visibility, chat titles and delegated work', keywords: 'picker hide show title refresh interval agent role planner implementer reviewer debugger verifier researcher specialist' },
+    'chat-defaults': { description: 'Composer choices, service tier and default prompt', keywords: 'fast priority new chat busy send' },
     'appearance-typography': { keywords: 'ui interface code font type family managed google local import typography' },
     'appearance-layout': { keywords: 'sidebar rail hover inbox compact comfortable spacing density accessibility reduce motion' },
     'chat-display': { keywords: 'reasoning summaries streaming chunks output activity stats durations timings cross surface status' },

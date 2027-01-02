@@ -237,6 +237,21 @@ export function OnboardingFlow() {
         'Could not save setup.'
     )
 
+    const skipProvider = async () => {
+        if (actionInFlight.current || record.currentStep !== 'connect-openai') throw new Error('Wait for setup to finish saving, then try again.')
+        actionInFlight.current = true
+        setSaving(true)
+        setError(null)
+        try {
+            await runStepTransition('forward', async () => {
+                await onboarding.commitStep({ expectedRevision: record.revision, step: 'connect-openai', skipProvider: true })
+            })
+        } finally {
+            setSaving(false)
+            actionInFlight.current = false
+        }
+    }
+
     const goBack = async () => {
         const previous = getPreviousOnboardingStep(record.currentStep)
         if (!previous) return
@@ -287,7 +302,7 @@ export function OnboardingFlow() {
                             </header>
                         ) : null}
                         {record.currentStep === 'connect-openai' ? (
-                            <ConnectOpenAiStep status={auth.status} loading={auth.loading} activity={auth.activity} error={auth.error}
+                            <ConnectOpenAiStep status={auth.status} loading={auth.loading} activity={auth.activity} error={auth.error} onSkip={record.data.auth ? undefined : skipProvider}
                                 onRefresh={auth.refresh} onConnectChatGpt={() => runAuth('chatgpt', onboarding.connectChatGpt)}
                                 onCancelChatGpt={async () => { try { await onboarding.cancelChatGpt() } catch (cancelError) { auth.setError(cancelError instanceof Error ? cancelError.message : 'Could not cancel ChatGPT sign-in.') } }}
                                 onConnectApiKey={apiKey => runAuth('api-key', () => onboarding.connectApiKey(apiKey))} />

@@ -471,13 +471,13 @@ export const AssistantTerminalWorkspace = memo(function AssistantTerminalWorkspa
                         return <div key={id} className="relative">
                             {groupSessions.map((session, index) => {
                                 const selected = session.sessionId === activeSession?.sessionId
-                                return <div key={session.sessionId} className={cn('group/session relative flex h-11 items-start gap-1 border-l-2 px-2 py-1.5', selected ? 'border-[var(--accent-primary)] bg-[color-mix(in_srgb,var(--accent-primary)_9%,transparent)]' : 'border-transparent hover:bg-white/[0.04]')}>
+                                return <div key={session.sessionId} data-zyra-part="workspace.terminalSession" className={cn('group/session relative flex h-11 items-start gap-1 border-l-2 px-2 py-1.5', selected ? 'border-[var(--accent-primary)] bg-[color-mix(in_srgb,var(--accent-primary)_9%,transparent)]' : 'border-transparent hover:bg-white/[0.04]')}>
                                     <TerminalSessionConnector index={index} count={groupSessions.length} status={session.status} />
                                     <button type="button" onClick={() => activateTerminal(session.sessionId)} className="min-w-0 flex-1 pl-4 text-left" title={session.cwd} aria-current={selected ? 'page' : undefined}>
                                         <span className="flex h-4 items-center gap-1.5"><span className="min-w-0 flex-1 truncate text-[11px] font-medium leading-4 text-sparkle-text">{session.title}</span>{session.hasUnreadOutput ? <span className="size-1.5 shrink-0 rounded-full bg-sky-300" title="Unread output" /> : null}</span>
                                         <span className="mt-0.5 block truncate text-[9px] leading-3 text-sparkle-text-muted">{session.cwd}</span>
                                     </button>
-                                    <button type="button" onClick={() => void closeTerminal(session.sessionId)} aria-label={'Close ' + session.title} title={'Close ' + session.title} className="inline-flex size-5 shrink-0 items-center justify-center rounded text-sparkle-text-muted opacity-0 hover:bg-red-500/10 hover:text-red-200 group-hover/session:opacity-100 focus:opacity-100 group-focus-within/session:opacity-100"><X size={12} /></button>
+                                    <button data-hover-actions="workspace.terminalSession" type="button" onClick={() => void closeTerminal(session.sessionId)} aria-label={'Close ' + session.title} title={'Close ' + session.title} className="inline-flex size-5 shrink-0 items-center justify-center rounded text-sparkle-text-muted opacity-0 hover:bg-red-500/10 hover:text-red-200 group-hover/session:opacity-100 focus:opacity-100 group-focus-within/session:opacity-100"><X size={12} /></button>
                                 </div>
                             })}
                         </div>

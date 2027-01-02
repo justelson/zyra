@@ -206,7 +206,7 @@ function hasCurrentCapabilities(cached) {
 
 const promptRefreshes = new Set();
 
-// Send only. Use a positive, account-matched capability during one additional
+// Use a positive, account-matched capability during one additional
 // cache interval while discovery catches up. Older or unrecognized metadata
 // must use normal discovery. Never infer support from a model name.
 export async function readRecentCodexModel(options, modelId, requiredTier) {
@@ -231,6 +231,22 @@ export async function readRecentCodexModel(options, modelId, requiredTier) {
     }
   }
   return model;
+}
+
+// A separate discovery worker can replace the catalog while a chat stays open.
+// Read only the current account's local metadata. Replacing the selected entry
+// must not register providers, fetch prices, or restart the running session.
+export async function refreshSelectedCodexCapabilities(registry, modelId) {
+  const options = registry.zyraOpenAIModelCatalogOptions;
+  const entries = registry.zyraOpenAIModelCatalog?.get('openai-codex');
+  if (!options || !entries) return;
+  const latest = await readRecentCodexModel({ ...options, authStorage: registry.authStorage, cacheOnly: true }, modelId);
+  if (!latest) return;
+  const index = entries.findIndex(entry => entry.id === modelId);
+  const { pricing, pricingSource, pricingFetchedAt } = entries[index] ?? {};
+  const next = { ...latest, pricing, pricingSource, pricingFetchedAt };
+  if (index === -1) entries.push(next);
+  else entries[index] = next;
 }
 
 // Only sanitized, account-matched metadata crosses the Desktop worker boundary.

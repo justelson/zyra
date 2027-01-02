@@ -9,16 +9,23 @@ const fixtureModelId = "bridge-reasoning";
 export const fixtureModel = `${fixtureProvider}/${fixtureModelId}`;
 
 // Also loaded by NODE_OPTIONS in every real bridge worker, before SDK imports.
-function blockNetwork(logPath) {
+function blockNetwork(logPath, modelPort) {
+  const endpoint = modelPort ? `http://127.0.0.1:${Number(modelPort)}/v1/chat/completions` : null;
   const originalFetch = globalThis.fetch;
   const originalConnect = net.Socket.prototype.connect;
   const deny = () => {
     appendFileSync(logPath, "Unexpected network attempt\n");
-    throw new Error("The bridge fixture permits local IPC only, not provider/network calls.");
+    throw new Error("The bridge fixture permits only local IPC and its explicitly configured loopback model.");
   };
-  globalThis.fetch = deny;
+  globalThis.fetch = endpoint ? (input, init) => {
+    if (String(input?.url ?? input) !== endpoint) return deny();
+    return originalFetch(input, { ...init, redirect: 'error' });
+  } : deny;
   net.Socket.prototype.connect = function (...args) {
     const first = Array.isArray(args[0]) ? args[0][0] : args[0];
+    if (endpoint && first?.host === '127.0.0.1' && Number(first.port) === Number(modelPort)) {
+      return originalConnect.apply(this, args);
+    }
     // Node normalizes named pipes and Unix sockets to { path }; TCP has a port.
     const ipcPath = typeof first === "string" ? first : first?.path;
     if (typeof ipcPath !== "string" || !ipcPath || /^\d+$/.test(ipcPath)) return deny();
@@ -32,9 +39,10 @@ function blockNetwork(logPath) {
   };
 }
 
-if (process.env.ZYRA_BRIDGE_TEST_NETWORK_LOG) blockNetwork(process.env.ZYRA_BRIDGE_TEST_NETWORK_LOG);
+if (process.env.ZYRA_BRIDGE_TEST_NETWORK_LOG) blockNetwork(process.env.ZYRA_BRIDGE_TEST_NETWORK_LOG, process.env.ZYRA_BRIDGE_TEST_MODEL_PORT);
 
-export function isolateBridgeEnvironment(temporary) {
+export function isolateBridgeEnvironment(temporary, { modelPort } = {}) {
+  if (modelPort !== undefined) assert.ok(Number.isInteger(modelPort) && modelPort > 0 && modelPort <= 65535);
   const previous = { ...process.env };
   const piDirectory = path.join(temporary, "pi-agent");
   const networkLog = path.join(temporary, "network-attempts.log");
@@ -61,7 +69,8 @@ export function isolateBridgeEnvironment(temporary) {
     ZYRA_BRIDGE_TEST_NETWORK_LOG: networkLog,
     NODE_OPTIONS: `--import ${JSON.stringify(import.meta.url)}`,
   });
-  const restoreNetwork = blockNetwork(networkLog);
+  if (modelPort) process.env.ZYRA_BRIDGE_TEST_MODEL_PORT = String(modelPort);
+  const restoreNetwork = blockNetwork(networkLog, modelPort);
   const restore = () => {
     restoreNetwork();
     for (const name of Object.keys(process.env)) delete process.env[name];
@@ -78,7 +87,7 @@ export function isolateBridgeEnvironment(temporary) {
       providers: {
         [fixtureProvider]: {
           api: "openai-completions",
-          baseUrl: "https://bridge-fixture.invalid/v1",
+          baseUrl: modelPort ? `http://127.0.0.1:${modelPort}/v1` : "https://bridge-fixture.invalid/v1",
           models: [{
             id: fixtureModelId, name: "Offline bridge fixture", reasoning: true,
             input: ["text"], contextWindow: 32768, maxTokens: 4096,
@@ -90,7 +99,7 @@ export function isolateBridgeEnvironment(temporary) {
     return {
       restore,
       assertOffline() {
-        assert.equal(existsSync(networkLog) ? readFileSync(networkLog, "utf8") : "", "", "parent and bridge workers must make no network calls");
+        assert.equal(existsSync(networkLog) ? readFileSync(networkLog, "utf8") : "", "", "parent and bridge workers must make no unexpected network calls");
       },
     };
   } catch (error) {

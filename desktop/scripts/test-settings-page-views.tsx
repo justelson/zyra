@@ -4,10 +4,14 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router-dom'
 import { SETTINGS_PAGE_VIEWS, type SettingsPageFamily } from '../src/renderer/src/pages/settings/settings-page-views'
 import { SETTINGS_DESTINATIONS, SETTINGS_NAVIGATION_ITEMS, findSettingsDestination, getSettingsCategoryDestinations } from '../src/renderer/src/pages/settings/settings-navigation'
-import { SETTINGS_SEARCH_TARGETS, createSettingsRowTargetId, resolveSettingsSearchLocation } from '../src/renderer/src/pages/settings/settings-search'
+import { SETTINGS_SEARCH_TARGETS, createSettingsRowTargetId, findAllSettingsSearchMatches, findSettingsSearchTargets, resolveSettingsSearchLocation } from '../src/renderer/src/pages/settings/settings-search'
 import { SettingsPageTabs } from '../src/renderer/src/pages/settings/SettingsPageTabs'
 import { AppearanceAccentPicker } from '../src/renderer/src/pages/settings/appearance/AppearanceAccentPicker'
-import { ACCENT_COLORS } from '../src/renderer/src/lib/settings'
+import { ACCENT_COLORS, SettingsProvider } from '../src/renderer/src/lib/settings'
+import { ChatDefaultsSettings } from '../src/renderer/src/pages/settings/ChatDefaultsSettings'
+import ProviderModelsPage from '../src/renderer/src/pages/settings/providers/ProviderModelsPage'
+import { PickerVisibility } from '../src/renderer/src/pages/settings/providers/PickerVisibility'
+import { invalidateSettingsModels, rememberSettingsModels } from '../src/renderer/src/pages/settings/settings-model-catalog-cache'
 import { SettingsSidebarNavigation } from '../src/renderer/src/pages/settings/SettingsSidebarNavigation'
 
 const source = (name: string) => readFileSync(new URL(`../src/renderer/src/${name}`, import.meta.url), 'utf8')
@@ -46,6 +50,39 @@ for (const [oldPage, section, label, destination] of [
     ['about', 'Terminal', 'zyra command', '/settings/workspace/terminal'],
     ['account', 'OpenAI connections', 'ChatGPT subscription', '/settings/providers']
 ]) assert.equal(resolveSettingsSearchLocation(oldPage, createSettingsRowTargetId(section, label))?.pathname, destination)
+
+for (const query of ['default model', 'new chat model']) {
+    assert.deepEqual(findAllSettingsSearchMatches(query).map(match => match.target?.label || match.destination.description), [], `${query} must not advertise a separate model setting`)
+}
+const defaults = renderToStaticMarkup(<SettingsProvider><ChatDefaultsSettings /></SettingsProvider>)
+assert.match(defaults, /last model.*chose in the composer/)
+assert.doesNotMatch(defaults, /Default assistant model|Default model/)
+const choices = findSettingsSearchTargets('chat-defaults', 'composer choices')[0]
+assert.ok(choices && defaults.includes(`data-settings-search-target="${choices.targetId}"`))
+for (const label of ['Model', 'Reasoning effort', 'Permission mode']) {
+    assert.equal(resolveSettingsSearchLocation('assistant', createSettingsRowTargetId('Assistant defaults', label))?.targetId, choices.targetId)
+}
+assert.equal(findSettingsSearchTargets('chat-defaults', 'new chats')[0]?.targetId, choices.targetId)
+
+const renderEmptyPicker = (loading: boolean, loadError: string | null = null) => renderToStaticMarkup(
+    <PickerVisibility models={[]} hidden={new Set()} lastPickedModel="" titleModel="" loading={loading} loadError={loadError} onRefresh={() => {}} />
+)
+assert.match(renderEmptyPicker(true), /disabled=""[\s\S]*Refresh[\s\S]*Loading models/)
+const failed = renderEmptyPicker(false, 'Catalog request failed')
+assert.match(failed, /Refresh[\s\S]*Catalog request failed/)
+assert.doesNotMatch(failed, /No models available/)
+const empty = renderEmptyPicker(false)
+assert.match(empty, /Model picker[\s\S]*Refresh[\s\S]*Visible models[\s\S]*No models available/)
+assert.doesNotMatch(empty, /Manage \(|No models match/)
+rememberSettingsModels([{ id: 'claude-code/example', label: 'Example' }, { id: 'anthropic/example', label: 'Example' }])
+const models = renderToStaticMarkup(<SettingsProvider><ProviderModelsPage /></SettingsProvider>)
+invalidateSettingsModels()
+assert.doesNotMatch(models, /New chats|Default model|Default assistant model/)
+assert.match(models, /Model picker[\s\S]*Refresh[\s\S]*Manage \(2 of 2\)[\s\S]*Automatic titles[\s\S]*aria-label="Chat title model"[\s\S]*Delegated work/)
+for (const query of ['visible models', 'title refresh model', 'refresh chat titles']) {
+    const target = findSettingsSearchTargets('provider-models', query)[0]
+    assert.ok(target && models.includes(`data-settings-search-target="${target.targetId}"`), `${query} lands on the actual row`)
+}
 
 assert.deepEqual(SETTINGS_PAGE_VIEWS.files.map(view => view.label), ['Preview', 'Editor'])
 assert.equal(resolveSettingsSearchLocation('files-editor', createSettingsRowTargetId('File preview', 'Python run target')), null)

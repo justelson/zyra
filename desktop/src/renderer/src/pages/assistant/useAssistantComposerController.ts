@@ -36,6 +36,7 @@ import { composerServiceTier, resolveComposerSpeed, selectedComposerModel } from
 import { useAssistantComposerControllerEffects } from './useAssistantComposerControllerEffects'
 import type { AssistantComposerPreferenceEffort } from './assistant-composer-preferences'
 import { readRememberedChoices, rememberComposerChoices, readRememberedModelEffort, rememberModelEffort } from './assistant-remembered-choices'
+import { useHiddenModels } from '@/lib/model-visibility'
 import { registerAppComposerOwner } from './assistant-app-owner-state'
 import {
     serializeAssistantBrowserAnnotation,
@@ -50,11 +51,6 @@ import { createAssistantComposerConfigurationPublisher } from './assistant-compo
 import { reconcileAssistantComposerCanonicalConfiguration, retainAssistantComposerCanonicalConfiguration, type AssistantComposerCanonicalConfiguration } from './assistant-composer-canonical-sync'
 import type { AssistantComposerProps, AssistantQueuedComposerMessage, ComposerContextFile } from './assistant-composer-types'
 
-function isLegacyFallbackModel(model: string | null | undefined): boolean {
-    const normalized = String(model || '').trim().toLowerCase()
-    return /(?:^|[/\s])gpt-5\.[23](?:$|[\s-])/.test(normalized)
-}
-
 function normalizeComposerDefaultModel(model: string | null | undefined): string {
     const normalized = String(model || '').trim()
     return normalized
@@ -62,6 +58,7 @@ function normalizeComposerDefaultModel(model: string | null | undefined): string
 
 export function useAssistantComposerController(props: AssistantComposerProps) {
     const { settings, updateSettings } = useSettings()
+    const hiddenModels = useHiddenModels()
     const {
         sessionId,
         configurationThreadId,
@@ -250,14 +247,16 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
     const chooseModel = useCallback((value: SetStateAction<string>, preserveEffort = false) => {
         const next = typeof value === 'function' ? value(selectedModel) : value
         const option = availableModelOptions.find(model => model.id === next) || { id: next, label: next, supportedEfforts: [] }
-        const effort = coerceAssistantReasoningEffortForModel(preserveEffort ? selectedEffort : readRememberedModelEffort(next) ?? selectedEffort, option)
+        const effort = next === selectedModel ? selectedEffort : coerceAssistantReasoningEffortForModel(
+            preserveEffort ? selectedEffort : readRememberedModelEffort(next) ?? selectedEffort, option)
         setSelectedModel(next)
         setSelectedEffort(effort)
+        // Only picker actions seed future chats. Keep the current thread's permissions local.
+        const settingsWrite = updateSettings({ assistantDefaultModel: next, assistantDefaultEffort: effort })
         try {
-            rememberModelEffort(selectedModel, selectedEffort)
-            rememberComposerChoices({ ...readRememberedChoices(), model: next, effort })
+            rememberComposerChoices({ ...readRememberedChoices(), model: next, effort }, { settingsWrite })
+            if (next !== selectedModel) rememberModelEffort(selectedModel, selectedEffort)
         } catch { onBlockedSend?.('Could not remember this model. Your current chat still uses it.') }
-        void updateSettings({ assistantDefaultModel: next, assistantDefaultEffort: effort })
         if (next !== selectedModel) publishConfiguration({ model: next, effort })
     }, [publishConfiguration, selectedModel, selectedEffort, availableModelOptions, updateSettings, onBlockedSend])
     const chooseRuntimeMode = useCallback((value: SetStateAction<AssistantRuntimeMode>) => {
@@ -271,10 +270,18 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
     const chooseEffort = useCallback((value: SetStateAction<AssistantComposerPreferenceEffort>) => {
         const next = typeof value === 'function' ? value(selectedEffort) : value
         setSelectedEffort(next)
-        try { rememberComposerChoices({ ...readRememberedChoices(), effort: next }) } catch { onBlockedSend?.('Could not remember this effort.') }
-        void updateSettings({ assistantDefaultEffort: next })
+        try {
+            const defaults = readRememberedChoices()
+            if (selectedModel === defaults.model) {
+                const settingsWrite = updateSettings({ assistantDefaultEffort: next })
+                rememberComposerChoices({ ...defaults, effort: next }, { settingsWrite })
+            } else rememberModelEffort(selectedModel, next)
+        } catch { onBlockedSend?.('Could not remember this effort.') }
         if (next !== selectedEffort) publishConfiguration({ effort: next })
-    }, [publishConfiguration, selectedEffort, updateSettings, onBlockedSend])
+    }, [publishConfiguration, selectedEffort, selectedModel, updateSettings, onBlockedSend])
+    const pickerModels = useMemo(() => availableModelOptions.filter(model => !hiddenModels.has(model.id)), [availableModelOptions, hiddenModels])
+    const selectionMissing = Boolean(selectedModel && ((useSettingsDefaults && hiddenModels.has(selectedModel))
+        || (!modelsLoading && modelOptions && !modelOptions.some(option => option.id === selectedModel))))
     const {
         activeBranchCandidate,
         activeMentionCandidate,
@@ -292,13 +299,15 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
         openCodeSpeeds
     } = useAssistantComposerDerivedOptions({
         text, composerCursor, inlineMentionTags, projectNodes, mentionChangedStateByPath, mentionRecentModifiedAtByPath,
-        modelQuery, availableModelOptions, branchQuery, branches, activeMentionIndex, activeModelIndex, activeBranchIndex,
+        modelQuery, availableModelOptions: pickerModels, branchQuery, branches, activeMentionIndex, activeModelIndex, activeBranchIndex,
         selectedModel, selectedRuntimeMode, baseRuntimeMode, activeProfile, settings, isSwitchingBranch, branchesLoading
     })
     const selectedModelOption = useMemo(
         () => availableModelOptions.find((model) => model.id === selectedModel) || selectedModel,
         [availableModelOptions, selectedModel]
     )
+    const hasEffortMetadata = typeof selectedModelOption !== 'string'
+        && (selectedModelOption.supportedEfforts !== undefined || selectedModelOption.reasoningStatus !== undefined)
     const selectedModelSupportedEffortsSignature = typeof selectedModelOption === 'string'
         ? ''
         : `${selectedModelOption.reasoningStatus || 'known'}:${(selectedModelOption.supportedEfforts || []).join('\n')}`
@@ -310,16 +319,18 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
     )
     const effortOptionsSignature = effortOptions.join('\n')
     useEffect(() => {
-        if (typeof selectedModelOption === 'string') return
+        // The conversation pane supplies a label-only row while loading. It
+        // cannot invalidate an explicit effort or the draft's saved choice.
+        if (!hasEffortMetadata) return
         // New drafts reconcile once capabilities arrive. Existing explicit choices
         // remain recoverable on refresh; unknown metadata uses the provider default.
         if (useSettingsDefaults || !isConnected || selectedModelOption.reasoningStatus === 'unknown') {
             setSelectedEffort(current => effortOptions.includes(current) ? current
                 : coerceAssistantReasoningEffortForModel(readRememberedModelEffort(selectedModel) ?? current, selectedModelOption))
         }
-    }, [effortOptionsSignature, selectedModel, useSettingsDefaults, isConnected])
+    }, [effortOptionsSignature, hasEffortMetadata, selectedModel, useSettingsDefaults, isConnected])
     const availableModelIdSignature = useMemo(() => availableModelOptions.map((model) => model.id).join('\n'), [availableModelOptions])
-    const preferredAvailableModelId = latestModelId || availableModelOptions[0]?.id || ''
+    const preferredAvailableModelId = latestModelId || pickerModels[0]?.id || ''
     useEffect(() => {
         if (!preferredAvailableModelId || availableModelOptions.length === 0) return
         setSelectedModel((current) => resolveRetainedAssistantComposerModel(
@@ -607,8 +618,7 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
         setSelectedModel: chooseModel,
         selectedModelInputModes: typeof selectedModelOption === 'string' ? undefined : selectedModelOption.inputModes,
         sendBlockedReason: props.creatingChat ? 'Chat is still opening. Try sending again in a moment.'
-            : !modelsLoading && modelOptions && selectedModel && !modelOptions.some(option => option.id === selectedModel)
-            ? 'This model is unavailable. Choose another model before sending.'
+            : selectionMissing ? 'This model is unavailable. Choose another model before sending.'
             : !effortOptions.includes(selectedEffort) ? 'This effort is not supported by the selected model. Choose an effort before sending.' : null,
         selectedRuntimeMode,
         setSelectedRuntimeMode: chooseRuntimeMode,
@@ -676,7 +686,7 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
                     kind: meta.category === 'image' ? 'image' : meta.category === 'code' ? 'code' : 'file', source: 'manual' }
             })
             const blocked = configurationLoading || disabled || !isConnected || isSending
-                || (!modelsLoading && modelOptions && selectedModel && !modelOptions.some(option => option.id === selectedModel))
+                || selectionMissing
                 || !effortOptions.includes(selectedEffort)
             const options = {
                 startInNewWorktree: placement === 'center' && isGitRepo && startInNewWorktree || undefined,
@@ -760,11 +770,12 @@ export function useAssistantComposerController(props: AssistantComposerProps) {
 
     return buildAssistantComposerControllerResult({
         predictionTurn: props.predictionTurn,
+        chatMemory: props.chatMemory,
         configurationThreadId,
         loadedSessionId,
         disabled,
         allowEmptySubmit,
-        selectionUnavailableReason: configurationLoading ? null : !modelsLoading && modelOptions && selectedModel && !modelOptions.some(option => option.id === selectedModel)
+        selectionUnavailableReason: configurationLoading ? null : selectionMissing
             ? 'Selected model unavailable. Choose a model to send.' : !effortOptions.includes(selectedEffort) ? 'Selected effort unavailable for this model.' : null,
         placement,
         isConnected,

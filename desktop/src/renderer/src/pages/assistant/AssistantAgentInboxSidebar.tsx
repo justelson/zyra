@@ -172,7 +172,7 @@ function InboxRowActions({ item, action, onAction, props, showLabel = false }: {
 }) {
     const menuItems = getAgentInboxMenuItems(item, onAction, props)
     return (
-        <div className={cn(
+        <div data-hover-actions="sidebar.chatRow" data-inbox-actions className={cn(
             'pointer-events-none z-[1] opacity-0 duration-150 ease-out group-hover/agent-inbox-row:pointer-events-auto group-focus-visible/agent-inbox-row:pointer-events-auto group-has-[:focus-visible]/agent-inbox-row:pointer-events-auto group-has-[[aria-haspopup=menu][aria-expanded=true]]/agent-inbox-row:pointer-events-auto group-hover/agent-inbox-row:opacity-100 group-focus-visible/agent-inbox-row:opacity-100 group-has-[:focus-visible]/agent-inbox-row:opacity-100 group-has-[[aria-haspopup=menu][aria-expanded=true]]/agent-inbox-row:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100 motion-reduce:transition-none',
             // Translate inside the stable slot shared with recency; never shift the text.
             'absolute right-0 top-1/2 -translate-y-1/2 translate-x-1 transition-[opacity,transform] group-hover/agent-inbox-row:translate-x-0 group-focus-visible/agent-inbox-row:translate-x-0 group-has-[:focus-visible]/agent-inbox-row:translate-x-0 group-has-[[aria-haspopup=menu][aria-expanded=true]]/agent-inbox-row:translate-x-0 has-[:focus-visible]:translate-x-0',
@@ -241,7 +241,7 @@ function AgentInboxCard({ item, onSettle, props }: { item: SidebarItem; onSettle
                         {work ? <AssistantWorkContextIcon work={work} /> : <ProjectMark group={item.project} />}
                         <span data-zyra-part="sidebar.chatRow.context" data-work-label={work ? true : undefined} title={[work?.folderPath, model.modelName ? `Model: ${model.model}` : null].filter(Boolean).join('\n') || undefined} className="min-w-0 flex-1 truncate text-xs font-normal text-sparkle-text-muted/85">{work?.label || (item.project.path ? item.project.label : 'Chat')}</span>
                         <div className="relative ml-auto flex h-5 min-w-[max(3.25rem,52px)] shrink-0 items-center justify-end text-xs">
-                            <span data-agent-inbox-status className={cn('shrink-0', !hasStatus && 'group-hover/agent-inbox-row:invisible group-focus-visible/agent-inbox-row:invisible group-has-[:focus-visible]/agent-inbox-row:invisible group-has-[[aria-haspopup=menu][aria-expanded=true]]/agent-inbox-row:invisible')}>
+                            <span data-agent-inbox-status data-row-recency={!hasStatus || undefined} className={cn('shrink-0', !hasStatus && 'group-hover/agent-inbox-row:invisible group-focus-visible/agent-inbox-row:invisible group-has-[:focus-visible]/agent-inbox-row:invisible group-has-[[aria-haspopup=menu][aria-expanded=true]]/agent-inbox-row:invisible')}>
                                 <span data-zyra-part="sidebar.chatRow.activityIndicator" className="whitespace-nowrap tabular-nums text-sparkle-text-muted/65">{topStatus(item)}</span>
                             </span>
                         </div>
@@ -288,7 +288,7 @@ function AgentInboxSlimRow({ item, action, onAction, props }: { item: SidebarIte
                             {item.mobileDevices.length > 0 ? <AssistantTuiPresenceIndicator focusable={false} mobileDevices={item.mobileDevices} /> : null}
                         </span>
                     ) : null}
-                    <span className="inline-flex min-w-[max(3.25rem,52px)] shrink-0 justify-end whitespace-nowrap transition-opacity duration-150 group-hover/agent-inbox-row:opacity-0 group-focus-visible/agent-inbox-row:opacity-0 group-has-[:focus-visible]/agent-inbox-row:opacity-0 group-has-[[aria-haspopup=menu][aria-expanded=true]]/agent-inbox-row:opacity-0 motion-reduce:transition-none">
+                    <span data-row-recency className="inline-flex min-w-[max(3.25rem,52px)] shrink-0 justify-end whitespace-nowrap transition-opacity duration-150 group-hover/agent-inbox-row:opacity-0 group-focus-visible/agent-inbox-row:opacity-0 group-has-[:focus-visible]/agent-inbox-row:opacity-0 group-has-[[aria-haspopup=menu][aria-expanded=true]]/agent-inbox-row:opacity-0 motion-reduce:transition-none">
                         <span className="whitespace-nowrap text-xs tabular-nums text-sparkle-text-muted/55">{formatAssistantSidebarRelativeTime(item.activityAt)}</span>
                     </span>
                     <InboxRowActions item={item} action={action} onAction={onAction} props={props} />

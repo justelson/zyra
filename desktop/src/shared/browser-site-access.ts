@@ -7,13 +7,21 @@ export const BROWSER_SITE_IPC = {
     changed: 'devscope:browserSite:changed'
 } as const
 
-export const siteCapabilities = ['microphone', 'camera', 'geolocation', 'notifications', 'clipboard-read'] as const
+export const permissionCapabilities = [
+    'microphone', 'camera', 'geolocation', 'notifications', 'clipboard-read', 'midi', 'midiSysex',
+    'idle-detection', 'pointerLock', 'keyboardLock', 'window-management', 'persistent-storage', 'speaker-selection'
+] as const
+export const deviceKinds = ['usb', 'hid', 'serial', 'bluetooth'] as const
+export type DeviceKind = typeof deviceKinds[number]
+export type SiteChoiceKind = DeviceKind | 'display-capture' | 'file-read' | 'file-write'
+export const siteCapabilities = [...permissionCapabilities, ...deviceKinds, 'display-capture', 'file-read', 'file-write'] as const
 export type SiteCapability = typeof siteCapabilities[number]
 export type SitePair = { origin: string; embedding: string }
 export type SiteRule = SitePair & { id: string; capability: SiteCapability; decision: 'allow' | 'block' | 'once' }
 export type SitePrompt = SitePair & { id: string } & (
     | { kind: 'permission'; capabilities: SiteCapability[]; remember: boolean }
     | { kind: 'passkey'; relyingParty: string; accounts: { choice: string; label: string }[] }
+    | { kind: 'chooser'; capability: SiteChoiceKind; options: { choice: string; label: string }[] }
     | { kind: 'notice'; message: string }
 )
 export type SiteReply = { id: string } & (

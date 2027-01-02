@@ -18,6 +18,7 @@ import path from "node:path";
 import { EventEmitter } from "node:events";
 import { ServerMemoryQueue, readMemoryJobHistory, writeMemoryJobStatus } from "../memory/server-memory-queue.mjs";
 import { AgentBridgeWorker } from "./bridge-worker.mjs";
+import { SessionResourceCoordinator } from './session-resource-coordinator.mjs';
 import { SessionWorkerPool } from './session-worker-pool.mjs';
 import { HarnessTransport } from './harness-transport.mjs';
 import { ExternalToolSessions } from './external-tools.mjs';
@@ -90,7 +91,8 @@ export class ZyraAgentServer extends EventEmitter {
     this.idleTimeoutMs = Math.max(1_000, Number(options.idleTimeoutMs) || DEFAULT_IDLE_TIMEOUT_MS);
     this.createWorker = options.createWorker || ((input) => new AgentBridgeWorker(input));
     // An injected worker factory owns its preparation strategy.
-    this.sessionWorkerPool = options.createWorker ? null : new SessionWorkerPool(this.root);
+    this.sessionResources = new SessionResourceCoordinator(this, options.sessionResourceOptions);
+    this.sessionWorkerPool = options.createWorker ? null : new SessionWorkerPool(this.root, undefined, () => !this.sessionResources.underPressure());
     this.harnessTransport = new HarnessTransport(this.root);
     this.catalog = options.catalog || new CanonicalChatCatalog(options);
     this.chatAttention = new CanonicalChatAttention(this);
@@ -161,7 +163,19 @@ export class ZyraAgentServer extends EventEmitter {
         writeFileSync(this.paths.desktopAuthorityFile, this.desktopAuthorityHash, { encoding: "utf8", mode: 0o600 });
       }
       this.writeDescriptor();
+      try {
+        this.stopChatDisplay = this.catalog.sharedDisplay?.watch((ids, discover) => {
+          if (!this.server || this.settlementStopping) return;
+          try {
+            for (const id of ids) this.refreshAttachedDisplay(id);
+            const canonicalChatId = !discover && ids.length === 1 ? ids[0] : undefined;
+            this.broadcastCatalogChanged({ canonicalChatId, metadata: true });
+          } catch (error) { this.emit('catalog-watch-error', error); }
+        });
+      } catch (error) { this.emit('catalog-watch-error', error); }
       this.memoryQueue.notify();
+      this.resourceTimer = setInterval(() => this.sessionResources.sweep(), 5_000);
+      this.resourceTimer.unref();
       return this.descriptor();
     } catch (error) {
       this.sessionWorkerPool?.cancelPreparation('Server startup failed.');
@@ -171,6 +185,9 @@ export class ZyraAgentServer extends EventEmitter {
 
   async stop(reason = "Agent server stopped.") {
     this.settlementStopping = true;
+    this.stopChatDisplay?.();
+    this.stopChatDisplay = null;
+    clearInterval(this.resourceTimer);
     clearTimeout(this.settlementTimer);
     this.settlementTimer = null;
     this.settlementDeadline = null;
@@ -178,6 +195,7 @@ export class ZyraAgentServer extends EventEmitter {
     this.sessionWorkerPool?.dispose(reason);
     this.externalTools.dispose();
     this.memoryQueue.dispose();
+    await this.catalog.sharedDisplay?.flush();
     await this.catalog.index?.closeModelBackfill?.();
     for (const session of new Set(this.sessions.values())) session.dispose(reason);
     this.sessions.clear();
@@ -913,7 +931,8 @@ export class ZyraAgentServer extends EventEmitter {
       if (session.disposed || session.revocationPromise) throw new AgentServerProtocolError('Chat Plugin authority was revoked during connect.', 'AGENT_SERVER_PLUGIN_AUTHORITY_REVOKED');
       session.connectedResult = {
         ...connected,
-        sessionName: connected.sessionName || requested?.title || undefined,
+        sessionName: (requested?.titleSource && requested.title) || connected.sessionName || requested?.title || undefined,
+        ...(requested ? { archived: requested.archived } : {}),
         project: sessionProject,
         cwd: sessionCwd
       };
@@ -1065,6 +1084,18 @@ export class ZyraAgentServer extends EventEmitter {
       pending.reject(new Error('The app owner disconnected before acknowledging the operation. Check its receipt before retrying.'));
     }
     for (const session of new Set(this.sessions.values())) session.detach(client);
+  }
+
+  refreshAttachedDisplay(canonicalChatId) {
+    const active = this.sessions.get(canonicalChatId);
+    const connected = active?.connectedResult;
+    const chat = connected && this.catalog.index.get(canonicalChatId);
+    if (!chat) return;
+    const saved = this.catalog.projectChatMetadata(chat);
+    if (saved.deleted || (connected.sessionName === saved.title && Boolean(connected.archived) === saved.archived)) return;
+    active.connectedResult = { ...connected, sessionName: saved.title, archived: saved.archived };
+    active.publish({ type: 'session_metadata', title: saved.title, archived: saved.archived,
+      project: connected.project, cwd: connected.cwd, deleted: false });
   }
 
   broadcastCatalogChanged(change) {
@@ -1252,8 +1283,11 @@ class ServerOwnedSession {
     this.server.assertWorkAdmission();
     if (this.connectedResult) {
       this.memoryEligibilityBase = !payload.noSession && payload.surface !== "memory-worker" && process.env.ZYRA_MEMORY_BACKGROUND !== "0";
-      this.memoryEligible = payload.memoryEnabled !== false && this.memoryEligibilityBase;
-      this.syncMemoryQueue();
+      this.applyChatMemory(payload.memoryEnabled !== false, payload);
+      if (typeof payload.memoryUse === 'boolean' || typeof payload.memoryContribute === 'boolean') {
+        return this.worker.request('memory.global.configure', { enabled: payload.memoryEnabled !== false,
+          memoryUse: payload.memoryUse, memoryContribute: payload.memoryContribute }).then(() => this.connectedResult);
+      }
       return Promise.resolve(this.connectedResult);
     }
     if (!this.connectPromise) {
@@ -1294,8 +1328,7 @@ class ServerOwnedSession {
           this.latestFleetSnapshot = fleet;
           this.connectedResult = fleet ? { ...connected, fleet } : connected;
           this.memoryEligibilityBase = !payload.noSession && payload.surface !== "memory-worker" && process.env.ZYRA_MEMORY_BACKGROUND !== "0";
-          this.memoryEligible = payload.memoryEnabled !== false && this.memoryEligibilityBase;
-          this.syncMemoryQueue();
+          this.applyChatMemory(payload.memoryEnabled !== false, payload);
           return this.connectedResult;
         })
         .catch((error) => {
@@ -1521,12 +1554,10 @@ class ServerOwnedSession {
       this.releaseUserInputContinuations(new Error('The queued question continuation was stopped.'));
     }
     if (type === "memory.global.configure") {
-      this.memoryEligible = payload?.enabled === true && this.memoryEligibilityBase;
-      this.syncMemoryQueue();
+      this.applyChatMemory(payload?.enabled === true, payload);
     }
     if (type === "prompt" && typeof payload?.memoryEnabled === "boolean") {
-      this.memoryEligible = payload.memoryEnabled && this.memoryEligibilityBase;
-      this.syncMemoryQueue();
+      this.applyChatMemory(payload.memoryEnabled, payload);
     }
     if (ownsTurn && !requestContext?.turnId) {
       throw new AgentServerProtocolError("Prompt requests require a durable turn id.");
@@ -1583,17 +1614,18 @@ class ServerOwnedSession {
           await this.server.catalog.updateChat(this.sessionKey, { title: payload.initialManualTitle, initializeTitle: true });
         }
         const chat = await this.server.catalog.find(this.sessionKey, { allProjects: true }) || {
+          canonicalChatId: this.sessionKey,
           title: this.connectedResult?.sessionName || 'New chat',
           messageCount: this.connectedResult?.messages?.length || 0
         };
-        const metadata = this.server.catalog.record.metadata[this.sessionKey] || {};
+        const metadata = this.server.catalog.displayMetadata?.(chat) || this.server.catalog.record.metadata[this.sessionKey] || {};
         if (initialChatTitleState(chat, metadata).eligible && !metadata.titleSource) {
           await this.server.catalog.updateChat(this.sessionKey, { title: chat.title, titleSource: 'initial', initializeTitle: true });
         }
         if (continuationEpoch !== this.userInputContinuationEpoch || this.isTurnTerminal(requestContext.turnId)) {
           throw new Error('Turn stopped before dispatch.');
         }
-        payload = { ...payload, acceptedAt: this.receipts?.status(requestContext.turnId)?.acceptedAt ?? Date.now(), chatTitleState: initialChatTitleState(chat, this.server.catalog.record.metadata[this.sessionKey] || {}), workContext: chat.workContext || metadata.workContext || null };
+        payload = { ...payload, acceptedAt: this.receipts?.status(requestContext.turnId)?.acceptedAt ?? Date.now(), chatTitleState: initialChatTitleState(chat, this.server.catalog.displayMetadata?.(chat) || this.server.catalog.record.metadata[this.sessionKey] || {}), workContext: chat.workContext || metadata.workContext || null };
       }
       this.server.assertWorkAdmission();
       const result = await (approvalResponsePromise || userInputResponsePromise || this.worker.request(type, payload));
@@ -2011,6 +2043,14 @@ class ServerOwnedSession {
       this.backgroundFleetActive = runs.some(run => ACTIVE_FLEET_STATUSES.has(run?.status));
       this.backgroundFleetExecuting = runs.some(run => EXECUTING_FLEET_STATUSES.has(run?.status));
     }
+  }
+
+  applyChatMemory(enabled, payload = {}) {
+    if (enabled && typeof payload.memoryUse === 'boolean') this.memoryUse = payload.memoryUse;
+    if (enabled && typeof payload.memoryContribute === 'boolean') this.memoryContribute = payload.memoryContribute;
+    this.memoryCanRead = enabled && this.memoryUse !== false;
+    this.memoryEligible = enabled && this.memoryContribute !== false && this.memoryEligibilityBase;
+    this.syncMemoryQueue();
   }
 
   syncMemoryQueue() {

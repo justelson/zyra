@@ -20,6 +20,8 @@ const SAFE_TOOL_NAMES = new Set([
   "notify_user",
   // This tool is bound to the caller's own session and accepts no target.
   "context",
+  // Fixed memory inventory only; the tool checks the live chat policy.
+  "memory_search",
 ]);
 
 function asRecord(value) {

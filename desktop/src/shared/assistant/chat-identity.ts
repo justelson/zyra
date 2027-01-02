@@ -89,6 +89,8 @@ export function mergeAssistantChatRecords(snapshot: AssistantSnapshot, sessionId
     const hasPendingUserInputs = pendingUserInputs.some(request => request.status === 'pending')
     const merged: AssistantThread = {
         ...thread,
+        memoryUse: thread.memoryUse ?? other.memoryUse,
+        memoryContribute: thread.memoryContribute ?? other.memoryContribute,
         messages: mergeRows(thread.messages, other.messages),
         activities: mergeRows(thread.activities, other.activities),
         proposedPlans: mergeRows(thread.proposedPlans, other.proposedPlans),

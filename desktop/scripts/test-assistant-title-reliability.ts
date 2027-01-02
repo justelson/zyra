@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { mock } from 'bun:test'
 mock.module('electron-log', () => ({ default: { warn: () => {} } }))
-const { queueGeneratedSessionTitle, recoverSessionTitleFromHistory } = await import('../src/main/assistant/session-title-generation')
+const { queueGeneratedSessionTitle, recoverSessionTitleFromHistory, getTitleGenerationModelCandidates } = await import('../src/main/assistant/session-title-generation')
 import type { AssistantSession } from '../src/shared/assistant/contracts'
 
 function fixture(id: string) {
@@ -15,6 +15,11 @@ function fixture(id: string) {
     }
     return { session, canonical, args }
 }
+
+for (const id of ['grok-build', 'antigravity', 'muse']) {
+    assert.deepEqual(getTitleGenerationModelCandidates(`${id}/example`), [], 'Do not start an autonomous CLI or charge a fallback route for a title')
+}
+assert.deepEqual(getTitleGenerationModelCandidates('claude-code/sonnet'), ['claude-code/sonnet'])
 
 const fallback = fixture('title-thrown-model')
 let requests = 0

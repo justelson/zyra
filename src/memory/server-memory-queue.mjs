@@ -22,7 +22,9 @@ export class ServerMemoryQueue {
     this.notify();
   }
   snapshot() {
-    return { phase: this.disposed ? "offline" : this.active ? "running" : this.pending.size ? "waiting" : this.lastError ? "error" : "idle", queued: this.pending.size, lastSuccessAt: this.lastSuccessAt, lastCheckedAt: this.lastCheckedAt, lastError: this.lastError };
+    const waiting = this.pending.size && [...this.pending.values()].some(entry => entry.lowQuota) ? 'low_quota' : 'waiting';
+    const phase = this.disposed ? 'offline' : this.active ? 'running' : this.pending.size ? waiting : this.lastError ? 'error' : 'idle';
+    return { phase, queued: this.pending.size, lastSuccessAt: this.lastSuccessAt, lastCheckedAt: this.lastCheckedAt, lastError: this.lastError };
   }
   notify() { this.onStatus(this.snapshot()); }
   observe(session, busy, eligible = true) {
@@ -62,11 +64,29 @@ export class ServerMemoryQueue {
     if (this.disposed || this.paused || this.busy.size || this.active || !this.pending.has(session)) return this.schedule();
     this.pending.delete(session);
     const controller = new AbortController(); this.active = { session, controller }; this.notify();
+    let retryAfterMs;
     try {
       const result = await this.run(session, controller.signal);
       controller.signal.throwIfAborted();
-      if (result?.failed) throw new Error("Memory extraction failed.");
-      this.lastCheckedAt = this.now(); this.lastError = null;
+      if (result?.failed) {
+        retryAfterMs = result.retryAfterMs;
+        throw new Error("Memory extraction failed.");
+      }
+      if (result?.lowQuota === true) {
+        // A real failure above keeps its own durable backoff. A quota pause
+        // alone spends neither a failure retry nor a successful-run cooldown.
+        const delay = Number.isFinite(result.quotaRetryAfterMs)
+          ? Math.max(1_000, Math.min(300_000, result.quotaRetryAfterMs)) : 300_000;
+        if (result.updated) this.lastSuccessAt = this.now();
+        this.pending.set(session, { due: this.now() + delay, attempt: entry.attempt, lowQuota: true });
+        return;
+      }
+      if (result?.skipped) return;
+      this.lastCheckedAt = this.now();
+      // An empty draft can idle before the first Send. Reserve the cooldown
+      // for actual worker runs, including successful no-output extractions.
+      if (result?.checkedOnly) return;
+      this.lastError = null;
       if (result?.updated) this.lastSuccessAt = this.now();
       this.cooldowns.set(session, this.now() + this.cooldownMs);
     } catch {
@@ -74,8 +94,10 @@ export class ServerMemoryQueue {
       if (!this.disposed && !this.removed.has(session)) {
         if (controller.signal.aborted) {
           if (!this.busy.has(session) && !this.ineligible.has(session)) this.pending.set(session, { due: this.now() + this.idleMs, attempt: entry.attempt });
-        } else if (entry.attempt < this.retryMs.length) {
-          this.pending.set(session, { due: this.now() + this.retryMs[entry.attempt], attempt: entry.attempt + 1 });
+        } else if (retryAfterMs !== null && entry.attempt < this.retryMs.length) {
+          // Undefined: transport failure. Null: the durable retry budget is exhausted.
+          const delay = Math.max(this.retryMs[entry.attempt], retryAfterMs ?? 0);
+          this.pending.set(session, { due: this.now() + delay, attempt: entry.attempt + 1 });
         } else this.cooldowns.set(session, this.now() + this.cooldownMs);
       }
     } finally { this.active = null; this.schedule(); }

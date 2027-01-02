@@ -358,10 +358,12 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
         [chatWorkingProjectPath, controller.selectedSession?.workingRoot, controller.activeThread?.cwd, settings.projectsFolder]
     )
     const availableModels = useMemo(() => {
-        if (controller.knownModels.length > 0) return controller.knownModels
+        // A saved ID can supply the label while loading, but an empty catalog
+        // must not make an unavailable remembered route selectable in a draft.
+        if (controller.knownModels.length > 0 || (!controller.modelsLoading && (selectedSessionIsDraft || pendingCreateSessionInput))) return controller.knownModels
         const activeModel = String((pendingCreateSessionInput ? pendingCreateSessionInput.composer?.model : controller.activeThread?.model) || '').trim()
         return activeModel ? [{ id: activeModel, label: activeModel }] : []
-    }, [controller.activeThread?.model, controller.knownModels, pendingCreateSessionInput])
+    }, [controller.activeThread?.model, controller.knownModels, controller.modelsLoading, pendingCreateSessionInput, selectedSessionIsDraft])
     const { sessionTurnUsage } = useAssistantSessionTurnUsage({
         sessionId: activeComposerSessionId,
         enabled: Boolean(activeComposerSessionId),
@@ -1556,6 +1558,11 @@ export function AssistantConversationPane(props: AssistantConversationPaneProps)
                         onMoveQueuedMessage={handleMoveQueuedMessage}
                         selectedSessionId={activeComposerSessionId}
                         configurationThreadId={newChatHandoffActive ? null : activeThreadId}
+                        chatMemory={activeComposerSessionId && controller.activeThread && controller.activeThread.source !== 'subagent'
+                            && window.devscope.assistant.updateChatMemory ? {
+                                sessionId: activeComposerSessionId, threadId: controller.activeThread.id,
+                                memoryUse: controller.activeThread.memoryUse, memoryContribute: controller.activeThread.memoryContribute
+                            } : undefined}
                         configurationLoading={configurationLoading}
                         questionThread={controller.activeThread}
                         useSettingsDefaults={(selectedSessionIsDraft && !voiceVisible) || newChatHandoffActive}

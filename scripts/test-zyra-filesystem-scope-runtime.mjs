@@ -14,6 +14,7 @@ import { createVisualizationTool } from '../src/visualizations/tool.mjs';
 import { createAppControlTools } from '../src/app-control-tool.mjs';
 import { createChatTitleController } from '../src/chat-title-tool.mjs';
 import { createContextManagementTool } from '../src/context-management.mjs';
+import { createMemoryLookup } from '../src/memory/memory-turn.mjs';
 import { applyAssistantReasoningSummary } from '../src/assistant-runtime-policy.mjs';
 
 const sdkSource = await readFile(new URL('../src/zyra-sdk.mjs', import.meta.url), 'utf8');
@@ -79,6 +80,7 @@ function createStartupProbe(fixture) {
     createAppControlTools,
     createChatTitleController,
     createContextManagementTool,
+    createMemoryLookup,
     applyAssistantReasoningSummary,
     existsSync,
     mkdirSync,
@@ -87,7 +89,7 @@ function createStartupProbe(fixture) {
     // No inherited environment, home, auth, network, timers, or module imports.
     process: { env: {}, platform: process.platform },
     ROOT: fixture,
-    defaults: { project: fixture, prompt: path.join(fixture, 'guide.md') },
+    defaults: { project: fixture, dataRoot: fixture, prompt: path.join(fixture, 'guide.md') },
     DEFAULT_ASSISTANT_REASONING_SUMMARY: 'auto',
     DEFAULT_ASSISTANT_CONTEXT_COMPACTION_THRESHOLD_TOKENS: 100000,
     normalizeAssistantReasoningSummary: (value) => value,

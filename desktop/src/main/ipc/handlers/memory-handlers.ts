@@ -2,12 +2,12 @@ import { resolveZyraDataRoot } from '../../zyra/zyra-data-root'
 import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, basename, dirname } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import type { IpcMain } from 'electron'
+import type { TrustedIpcRegistrar } from '../trusted-ipc'
 import { DELETE_SAVED_MEMORY_CONFIRMATION, type MemoryPolicyResult, type ZyraMemoryPolicy, type ZyraMemoryLayer, type ZyraMemoryOverview, type ZyraMemoryJobStatus } from '../../../shared/contracts/memory-contracts'
 import { resolveZyraRoot } from '../../zyra/zyra-root'
 
 // Registered only through the trusted, onboarding-gated main facade. Paths belong to the host.
-export function registerMemoryHandlers(ipcMain: Pick<IpcMain, 'handle'>, userDataPath: string) {
+export function registerMemoryHandlers(ipcMain: TrustedIpcRegistrar, userDataPath: string) {
     ipcMain.handle('zyra:memory:getOverview', handleMemoryGetOverview)
     ipcMain.handle('zyra:memory:getJobStatus', () => handleMemoryGetJobStatus(userDataPath))
     ipcMain.handle('zyra:memory:getModelPreference', handleMemoryGetModelPreference)

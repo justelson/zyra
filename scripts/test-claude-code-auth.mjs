@@ -62,7 +62,8 @@ try {
   const search = ["", ".", "relative", process.cwd(), path.join(process.cwd(), "src"), project, alias, shim, bin];
   if (windows) search.push("C:relative", "\\drive-rooted", "\\\\example.invalid\\share");
   process.env = {
-    SystemRoot: originalEnv.SystemRoot, HOME: root, USERPROFILE: root, ZYRA_DATA_ROOT: root,
+    // Plain environment objects lose Windows' case-insensitive key lookup.
+    SystemRoot: originalEnv.SystemRoot ?? originalEnv.SYSTEMROOT, HOME: root, USERPROFILE: root, ZYRA_DATA_ROOT: root,
     PATH: search.join(path.delimiter), TEMP: root, TMP: root,
     ANTHROPIC_API_KEY: secret, ANTHROPIC_AUTH_TOKEN: secret, ANTHROPIC_BASE_URL: secret,
     CLAUDE_CODE_OAUTH_TOKEN: secret, CLAUDE_CONFIG_DIR: secret, CLAUDE_CODE_USE_BEDROCK: "1",

@@ -115,7 +115,10 @@ async function run() {
     check(reads === beforeReset && !text('five_hour').includes('%'), 'Local expiry never polls the provider')
     providers = [api]
     await click(refresh)
-    check(!section() && document.body.innerText.includes('Connect to your provider') && !document.body.innerText.includes('Connect a ChatGPT account'), 'Removal and API-only state clear subscription data without preferring a provider')
+    check(!section() && !get('[data-claude-window]'), 'Removal and API-only state clear subscription data')
+    // SettingsSection uses content-visibility:auto; React can commit before Chromium paints its text.
+    await wait(() => document.body.innerText.includes('Connect to your provider'), 'The neutral provider chooser becomes visible')
+    check(!section() && !document.body.innerText.includes('Connect a ChatGPT account'), 'The empty state does not prefer a provider')
     for (const family of ['openai', 'claude', 'opencode', 'grok-build', 'antigravity', 'muse', 'custom']) {
         check(get(`[data-family="${family}"]`)?.getAttribute('href') === `/settings/providers?connect=${family}`, `Direct connection link for ${family}`)
     }

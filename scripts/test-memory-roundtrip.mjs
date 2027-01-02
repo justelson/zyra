@@ -4,7 +4,7 @@
 // Git baselines are owned by production memory inside that disposable home.
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -91,7 +91,8 @@ function queueClock() {
   };
 }
 
-const root = mkdtempSync(join(tmpdir(), 'zyra-memory-roundtrip-'));
+// Windows TEMP can use an 8.3 alias; the session writer records the native path.
+const root = mkdtempSync(join(realpathSync.native(tmpdir()), 'zyra-memory-roundtrip-'));
 const project = join(root, 'project');
 const json = file => JSON.parse(readFileSync(file, 'utf8'));
 let isolation, server, client;

@@ -47,6 +47,11 @@ function trustedEventListener(handler: EventListener): EventListener {
     }
 }
 
+// Preserve sender validation when registration is delegated to another module.
+// The onboarding proxy retains the target's type; raw Electron IPC lacks this brand.
+declare const trustedSender: unique symbol
+export type TrustedIpcRegistrar = Pick<IpcMain, 'handle'> & { readonly [trustedSender]: true }
+
 /**
  * Drop-in ipcMain facade. Every handler registered through it validates the
  * exact sender WebContents, main frame, and local renderer URL before the
@@ -95,4 +100,4 @@ export const ipcMain = new Proxy(electronIpcMain, {
         const value = Reflect.get(target, property, receiver)
         return typeof value === 'function' ? value.bind(target) : value
     }
-}) as IpcMain
+}) as IpcMain & TrustedIpcRegistrar

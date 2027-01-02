@@ -43,6 +43,9 @@ assert.equal(gated.readMarker(), 'bound', 'non-handle Electron methods must reta
 const registrySource = readFileSync(resolve(import.meta.dirname, '../src/main/ipc/handlers.ts'), 'utf8')
 const setupHandlersSource = readFileSync(resolve(import.meta.dirname, '../src/main/ipc/handlers/setup-handlers.ts'), 'utf8')
 assert.match(registrySource, /ipcMain as trustedIpcMain/, 'the normal registry starts from the trusted-sender IPC boundary')
+assert.match(registrySource, /const ipcMain = createOnboardingGatedIpcMain\(trustedIpcMain,/)
+assert.match(registrySource, /registerMemoryHandlers\(ipcMain, app\.getPath\('userData'\)\)/,
+    'memory receives the sender-validated, onboarding-gated facade and the host-owned path')
 assert.match(registrySource, /createOnboardingGatedIpcMain\(trustedIpcMain/, 'onboarding access wraps the trusted IPC boundary')
 assert.match(registrySource, /'devscope:selectFolder',[\s\S]*'window:isMaximized',[\s\S]*'window:getRuntimeInfo'/)
 assert.doesNotMatch(

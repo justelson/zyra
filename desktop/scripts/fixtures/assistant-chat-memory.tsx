@@ -61,6 +61,14 @@ function Chat() {
     </main>
 }
 function render() { flushSync(() => root.render(<Chat />)) }
+function selectChat(index: number) {
+    const moved = selected !== index
+    selected = index
+    render()
+    // The fixture jumps between bottom and center without resizing the anchor.
+    // Notify the open overlay after layout, even when reduced motion removes transition events.
+    if (moved) window.dispatchEvent(new Event('resize'))
+}
 const wait = (ms = 60) => new Promise(resolve => setTimeout(resolve, ms))
 const check = (ok: unknown, reason: string) => { if (!ok) throw Error(reason) }
 const switches = () => Array.from(document.querySelectorAll<HTMLButtonElement>('[role="switch"]'))
@@ -102,14 +110,23 @@ fixture.verify = async () => {
     const trigger = document.querySelector<HTMLElement>('.assistant-composer-footer-model-summary')!.closest('button')!
     check(trigger.getAttribute('aria-label')?.includes('Chat memory'), 'memory controls undiscoverable from keyboard')
     trigger.click()
-    await wait(350)
+    // The drawer mounts before its animation frames enable hit testing.
+    const deadline = performance.now() + 3000
+    while (true) {
+        const drawer = document.querySelector('[data-composer-controls-motion]')
+        const style = drawer && getComputedStyle(drawer)
+        if (style?.pointerEvents === 'auto' && style.opacity === '1') break
+        check(performance.now() < deadline, 'memory controls did not become interactive')
+        await wait(16)
+    }
     check(switches().map(b => b.textContent).join(',') === 'Use saved memory,Learn from this chat' && state() === 'true,true', 'missing or incorrect switches')
     geometry()
     switches()[0].click()
     await wait()
     check(state() === 'false,true' && switches()[0].getAttribute('aria-busy') === 'true', 'pending state')
-    selected = 1; render(); await wait(300)
+    selectChat(1); await wait(300)
     check(state() === 'true,true', 'pending choice crossed chats')
+    geometry()
     resume!(); await wait()
     check(state() === 'true,true', 'late completion crossed chats')
     switches()[1].click(); await wait()
@@ -117,7 +134,7 @@ fixture.verify = async () => {
     geometry()
     reject = true; switches()[0].click(); await wait()
     check(state() === 'true,false' && document.querySelector('[role="alert"]'), 'error/rollback')
-    reject = false; selected = 0; render(); await wait(300)
+    reject = false; selectChat(0); await wait(300)
     check(state() === 'false,true', 'wrong existing chat state')
     const summary = document.querySelector<HTMLElement>('#answer summary')!
     check(summary.textContent === 'Memory sources' && !summary.parentElement!.hasAttribute('open'), 'source ownership/default disclosure')
@@ -127,7 +144,7 @@ fixture.verify = async () => {
     summary.click(); geometry()
 }
 fixture.review = async (draft: boolean, enabled: boolean) => {
-    selected = draft ? 1 : 0; fixture.master = enabled; render(); await wait(360)
+    fixture.master = enabled; selectChat(draft ? 1 : 0); await wait(360)
     geometry()
     if (!enabled) {
         const count = writes.length

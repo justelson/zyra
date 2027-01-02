@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { connectClaudeCodeProvider, connectModelProvider, disconnectModelProvider, listModelProviders, readProviderConnections, refreshSavedProviderModels, registerSavedProviders } from '../src/provider-connections.mjs';
@@ -10,7 +10,7 @@ import { createClaudeStream } from '../src/claude-code/turn.mjs';
 import { limitSnapshot } from '../src/claude-code/output.mjs';
 import { claudePrompt } from '../src/claude-code/context.mjs';
 
-const root = await mkdtemp(path.join(tmpdir(), 'zyra-claude-provider-'));
+const root = await realpath(await mkdtemp(path.join(tmpdir(), 'zyra-claude-provider-')));
 const file = path.join(root, 'providers.json');
 const config = { providerConfigPath: file, authPath: path.join(root, 'auth.json'), modelsPath: path.join(root, 'models.json'),
   loadOpenAICatalog: false, loadDirectApiCatalog: false, refreshAccountUsage: false, env: {} };
@@ -67,6 +67,10 @@ const claudeCode = { sdk, auth, resolveCwd: () => root, requireSubscription: asy
 const options = { file, authPath: config.authPath, claudeCode };
 const user = { role: 'user', content: 'hello' };
 try {
+  process.env = {
+    SystemRoot: originalEnv.SystemRoot ?? originalEnv.SYSTEMROOT, HOME: root, USERPROFILE: root,
+    TEMP: root, TMP: root, ZYRA_DATA_ROOT: root,
+  };
   await assert.rejects(connectClaudeCodeProvider({ signIn: true }, options), /acknowledge/i);
   assert.deepEqual(commands, []);
   const connection = await connectClaudeCodeProvider(consent, options);
@@ -155,7 +159,7 @@ try {
   // Same data home, separate Desktop channels. Check the real, non-injected
   // provider paths in addition to the mixed-store regression above.
   const preview = path.join(root, 'preview'), stable = path.join(root, 'stable');
-  process.env = { ...originalEnv, ZYRA_DATA_ROOT: root, ZYRA_STATE_DIR: preview };
+  process.env.ZYRA_STATE_DIR = preview;
   const scoped = { claudeCode: { sdk, auth: { cli } } };
   profilePaths.clear();
   await connectClaudeCodeProvider({ ...consent, signIn: false }, scoped);
